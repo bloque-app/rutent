@@ -2521,3 +2521,262 @@ holds none).
 | `tools/licence-check/src/spdx.rs` | 107 | 0 | sound |
 | `tools/licence-check/tests/artifact.rs` | 827 | 0 | test; sound |
 | `tools/licence-check/tests/licence.rs` | 177 | 17 | test; sound |
+
+## Third pass: delta for T-020-68 (`47a2b2a0..c4c5a322`, 2026-11-28)
+
+The paths `git diff --name-only 47a2b2a0 c4c5a322` lists under a `DEC-20` prefix: `T-020-68`'s merge into `m3`
+(`c4c5a3228de816d405abcb9f52004bcc5a5f8f51`, #359 at `1f0a65fd`). 249 paths, 16 of them code, schemas, docs and tests,
+and 233 contract fixtures (20 new, 213 changed). Ids are those of `notes.md`, section "Third pass: delta for
+T-020-68". Counts are lines added and removed.
+
+| Path | + | - | Verdict |
+|---|---|---|---|
+| `components/core-audit/src/compare/holding.rs` | 10 | 9 | sound (a difference says which way, never by how much: M2 closed) |
+| `components/core-audit/tests/compare.rs` | 90 | 26 | test; sound (each `by` assertion now asserts the direction) |
+| `components/core-authz/src/parties/mod.rs` | 1 | 1 | sound |
+| `components/core-authz/src/roles/mod.rs` | 42 | 29 | sound (an operator's `accept_fault` needs `Permission::AcceptFault` and the deployment operator's login by the register, naming no session; a customer's needs its session: L8 closed) |
+| `components/core-authz/src/roles/tests.rs` | 119 | 3 | test; sound (`AcceptFault` in the exhaustive sweep) |
+| `components/core-authz/src/session/mod.rs` | 7 | 1 | sound (the session register is read only for an acceptance that names a session) |
+| `components/reader-host/tests/common/mod.rs` | 12 | 6 | test; sound (a deadline already past when sent, the check of `T-020-60`) |
+| `components/reader-host/tests/readers.rs` | 7 | 6 | test; sound |
+| `contracts/core-internal/CHANGELOG.md` | 38 | 0 | sound (folded into unreleased 1.0.0, each entry `Ignorable: no`) |
+| `contracts/core-internal/README.md` | 7 | 2 | sound |
+| `contracts/core-internal/fixtures/admission/answer-follows-its-question--an-arrival-answer-after-an-operation.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/answer-follows-its-question--an-arrival-answer-after-its-question.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/answer-follows-its-question--an-arrival-answer-with-no-question-before-it.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/arrival-names-its-earlier-arrival--deposit.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/arrival-names-its-earlier-arrival--missing.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/arrival-names-its-earlier-arrival--reserve.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/arrival-names-its-notice--a-hold-cited-as-its-notice.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/arrival-names-its-notice--an-arrival-answer-cited-as-its-notice.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/arrival-names-its-notice--the-reserves-arrival-notice.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/dispute-rests-on-a-permitted-dispute--a-decision-used-twice.json` | 2256 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/dispute-rests-on-a-permitted-dispute--another-requests-decision.json` | 2211 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/dispute-rests-on-a-permitted-dispute--missing.json` | 2166 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/dispute-rests-on-a-permitted-dispute--part.json` | 2211 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/dispute-rests-on-a-permitted-dispute--the-customers-dispute.json` | 2211 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/dispute-rests-on-a-permitted-dispute--yes.json` | 2212 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/end-requested-rests-on-a-permitted-end--a-decision-used-twice.json` | 5421 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/end-requested-rests-on-a-permitted-end--another-orders-end.json` | 5376 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/end-requested-rests-on-a-permitted-end--another-requests-decision.json` | 5376 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/end-requested-rests-on-a-permitted-end--missing.json` | 5332 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/end-requested-rests-on-a-permitted-end--the-customers-end.json` | 5376 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/end-requested-rests-on-a-permitted-end--yes.json` | 5377 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/filed-orders-inputs-are-a-kept-statement--about.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/filed-orders-inputs-are-a-kept-statement--inputs.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/filed-orders-inputs-are-a-kept-statement--maker.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/filed-orders-inputs-are-a-kept-statement--missing.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/filed-orders-inputs-are-a-kept-statement--the-operators-statement.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/filed-orders-inputs-are-a-kept-statement--verified.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/held-quote-rests-on-the-reserves-hold--hold.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/held-quote-rests-on-the-reserves-hold--maker.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/held-quote-rests-on-the-reserves-hold--missing.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/held-quote-rests-on-the-reserves-hold--the-reserves-hold.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/held-quote-rests-on-the-reserves-hold--transaction.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/held-quote-rests-on-the-reserves-hold--verified.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/hold-is-redeemed-by-one-order--conflict.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/hold-is-redeemed-by-one-order--the-same-acceptance-again.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/hold-is-redeemed-by-one-order--the-same-hold-kept-again-for-its-own-order.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/hold-is-redeemed-by-one-order--the-same-hold-kept-again.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/holding-withdrawal-rests-on-its-record--labelled-its-publishers-word.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/holding-withdrawal-rests-on-its-record--publisher.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/holding-withdrawal-starts-a-handed-on-route--node.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/notice-summary-names-its-raise--missing.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/one-report-per-effect--a-new-report-after-a-decline.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/one-summary-per-notice--another-receivers.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/one-summary-per-notice--conflict.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/one-summary-per-notice--the-same-summary-again.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-confirmation-on-a-mover-its-decide-step-held-at-a-node.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-confirmation-on-a-provider-a-holding-check-names.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-confirmation-on-a-provider-of-a-route-handed-on-from-the-order.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-confirmation-on-a-provider-of-an-order-a-hand-on-input-joins.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-confirmation-on-a-provider-of-an-order-a-holding-withdrawal-joins.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-confirmation-on-a-provider-of-an-order-a-permitted-decide-hands-on-to.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-confirmation-on-a-provider-of-an-order-a-refused-decide-hands-on-to.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-confirmation-on-a-provider-of-an-order-a-resolve-effect-hands-on-to.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-confirmation-on-a-provider-of-an-order-no-hand-on-joins.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-confirmation-on-a-provider-only-a-recalculated-route-names.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-confirmation-on-another-provider-of-its-route.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-confirmation-on-the-holder-a-holding-withdrawal-names.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-confirmation-on-the-mover-a-permitted-decide-names.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-confirmation-on-the-mover-a-refused-decide-names.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-confirmation-on-the-mover-its-resolve-effect-names.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-confirmation-on-the-publisher-a-holding-withdrawal-names.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-confirmation-on-the-reserve-its-arrival-came-to.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-decline-on-an-outside-providers-statement.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-decline-on-cores-question.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-deliver-reported-on-an-unrelated-makers-statement.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-hand-on-reported-on-another-makers-statement.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-hand-on-through-a-question-after-its-result.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-hand-on-through-a-segment-of-its-linked-order.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-hand-on-through-a-statement-naming-no-order.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-hand-on-through-a-transaction-bound-by-no-operator-question.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-hand-on-through-a-transaction-bound-to-another-order.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-hand-on-through-another-effects-transaction.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-hand-on-through-another-order.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-hand-ons-confirmation-on-another-makers-statement.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--a-hand-ons-report-on-the-holding-accounts-own-answer.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-cites-verified-evidence--party.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-confirmation-rests-on-its-report--declined.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-decline-rests-on-its-report--a-second-decline-of-the-same-report.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-decline-rests-on-its-report--evidence.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-decline-rests-on-its-report--login.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-decline-rests-on-its-report--missing.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-decline-rests-on-its-report--open.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-decline-rests-on-its-report--party.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/outcome-decline-rests-on-its-report--the-same-decline-again.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/part-waits-for-value-in-motion--an-end-requested-while-a-part-past-its-start-moves.json` | 44 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/part-waits-for-value-in-motion--an-end-requested-with-nothing-moving.json` | 44 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/part-waits-for-value-in-motion--an-end-requested-with-p2s-start-in-motion.json` | 44 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/public-mismatch-rests-on-the-providers-result--about.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/public-mismatch-rests-on-the-providers-result--maker.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/public-mismatch-rests-on-the-providers-result--missing.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/public-mismatch-rests-on-the-providers-result--result.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/public-mismatch-rests-on-the-providers-result--verified.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/received-report-is-about-the-next-segment--a-segment-of-another-part.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/received-report-is-about-the-next-segment--missing.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/received-report-is-about-the-next-segment--next.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/received-report-is-about-the-next-segment--the-first-segment-of-a-recalculated-route.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/received-report-is-about-the-next-segment--the-segment-before-it.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/received-report-is-its-partys-statement--a-statement-about-nothing.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/received-report-is-its-partys-statement--about-the-sent-segment.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/received-report-is-its-partys-statement--about.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/received-report-is-its-partys-statement--maker.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/received-report-is-its-partys-statement--missing.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/received-report-is-its-partys-statement--one-publishers-two-providers.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/received-report-is-its-partys-statement--result.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/received-report-is-its-partys-statement--verified.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/repeat-is-of-an-unsettled-segment-at-its-provider--a-read-at-another-provider.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/repeat-is-of-an-unsettled-segment-at-its-provider--a-read-of-a-settled-segment.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/repeat-is-of-an-unsettled-segment-at-its-provider--a-read-under-another-segments-transaction.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/repeat-is-of-an-unsettled-segment-at-its-provider--a-settled-segment.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/repeat-is-of-an-unsettled-segment-at-its-provider--another-segments-transaction.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/repeat-is-of-an-unsettled-segment-at-its-provider--missing.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/report-pair-is-by-its-segments-providers--a-received-report-by-another-than-its-segments-provider.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/report-pair-is-by-its-segments-providers--missing.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/report-pair-is-by-its-segments-providers--provider.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/reversal-carrier-rests-on-its-acceptance--a-customers-decision-naming-no-session.json` | 2225 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/reversal-carrier-rests-on-its-acceptance--an-accept-fault-before-the-showing.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/reversal-carrier-rests-on-its-acceptance--an-impostors-command.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/reversal-carrier-rests-on-its-acceptance--an-operators-command-decided-after-it.json` | 2257 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/reversal-carrier-rests-on-its-acceptance--an-operators-command-decided-for-another-login.json` | 2257 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/reversal-carrier-rests-on-its-acceptance--an-operators-command-decided-in-a-session.json` | 2258 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/reversal-carrier-rests-on-its-acceptance--an-operators-command-policy-never-decided.json` | 2205 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/reversal-carrier-rests-on-its-acceptance--an-operators-command-policy-refused.json` | 2258 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/reversal-carrier-rests-on-its-acceptance--the-operators-command.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/reversal-carrier-stands-once-the-party-at-fault-carries-it--conflict.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/sent-report-is-its-partys-statement--a-statement-about-nothing.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/sent-report-is-its-partys-statement--about-the-received-segment.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/sent-report-is-its-partys-statement--about.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/sent-report-is-its-partys-statement--maker.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/sent-report-is-its-partys-statement--missing.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/sent-report-is-its-partys-statement--one-publishers-two-providers.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/sent-report-is-its-partys-statement--result.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/sent-report-is-its-partys-statement--verified.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/status-is-asked-of-the-segments-provider--missing.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/status-is-asked-under-a-fresh-transaction--a-copy-of-its-own-decision-at-another-receipt.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/status-is-asked-under-a-fresh-transaction--a-decision-copying-its-own-ids-for-another-action.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/status-is-asked-under-a-fresh-transaction--a-stuck-resolutions-transaction.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/status-is-asked-under-a-fresh-transaction--a-transaction-a-hand-over-names.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/status-is-asked-under-a-fresh-transaction--a-transaction-an-accepted-showing-names.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/status-is-asked-under-a-fresh-transaction--a-transaction-another-late-status-decision-names.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/status-is-asked-under-a-fresh-transaction--a-transaction-only-a-resolve-stuck-effect-names.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/status-is-asked-under-a-fresh-transaction--a-transaction-only-a-stuck-decide-step-names.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/status-is-asked-under-a-fresh-transaction--another-late-status-under-its-own.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/status-is-asked-under-a-fresh-transaction--conflict.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/status-is-asked-under-a-fresh-transaction--the-transaction-of-another-late-status.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/stuck-decide-held-at-is-a-held-node--a-wallet-held-at-a-node-of-its-route.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/stuck-decide-held-at-is-a-held-node--a-wallet-held-at-its-routes-first-node.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/stuck-decide-held-at-is-a-held-node--at.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/stuck-decide-held-at-is-a-held-node--by.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/stuck-decide-held-at-is-a-held-node--missing.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--acc2.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--acc3.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--after.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--arrival.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--arrival_earlier.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--carrier12.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--command.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--decide_erase.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--decide_read_recorded.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--decide_repeat.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--decide_status.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--decline.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--dest_owner.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--dr10.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--dr41.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--effect_erase.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--effect_read_recorded.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--effect_repeat.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--effect_status.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--eh.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--erasure.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--es.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--ev16.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--ev31.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--grant.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--grant2.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--hold2.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--in_bound16.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--in_bound17.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--in_bound31.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--in_dest.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--in_failed17.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--in_floor.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--in_handed.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--in_recalc.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--in_reversal.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--in_route2.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--in_settled16.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--in_settled31.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--in_stuck.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--in_wait.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--measure.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--not_taken.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--notice_summary.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--pair.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--post.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--public_mismatch.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--q_hold2.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--q_out3.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--q_us3.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--q_x16.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--raise.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--read.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--read2.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--read_c.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--read_own.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--read_p.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--refiling.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--refusal_owner.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--reliance.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--report_es.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--result_eh.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--result_erase.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--result_es.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--result_es2.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--revoke.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--s_hold2.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--s_out3.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--s_out3c.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--s_relied.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--s_spare.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--s_us3.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--s_x16.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--sd.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--sdh.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--settled_es.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--shown2.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--shown3.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--sm.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/admission/world--smh.json` | 52 | 0 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/invalid/raise-citing-nothing.json` | 0 | 1 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/invalid/raise-of-a-holding-difference-naming-its-figure.json` | 25 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/valid/decision-request-of-the-operators-acceptance-of-fault.json` | 22 | 0 | data, new; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/fixtures/valid/raise-of-a-holding-account-short.json` | 0 | 1 | data, changed; checked by `contracts/tests/`; no key material |
+| `contracts/core-internal/schemas/common.schema.json` | 3 | 4 | sound (`accept_fault`'s session present exactly where the customer asks) |
+| `contracts/core-internal/schemas/raise.schema.json` | 2 | 7 | sound (`difference_holding` has no `by`, and its object is closed, so a planted figure is refused: M2 closed) |
+| `contracts/core-internal/schemas/verified-entry.schema.json` | 1 | 1 | sound |
+| `contracts/src/core_internal/relations.rs` | 185 | 5 | sound (`end-requested-rests-on-a-permitted-end` and `dispute-rests-on-a-permitted-dispute`, 125 relations; an operator's `accept_fault` command rests on its permitted decision: L8 and L10 closed); residual R-STALE-END |
+| `contracts/src/core_internal/types.rs` | 26 | 16 | sound (`Difference::Holding` without `by`, unknown fields denied) |
+| `contracts/tests/core-internal.rs` | 74 | 1 | test; sound |

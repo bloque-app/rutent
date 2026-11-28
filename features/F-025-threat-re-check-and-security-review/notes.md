@@ -1362,3 +1362,72 @@ at the release into `main`, which this record is the security review for.
 - The Linux-only paths (the reader host's jail probes, `stm-vos.yml`) were read, not run here. Their CI runs on this
   pull request and on `m3` are the evidence.
 - The 783 fixtures were read as data, grouped, not one by one.
+
+### Third pass: delta for T-020-68
+
+This delta confirms `T-020-68`'s fix of M2, L8, L9 and L10, the row this pass's findings went to (#358, #359, plan
+`a33e090c`). It confirms the fix at **`c4c5a3228de816d405abcb9f52004bcc5a5f8f51`**, `T-020-68`'s merge into `m3`, which
+is #359 approved in its round 2 at `1f0a65fd`, with CI green and the merge's tree equal to that head. `T-025-05` doesn't
+list `T-020-68` among its dependencies, so this commit is what ties the two together. The branch merges `m3` at
+`c4c5a322` as its own commit.
+
+**The paths.** `git diff --name-only 47a2b2a0 c4c5a322`, filtered to `DEC-20`'s prefixes as the pass took them: 249
+paths, 16 of them code, schemas, docs and tests, and 233 contract fixtures (20 new, 213 changed; searched, no key
+material). Each is in `t-025-05-paths.md`, section "Third pass: delta for T-020-68", with its verdict. The diff also
+holds `T-020-68`'s item (3), the delisting and the linked-route register of the milestone reviewer's check of
+`T-020-60`, in `core-orch` and the assembly, outside `DEC-20`. It was read for whether the delisting is decided before
+anything is checked, and it is.
+
+**Probes at `c4c5a322`**, written for this delta and removed. Each ran through the contract's own `admit_entry`, over
+`T-020-68`'s admission fixtures changed one field at a time:
+
+| Probe | What was tried | Result |
+|---|---|---|
+| P1 | A balance planted in a holding raise: `difference.by = "42"` added to `raise-of-a-holding-account-short` | refused: the schema finds it invalid (`difference_holding` is closed), and the Rust type denies it ("unknown field `by`") |
+| P2 | `…the-customers-end` as it stands | admitted |
+| P2a | The same end with its `end_order` decision refused | refused (`yes`) |
+| P2b | An `end_requested` that names no decision's request id: an end called with no decision | refused (the row's refusal) |
+| P2c | A stale permit: an older permitted `end_order` of the same order, which no end used, named by the end | **admitted**, which is #359's round-2 residual, R-STALE-END below |
+| P2d | A permitted `end_order` of another order, named by the end | refused |
+| P3 | `…the-customers-dispute` as it stands, then its stuck declaration naming no decision | admitted, then refused |
+
+Core's side was read too. `Reversals::end` and `Reversals::dispute` each ask policy themselves
+(`reversal::decided`, through the `Decisions` they are handed) and bind the input's record id to the permitted
+request's id. A caller that hands them a `Decisions` that permits without appending gets an input naming no decision
+in the log, which is P2b, refused. The log's fixtures for an operator's acceptance hold the command to a permitted
+decision of the same login, naming no session, decided after the showing and before the command. The fixtures cover
+one never decided, one refused, one decided for another login, one decided in a session and one decided after the
+command.
+
+**Verdicts at `c4c5a322`:**
+
+- **M2, closed.** `difference_holding` carries `direction`, `asset` and `word`, and no figure. The schema's object is
+  closed and the Rust type denies unknown fields, so a figure can't be planted (P1). `judge` forms no `by`
+  (`components/core-audit/src/compare/holding.rs`). The secrets scan reads every raise whole, and
+  `without_the_difference` is gone (`conformance/scenarios/src/secrets.rs`). The operator reads the amount through
+  the decided `read_holding_balance`, outside the log, as `REQ-AUD-6` allows.
+- **L8, closed.** An operator's `accept_fault` is policy's decision under `Permission::AcceptFault`, held to the
+  deployment operator's login by the register and naming no session. The command rests on that decision, and the log
+  holds it (`reversal-carrier-rests-on-its-acceptance`'s new `decided` field). The permission is in the exhaustive sweep.
+- **L9, closed as the row allows.** `Segments::rests_on` is named for its use: the by-hand seam, which the reliance
+  write path's tests drive. Core's own path is `declare_cited`, and no v0 behaviour rests on the seam.
+  `REQ-CPL-12`'s evidence holds through `declare_cited`'s scenario tests
+  (`conformance/scenarios/tests/verifier.rs:225`, `:301`).
+- **L10, closed, with one residual.** The log holds `end_requested`, and a dispute's stuck declaration, to a permitted
+  decision of its order (and, for a dispute, of a segment of that part) whose request id is the input's record id and
+  which no earlier input names: `end-requested-rests-on-a-permitted-end` and `dispute-rests-on-a-permitted-dispute`,
+  125 relations. Core asks policy itself on both paths. The stale doc this pass fixed is superseded by `m3`'s, taken
+  in the merge.
+
+**#359's round-2 residual, R-STALE-END.** A caller that supplies its own id source (`ReversalParts.fresh`) can return
+the id of a stale permitted request: an `end_order` policy permitted earlier whose end never went ahead, for example
+refused as `InMotion`. It then gets an end admitted on that permit, with no fresh decision (P2c). The log binds a permit
+to one end, but not to when it was given. **Verdict: Low, accepted for v0.**
+- It needs the deployment to forge Core's ids: `fresh` is a deployment port, and Core's own source draws fresh ids.
+- The permit was policy's yes, for that order and that caller.
+- An end moves no value: only an order whose parts haven't passed their first segment ends, and `part-waits-for-value-in-motion` refuses an end while value moves.
+- An owner who wants it closed can bind the input to its decision by position or time: the end recorded in the same decided step, no other decision or input of the order between. Owner `F-020`, an item for the next `core-internal` round (`M4`).
+
+**After the delta.** M2, L8, L9 and L10 are closed at `c4c5a322`, and L11 was fixed in this pass, so no finding of
+the third pass is open. The new residual R-STALE-END is accepted for v0, low. The verdict for `M3`'s exit stands: no
+high or critical finding is open from any pass.
