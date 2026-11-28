@@ -3310,7 +3310,13 @@ fn end_or_dispute_without_a_permitted_decision_is_refused_by_the_log() {
             "the-customers-dispute"
         };
         assert_case(&format!("{row}--{admitted}"));
-        let mut refused = vec!["missing", "yes"];
+        // A decision is its own request's alone: one an earlier input already names is no other's (the review of #359).
+        let mut refused = vec![
+            "missing",
+            "yes",
+            "a-decision-used-twice",
+            "another-requests-decision",
+        ];
         refused.push(if row.starts_with("end") {
             "another-orders-end"
         } else {

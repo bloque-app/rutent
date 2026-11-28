@@ -1956,7 +1956,7 @@ impl Reversals {
         at: At<'_>,
         by: &Actor,
     ) -> Result<Receipt, ReversalError> {
-        decided(
+        let permitted = decided(
             parts,
             decisions,
             by,
@@ -1982,7 +1982,7 @@ impl Reversals {
             segments: &mut *parts.segments,
             exposures: &mut *parts.exposures,
         };
-        let declared = stuck.dispute(&mut stuck_parts, at.order, at.part, parts.core);
+        let declared = stuck.dispute(&mut stuck_parts, at.order, at.part, parts.core, &permitted);
         if let Some(showing) = self
             .reversals
             .get_mut(&key(at.order, at.segment))
@@ -2020,7 +2020,7 @@ impl Reversals {
         order: &Id,
         by: &Actor,
     ) -> Result<Receipt, ReversalError> {
-        decided(
+        let permitted = decided(
             parts,
             decisions,
             by,
@@ -2032,7 +2032,10 @@ impl Reversals {
             if let Some(moving) = in_motion(parts.segments, order)? {
                 return Err(ReversalError::InMotion(moving));
             }
-            let input = input(parts, order, None, None, Observed::EndRequested {})?;
+            // Bound to this decision alone: its request id is the input's record id (the review of #359).
+            let mut input = input(parts, order, None, None, Observed::EndRequested {})?;
+            input.record_id =
+                stm::RecordId::new(permitted.as_str()).ok_or(ReversalError::Id("a record id"))?;
             let entry = journal::verified(
                 parts.clock,
                 parts.core,
@@ -3028,7 +3031,8 @@ fn party_of(fault: Fault, by: &Actor) -> Result<Carrier, ReversalError> {
 }
 
 /// Asks policy to decide `action`, asked by `by`: policy appends its decision to the log on its own handle, and only
-/// its permit goes on.
+/// its permit goes on. Answers the request's id, which the input recorded on the permit carries as its record id, so
+/// the log binds the input to this decision and to no other (`T-020-68`, the review of #359).
 ///
 /// # Errors
 ///
@@ -3038,7 +3042,7 @@ pub(crate) fn decided(
     decisions: &mut dyn Decisions,
     by: &Actor,
     action: Action,
-) -> Result<(), ReversalError> {
+) -> Result<Id, ReversalError> {
     let request = DecisionRequest {
         request: parts.fresh.id(),
         caller: by.clone(),
@@ -3051,7 +3055,7 @@ pub(crate) fn decided(
     if decision.permit().is_none() {
         return Err(ReversalError::NotPermitted(decision.outcome));
     }
-    Ok(())
+    Ok(request.request)
 }
 
 /// A state-machine input about `order`, and its `part` and `segment` where named, written by Core at its clock,

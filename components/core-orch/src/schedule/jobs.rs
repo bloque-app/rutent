@@ -1777,6 +1777,36 @@ mod tests {
         }
     }
 
+    /// A late answer is presented by the provider its segment was handed to, never by the maker its envelope claims
+    /// (`T-020-68`, the check of `T-020-60`; the review of #359): `handed_over_by` takes the provider Core follows for the
+    /// segment, and the late-answers job reads no maker from the answer's bytes. An answer naming another provider in
+    /// its envelope is still presented as the segment's provider, which `relayed_by` then records as relaying it.
+    // verifies: REQ-AUD-2
+    #[test]
+    fn late_answer_is_presented_by_its_segments_provider_not_the_maker_it_claims() {
+        let catalogue = Catalogue::new();
+        let presented = handed_over_by(&catalogue, &id("fx-desk").unwrap());
+        assert_eq!(presented.acts.as_str(), "fx-desk");
+        assert_eq!(presented.role, Role::Provider);
+        let claimed = handed_over_by(&catalogue, &id("other-provider").unwrap());
+        assert_eq!(
+            crate::relay::relayed_by(&claimed, &presented),
+            Some(presented.clone()),
+            "an answer claiming another maker is recorded as relayed by the segment's provider"
+        );
+        // The job's own body: it presents through the segment's provider and reads no maker out of the bytes.
+        let source = include_str!("jobs.rs");
+        let body = &source[source
+            .find("fn late_answers(&mut self, due")
+            .expect("the job")..];
+        let body = &body[..body.find("\n    fn ").unwrap_or(body.len())];
+        assert!(body.contains("handed_over_by(parts.catalogue, provider)"));
+        assert!(
+            !body.contains("[\"maker\"]"),
+            "no maker is read from the bytes"
+        );
+    }
+
     /// The operator's decide step names any part of a split order (`T-020-61`, the review's M4): over a deployment that
     /// lends a split order of three parts, its second part stuck, Core's entry point takes the part Core holds stuck,
     /// never the first, and goes on to that part's own checks. The deployment's log takes nothing, so the decision stops

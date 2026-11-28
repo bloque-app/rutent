@@ -110,6 +110,13 @@ pub fn accept_linked(
     ports: &mut dyn Ports,
     linked: &LinkedOrder,
 ) -> Result<AcceptedLinked, LinkedError> {
+    // Core keeps the accepted route in its own register, so a deployment that lends none accepts nothing: asked before
+    // anything is routed, shown or appended (the review of #359).
+    let mut lent = false;
+    ports.with_linked(&mut |_| lent = true);
+    if !lent {
+        return Err(LinkedError::Unrecorded("the register of linked routes"));
+    }
     let started = ports
         .intake()
         .started(&linked.from)
@@ -355,8 +362,9 @@ pub fn accept_linked(
         return Err(LinkedError::NotAuthorised);
     }
     // Core keeps the route the order was accepted on in its own register of linked routes, which the mover holds a
-    // hand-on's route to (`T-020-68`, the check of `T-020-60`'s Low-Medium 2): no deployment writes it there. A register
-    // the deployment doesn't lend is no acceptance, so nothing is handed on to a route Core holds none of.
+    // hand-on's route to (`T-020-68`, the check of `T-020-60`'s Low-Medium 2): no deployment writes it there. That the
+    // register is lent was asked first; were it withdrawn since, the acceptance stands in the log and a reopened Core
+    // rebuilds the route from it (`Linked::reopened`).
     let route = AcceptedRoute {
         order: planned.order.clone(),
         decision_record: planned.record,

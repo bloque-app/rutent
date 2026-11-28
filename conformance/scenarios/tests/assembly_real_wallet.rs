@@ -1141,6 +1141,63 @@ fn holding_account_whose_module_restarted_is_re_landed_from_the_log_before_a_rel
     handed_on_once(&mut stuck, &linked, &bob, &decided);
 }
 
+/// A public network keeps its standing while a handed-on order's value waits on it (`T-020-68`, the review of #359):
+/// the stuck order's value rests in the holding account at `sim-chain-b`, and once it is handed on it waits there for the
+/// linked order, whose route starts from the node. At each step a delisting of the node's network is decided by policy
+/// and refused, and the network stays listed.
+// verifies: REQ-CAT-22
+#[test]
+fn network_is_not_delisted_while_a_handed_on_orders_value_waits_at_its_node() {
+    use rutent_contracts::core_internal::{Action, CatalogueChange};
+    let refused = |core: &mut Core, why: &str| {
+        let refused = core
+            .delist_public_network(&kit::id(NODE))
+            .expect_err("the delisting is refused");
+        assert!(
+            format!("{refused:?}").contains("InUse"),
+            "{why}: {refused:?}"
+        );
+        assert!(
+            core.public_networks()
+                .iter()
+                .any(|n| n.network.as_str() == NODE),
+            "{why}: still listed"
+        );
+        assert!(
+            !core.verified_whats().iter().any(|w| matches!(
+                w,
+                What::Effect {
+                    action: Action::ChangeCatalogue {
+                        change: CatalogueChange::DelistPublicNetwork,
+                        ..
+                    },
+                    ..
+                }
+            )),
+            "{why}: no effect is recorded"
+        );
+    };
+    let mut stuck = stuck_at_the_public_node();
+    refused(&mut stuck.core, "the stuck order's value rests at the node");
+    let wallet = stuck.wallet.clone();
+    let linked = stuck
+        .core
+        .accept_linked(&linked_order(&stuck))
+        .expect("the linked order is accepted");
+    let (bob, decision) = operator_decides(&mut stuck, &linked, &wallet.provider);
+    let decision = decision.expect("asked");
+    assert_eq!(decision.outcome, Answer::Permit {}, "{decision:?}");
+    let decided = Decided {
+        request: decision.request.clone(),
+        decision: decision.decision.clone(),
+    };
+    handed_on_once(&mut stuck, &linked, &bob, &decided);
+    refused(
+        &mut stuck.core,
+        "the handed-on value waits for the linked order",
+    );
+}
+
 /// A landing Core owes at a holding account whose module runs no process now is not tried (`Landing::restore`'s
 /// `NotNow`, `T-020-46`, `T-024-21`; `T-020-61`, item 9's Low): the wallet's record gone, Core and its platform restart
 /// with every release held until the operator confirms it, so the wallet runs nothing, and the restarted Core asks it

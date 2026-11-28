@@ -5314,7 +5314,7 @@
           "call": "decide",
           "decision": "dec-end-1",
           "request": {
-            "request": "req-end-1",
+            "request": "rec-x-citing",
             "caller": {
               "party": "cust-1",
               "acts": "cust-1",

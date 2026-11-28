@@ -2146,7 +2146,7 @@
           "call": "decide",
           "decision": "dec-dispute-1",
           "request": {
-            "request": "req-dispute-1",
+            "request": "rec-dispute-1",
             "caller": {
               "party": "cust-1",
               "acts": "cust-1",

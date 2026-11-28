@@ -1,6 +1,14 @@
 # core-internal changelog
 
 ## 1.0.0
+- `T-020-68`, the review of #359 (`REQ-AUZ-4`, `REQ-ORD-11`): `end-requested-rests-on-a-permitted-end` and
+  `dispute-rests-on-a-permitted-dispute` bind each input to its own decision: the input's record id is the decision's
+  request id, and no earlier input names it (field `once` in each). A permit left by an end or a dispute that didn't go
+  ahead (`InMotion`, `NotTheParty`) is never another's. And `reversal-carrier-rests-on-its-acceptance` holds a
+  customer's decision to name a session (field `session`), now that `AcceptFault.session` is optional. Admission
+  cases: `--a-decision-used-twice` and `--another-requests-decision` for each row, and
+  `--a-customers-decision-naming-no-session`. The relation count is
+  unmoved. (DEC-4, DEC-20, T-020-68)
 - `T-020-68` (item 2, `T-025-05`'s third pass, L10; `REQ-ORD-12`, `REQ-ORD-11`, `REQ-AUZ-1`, `REQ-AUZ-4`): two rows, so
   `end_order` and `dispute_fault` are tied to their permits by the log (`T-020-61` left them "no relation of their own").
   `end-requested-rests-on-a-permitted-end`: an `end_requested` input rests on policy's permitted `decide` of `end_order`

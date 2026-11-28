@@ -12123,3 +12123,49 @@ here.
   `invariants` under seeds 11 to 15. `rutent-reader-host --test readers`: 11.
 - plan-check and tag-check `--strict`: 0 findings, 2796 tests.
 - `cargo doc` wasn't run locally. Every new intra-doc link was read by eye: `crate::`, `super::` or an item in scope.
+
+### Round 2 (the review of #359 at `3397806e`, CHANGES)
+
+1. **Blocker, CI red.** `delisted_simulated_network_is_no_longer_listed` (`sim_readers.rs`) expected a refused delisting
+   to leave the log unchanged. Policy is now asked first, so the log takes its decisions and no effect, which the test
+   now asserts. My first round ran no `sim_readers`; it is run on its own below.
+2. **Medium, a customer's acceptance with no session.** With `AcceptFault.session` optional, the relation checked the
+   session only where the decision named one. The customer's arm at index 0 now requires the decision to name a session
+   (field `session`). Refused case: `--a-customers-decision-naming-no-session`. The reviewer's probe, a session
+   dropped from `--session` and `--a-session-never-opened`, is now refused on that field.
+3. **Low, an end or dispute bound to any earlier permit.** Each L10 row now binds its input to its own decision. The
+   input's record id is the decision's request id: `Reversals::end` and `Stuck::dispute` set it from the permit
+   `decided` answers. No earlier input names that id (field `once`). A permit that a refused end or dispute
+   (`InMotion`, `NotTheParty`) left behind is no later one's. Cases `--another-requests-decision` and
+   `--a-decision-used-twice` for each row, in the named test.
+4. **Low, `accept_linked`.** The register of linked routes is checked as lent before anything is routed, shown or
+   appended. The comment at the keep now says what holds if it was withdrawn since: the acceptance stands, and a
+   reopened Core rebuilds the route.
+5. **Low, the `presented_by` test.** `late_answer_is_presented_by_its_segments_provider_not_the_maker_it_claims` (jobs.rs).
+   It holds that `handed_over_by` presents the segment's provider, that an answer claiming another maker is recorded as
+   relayed by that provider, and, by a scan of the job's body, that the job reads no maker from the bytes. The fake
+   ports lend no started order, so the test does not drive a late answer through the tick itself. That stays the gap
+   recorded above, now narrowed.
+6. **A handed-on order's held value.** `network_is_not_delisted_while_a_handed_on_orders_value_waits_at_its_node`
+   (`assembly_real_wallet.rs`): the delisting of `sim-chain-b` is refused while the stuck order's value rests at the
+   node, and again once it is handed on and waits for the linked order.
+
+Rule-off, round 2:
+
+| Rule | Switched off | Result |
+|---|---|---|
+| a customer's acceptance names a session | the session field held true | `every_relation_of_the_citation_table_holds_and_breaks_as_its_cases_say` red |
+| an end or dispute decision is used once | the `once` field held true | `end_or_dispute_without_a_permitted_decision_is_refused_by_the_log` red |
+| an end or dispute input is bound to its own request id | the request id unread | the same test red |
+
+Local checks, round 2: the stand-ins and the plain wallet were rebuilt from this tree into the row's scratch folder,
+and deleted after. Results:
+- fmt and clippy `-D warnings` (`--workspace --all-targets`): clean.
+- `rutent-contracts` and `rutent-core-audit`: every binary.
+- The contract guard: no violations against `origin/develop` (2275 paths) or `origin/m3` (265 paths).
+- `rutent-core-orch`: 27 binaries, 420 tests. `rutent-core-authz --lib`: 174.
+- `sim_readers` on its own: 7.
+- The scenario binaries item (3) touches: `simulated_faults`, `reader_adapter`, `assembly_hand_on`, `private_nodes`,
+  `assembly_real_wallet`, `ending`, `reversing`, `failure`, `secrets_scan`, `hand_on` and `stuck_mover`.
+- `assembly` and `invariants` on seeds 11 to 15.
+- plan-check and tag-check `--strict`: 0 findings, 2798 tests.

@@ -2888,6 +2888,15 @@ pub static RELATIONS: [Relation; 125] = [
                         } => Some((o, s, named)),
                         _ => None,
                     };
+                    // A customer's acceptance is decided in its session: one naming none is no customer's (`T-020-68`,
+                    // the review of #359), and the session it names is held open at index 1.
+                    let in_a_session = matches!(
+                        request.action,
+                        Action::AcceptFault {
+                            session: Some(_),
+                            ..
+                        }
+                    );
                     judge(
                         true,
                         &[
@@ -2897,7 +2906,7 @@ pub static RELATIONS: [Relation; 125] = [
                             accepted.is_some(),
                             v.outcome == (Outcome::Permitted {})
                                 && accepted.is_some_and(|(o, s, _)| o == order && s == segment),
-                            true,
+                            accepted.is_none() || in_a_session,
                             after_showing(t)
                                 && shown.and_then(|(_, x)| stated(x)).is_some_and(|showing| {
                                     v.when.at.unix_nanos() >= showing.received_at.unix_nanos()
@@ -2997,19 +3006,28 @@ pub static RELATIONS: [Relation; 125] = [
         spec: &["REQ-ORD-12", "REQ-AUZ-1", "REQ-AUZ-4"],
         quantifier: Quantifier::Exists,
         refusal: "an order ended on request rests on policy's decision of its end_order in this log",
-        fields: &[(
-            "yes",
-            "an order ended on request rests on a permitted end_order, not a refused one",
-        )],
-        // An `end_requested` input is Core's record of an end policy permitted (`Action::EndOrder`), which policy
-        // appends on its own handle before Core records the end (`T-020-68`, the third security pass's L10): no caller
-        // that holds Core's reversals ends an order undecided.
+        fields: &[
+            (
+                "yes",
+                "an order ended on request rests on a permitted end_order, not a refused one",
+            ),
+            (
+                "once",
+                "an end_order decision is the request of one end, and no other input names it",
+            ),
+        ],
+        // An `end_requested` input is Core's record of the end policy permitted (`Action::EndOrder`), which policy
+        // appends on its own handle before Core records the end (`T-020-68`, the third security pass's L10). It is bound
+        // to its own decision: the input's record id is the decision's request id, and no earlier input names it, so a
+        // permit an end that didn't go ahead left behind is never another end's (the review of #359).
         cites: |e, _| match ended_on_request(e) {
             Some(_) => by_fields(0),
             None => none(),
         },
-        answers: |e, _, t, _| {
-            let Some(order) = ended_on_request(e) else {
+        answers: |e, _, t, h| {
+            let (Some(order), Some(record)) =
+                (ended_on_request(e), input(e).map(|i| i.record_id.as_str()))
+            else {
                 return Match::NotTarget;
             };
             let Some(v) = verified(t) else {
@@ -3017,9 +3035,13 @@ pub static RELATIONS: [Relation; 125] = [
             };
             match &v.what {
                 What::Decide { request, .. } => match &request.action {
-                    Action::EndOrder { order: o } => {
-                        judge(o.as_str() == order, &[v.outcome == (Outcome::Permitted {})])
-                    }
+                    Action::EndOrder { order: o } => judge(
+                        o.as_str() == order && request.request.as_str() == record,
+                        &[
+                            v.outcome == (Outcome::Permitted {}),
+                            !record_named_before(record, h),
+                        ],
+                    ),
                     _ => Match::NotTarget,
                 },
                 _ => Match::NotTarget,
@@ -3040,16 +3062,23 @@ pub static RELATIONS: [Relation; 125] = [
                 "yes",
                 "a part declared stuck in a dispute rests on a permitted dispute_fault, not a refused one",
             ),
+            (
+                "once",
+                "a dispute_fault decision is the request of one declaration, and no other input names it",
+            ),
         ],
-        // A `stuck_declared` input of `dispute` is Core's record of a dispute policy permitted
+        // A `stuck_declared` input of `dispute` is Core's record of the dispute policy permitted
         // (`Action::DisputeFault`), about a segment of the part it declares stuck, which policy appends on its own handle
-        // before Core declares it (`T-020-68`, the third security pass's L10).
+        // before Core declares it (`T-020-68`, the third security pass's L10). It is bound to its own decision as an end
+        // is: the input's record id is the decision's request id, named by no earlier input (the review of #359).
         cites: |e, _| match disputed_part(e) {
             Some(_) => by_fields(0),
             None => none(),
         },
         answers: |e, _, t, h| {
-            let Some((order, part)) = disputed_part(e) else {
+            let (Some((order, part)), Some(record)) =
+                (disputed_part(e), input(e).map(|i| i.record_id.as_str()))
+            else {
                 return Match::NotTarget;
             };
             let Some(v) = verified(t) else {
@@ -3058,10 +3087,11 @@ pub static RELATIONS: [Relation; 125] = [
             match &v.what {
                 What::Decide { request, .. } => match &request.action {
                     Action::DisputeFault { order: o, segment } => judge(
-                        o.as_str() == order,
+                        o.as_str() == order && request.request.as_str() == record,
                         &[
                             part_of_segment(order, segment.as_str(), h) == Some(part),
                             v.outcome == (Outcome::Permitted {}),
+                            !record_named_before(record, h),
                         ],
                     ),
                     _ => Match::NotTarget,
@@ -6664,6 +6694,16 @@ fn standing_at(
 /// The part `entry` would move value from where it sits, where it is one that waits for value in motion: a
 /// `route_recalculated`, `destination_changed`, `waiting_at_floor` or `handed_on` of the part, a stuck decision
 /// for it, or its resolution's effect.
+/// Whether an input of `history` already names `record` as its record id: a decision's request id an earlier end or
+/// dispute was bound to.
+fn record_named_before(record: &str, history: &History) -> bool {
+    history.iter().any(|(_, e)| {
+        verified(e)
+            .and_then(input)
+            .is_some_and(|i| i.record_id.as_str() == record)
+    })
+}
+
 /// The order and part a `stuck_declared` input of `dispute` declares stuck, where `entry` is one.
 fn disputed_part(entry: &VerifiedEntry) -> Option<(&str, &str)> {
     input(entry)
