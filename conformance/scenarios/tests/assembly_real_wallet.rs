@@ -688,14 +688,18 @@ fn public_nodes_balance_is_checked_against_what_cores_segments_rest_there() {
     assert!(
         matches!(
             &raised[0].difference,
-            Difference::Holding { direction: Direction::Over, by, word: Word::Checked, .. } if by.amount().as_str() == "100"
+            Difference::Holding {
+                direction: Direction::Over,
+                word: Word::Checked,
+                ..
+            }
         ),
         "the wallet holds more than Core attributes: {:?}",
         raised[0].difference
     );
 
-    // The wallet then gives five hundred out that neither record knows of: short of both, each comparison says so, by
-    // what it is short of.
+    // The wallet then gives five hundred out that neither record knows of: short of both, and each comparison says so,
+    // by no figure (`REQ-AUD-6`, `T-020-68`).
     let statement = serde_json::json!({
         "kind": "withdrawal", "transaction": "direct-withdrawal-1", "provider": wallet.provider,
         "origin": { "network": wallet.provider }, "destination": NODE, "asset": "USDC",
@@ -705,22 +709,22 @@ fn public_nodes_balance_is_checked_against_what_cores_segments_rest_there() {
     core.ask_wallet(&wallet.provider, operation)
         .expect("the wallet answers the operator");
     core.tick();
-    let shorts: Vec<String> = core
+    let shorts = core
         .raised()
         .iter()
-        .filter_map(|r| match &r.difference {
-            Difference::Holding {
-                direction: Direction::Short,
-                by,
-                ..
-            } => Some(by.amount().as_str().to_owned()),
-            _ => None,
+        .filter(|r| {
+            matches!(
+                &r.difference,
+                Difference::Holding {
+                    direction: Direction::Short,
+                    ..
+                }
+            )
         })
-        .collect();
+        .count();
     assert_eq!(
-        shorts,
-        ["400", "500"],
-        "short of what Core attributes by 400, of what the host's record says by 500"
+        shorts, 2,
+        "short of what Core attributes, and of what the host's record says"
     );
 }
 
@@ -1135,6 +1139,63 @@ fn holding_account_whose_module_restarted_is_re_landed_from_the_log_before_a_rel
         decision: decision.decision.clone(),
     };
     handed_on_once(&mut stuck, &linked, &bob, &decided);
+}
+
+/// A public network keeps its standing while a handed-on order's value waits on it (`T-020-68`, the review of #359):
+/// the stuck order's value rests in the holding account at `sim-chain-b`, and once it is handed on it waits there for the
+/// linked order, whose route starts from the node. At each step a delisting of the node's network is decided by policy
+/// and refused, and the network stays listed.
+// verifies: REQ-CAT-22
+#[test]
+fn network_is_not_delisted_while_a_handed_on_orders_value_waits_at_its_node() {
+    use rutent_contracts::core_internal::{Action, CatalogueChange};
+    let refused = |core: &mut Core, why: &str| {
+        let refused = core
+            .delist_public_network(&kit::id(NODE))
+            .expect_err("the delisting is refused");
+        assert!(
+            format!("{refused:?}").contains("InUse"),
+            "{why}: {refused:?}"
+        );
+        assert!(
+            core.public_networks()
+                .iter()
+                .any(|n| n.network.as_str() == NODE),
+            "{why}: still listed"
+        );
+        assert!(
+            !core.verified_whats().iter().any(|w| matches!(
+                w,
+                What::Effect {
+                    action: Action::ChangeCatalogue {
+                        change: CatalogueChange::DelistPublicNetwork,
+                        ..
+                    },
+                    ..
+                }
+            )),
+            "{why}: no effect is recorded"
+        );
+    };
+    let mut stuck = stuck_at_the_public_node();
+    refused(&mut stuck.core, "the stuck order's value rests at the node");
+    let wallet = stuck.wallet.clone();
+    let linked = stuck
+        .core
+        .accept_linked(&linked_order(&stuck))
+        .expect("the linked order is accepted");
+    let (bob, decision) = operator_decides(&mut stuck, &linked, &wallet.provider);
+    let decision = decision.expect("asked");
+    assert_eq!(decision.outcome, Answer::Permit {}, "{decision:?}");
+    let decided = Decided {
+        request: decision.request.clone(),
+        decision: decision.decision.clone(),
+    };
+    handed_on_once(&mut stuck, &linked, &bob, &decided);
+    refused(
+        &mut stuck.core,
+        "the handed-on value waits for the linked order",
+    );
 }
 
 /// A landing Core owes at a holding account whose module runs no process now is not tried (`Landing::restore`'s

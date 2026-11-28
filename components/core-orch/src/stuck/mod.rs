@@ -928,12 +928,16 @@ impl Stuck {
     /// Records a part declared stuck in a dispute over who carries a reversal (`REQ-ORD-11`), `T-020-12`'s seam: the
     /// `stuck_declared` input, `dispute`, built once and appended until the log takes it, as [`Stuck::no_route`]'s,
     /// so the part is declared here and resolved in the two steps as any stuck part. Nothing is rolled back.
+    ///
+    /// `decided` is the request id of policy's permitted `dispute_fault`, which the declaration carries as its record id
+    /// so the log binds it to that decision alone (`dispute-rests-on-a-permitted-dispute`, `T-020-68`).
     pub fn dispute(
         &mut self,
         parts: &mut Parts<'_>,
         order: &Id,
         part: &Id,
         core: &Actor,
+        decided: &Id,
     ) -> Result<NoRouteRecorded, StuckError> {
         let at = key(order, part);
         if let Some(kept) = self.pending.get(&at)
@@ -950,7 +954,9 @@ impl Stuck {
             let observed = Observed::StuckDeclared {
                 reason: StuckReason::Dispute,
             };
-            let input = Self::part_input(parts, order, part, core, observed)?;
+            let mut input = Self::part_input(parts, order, part, core, observed)?;
+            input.record_id =
+                stm::RecordId::new(decided.as_str()).ok_or(StuckError::Id("a record id"))?;
             let entry = journal::built(
                 core,
                 What::Input {
