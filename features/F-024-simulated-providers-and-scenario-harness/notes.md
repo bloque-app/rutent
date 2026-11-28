@@ -1714,8 +1714,8 @@ Waves 33 to 36 (`T-020-39` to `T-020-43`, `T-021-11` to `T-021-13`, `T-022-09`, 
 
 ### Third run, after the response to M3's milestone review of 2026-11-24
 
-Waves 38 to 46 and `T-025-05`'s third pass are in; the run is at their tip `b8c0eab3` (the merge of #357), and it changes
-no line of the scope file.
+Waves 38 to 46 and `T-025-05`'s third pass are in (#357, merged at `b8c0eab3`), with the lead's plan edit below
+(`cad03aa6`); the run is at that tip, and it changes no line of the scope file.
 
 **`plan-names --strict` in CI.** No workflow runs the binary (`T-024-24` left the records workflow alone), and this row
 edits no workflow. So a records test runs it: `plan_names_passes_strictly_over_every_row_of_m1_to_m3`
@@ -1729,7 +1729,13 @@ would be a `DEC-20` edit. Seen red before the fix below, on its assertion.
 the review's M1: the tick reads only for an order still unsettled at a node) renamed the test
 `publishers_records_are_read_through_the_platform_for_an_order_unsettled_at_the_node` and dropped its replay check (the
 books against the round's records). The code's name is the true one, and the old one would claim a check the test no longer
-makes, so the row's name is wrong: a plan edit, owed by the lead.
+makes, so the row's name was wrong. The lead's plan edit (`5c58e009`, merged into `m3` as `cad03aa6`) names it
+`publishers' records are read through the platform for an order unsettled at the node`; after it, `plan-names --strict`
+reports `1017 named tests in 196 rows, 0 findings (strict mode)` and the records test passes.
+
+**Before the plan edit.** At `c4c5a322`, `ci` run `46177959797` ran the table strictly with the switch on: `232 rows: 214
+verified, 5 inspected, 0 partly met, 0 unverified, 1 M4's, 12 deferred` and `0 table findings, 0 against the base (strict
+mode, the switch on)`.
 
 ## T-024-20: `REQ-AUD-6`'s "no balance" half, scanned
 
