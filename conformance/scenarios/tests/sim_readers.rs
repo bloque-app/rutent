@@ -622,11 +622,19 @@ fn delisted_simulated_network_is_no_longer_listed() {
         rutent_core_orch::closing::readers::Standing::NotListed
     );
     assert!(!core.catalogue().nodes().is_started_network(evm.as_str()));
-    // A network no listing names has nothing to delist: refused, and the log takes nothing (#343's review, L7).
+    // A network no listing names has nothing to delist: refused (#343's review, L7). Policy is asked first, so the log
+    // takes its decisions and nothing else: no effect (`T-020-68`).
     let entries = core.log().entries().len();
     assert!(core.delist_public_network(&evm).is_err(), "delisted twice");
     assert!(core.delist_public_network(&id("never-listed")).is_err());
-    assert_eq!(core.log().entries().len(), entries);
+    assert!(
+        core.log().entries()[entries..]
+            .iter()
+            .all(|(_, e)| matches!(e,
+            rutent_contracts::core_internal::Entry::Verified(v)
+                if matches!(v.what, rutent_contracts::core_internal::What::Decide { .. }))),
+        "only policy's decisions, no effect"
+    );
     let kept: Vec<_> = listed
         .iter()
         .filter(|n| n.network != evm)
