@@ -1,0 +1,719 @@
+//! The core host (`T-030-01`): Core's three parts and the libraries in one process, wired to the deployment the
+//! settings name, and reopened from the log before it takes a call.
+//!
+//! # Start-up, in order
+//!
+//! 1. **The keys**, read from their files; any two the same is refused (a key of one purpose is never another's).
+//! 2. **The log's store**, opened and locked first: a second core host on the same log is refused here, before it
+//!    touches anything else (`INV-8`).
+//! 3. **The evidence store and the log**, the log read back and re-attributed as it opens (`T-022-08`).
+//! 4. **Policy**: the engine over the log's one policy handle, Core's sources and the deployment's registers, its
+//!    register of sessions rebuilt from the log (`T-021-17`); then the evidence store's keeper, its reads checked by
+//!    policy, and the store bound to the log.
+//! 5. **The platform**, opened on its record (`T-013-10`); a record that didn't end cleanly holds every provider's
+//!    releases until the operator confirms them (`T-013-11`), which the host reports and never does itself. The
+//!    holding register's accounts are opened again from their node, provider and asset.
+//! 6. **The reader link**, the **state machine's host**, the **checkpointer** and the **notices' outbox**.
+//! 7. **Core reopens** through its own entry point ([`rutent_core_orch::schedule::reopen::reopen`], `T-020-46`), which
+//!    rebuilds every part from the log; the host holds what it answers, hands each filing that waits for its customer to
+//!    Core's sources again (`F-020`'s notes), and lets Core's run resume (`schedule::resume`). Only then does it feed the
+//!    state machine and answer.
+//!
+//! # What isn't here, and where it goes
+//!
+//! - The transport that takes callers' commands (`T-030-03`) and the timer that calls [`CoreHost::tick`]
+//!   (`T-030-04`): both call this host, which is their seam.
+//! - Re-admitting the releases a restarted platform holds: the host admits no release in this row and keeps no store of
+//!   each accepted release's assertion and binaries, so it has none to admit again; the operator's admission and
+//!   confirmation are decided commands `T-030-03` carries. The store and the re-admission in accepted order are a fix
+//!   row of `F-030`, which `T-033-01`'s drill checks (`F-030`'s notes).
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use rutent_contracts::core_internal::calls::{AppendFailure, GeneralEntry, KeptStatements, Log};
+use rutent_contracts::core_internal::{
+    Actor, ActorKind, Authorisation, Entry, Receipt, Role, VerifiedEntry, What,
+};
+use rutent_contracts::module_interface::Digest;
+use rutent_contracts::provider_role::{Deployment, ProtocolVersions, VERSION};
+use rutent_contracts::router_api::{Id, PolicyBounds};
+use rutent_core_audit::checkpoint::{Checkpointer, Schedule as CheckpointSchedule};
+use rutent_core_audit::log::store::FileStore;
+use rutent_core_audit::receipts::store::{BoundStore, Keeper, LogsRead};
+use rutent_core_authz::engine::Engine;
+use rutent_core_orch::arrival::Arrivals;
+use rutent_core_orch::closing::{Closing, Readers};
+use rutent_core_orch::hand_on::HandOn;
+use rutent_core_orch::intake::Intake;
+use rutent_core_orch::notice::Notices;
+use rutent_core_orch::quote::{Holds, Prices};
+use rutent_core_orch::recalc::Recalculations;
+use rutent_core_orch::reversal::Reversals;
+use rutent_core_orch::rounds::Issued;
+use rutent_core_orch::schedule::Schedule;
+use rutent_core_orch::segments::Segments;
+use rutent_core_orch::snapshot::{Exposures, Price, Releases, SystemClock};
+use rutent_core_orch::stuck::{Linked, Mover, Stuck};
+use rutent_prov::catalogue::{Catalogue, CheckBound};
+use rutent_prov::holding::wallet::Holdings;
+use rutent_prov::module::types::Envelope;
+
+use crate::fresh::OsFresh;
+use crate::keys;
+use crate::machine::{self, Feed};
+use crate::notices::Outbox;
+use crate::platform::{self, CorePlatform, Opened};
+use crate::policy::{
+    CoreSources, Deployed, FixedRulesOnly, LogRead, PolicyHandle, PolicySide, Registers,
+};
+use crate::settings::Settings;
+use crate::stores::{self, CoreLog, StoreRefused};
+
+/// Orchestration's handle on the log: it appends general entries, and reads the log's history, as core-orch's
+/// `Journal` port asks; it takes no decision entry.
+pub struct GeneralHandle(pub(crate) Rc<RefCell<CoreLog>>);
+
+impl Log for GeneralHandle {
+    fn append(&mut self, entry: &GeneralEntry) -> Result<Receipt, AppendFailure> {
+        self.0.borrow_mut().append(entry)
+    }
+}
+
+impl rutent_core_orch::segments::lifecycle::Journal for GeneralHandle {
+    fn history(&self) -> Vec<(Receipt, Entry)> {
+        self.0.borrow().entries().to_vec()
+    }
+}
+
+/// Why the core host didn't start.
+#[derive(Debug)]
+pub enum StartRefused {
+    /// A key file.
+    Key(keys::KeyRefused),
+    /// Two of the deployment's keys are one.
+    KeyAcrossPurposes,
+    /// A name in the settings isn't an identifier.
+    Name(String),
+    /// A store: the log's store held by another core host among them.
+    Store(StoreRefused),
+    /// The registers.
+    Registers(crate::policy::RegistersRefused),
+    /// The module platform.
+    Platform(platform::PlatformRefused),
+    /// The reader link.
+    Readers(String),
+    /// The state machine's host.
+    StateMachine(rutent_contracts::state_machine::host::HostError),
+    /// The checkpointer refused the log or its store.
+    Checkpoints(AppendFailure),
+    /// The notices' outbox.
+    Notices(std::io::Error),
+    /// Core didn't reopen on its log.
+    Reopen(rutent_core_orch::schedule::reopen::ReopenRefused),
+}
+
+impl std::fmt::Display for StartRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the core host didn't start: {self:?}")
+    }
+}
+
+fn id(text: &str) -> Result<Id, StartRefused> {
+    Id::new(text).ok_or_else(|| StartRefused::Name(text.to_owned()))
+}
+
+/// The id the deployment names a provider's tuple by: the digest of its canonical description. The operator's grant
+/// command names tuples so, and Core's catalogue rebuild reads them back so.
+pub fn tuple_id(provider: &str, tuple: &rutent_prov::catalogue::TupleKey) -> Id {
+    let node = |end: &rutent_prov::catalogue::Endpoint| match end {
+        rutent_prov::catalogue::Endpoint::Inner(n) => serde_json::json!(n),
+        rutent_prov::catalogue::Endpoint::Outer(n) => serde_json::json!({ "network": n }),
+    };
+    let mut value = serde_json::json!({
+        "provider": provider,
+        "category": tuple.category,
+        "origin": node(&tuple.origin),
+        "destination": node(&tuple.destination),
+        "asset": tuple.asset,
+    });
+    if let Some(to) = &tuple.to_asset {
+        value["to_asset"] = to.clone().into();
+    }
+    let digest = rutent_contracts::provider_role::to_canonical(&value)
+        .map(|canonical| rutent_prov::module::wire::sha256(&canonical))
+        .unwrap_or_default();
+    Id::new(format!("tuple-{}", digest.get(..32).unwrap_or("none")))
+        .expect("a tuple id is an identifier")
+}
+
+/// The authorisation `authorisation` of `order` with the terms policy's register holds in force for it.
+pub(crate) fn authorised(
+    entries: &[Entry],
+    order: &Id,
+    authorisation: &Id,
+) -> Option<Authorisation> {
+    let requester = rutent_core_authz::funds::parties_in(entries, order).map(|p| p.requester);
+    rutent_core_authz::funds::Authorised::of(rutent_core_authz::funds::permitted_in(entries))
+        .in_force_as(order, None, requester.as_ref(), authorisation)
+        .cloned()
+}
+
+/// The core host.
+pub struct CoreHost {
+    pub(crate) clock: SystemClock,
+    pub(crate) core: Actor,
+    pub(crate) operator: Actor,
+    pub(crate) deployment: Deployment,
+    pub(crate) log: Rc<RefCell<CoreLog>>,
+    pub(crate) general: GeneralHandle,
+    pub(crate) bound: BoundStore<FileStore, LogsRead>,
+    pub(crate) keeper: Keeper,
+    pub(crate) kept: LogsRead,
+    pub(crate) policy: PolicySide,
+    pub(crate) sources: CoreSources,
+    pub(crate) deployed: Deployed,
+    pub(crate) platform: CorePlatform,
+    pub(crate) opened: Opened,
+    pub(crate) catalogue: Catalogue,
+    pub(crate) intake: Intake,
+    pub(crate) arrivals: Arrivals,
+    pub(crate) segments: Segments,
+    pub(crate) stuck: Stuck,
+    pub(crate) mover: Mover,
+    pub(crate) holdings: Rc<RefCell<Holdings>>,
+    pub(crate) linked: Linked,
+    pub(crate) hand_on: HandOn,
+    pub(crate) notices: Notices,
+    pub(crate) notice_key: keys::Notices,
+    pub(crate) outbox: Outbox,
+    pub(crate) closing: Closing,
+    pub(crate) books: crate::ports::KeptBooks,
+    pub(crate) holds: Holds,
+    pub(crate) readers: Readers,
+    pub(crate) issued: Issued,
+    pub(crate) reversals: Reversals,
+    pub(crate) recalculations: Recalculations,
+    pub(crate) exposures: Exposures,
+    pub(crate) reported: Prices,
+    pub(crate) releases: Releases,
+    pub(crate) signer: keys::Operator,
+    pub(crate) fresh: OsFresh,
+    pub(crate) bounds: PolicyBounds,
+    pub(crate) base_bounds: PolicyBounds,
+    pub(crate) settings: rutent_core_orch::settings::Settings,
+    /// The advertised prices Core quotes from. None is sourced in this row: where a corridor's providers' prices come
+    /// from waits on `m4-first-corridor` (`F-031`), so no quote is made until then, failing closed.
+    pub(crate) prices: Vec<Price>,
+    pub(crate) feed: Feed,
+    pub(crate) schedule: Schedule,
+    pub(crate) checkpoints: Checkpointer<FileStore, LogsRead, FileStore>,
+    /// The decision records Core signed, as the evidence store keeps them, held to the log's digests, by id.
+    pub(crate) records: BTreeMap<String, Vec<u8>>,
+}
+
+impl CoreHost {
+    /// Starts the core host on `settings`: every port opened in its order, and Core reopened from its log.
+    ///
+    /// # Errors
+    ///
+    /// Where any port refuses, a second host on the same log among them, or Core doesn't reopen.
+    pub fn start(settings: &Settings) -> Result<Self, StartRefused> {
+        // 1. The keys.
+        let operator_key = keys::read_key(&settings.keys.operator).map_err(StartRefused::Key)?;
+        let log_key = keys::read_key(&settings.keys.log).map_err(StartRefused::Key)?;
+        let notice_key = keys::read_key(&settings.keys.notices).map_err(StartRefused::Key)?;
+        let publics = [
+            keys::public_key(&operator_key),
+            keys::public_key(&log_key),
+            keys::public_key(&notice_key),
+        ];
+        if publics[0] == publics[1] || publics[0] == publics[2] || publics[1] == publics[2] {
+            return Err(StartRefused::KeyAcrossPurposes);
+        }
+        let deployment = Deployment {
+            name: settings.deployment.name.clone(),
+            operator_key: publics[0].clone(),
+        };
+        let core = Actor {
+            party: id(&settings.actors.core.party)?,
+            acts: id(&settings.actors.core.acts)?,
+            role: Role::Core,
+            kind: ActorKind::Component,
+        };
+        let operator = Actor {
+            party: id(&settings.actors.operator.party)?,
+            acts: id(&settings.actors.operator.acts)?,
+            role: Role::Operator,
+            kind: ActorKind::Component,
+        };
+
+        // 2. The log's store, locked first; 3. the evidence store and the log.
+        let store = stores::log_store(&settings.log.store).map_err(StartRefused::Store)?;
+        let log_settings = rutent_core_audit::log::Settings::new(
+            id(&settings.log.name)?,
+            deployment.clone(),
+            operator.acts.clone(),
+            operator.party.clone(),
+        );
+        let (evidence, log) = stores::open_log(log_settings, store, &settings.evidence.dir)
+            .map_err(StartRefused::Store)?;
+
+        // 4. Policy.
+        let registers = Registers::from_settings(
+            &settings.registers,
+            operator.party.as_str(),
+            core.party.as_str(),
+        )
+        .map_err(StartRefused::Registers)?;
+        let deployed = Deployed {
+            registers: Rc::new(RefCell::new(registers)),
+        };
+        let sources = CoreSources::new(
+            LogRead(Rc::clone(&log)),
+            LogRead(Rc::clone(&log)),
+            deployed.clone(),
+        );
+        let mut engine =
+            Engine::with_policy(PolicyHandle::new(&log), FixedRulesOnly, sources.clone());
+        engine.reopen();
+        let policy = PolicySide::new(Rc::new(RefCell::new(engine)));
+        let keeper = evidence.keeper(Box::new(policy.clone()));
+        let kept = evidence.for_the_log();
+        let bound = evidence
+            .bind(Rc::clone(&log))
+            .map_err(|e| StartRefused::Store(StoreRefused::Evidence(e)))?;
+
+        let mut catalogue = Catalogue::new();
+        catalogue.set_context(deployment.clone(), VERSION);
+        catalogue.set_check_bound(CheckBound {
+            max_counted: settings.catalogue.checks_per_window,
+            window_secs: settings.catalogue.window_seconds,
+        });
+        catalogue.set_answer_within(settings.catalogue.check_answered_within_seconds);
+        policy.engine().borrow().register().open_in(&mut catalogue);
+
+        // 5. The platform, and the holding register's accounts.
+        let envelope = Envelope {
+            deployment: deployment.clone(),
+            protocol_version: VERSION.to_owned(),
+        };
+        let world =
+            platform::world(&settings.platform, &envelope).map_err(StartRefused::Platform)?;
+        let (platform, opened) =
+            platform::open(&settings.platform, world, envelope).map_err(StartRefused::Platform)?;
+        let mut holdings = Holdings::default();
+        for account in &settings.registers.holding_accounts {
+            holdings.reopen_account(&platform, &account.node, &account.asset, &account.provider);
+        }
+
+        // 6. The reader link, the state machine's host, the checkpointer and the notices' outbox.
+        let read = |path: &std::path::Path| {
+            std::fs::read(path)
+                .map_err(|e| StartRefused::Readers(format!("{}: {e}", path.display())))
+        };
+        let tls = rutent_core_orch::closing::readers::ReaderTls::new(
+            &read(&settings.readers.ca)?,
+            &read(&settings.readers.chain)?,
+            &read(&settings.readers.key)?,
+        )
+        .map_err(|e| StartRefused::Readers(format!("Core's reader link: {e:?}")))?;
+        let mut readers = Readers::new(
+            tls,
+            deployment.clone(),
+            ProtocolVersions::only(VERSION),
+            Box::new(SystemClock),
+        );
+        for (setting, address) in &settings.readers.hosts {
+            readers = readers.with_host(setting, *address);
+        }
+        let feed =
+            Feed::new(machine::open(&settings.state_machine).map_err(StartRefused::StateMachine)?);
+        let schedule = CheckpointSchedule::new(
+            &rutent_contracts::router_api::Timestamp::new(&settings.checkpoints.first)
+                .ok_or_else(|| StartRefused::Name(settings.checkpoints.first.clone()))?,
+            settings.checkpoints.every_seconds,
+        )
+        .map_err(|v| StartRefused::Checkpoints(AppendFailure::Refused(v)))?;
+        let checkpoints = Checkpointer::new(
+            Rc::clone(&log),
+            stores::checkpoint_store(&settings.checkpoints.store).map_err(StartRefused::Store)?,
+            log_key,
+            schedule,
+        )
+        .map_err(StartRefused::Checkpoints)?;
+        let outbox = Outbox::open(&settings.notices.outbox).map_err(StartRefused::Notices)?;
+
+        let base_bounds: PolicyBounds = serde_json::from_value(serde_json::json!({
+            "deployment": deployment,
+            "protocol_version": VERSION,
+            "policy_version": settings.routing.policy_version,
+            "max_hops": settings.routing.max_hops,
+            "max_parts": settings.routing.max_parts,
+            "excluded_providers": settings.routing.excluded_providers,
+            "excluded_tuples": [],
+            "provider_ceilings": [],
+            "publisher_ceilings": [],
+            "operator_fee": { "flat": "0", "proportional": { "numerator": "0", "denominator": "1" } },
+            "slippage_limits": [],
+        }))
+        .map_err(|e| StartRefused::Name(format!("the routing settings: {e}")))?;
+
+        let mut host = CoreHost {
+            clock: SystemClock,
+            notices: Notices::new(id(&settings.deployment.name)?, operator.party.clone()),
+            core,
+            operator,
+            deployment,
+            general: GeneralHandle(Rc::clone(&log)),
+            log,
+            bound,
+            keeper,
+            kept,
+            policy,
+            sources,
+            deployed,
+            platform,
+            opened,
+            catalogue,
+            intake: Intake::new(),
+            arrivals: Arrivals::new(),
+            segments: Segments::new(),
+            stuck: Stuck::new(),
+            mover: Mover::new(),
+            holdings: Rc::new(RefCell::new(holdings)),
+            linked: Linked::new(),
+            hand_on: HandOn::new(),
+            notice_key: keys::Notices::new(notice_key),
+            outbox,
+            closing: Closing::new(),
+            books: crate::ports::KeptBooks::default(),
+            holds: Holds::new(),
+            readers,
+            issued: Issued::new(),
+            reversals: Reversals::default(),
+            recalculations: Recalculations::default(),
+            exposures: Exposures::new(),
+            reported: Prices::new(),
+            releases: Releases::new(),
+            signer: keys::Operator::new(operator_key),
+            fresh: OsFresh::new(),
+            bounds: base_bounds.clone(),
+            base_bounds,
+            settings: rutent_core_orch::settings::Settings::new(),
+            prices: Vec::new(),
+            feed,
+            schedule: Schedule::new(),
+            checkpoints,
+            records: BTreeMap::new(),
+        };
+        // 7. Core reopens from its log, before it takes a call.
+        host.reopen_core()?;
+        Ok(host)
+    }
+
+    /// Reopens Core on its log through Core's own entry point, which rebuilds every part in its own order; the host
+    /// hands it only the deployment's pieces and holds what it answers, then lets Core's run resume.
+    fn reopen_core(&mut self) -> Result<(), StartRefused> {
+        use rutent_core_orch::schedule::reopen::{Deployment, Kept, Platform, Relist, reopen};
+
+        struct Store<'a>(&'a mut LogsRead);
+        impl Kept for Store<'_> {
+            fn bytes(&mut self, commitment: &Digest) -> Option<Vec<u8>> {
+                let kept = KeptStatements::kept(self.0, commitment).ok()??;
+                rutent_core_audit::receipts::store::bearing_out(&kept)
+            }
+            fn statements(&mut self) -> &mut dyn KeptStatements {
+                self.0
+            }
+        }
+        struct Platformed<'a> {
+            platform: &'a mut CorePlatform,
+            judge: &'a Catalogue,
+            holdings: &'a Rc<RefCell<Holdings>>,
+            key: keys::Operator,
+            bounds: &'a PolicyBounds,
+            maker: Id,
+            clock: &'a SystemClock,
+        }
+        impl Platform for Platformed<'_> {
+            fn cutovers(&mut self) -> &mut dyn rutent_core_orch::settings::Cutovers {
+                self.platform
+            }
+            fn releases(
+                &mut self,
+                with: &mut dyn FnMut(&dyn rutent_core_orch::segments::lifecycle::Releases),
+            ) {
+                let releases = rutent_core_orch::segments::lifecycle::Judged {
+                    platform: &mut *self.platform,
+                    judge: self.judge,
+                };
+                with(&releases);
+            }
+            fn landings(
+                &mut self,
+                with: &mut dyn FnMut(&mut dyn rutent_core_orch::segments::Landings),
+            ) {
+                let Some(made_at) = rutent_core_orch::snapshot::Clock::now(self.clock).timestamp()
+                else {
+                    return;
+                };
+                let operator = rutent_core_orch::stuck::OperatorSigns::new(
+                    &mut self.key,
+                    self.bounds,
+                    self.maker.clone(),
+                    made_at,
+                );
+                let mut holdings = self.holdings.borrow_mut();
+                let mut landing = crate::holding::Landing {
+                    holdings: &mut holdings,
+                    platform: &mut *self.platform,
+                    operator: &operator,
+                };
+                with(&mut landing);
+            }
+        }
+
+        let history: Vec<(Receipt, Entry)> = self.log.borrow().entries().to_vec();
+        let register = Rc::clone(&self.log);
+        let accepted = move |maker: &str| {
+            register
+                .borrow()
+                .accepted_advertisement(maker)
+                .map(|a| a.commitment)
+        };
+        // The deployment installs no advertisement beside the log, and holds no grant terms of its own yet: a log
+        // holding a grant whose terms the deployment doesn't hold refuses to reopen (`RelistRefused::NotReplayed`),
+        // failing closed. The grants' terms come with the first corridor's providers (`m4-first-corridor`).
+        let terms = |_: &str, _: &str, _: rutent_prov::catalogue::Instant| None;
+        let mut joined = |_: &mut Catalogue, _: &[u8]| {};
+        let registers = Rc::clone(&self.deployed.registers);
+        let holdings = Rc::clone(&self.holdings);
+        let mut listed = |catalogue: &mut Catalogue| {
+            let registers = registers.borrow();
+            for (node, account) in &registers.holding_accounts {
+                if holdings.borrow().account(node).is_none() {
+                    continue;
+                }
+                let _ = catalogue.publish_operator_module(&account.provider);
+                let _ = catalogue.add_public_node(node);
+                let _ = catalogue.register_public_holding(node, &account.provider);
+            }
+            for account in registers.publisher_accounts.values() {
+                let _ = catalogue.register_private_holding(
+                    &account.node,
+                    &account.publisher,
+                    &account.module,
+                );
+            }
+        };
+        let logged: Vec<Entry> = history.iter().map(|(_, e)| e.clone()).collect();
+        let mut in_force =
+            |order: &Id, authorisation: &Id| authorised(&logged, order, authorisation);
+        let mut channel = rutent_core_orch::notice::Channel {
+            notices: &mut self.notices,
+            key: &mut self.notice_key,
+            transport: &mut self.outbox,
+        };
+        let judge = self.catalogue.clone();
+        let reopened = reopen(
+            &history,
+            &mut Deployment {
+                clock: &self.clock,
+                core: &self.core,
+                log: &mut self.general,
+                kept: &mut Store(&mut self.kept),
+                in_force: &mut in_force,
+                catalogue: &mut self.catalogue,
+                listed: &mut listed,
+                relisting: Relist {
+                    accepted: &accepted,
+                    installed: &[],
+                    terms: &terms,
+                    tuple_id: &tuple_id,
+                    joined: &mut joined,
+                },
+                platform: &mut Platformed {
+                    platform: &mut self.platform,
+                    judge: &judge,
+                    holdings: &self.holdings,
+                    key: self.signer.clone(),
+                    bounds: &self.bounds,
+                    maker: self.operator.acts.clone(),
+                    clock: &self.clock,
+                },
+                fresh: &mut self.fresh,
+                erasing: &mut crate::ports::Erasing(&self.bound),
+                readers: &mut self.readers,
+                operator: &mut channel,
+            },
+        )
+        .map_err(StartRefused::Reopen)?;
+        self.records = reopened.records;
+        self.settings = reopened.settings;
+        self.bounds = self.settings.bounds(&self.base_bounds);
+        self.closing = reopened.closing;
+        self.holds = reopened.holds;
+        self.issued = reopened.issued;
+        self.reported = reopened.prices;
+        self.intake = reopened.intake;
+        self.arrivals = reopened.arrivals;
+        self.segments = reopened.segments;
+        self.exposures = reopened.exposures;
+        self.hand_on = reopened.hand_on;
+        self.stuck = reopened.stuck;
+        self.reversals = reopened.reversals;
+        self.linked = reopened.linked;
+        self.schedule = reopened.schedule;
+        // Each filing still waiting for its customer, handed to Core's sources' register again (`T-020-51`,
+        // `T-020-55`): policy reads its parties from it until the log holds the order.
+        for (_, entry) in &history {
+            let Entry::Verified(VerifiedEntry {
+                what:
+                    What::Shown {
+                        order,
+                        awaiting: Some(_),
+                        ..
+                    },
+                ..
+            }) = entry
+            else {
+                continue;
+            };
+            if let Some(record) = self.arrivals.record(order) {
+                self.sources.opened_orders().opened(
+                    &record.order,
+                    &record.parties,
+                    &record.origin_reserve,
+                );
+            }
+        }
+        // What each started order runs on, rebuilt by Core's own resume from the parts, all rebuilt now (`T-020-61`).
+        rutent_core_orch::schedule::resume(&mut crate::ports::Due(self));
+        self.fed();
+        Ok(())
+    }
+
+    /// Feeds the state machine every input the log took that it wasn't fed. A host that fails leaves what follows for the
+    /// next call; the log, Core's durable record, holds every input either way.
+    pub(crate) fn fed(&mut self) {
+        let inputs = machine::inputs_of(self.log.borrow().entries());
+        let _ = self.feed.feed(&inputs);
+    }
+
+    /// One tick of Core's schedule: each job due on Core's clock, Core's own body of it over the host's ports. The
+    /// timer that calls it is `T-030-04`'s; nothing else in production calls Core's schedule.
+    pub fn tick(&mut self) -> rutent_core_orch::schedule::Round {
+        let now = rutent_core_orch::snapshot::Clock::now(&self.clock)
+            .floor()
+            .0;
+        let mut schedule = std::mem::take(&mut self.schedule);
+        let round = schedule.tick(
+            now,
+            &mut rutent_core_orch::schedule::Jobs::new(&mut crate::ports::Due(self)),
+        );
+        self.schedule = schedule;
+        self.fed();
+        round
+    }
+
+    /// The deployment the host serves: its name and the operator's key.
+    pub fn deployment(&self) -> &Deployment {
+        &self.deployment
+    }
+
+    /// What opening the platform found: the providers whose releases wait for the operator's confirmation.
+    pub fn platform_opened(&self) -> &Opened {
+        &self.opened
+    }
+
+    /// How the platform stages an upgrade: the settings', never `Lifecycle::default()`.
+    pub fn staging(&self) -> Option<rutent_prov::module::lifecycle::Staging> {
+        self.platform.lifecycle().staging()
+    }
+
+    /// The log, to read.
+    pub fn log(&self) -> std::cell::Ref<'_, CoreLog> {
+        self.log.borrow()
+    }
+
+    /// Core's own sources, as policy's engine asks them (`T-020-55`).
+    pub fn sources(&self) -> CoreSources {
+        self.sources.clone()
+    }
+
+    /// Policy, as the other parts reach it.
+    pub fn policy(&self) -> PolicySide {
+        self.policy.clone()
+    }
+
+    /// Core's intake, to read: the orders Core started.
+    pub fn intake(&self) -> &Intake {
+        &self.intake
+    }
+
+    /// Core's segments, to read.
+    pub fn segments(&self) -> &Segments {
+        &self.segments
+    }
+
+    /// How many of the log's inputs the state machine was fed.
+    pub fn inputs_fed(&self) -> usize {
+        self.feed.fed()
+    }
+
+    /// The state machine, to read.
+    pub fn state_machine(&mut self) -> &mut dyn machine::Machine {
+        self.feed.machine()
+    }
+
+    /// A fresh identifier, as Core draws one: the source every part of Core is lent.
+    pub fn fresh_id(&mut self) -> Id {
+        rutent_core_orch::rounds::Fresh::id(&mut self.fresh)
+    }
+
+    /// Keeps `statement`, as received, in the evidence store, and answers the salted commitment it is kept under
+    /// (`calls::Evidence::keep`): the first half of Core taking a statement a caller hands it, which `T-030-03`'s
+    /// transport carries. Nothing is stated in the log by it.
+    ///
+    /// # Errors
+    ///
+    /// As the evidence store refuses it.
+    pub fn keep_statement(&mut self, statement: &[u8]) -> Result<Digest, AppendFailure> {
+        use rutent_contracts::core_internal::calls::Evidence as _;
+        Ok(self.keeper.keep(statement)?.commitment)
+    }
+
+    /// Appends the stated entry of `statement`, a maker's signed statement in the contracts' envelope kept under
+    /// `commitment`, as received now, claimed by `claimed_by` and unverified, through orchestration's general handle:
+    /// the second half of Core taking a statement.
+    ///
+    /// # Errors
+    ///
+    /// As the log refuses it, or where `statement` isn't a statement in its envelope.
+    pub fn state_kept(
+        &mut self,
+        statement: &[u8],
+        commitment: &Digest,
+        claimed_by: &Actor,
+    ) -> Result<Receipt, AppendFailure> {
+        let value: serde_json::Value =
+            serde_json::from_slice(statement).map_err(|_| AppendFailure::Unavailable)?;
+        let at = rutent_core_orch::snapshot::Clock::now(&self.clock)
+            .timestamp()
+            .ok_or(AppendFailure::Unavailable)?;
+        let entry: GeneralEntry = serde_json::from_value(serde_json::json!({
+            "kind": "stated",
+            "attribution": {"signature": "unverified", "claimed_by": claimed_by},
+            "what": {"statement": value["shape"]},
+            "when": {"at": value["made_at"], "source": "party_stated"},
+            "received_at": at,
+            "outcome": {"status": "stated"},
+            "signed_with": {"scheme": "ed25519", "key": value["signature"]["key"]},
+            "commitment": commitment,
+        }))
+        .map_err(|_| AppendFailure::Unavailable)?;
+        self.general.append(&entry)
+    }
+}

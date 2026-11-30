@@ -1,0 +1,355 @@
+//! The deployment's settings (`T-030-01` (2), `REQ-OPS-4`): one file per deployment, read once at start-up, JSON, and
+//! refused whole on any field the core host doesn't read, at any depth, so a misspelt or stale setting never passes as
+//! its default.
+//!
+//! Nothing here has a default value. Every setting the core host runs on is written in the file, the staging that
+//! replaces `Lifecycle::default()` among them (`F-030`'s notes name each value of the example file and the reason for
+//! it). What a setting names but doesn't hold (a key, a certificate, the proxy's own settings, a role's token) is a path,
+//! read when the host starts.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use rutent_contracts::core_internal::{ActorKind, Role};
+use serde::Deserialize;
+
+/// The settings file, whole.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    /// The deployment's identity (`REQ-PRT-1`; `T-030-09` holds it apart from another deployment's): its name. Its
+    /// operator key is the public half of [`Keys::operator`], never written here a second time.
+    pub deployment: Identity,
+    /// Who Core acts as, and the operator in whose name Core signs.
+    pub actors: Actors,
+    /// The files holding the deployment's private keys.
+    pub keys: Keys,
+    /// The log: its name and the file of its store.
+    pub log: Log,
+    /// The evidence store's directory.
+    pub evidence: Evidence,
+    /// The checkpoint store and the schedule fixed in advance (`REQ-AUD-14`).
+    pub checkpoints: Checkpoints,
+    /// The module platform: its executables, its record, the credential proxy and the egress layer's roots, and
+    /// the staging of upgrades.
+    pub platform: Platform,
+    /// Where the state machine's host runs.
+    pub state_machine: StateMachine,
+    /// Core's adapter for each public network's reader service (`T-020-60`, `DEC-28`).
+    pub readers: Readers,
+    /// The notices channel.
+    pub notices: Notices,
+    /// The router's bounds that no operator setting names.
+    pub routing: Routing,
+    /// The catalogue's bound on balance checks (`REQ-CAT-4`).
+    pub catalogue: Catalogue,
+    /// The deployment's registers, which policy reads for what is the deployment's alone (`T-020-55`).
+    pub registers: Registers,
+}
+
+/// Why the settings can't be read.
+#[derive(Debug)]
+pub enum SettingsError {
+    /// The file couldn't be read.
+    Read(PathBuf, std::io::Error),
+    /// The file isn't the core host's settings: a field unknown or missing, or a value of the wrong kind.
+    Invalid(String),
+}
+
+impl std::fmt::Display for SettingsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SettingsError::Read(path, e) => write!(f, "{}: {e}", path.display()),
+            SettingsError::Invalid(why) => write!(f, "the settings are refused: {why}"),
+        }
+    }
+}
+
+impl Settings {
+    /// The settings in `text`.
+    ///
+    /// # Errors
+    ///
+    /// Where `text` isn't the core host's settings, an unknown field anywhere among the reasons.
+    pub fn from_json(text: &str) -> Result<Self, SettingsError> {
+        serde_json::from_str(text).map_err(|e| SettingsError::Invalid(e.to_string()))
+    }
+
+    /// The settings in the file at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Where the file can't be read, or isn't the core host's settings.
+    pub fn read(path: &Path) -> Result<Self, SettingsError> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| SettingsError::Read(path.to_path_buf(), e))?;
+        Self::from_json(&text)
+    }
+}
+
+/// The deployment's identity.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Identity {
+    /// The deployment's name, which every statement made for it names.
+    pub name: String,
+}
+
+/// One actor, as the log records it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Party {
+    /// The accountable party.
+    pub party: String,
+    /// The actor itself.
+    pub acts: String,
+}
+
+/// Who Core acts as, and the operator.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Actors {
+    /// Core, acting on its own account: a component in Core's role.
+    pub core: Party,
+    /// The operator, in whose name Core signs: a component in the operator's role.
+    pub operator: Party,
+}
+
+/// The files of the deployment's private keys, each an Ed25519 seed of 32 bytes, readable by its owner alone. Each key
+/// is of one purpose; none may be another (`T-030-05` resolves them by name from the key store).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Keys {
+    /// The operator's key, which signs what Core states (`OperatorKey`).
+    pub operator: PathBuf,
+    /// The log's own key, which signs its checkpoints (`REQ-AUD-14`), never the operator's.
+    pub log: PathBuf,
+    /// The key the notices are signed with.
+    pub notices: PathBuf,
+}
+
+/// The log.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Log {
+    /// Its name, which every receipt names.
+    pub name: String,
+    /// Its store's file, held under an exclusive lock while the host runs.
+    pub store: PathBuf,
+}
+
+/// The evidence store.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Evidence {
+    /// Its directory.
+    pub dir: PathBuf,
+}
+
+/// The checkpoints.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Checkpoints {
+    /// The checkpoint store's file, apart from the log's (ADR-0005).
+    pub store: PathBuf,
+    /// The schedule's tick 0, an RFC 3339 UTC time.
+    pub first: String,
+    /// Seconds between two ticks.
+    pub every_seconds: u64,
+}
+
+/// How upgrades are staged: the deployment's setting, which replaces `Lifecycle::default()` (`F-013`, `T-030-01`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Staging {
+    /// An accepted upgrade is put in force once it starts.
+    AtOnce,
+    /// An accepted upgrade is staged.
+    Staged {
+        /// The staged release's share of the segments that begin, in percent, 1 to 100.
+        share_percent: u8,
+        /// Seconds since it was staged before it may be put in force.
+        window_seconds: u64,
+        /// Operations it answered before it may be put in force.
+        minimum_operations: u64,
+    },
+}
+
+/// The module platform.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Platform {
+    /// The directory holding `rutent-wasm-compiler` and `rutent-wasm-provider`.
+    pub executables: PathBuf,
+    /// The platform's record of what it carried out and of its releases (`T-013-10`, `T-013-11`): created empty on the
+    /// first start, opened on every later one.
+    pub record: PathBuf,
+    /// How long the platform waits on a module's answer, in milliseconds.
+    pub deadline_ms: u64,
+    /// How upgrades are staged.
+    pub staging: Staging,
+    /// The credential proxy's own settings file (`rutent_prov::proxy::ProxySettings`): each role's bucket, each
+    /// provider's role.
+    pub proxy: PathBuf,
+    /// The file of each process role's token for its bucket, by role: the deployment's secret delivery.
+    pub tokens: BTreeMap<String, PathBuf>,
+    /// The PEM file of the certificate authorities a provider's outbound peer must chain to (`B-18`).
+    pub egress_roots: PathBuf,
+}
+
+/// Where the state machine's host runs (`DEC-26`, ADR-0002).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum StateMachine {
+    /// The purpose-built store on this host's disk, ADR-0002's fallback.
+    PurposeBuilt {
+        /// Its directory.
+        dir: PathBuf,
+    },
+    /// A host served by another process over the host server's wire (`rutent-stm-vos-wire`): one JSON request per
+    /// line on its standard input, one answer per line on its standard output. VOS's replicas are reached so, since
+    /// the client links VOS and its licence keeps it out of this workspace (`T-010-05`).
+    Served {
+        /// The server's executable.
+        program: PathBuf,
+        /// Its arguments.
+        args: Vec<String>,
+    },
+}
+
+/// Core's reader link.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Readers {
+    /// The operator's CA, PEM: the one anchor of the link.
+    pub ca: PathBuf,
+    /// Core's client certificate chain, PEM.
+    pub chain: PathBuf,
+    /// Core's client key, PEM.
+    pub key: PathBuf,
+    /// Where each reader host a listing names by its host setting is.
+    pub hosts: BTreeMap<String, SocketAddr>,
+}
+
+/// The notices channel.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Notices {
+    /// The outbox file each sealed notice is appended to, one per line, with its receiver, for the operator's
+    /// delivery to take on (the transport to receivers is `T-030-03`'s and the operator's).
+    pub outbox: PathBuf,
+}
+
+/// The router's bounds no operator setting names.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Routing {
+    /// The policy's version (`REQ-AUD-4`).
+    pub policy_version: String,
+    /// The most operations a part may have.
+    pub max_hops: u8,
+    /// The most parts a split may have; 1 in v0 (`DEC-8`).
+    pub max_parts: u8,
+    /// Providers never chosen.
+    pub excluded_providers: Vec<String>,
+}
+
+/// The catalogue's bound on balance checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Catalogue {
+    /// How many balance checks of one account count in a window.
+    pub checks_per_window: u32,
+    /// The window, in seconds.
+    pub window_seconds: u64,
+    /// How long a reserve has to answer a balance check, in seconds.
+    pub check_answered_within_seconds: u64,
+}
+
+/// One actor the register lists.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Listed {
+    /// The actor.
+    pub acts: String,
+    /// The party it acts for.
+    pub party: String,
+    /// What kind of actor it is.
+    pub kind: ActorKind,
+    /// The roles it acts in for that party.
+    pub roles: Vec<Role>,
+}
+
+/// One permission an actor holds, as a name: a plain permission in snake case (`carry_onward`), a catalogue change
+/// (`change:grant`) or one of the operator's settings (`setting:operator_fee`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Held {
+    /// The actor.
+    pub acts: String,
+    /// The permission.
+    pub permission: String,
+}
+
+/// One call an agent's party lets it make, as a name: a plain scope in snake case (`open_session`) or a catalogue
+/// change (`change_catalogue:grant`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scoped {
+    /// The agent's party.
+    pub party: String,
+    /// The agent.
+    pub agent: String,
+    /// The call.
+    pub scope: String,
+}
+
+/// One public node's holding account (`REQ-CAT-23`): the provider whose wallet holds it, its asset and the asset's
+/// decimals.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HoldingAccount {
+    /// The node.
+    pub node: String,
+    /// The provider whose wallet holds the account.
+    pub provider: String,
+    /// The asset it holds.
+    pub asset: String,
+    /// The asset's decimals.
+    pub decimals: u8,
+}
+
+/// One private node's account, as its publisher gave the operator the way to it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublisherAccount {
+    /// The node.
+    pub node: String,
+    /// The publisher whose word its balance is.
+    pub publisher: String,
+    /// The module that answers for it.
+    pub module: String,
+    /// The asset it holds.
+    pub asset: String,
+    /// The asset's decimals.
+    pub decimals: u8,
+}
+
+/// The deployment's registers.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Registers {
+    /// Who acts for whom, as what, in which roles.
+    pub actors: Vec<Listed>,
+    /// Who holds which permission.
+    pub permissions: Vec<Held>,
+    /// Each agent's scope.
+    pub scopes: Vec<Scoped>,
+    /// Each account, by reference, and the party that holds it.
+    pub accounts: BTreeMap<String, String>,
+    /// The register of holding accounts at public nodes.
+    pub holding_accounts: Vec<HoldingAccount>,
+    /// The register's private nodes' accounts.
+    pub publisher_accounts: Vec<PublisherAccount>,
+}
