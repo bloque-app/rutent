@@ -90,15 +90,16 @@ pub use attribution::{
     granted_advertising_keys, release_statement_keys, revoked_before_receipt,
 };
 pub use relations::{
-    Answers, CLOSING_RELATIONS, Cite, Cites, DeploymentOperator, History, Match, Quantifier,
-    RELATIONS, Relation, STATED_RELATIONS, StatedCiting, Through, VerifiedCiting, admit_entry,
-    covers,
+    Answers, CLOSING_RELATIONS, Cite, Cites, DeploymentOperator, History, HistoryIndex,
+    INDEX_OF_ANOTHER_HISTORY, Index, IndexRead, Match, Quantifier, RELATIONS, Relation,
+    STATED_RELATIONS, StatedCiting, Through, VerifiedCiting, admit_entry, admit_indexed, covers,
+    order_of,
 };
 pub use standing::{holder_of_the_order, resting_node, state_machine_takes};
 pub use types::*;
 
 /// The contract's version: the first `## ` heading of `contracts/core-internal/CHANGELOG.md`.
-pub const VERSION: &str = "1.0.0";
+pub const VERSION: &str = "2.0.0";
 
 /// A rule of the contract that a value breaks.
 #[derive(Debug, Clone, PartialEq, Eq)]

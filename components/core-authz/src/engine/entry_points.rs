@@ -29,7 +29,10 @@
 //!    `impl` block's associated `const`), asks policy a decision itself and takes a permit earlier in its body than that
 //!    call (`.permit()`, not discarded by `let _ =` or as a statement of its own): so no caller outside `core-orch`
 //!    reaches one but through the decided path, which asks policy, records the effect and carries it out (`F-025`'s
-//!    note on `carry_out_roll_back`, `T-020-49`, L1 of #337's review, `T-020-65`, `T-020-66`). The guard is where the
+//!    note on `carry_out_roll_back`, `T-020-49`, L1 of #337's review, `T-020-65`, `T-020-66`). The stuck orders'
+//!    `declare_dispute`, which declares a part stuck in a dispute on the permit it is handed, is a carrier too, reached
+//!    only through `Reversals::dispute`, which asks policy and takes the permit first; and a carrier visible outside the
+//!    crate is a finding of its own (`T-020-69`). The guard is where the
 //!    permit is taken, by name and position, not where it flows: beyond a name-based scan, for v0, are a carrier named
 //!    inside a `macro_rules!` body (searched as tokens by the macro rule above only where a macro is invoked); a permit
 //!    and a decision on two unrelated values, which no syntax ties together; and a permit taken but never checked
@@ -555,12 +558,16 @@ struct Context {
 /// core-orch's own functions that carry a lifecycle action out on the effect they are handed, each visible in the crate
 /// alone (rule 4, `T-020-49`): a function visible outside the crate reaches one only where it asks policy itself, as the
 /// decided paths (`Segments::promote`, `roll_back`, `change_release`) do, so no public wrapper carries a lifecycle
-/// action out on an effect it was handed (L1 of #337's review).
+/// action out on an effect it was handed (L1 of #337's review). And the stuck orders' `declare_dispute`, which records
+/// a dispute's declaration on the request id of a permit it is handed: reached only through `Reversals::dispute`, which
+/// asks policy and takes the permit first (`T-020-69`, the milestone reviewer's check of `T-020-68`). A carrier is
+/// itself visible in the crate at most: one visible outside it is a finding of its own.
 pub(super) const CARRIERS: &[&str] = &[
     "carry_out_roll_back",
     "carry_promotion",
     "carry_out_release_change",
     "retake_restriction",
+    "declare_dispute",
 ];
 
 struct Visitor<'a> {
@@ -754,6 +761,10 @@ impl Visitor<'_> {
                 permit_at: context.permit_at,
                 calls: context.calls.clone(),
             });
+        }
+        if self.krate == Crate::Orch && context.public && CARRIERS.contains(&context.name.as_str())
+        {
+            found.push("is a carrier visible outside the crate".to_string());
         }
         if context.records_effect > 0 {
             if self.krate != Crate::Orch {
@@ -1608,13 +1619,20 @@ pub(super) fn lifecycle_actions_are_reached_only_through_the_decided_path() {
         ]
     );
     for name in lifecycle {
+        let mut found = vec![format!(
+            "carry_out_{name}: carries out `{name}` from a public function, outside the decided path"
+        )];
+        // `carry_out_roll_back` is one of the crate's carriers, which is itself visible in the crate at most (`T-020-69`).
+        if CARRIERS.contains(&format!("carry_out_{name}").as_str()) {
+            found.push(format!(
+                "carry_out_{name}: is a carrier visible outside the crate"
+            ));
+        }
         assert_eq!(
             orch(&format!(
                 "pub fn carry_out_{name}(m: &mut M, effect: &Effect) {{ m.{name}(effect, \"p\"); }}"
             )),
-            [format!(
-                "carry_out_{name}: carries out `{name}` from a public function, outside the decided path"
-            )]
+            found
         );
         assert_eq!(
             orch(&format!(
@@ -1799,4 +1817,94 @@ pub(super) fn pointers_and_unchecked_permits_are_found() {
             "the decided path"
         );
     }
+}
+
+/// The milestone reviewer's check of `T-020-68` (`T-020-69`): a dispute is declared only through Core's decided path.
+/// The stuck orders' `declare_dispute`, which records a part declared stuck in a dispute on the permit's request id it
+/// is handed, is rule 4's carrier: visible in core-orch alone, and reached from outside it only through
+/// `Reversals::dispute`, which asks policy and takes the permit in its own body before the declaration. Planted: the
+/// declaration made public is found, as is a public function reaching it with no decision asked; the decided path is
+/// not. In Core's own tree, the declaration is no entry point, and the one public function reaching it asks first.
+pub(super) fn dispute_is_reached_only_through_the_decided_path() {
+    let orch = |source: &str| {
+        let mut scan = Scan::default();
+        scan_source(Crate::Orch, "planted.rs", false, source, &mut scan);
+        scan.findings
+            .into_iter()
+            .map(|f| format!("{}: {}", f.function, f.what))
+            .collect::<Vec<_>>()
+    };
+    assert!(CARRIERS.contains(&"declare_dispute"));
+    assert_eq!(
+        orch(
+            "impl Stuck { pub fn declare_dispute(&mut self, p: &mut Parts, decided: &Id) { self.pending(p, decided); } }"
+        ),
+        ["declare_dispute: is a carrier visible outside the crate"],
+        "the declaration made public"
+    );
+    assert_eq!(
+        orch(
+            "impl Reversals { pub fn dispute(&mut self, stuck: &mut Stuck, p: &mut Parts, decided: &Id) { \
+             stuck.declare_dispute(p, decided); } }"
+        ),
+        ["dispute: reaches `declare_dispute` from a public function that asks no decision"],
+        "a dispute on an id it was handed"
+    );
+    assert_eq!(
+        orch(
+            "impl Reversals { pub fn dispute(&mut self, d: &mut dyn Decisions, r: &DecisionRequest, stuck: &mut Stuck, \
+             p: &mut Parts) { let decision = d.decide(r).unwrap(); let Some(_permit) = decision.permit() else { return }; \
+             stuck.declare_dispute(p, &r.request); } }"
+        ),
+        Vec::<String>::new(),
+        "the decided path"
+    );
+    for kept in [
+        "impl Stuck { pub(crate) fn declare_dispute(&mut self, p: &mut Parts, decided: &Id) { self.pending(p, decided); } }",
+        "impl Stuck { fn declare_dispute(&mut self, p: &mut Parts, decided: &Id) { self.pending(p, decided); } }",
+    ] {
+        assert_eq!(orch(kept), Vec::<String>::new(), "{kept}");
+    }
+    // Core's own tree: the declaration is in the stuck orders, visible in the crate alone, and `Reversals::dispute`
+    // takes its permit before it reaches it.
+    let mut scan = Scan::default();
+    for file in module_files(&components().join("core-orch/src/lib.rs")) {
+        let source = std::fs::read_to_string(&file).unwrap();
+        let shown = file
+            .strip_prefix(components())
+            .unwrap()
+            .display()
+            .to_string();
+        scan_source(Crate::Orch, &shown, false, &source, &mut scan);
+    }
+    assert_eq!(scan.findings, Vec::new());
+    let declared: Vec<&Reach> = scan
+        .graph
+        .iter()
+        .filter(|f| f.name == "declare_dispute")
+        .collect();
+    assert_eq!(declared.len(), 1, "one declaration of a dispute");
+    assert_eq!(declared[0].file, "core-orch/src/stuck/mod.rs");
+    assert!(!declared[0].public, "visible in core-orch alone");
+    let reaching: Vec<&Reach> = scan
+        .graph
+        .iter()
+        .filter(|f| f.calls.iter().any(|(c, _)| c == "declare_dispute"))
+        .collect();
+    assert_eq!(reaching.len(), 1, "one function reaches it");
+    let path = reaching[0];
+    assert_eq!(
+        (path.file.as_str(), path.name.as_str(), path.public),
+        ("core-orch/src/reversal/mod.rs", "dispute", true)
+    );
+    let at = path
+        .calls
+        .iter()
+        .find(|(c, _)| c == "declare_dispute")
+        .map(|(_, at)| *at)
+        .unwrap();
+    assert!(
+        path.decides && path.permit_at.is_some_and(|p| p < at),
+        "`Reversals::dispute` asks policy and takes the permit before it declares"
+    );
 }

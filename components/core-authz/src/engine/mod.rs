@@ -1374,6 +1374,17 @@ mod tests {
         entry_points::pointers_and_unchecked_permits_are_found();
     }
 
+    /// A dispute is declared only through Core's decided path (`T-020-69`, the milestone reviewer's check of
+    /// `T-020-68`): the stuck orders' declaration is visible in core-orch alone, rule 4's carrier, and the one public
+    /// function reaching it, `Reversals::dispute`, asks policy and takes the permit first. The log refuses an undecided
+    /// dispute besides (`dispute-rests-on-a-permitted-dispute`); this holds that no caller outside core-orch can hand
+    /// the declaration an id of its own.
+    // verifies: REQ-AUZ-1, INV-4
+    #[test]
+    fn dispute_is_reached_only_through_cores_decided_path() {
+        entry_points::dispute_is_reached_only_through_the_decided_path();
+    }
+
     /// Each lifecycle action on a release, `accept`, `withdraw`, `revoke`, `declare_exploited` and `mark_stale`, is
     /// listed among the methods that carry out a decided action, each with its own change, and is no longer a method
     /// that carries out nothing, so orchestration may call it only where the effect it rests on is in hand, and

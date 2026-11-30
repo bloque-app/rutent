@@ -1,5 +1,22 @@
 # core-internal changelog
 
+## 2.0.0
+- `T-020-69`, what `M3`'s last checks routed to `M4` (`REQ-AUZ-1`, `REQ-OPS-1`, `THR-3`). Breaking: the log admits
+  fewer histories than 1.0.0 did, and `VerifiedCiting` gains a field.
+  - R-STALE-END (`T-025-05`'s third pass, #359's round-2 residual): `end-requested-rests-on-a-permitted-end` gains the
+    field `latest`. An end's permit is the latest decision, effect or input of its order in the log (`order_of`), so
+    the end is recorded in the same decided step as its permit, and a stale permit a deployment's own id source hands
+    back admits nothing. Admission cases: `--a-stale-permit` and `--a-decision-of-the-order-between` (refused on
+    `latest`), `--another-orders-decision-between` (admitted).
+  - The log's index (the milestone reviewer's check of `T-020-68`): `Index`, `HistoryIndex` and `order_of`, the record
+    ids the log's inputs name and each order's latest decision, effect or input. `admit_indexed` admits over the log's
+    own index, reading it once for the entry (`IndexRead`, `VerifiedCiting.index`), and refuses an index of another
+    history (`INDEX_OF_ANOTHER_HISTORY`). `admit_entry` builds the index from the history in one walk. The end and
+    dispute rows' `once` read the index, not the whole history, for each decision they weigh.
+  - `T-022-12`'s shape: the log records a stated entry's `received_at` from its own clock at the append, in place of
+    the writer's (`Log::append`, `StatedEntry.received_at`, the schema's description). No field is added or dropped.
+  The relation count is unmoved. (DEC-4, DEC-20, T-020-69)
+
 ## 1.0.0
 - `T-020-68`, the review of #359 (`REQ-AUZ-4`, `REQ-ORD-11`): `end-requested-rests-on-a-permitted-end` and
   `dispute-rests-on-a-permitted-dispute` bind each input to its own decision: the input's record id is the decision's

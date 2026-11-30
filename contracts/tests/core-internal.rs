@@ -29,8 +29,9 @@ use rutent_contracts::core_internal::{
     VERSION, VerifiedEntry,
 };
 use rutent_contracts::core_internal::{
-    Checkpoint, CheckpointOpening, DeploymentOperator, IN_A_ROLE_ITS_MAKER_DOES_NOT_HOLD,
-    MeasuredRole, Quantifier, ReportedAs, STATED_RELATIONS, Through,
+    Checkpoint, CheckpointOpening, DeploymentOperator, HistoryIndex,
+    IN_A_ROLE_ITS_MAKER_DOES_NOT_HOLD, INDEX_OF_ANOTHER_HISTORY, Index, MeasuredRole, Quantifier,
+    ReportedAs, STATED_RELATIONS, Through, admit_indexed,
 };
 use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::Deployment;
@@ -3353,6 +3354,232 @@ fn end_or_dispute_without_a_permitted_decision_is_refused_by_the_log() {
     assert!(
         admit_entry(&history, &entry, Through::General, &deployment_operator()).is_err(),
         "an end with no decision is refused"
+    );
+}
+
+// --- T-020-69: core-internal's next round, for what M3's last checks routed to M4 ------------------------------
+
+/// An admission case's history and entry, read as the log holds them.
+fn history_and_entry(name: &str) -> (Vec<(Receipt, Entry)>, Entry) {
+    let case = read_json(
+        &contract_dir()
+            .join("fixtures/admission")
+            .join(format!("{name}.json")),
+    );
+    let history = case["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                serde_json::from_value(item["receipt"].clone()).unwrap(),
+                serde_json::from_value(item["entry"].clone()).unwrap(),
+            )
+        })
+        .collect();
+    let entry = serde_json::from_value(case["entry"].clone()).unwrap();
+    (history, entry)
+}
+
+/// R-STALE-END (`T-025-05`'s third pass, #359's round-2 residual): an end is tied to its own decision by position. Its
+/// permit must be the latest decision, effect or input of its order in the log, so the end is recorded in the same
+/// decided step as its permit. A permit that an end which didn't go ahead left behind, and that a deployment's own id
+/// source hands back, admits nothing once the order has moved on (`--a-stale-permit`: p1-s7 bound and failed after
+/// it), or once another decision of the order stands between (`--a-decision-of-the-order-between`). Another order's
+/// entries between change nothing (`--another-orders-decision-between`).
+// verifies: REQ-AUZ-1
+#[test]
+fn end_admitted_on_a_stale_permit_is_refused_by_the_log() {
+    let row = "end-requested-rests-on-a-permitted-end";
+    let (history, entry) = history_and_entry(&format!("{row}--a-stale-permit"));
+    assert!(
+        admit_entry(&history, &entry, Through::General, &deployment_operator()).is_err(),
+        "an end on a stale permit is refused"
+    );
+    // The same permit, the order's latest again: the end is admitted on it.
+    let mut fresh = history.clone();
+    let at = fresh
+        .iter()
+        .position(|(_, e)| {
+            matches!(e, Entry::Verified(v) if matches!(&v.what, What::Decide { request, .. }
+                if matches!(request.action, Action::EndOrder { .. })))
+        })
+        .expect("the permit");
+    let permit = fresh.remove(at);
+    fresh.push(permit);
+    assert_eq!(
+        admit_entry(&fresh, &entry, Through::General, &deployment_operator()),
+        Ok(()),
+        "the permit as the order's latest"
+    );
+    for case in ["a-stale-permit", "a-decision-of-the-order-between"] {
+        assert_case_refused(&format!("{row}--{case}"));
+    }
+    for case in ["another-orders-decision-between", "the-customers-end"] {
+        assert_case(&format!("{row}--{case}"));
+    }
+}
+
+/// A digest of its own for the `n`th entry a test adds.
+fn digest_of(n: usize) -> Digest {
+    serde_json::from_value(serde_json::json!({
+        "algorithm": "sha-256",
+        "value": format!("{:064x}", 0xabc0_0000 + n),
+    }))
+    .unwrap()
+}
+
+/// What a test index answers, as the log's own would, with each read counted.
+struct Counted<'a> {
+    index: &'a HistoryIndex,
+    reads: std::cell::Cell<usize>,
+}
+
+impl Index for Counted<'_> {
+    fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    fn input_named(&self, record: &str) -> bool {
+        self.reads.set(self.reads.get() + 1);
+        self.index.input_named(record)
+    }
+
+    fn latest_of_order(&self, order: &str) -> Option<usize> {
+        self.reads.set(self.reads.get() + 1);
+        self.index.latest_of_order(order)
+    }
+}
+
+/// An index that answers `named` for every record id, and otherwise as the history's.
+struct Naming<'a>(&'a HistoryIndex, bool);
+
+impl Index for Naming<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn input_named(&self, _: &str) -> bool {
+        self.1
+    }
+
+    fn latest_of_order(&self, order: &str) -> Option<usize> {
+        self.0.latest_of_order(order)
+    }
+}
+
+/// The milestone reviewer's check of `T-020-68`: the end and dispute rows' `once` check walked the whole history for
+/// each decision it weighed. It reads the index the log keeps of the record ids its inputs name instead: one read for
+/// the entry, however long the history, and the history isn't walked for it, so the index's answer is the check's.
+/// The history grows by other orders' ends, each a decision and its input, which the old check walked for every
+/// decision of `end_order`.
+// verifies: REQ-OPS-1
+#[test]
+fn once_check_reads_no_more_than_its_index_as_the_history_grows() {
+    let (base, entry) =
+        history_and_entry("end-requested-rests-on-a-permitted-end--the-customers-end");
+    let (permit, before) = base.split_last().expect("the permit is the history's last");
+    let Entry::Verified(end) = &entry else {
+        panic!("a verified entry")
+    };
+    let once = "an end_order decision is the request of one end, and no other input names it";
+    let mut reads = Vec::new();
+    for others in [0usize, 10, 100, 1000] {
+        let mut history: Vec<(Receipt, Entry)> = before.to_vec();
+        for k in 0..others {
+            let order = format!("ord-other-{k}");
+            let request = format!("req-other-{k}");
+            let mut decided = permit.clone();
+            let Entry::Verified(v) = &mut decided.1 else {
+                unreachable!()
+            };
+            let What::Decide { request: r, .. } = &mut v.what else {
+                unreachable!()
+            };
+            r.request = Id::new(&request).unwrap();
+            r.action = Action::EndOrder {
+                order: Id::new(&order).unwrap(),
+            };
+            decided.0.index = (10_000 + 2 * k as u64).try_into().unwrap();
+            decided.0.entry = digest_of(2 * k);
+            let mut ended = end.clone();
+            let What::Input { input } = &mut ended.what else {
+                unreachable!()
+            };
+            input.record_id = rutent_contracts::state_machine::RecordId::new(&request).unwrap();
+            input.subject.order = rutent_contracts::state_machine::Id::new(&order).unwrap();
+            let mut ended_receipt = decided.0.clone();
+            ended_receipt.index = (10_001 + 2 * k as u64).try_into().unwrap();
+            ended_receipt.entry = digest_of(2 * k + 1);
+            history.push(decided);
+            history.push((ended_receipt, Entry::Verified(ended)));
+        }
+        history.push(permit.clone());
+        let built = HistoryIndex::of(&history);
+        let counted = Counted {
+            index: &built,
+            reads: std::cell::Cell::new(0),
+        };
+        assert_eq!(
+            admit_indexed(
+                &history,
+                &counted,
+                &entry,
+                Through::General,
+                &deployment_operator()
+            ),
+            Ok(()),
+            "{others} other ends"
+        );
+        assert_eq!(
+            admit_entry(&history, &entry, Through::General, &deployment_operator()),
+            Ok(())
+        );
+        reads.push(counted.reads.get());
+        // The check is the index's: told the record id is named, the entry is refused on `once`; told it isn't, the
+        // history isn't walked to find otherwise.
+        assert_eq!(
+            admit_indexed(
+                &history,
+                &Naming(&built, true),
+                &entry,
+                Through::General,
+                &deployment_operator()
+            ),
+            Err(Violation(once))
+        );
+    }
+    assert!(reads.iter().all(|r| *r == reads[0] && *r <= 2), "{reads:?}");
+    // An earlier input naming the record id, which the index is made not to hold: the end row passes it, since the
+    // history isn't walked for `once`. The state machine's row still refuses a second content under one record id.
+    let (history, entry) =
+        history_and_entry("end-requested-rests-on-a-permitted-end--a-decision-used-twice");
+    let built = HistoryIndex::of(&history);
+    assert_eq!(
+        admit_entry(&history, &entry, Through::General, &deployment_operator()),
+        Err(Violation(once))
+    );
+    let got = admit_indexed(
+        &history,
+        &Naming(&built, false),
+        &entry,
+        Through::General,
+        &deployment_operator(),
+    );
+    assert!(got.is_err() && got != Err(Violation(once)), "{got:?}");
+    // An index of another history is no index of this one: the log refuses to admit over it.
+    let (history, entry) =
+        history_and_entry("end-requested-rests-on-a-permitted-end--the-customers-end");
+    let shorter = &history[..history.len() - 1];
+    assert_eq!(
+        admit_indexed(
+            &history,
+            &HistoryIndex::of(shorter),
+            &entry,
+            Through::General,
+            &deployment_operator()
+        ),
+        Err(Violation(INDEX_OF_ANOTHER_HISTORY))
     );
 }
 

@@ -3800,7 +3800,9 @@ pub struct StatedEntry {
     pub what: StatedWhat,
     /// When the maker says it made it, its envelope's `made_at`.
     pub when: StatedWhen,
-    /// When Core received it, by Core's clock.
+    /// When Core received it: the log's own clock at the append, which the log records in place of the time the writer
+    /// hands in, as it records its own attribution in place of the writer's (`THR-3`, `T-022-12`, which builds it in
+    /// `core-audit`; until then the log records the writer's). A writer's is only its claim.
     pub received_at: Timestamp,
     /// Always `stated`.
     pub outcome: StatedOutcome,

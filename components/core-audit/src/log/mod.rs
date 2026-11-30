@@ -15,7 +15,9 @@
 //!    (`REQ-AUD-2`). The receipt is of the entry recorded.
 //! 3. An equal entry already in the log answers with its own receipt and is not appended again, so a retry after a
 //!    failed append records it once (`REQ-MDL-8`).
-//! 4. [`admit_entry`], the whole citation table, over the log's history, on the path the entry came by.
+//! 4. [`admit_indexed`], the whole citation table, over the log's history and the index it keeps of it
+//!    ([`HistoryIndex`]: the record ids its inputs name, each order's latest decision, effect or input), on the path
+//!    the entry came by, so no row walks the history for what the index holds (`REQ-OPS-1`, `T-020-69`).
 //! 5. The record, the entry's RFC 8785 canonical JSON, is written to the log's [`Store`] and made durable. Only then
 //!    does the log take it into its history, its tree and its register, and answer the receipt: SHA-256 of that
 //!    record, at its index. Where the store fails, the log answers [`AppendFailure::Unavailable`] and changes
@@ -45,8 +47,8 @@ use rutent_contracts::core_internal::calls::{
     Log, PolicyLog, RECORD_ON_THE_POLICY_HANDLE, is_decision,
 };
 use rutent_contracts::core_internal::{
-    Attribution, Entry, KeptStatement, Outcome, Receipt, STATED_WITHOUT_ITS_KEPT_BYTES,
-    StatedEntry, Through, Violation, What, admit_entry, attribute,
+    Attribution, Entry, HistoryIndex, KeptStatement, Outcome, Receipt,
+    STATED_WITHOUT_ITS_KEPT_BYTES, StatedEntry, Through, Violation, What, admit_indexed, attribute,
 };
 use rutent_contracts::module_interface::{Digest, DigestAlgorithm, DigestValue};
 use rutent_contracts::provider_role::{ADVERTISEMENT_SHAPE, SafeInteger, to_canonical};
@@ -221,11 +223,13 @@ pub struct AuditLog<S: Store, K: KeptStatements> {
     stale: bool,
 }
 
-/// What the log holds in memory, all read from its store: the history, the tree's leaves, each record's place by its
-/// digest, and the register.
+/// What the log holds in memory, all read from its store: the history, its index, the tree's leaves, each record's
+/// place by its digest, and the register.
 #[derive(Default)]
 struct State {
     history: Vec<(Receipt, Entry)>,
+    /// The history's index, taken entry by entry with it, which the admission reads (`T-020-69`).
+    index: HistoryIndex,
     leaves: Vec<Hash>,
     recorded: HashMap<Hash, usize>,
     register: Register,
@@ -247,6 +251,7 @@ impl State {
             .record(settings, &self.history, &entry, advertisement);
         self.leaves.push(merkle::leaf_hash(bytes));
         self.recorded.insert(hash, index);
+        self.index.take(&entry);
         self.history.push((receipt.clone(), entry));
         receipt
     }
@@ -420,7 +425,7 @@ impl<S: Store, K: KeptStatements> AuditLog<S, K> {
             self.stale = false;
         }
         entry.check().map_err(AppendFailure::Refused)?;
-        // The path is held to the entry's kind before anything else, the retry rule included, as `admit_entry`
+        // The path is held to the entry's kind before anything else, the retry rule included, as `admit_indexed`
         // holds it again: the handles' types already keep each kind to its path.
         match (
             through,
@@ -466,8 +471,14 @@ impl<S: Store, K: KeptStatements> AuditLog<S, K> {
             maker: self.settings.operator.clone(),
             party: self.settings.operator_party.clone(),
         };
-        admit_entry(&self.state.history, &entry, through, &operator)
-            .map_err(AppendFailure::Refused)?;
+        admit_indexed(
+            &self.state.history,
+            &self.state.index,
+            &entry,
+            through,
+            &operator,
+        )
+        .map_err(AppendFailure::Refused)?;
         self.state.register.admits(&self.settings, &entry)?;
         if self.store.append(&bytes).is_err() {
             self.stale = true;
@@ -481,6 +492,12 @@ impl<S: Store, K: KeptStatements> AuditLog<S, K> {
     /// Every entry of the log with its receipt, in order.
     pub fn entries(&self) -> &[(Receipt, Entry)] {
         &self.state.history
+    }
+
+    /// The index the log keeps of its history, which its admission reads (`T-020-69`): taken entry by entry as each is
+    /// appended or read back, so it is always [`HistoryIndex::of`] the history.
+    pub fn index(&self) -> &HistoryIndex {
+        &self.state.index
     }
 
     /// The number of entries.
