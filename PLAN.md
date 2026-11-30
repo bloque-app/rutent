@@ -885,7 +885,7 @@ answers of 2026-11-18, and `T-031-02` and `T-031-03`, the first real readers, fr
 `T-031-02` and `T-031-03` are amended here.
 
 **What these rows assume.** No answer to the owner's open `M4` items: which corridor goes live first
-(`m4-first-corridor`), how orders move over from the existing swaps service (`m4-swaps-handover`), where the
+(`m4-first-corridor`), how orders are handed over to rutent (`m4-swaps-handover`), where the
 production hosts run (`m4-deploy-account`), and who holds the operator CA's root key (`m4-operator-ca`). `OBL-7` and
 `OBL-9` stay the operator's, outside the build (`DEC-19`; `act-obl-7`, `act-obl-9`). A row that needs one of these
 answers is a placeholder: it names the item it waits on and holds nothing else, and it is written when the owner
