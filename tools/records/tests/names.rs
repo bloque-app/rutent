@@ -148,3 +148,22 @@ fn every_test_the_plan_names_is_a_test_of_the_workspace() {
         .collect();
     assert!(drift.is_empty(), "{drift:#?}");
 }
+
+// verifies: DEC-21
+#[test]
+fn plan_names_passes_strictly_over_every_row_of_m1_to_m3() {
+    // `T-024-10`'s third run, M3's exit: the binary itself, strictly and without `--through-wave`, over the real plan
+    // and workspace, so CI's Test step runs `plan-names --strict` at every push and no workflow is edited.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_plan-names"))
+        .arg("--strict")
+        .arg("--root")
+        .arg(root())
+        .output()
+        .expect("the binary runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}");
+    assert!(
+        stdout.contains(", 0 findings (strict mode)"),
+        "the strict run prints its summary: {stdout}"
+    );
+}
