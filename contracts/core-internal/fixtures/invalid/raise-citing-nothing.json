@@ -1,0 +1,15 @@
+{
+  "raise": "raise-2",
+  "difference": {
+    "kind": "holding",
+    "account": "hold-7",
+    "direction": "short",
+    "asset": {
+      "id": "USDC",
+      "decimals": 6
+    },
+    "word": "publisher"
+  },
+  "cites": [],
+  "at": "2026-11-10T09:00:00Z"
+}
