@@ -1,0 +1,56 @@
+{
+  "deployment": { "name": "rutent-example" },
+  "actors": {
+    "core": { "party": "rutent-core", "acts": "rutent-core-host" },
+    "operator": { "party": "rutent-operator", "acts": "rutent-operator-signer" }
+  },
+  "keys": {
+    "operator": "/etc/rutent/keys/operator.key",
+    "log": "/etc/rutent/keys/log.key",
+    "notices": "/etc/rutent/keys/notices.key"
+  },
+  "log": { "name": "rutent-example-log", "store": "/var/lib/rutent/log/log.jsonl" },
+  "evidence": { "dir": "/var/lib/rutent/evidence" },
+  "checkpoints": {
+    "store": "/var/lib/rutent/checkpoints/checkpoints.jsonl",
+    "first": "2027-01-01T00:00:00Z",
+    "every_seconds": 3600
+  },
+  "platform": {
+    "executables": "/usr/lib/rutent",
+    "record": "/var/lib/rutent/platform/platform.record",
+    "deadline_ms": 30000,
+    "staging": { "staged": { "share_percent": 10, "window_seconds": 86400, "minimum_operations": 100 } },
+    "proxy": "/etc/rutent/proxy.json",
+    "tokens": {},
+    "egress_roots": "/etc/rutent/egress-roots.pem"
+  },
+  "state_machine": {
+    "served": { "program": "/usr/lib/rutent/rutent-stm-vos-serve", "args": ["/var/lib/rutent/stm", "3"] }
+  },
+  "readers": {
+    "ca": "/etc/rutent/operator-ca.pem",
+    "chain": "/etc/rutent/core-host.pem",
+    "key": "/etc/rutent/core-host.key.pem",
+    "hosts": { "reader-host": "10.0.0.20:7443" }
+  },
+  "notices": { "outbox": "/var/lib/rutent/notices/outbox.jsonl" },
+  "routing": { "policy_version": "policy-1", "max_hops": 4, "max_parts": 1, "excluded_providers": [] },
+  "catalogue": { "checks_per_window": 10, "window_seconds": 86400, "check_answered_within_seconds": 60 },
+  "registers": {
+    "actors": [
+      { "acts": "rutent-core-host", "party": "rutent-core", "kind": "component", "roles": ["core"] },
+      { "acts": "rutent-operator-signer", "party": "rutent-operator", "kind": "component", "roles": ["operator"] }
+    ],
+    "permissions": [
+      { "acts": "rutent-core-host", "permission": "carry_onward" },
+      { "acts": "rutent-core-host", "permission": "read_node_record" },
+      { "acts": "rutent-core-host", "permission": "read_holding_balance" },
+      { "acts": "rutent-core-host", "permission": "repeat_operation" }
+    ],
+    "scopes": [],
+    "accounts": {},
+    "holding_accounts": [],
+    "publisher_accounts": []
+  }
+}

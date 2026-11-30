@@ -105,17 +105,74 @@ pub const PROV_KEYS_WITHHELD: &[&str] = &[
     "secrets",
 ];
 
+/// The production assembly (`T-030-01`, `REQ-OPS-4`): the core host, which wires Core's three crates
+/// and the libraries to a real deployment. It may depend on Core and the libraries, through their
+/// public paths, and on nothing else of ours; on nothing test-only, in any table
+/// ([`TEST_ONLY_CRATES`], [`PRODUCTION_TEST_ONLY_FEATURES`]); and nothing of ours depends on it, the
+/// scenario assembly included ([`production_assembly_findings`]).
+pub const CORE_HOST: &str = "rutent-core-host";
+
+/// The crates only tests may reach, which the production assembly reaches in none of its tables,
+/// its dev-dependencies included (`T-030-01`): the scenario assembly and the VOS scenarios, the
+/// conformance suites with their stand-ins, and the Wasm stand-ins and simulated provider the
+/// module guests build. A name that reads as one of them ([`is_test_only_crate`]) counts too.
+pub const TEST_ONLY_CRATES: [&str; 7] = [
+    SCENARIOS,
+    "rutent-scenarios-vos",
+    CONFORMANCE,
+    "rutent-sim-provider",
+    "rutent-wasm-guests",
+    "rutent-wasm-standin",
+    "rutent-wasm-role-standin",
+];
+
+/// Whether `name` is a test-only crate of ours: one [`TEST_ONLY_CRATES`] lists, or one whose name says
+/// it is a scenario, a stand-in or a simulation, so a new one is caught before it is listed.
+pub fn is_test_only_crate(name: &str) -> bool {
+    TEST_ONLY_CRATES.contains(&name)
+        || (name.starts_with(OURS)
+            && (name.contains("scenario")
+                || name.contains("standin")
+                || name.contains("stand-in")
+                || name.starts_with("rutent-sim")))
+}
+
+/// Every test-only feature of our crates, which the production assembly turns on nowhere, and no
+/// crate it reaches through its build turns on outside a dev-dependency (`T-030-01`): Core's reader
+/// test hooks and its test kit's seam, the contracts' rule switches, the platform's reported process
+/// id and its jail's layers one at a time, and the conformance suites' reference double.
+pub const PRODUCTION_TEST_ONLY_FEATURES: [(&str, &str); 6] = [
+    ("rutent-core-orch", "reader-test-hooks"),
+    ("rutent-core-orch", "test-support"),
+    ("rutent-contracts", "rule-switches"),
+    ("rutent-prov", "test-support"),
+    ("rutent-prov", "jail-layers"),
+    ("rutent-conformance", "test-support"),
+];
+
 /// The crates of ours that `krate` may depend on (DEC-2).
 ///
 /// The outer libraries, the evidence checker and the conformance suites import nothing of ours but
 /// the contracts. Core's three crates may also reach the four libraries, but not each other: they
 /// talk through the core-internal contract, in the contracts crate (`T-020-01`). The reader host
 /// reaches the contracts and the provider system, for its egress layer only (`T-020-59`). The
-/// scenario assembly may import every crate of ours, the reader host only as a dev-dependency. Any
-/// other crate imports nothing of ours, so no crate but the assembly imports Core, none imports the
-/// assembly, and none but the assembly's tests imports the reader host.
+/// production assembly reaches Core's three crates and the libraries (`T-030-01`). The scenario
+/// assembly may import every crate of ours but the production assembly, the reader host only as a
+/// dev-dependency. Any other crate imports nothing of ours, so no crate but the two assemblies
+/// imports Core, none imports either assembly, and none but the scenario assembly's tests imports
+/// the reader host.
 fn allowed(krate: &str) -> &'static [&'static str] {
     match krate {
+        CORE_HOST => &[
+            "rutent-contracts",
+            "rutent-router",
+            "rutent-stm",
+            "rutent-prov",
+            "rutent-evidence",
+            "rutent-core-orch",
+            "rutent-core-authz",
+            "rutent-core-audit",
+        ],
         "rutent-conformance" | "rutent-router" | "rutent-stm" | "rutent-prov"
         | "rutent-evidence" => &["rutent-contracts"],
         READER_HOST => &["rutent-contracts", "rutent-prov"],
@@ -133,7 +190,8 @@ fn allowed(krate: &str) -> &'static [&'static str] {
 /// Reports the dependencies of the crates named in `krates` that the boundary does not allow.
 ///
 /// Every edge counts, whatever its kind; only the conformance suites may be a dev-dependency of
-/// any crate, and nothing but the scenario assembly may depend on them otherwise. A crate's
+/// any crate but the production assembly, and nothing but the scenario assembly may depend on them
+/// otherwise. Nothing depends on the production assembly, whatever the edge's kind. A crate's
 /// dev-dependency on itself, by its own package name, is no edge between two crates: cargo builds
 /// the same crate for its own tests, as the contracts crate does to turn on its test-only
 /// `rule-switches` feature (`T-020-45`). Only a dev-dependency: a crate depending on itself
@@ -142,12 +200,16 @@ pub fn violations(graph: &Graph, krates: &[&str]) -> Vec<Violation> {
     let mut found = Vec::new();
     for &krate in krates {
         for dep in graph.get(krate).map(Vec::as_slice).unwrap_or_default() {
-            let permitted = (krate == SCENARIOS
-                && dep.name != SCENARIOS
-                && (dep.name != READER_HOST || dep.dev))
-                || allowed(krate).contains(&dep.name.as_str())
-                || (dep.dev && dep.name == "rutent-conformance")
-                || (dep.dev && dep.name == krate);
+            // Nothing of ours depends on the production assembly, and it takes no test-only crate,
+            // not even for its tests (`T-030-01`).
+            let permitted = dep.name != CORE_HOST
+                && !(krate == CORE_HOST && is_test_only_crate(&dep.name))
+                && ((krate == SCENARIOS
+                    && dep.name != SCENARIOS
+                    && (dep.name != READER_HOST || dep.dev))
+                    || allowed(krate).contains(&dep.name.as_str())
+                    || (dep.dev && dep.name == "rutent-conformance")
+                    || (dep.dev && dep.name == krate));
             if !permitted {
                 found.push(Violation {
                     krate: krate.to_string(),
@@ -340,6 +402,151 @@ pub fn test_only_features_outside_tests(root: &Path) -> std::io::Result<Vec<(Str
         let text = std::fs::read_to_string(root.join(&member).join("Cargo.toml"))?;
         for at in test_only_features_enabled(&text).map_err(|e| bad(format!("{member}: {e}")))? {
             found.push((member.clone(), at));
+        }
+    }
+    Ok(found)
+}
+
+/// What breaks the production assembly's rule (`T-030-01`, `REQ-OPS-4`, `DEC-2`) among `manifests`, the members'
+/// manifests as text, each finding as `crate: what`:
+///
+/// - an edge to the production assembly, from any crate and of any kind: nothing of ours depends on it;
+/// - an edge from it the boundary doesn't allow ([`violations`]), a test-only crate of any kind among them
+///   ([`is_test_only_crate`]);
+/// - a test-only feature ([`PRODUCTION_TEST_ONLY_FEATURES`]) it turns on in any of its tables or its own
+///   `[features]`, a dev-dependency's included, since a feature its tests turn on is built into the library they test;
+/// - a test-only feature that a crate its build reaches (its dependencies' and build-dependencies' closure, among the
+///   manifests given) turns on in a dependency, a build-dependency or its `[features]`: cargo would build the assembly
+///   with it on.
+///
+/// A manifest the production assembly's build reaches that isn't among `manifests` is reported too, failing closed.
+///
+/// # Errors
+///
+/// Where a manifest isn't TOML with a package name, or uses a form the check doesn't follow.
+pub fn production_assembly_findings(manifests: &[&str]) -> Result<Vec<String>, String> {
+    let mut texts: BTreeMap<String, &str> = BTreeMap::new();
+    let mut graph = Graph::new();
+    for text in manifests {
+        let (name, deps) = parse_manifest(text)?;
+        texts.insert(name.clone(), text);
+        graph.insert(name, deps);
+    }
+    let mut found = Vec::new();
+    for (krate, deps) in &graph {
+        for dep in deps {
+            if dep.name == CORE_HOST {
+                found.push(format!("{krate}: depends on {CORE_HOST}"));
+            }
+        }
+    }
+    let Some(text) = texts.get(CORE_HOST) else {
+        return Ok(found);
+    };
+    for v in violations(&graph, &[CORE_HOST]) {
+        if v.dep != CORE_HOST {
+            found.push(format!("{}: depends on {}", v.krate, v.dep));
+        }
+    }
+    for (at, krate, feature) in features_turned_on(text, true)? {
+        found.push(format!("{CORE_HOST}: turns on {krate}/{feature} at {at}"));
+    }
+    // The build's closure: what the assembly's own dependencies and build-dependencies reach.
+    let mut reached: Vec<String> = Vec::new();
+    let mut next: Vec<String> = build_edges(text)?;
+    while let Some(krate) = next.pop() {
+        if reached.contains(&krate) || krate == CORE_HOST {
+            continue;
+        }
+        reached.push(krate.clone());
+        let Some(manifest) = texts.get(&krate) else {
+            found.push(format!("{krate}: reached by {CORE_HOST}'s build and not read"));
+            continue;
+        };
+        for (at, of, feature) in features_turned_on(manifest, false)? {
+            found.push(format!("{krate}: turns on {of}/{feature} at {at}, in {CORE_HOST}'s build"));
+        }
+        next.extend(build_edges(manifest)?);
+    }
+    Ok(found)
+}
+
+/// [`production_assembly_findings`] over the workspace rooted at `root`.
+///
+/// # Errors
+///
+/// Where a manifest can't be read or parsed.
+pub fn production_assembly_findings_in(root: &Path) -> std::io::Result<Vec<String>> {
+    let bad = |m: String| std::io::Error::new(std::io::ErrorKind::InvalidData, m);
+    let root_manifest = std::fs::read_to_string(root.join("Cargo.toml"))?;
+    let mut texts = Vec::new();
+    for member in members(&root_manifest).map_err(|e| bad(format!("Cargo.toml: {e}")))? {
+        texts.push(std::fs::read_to_string(root.join(&member).join("Cargo.toml"))?);
+    }
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    production_assembly_findings(&texts).map_err(bad)
+}
+
+/// The crates of ours `text` names in its `[dependencies]` and `[build-dependencies]`: what its build links.
+fn build_edges(text: &str) -> Result<Vec<String>, String> {
+    let (_, deps) = parse_manifest(text)?;
+    Ok(deps.into_iter().filter(|d| !d.dev).map(|d| d.name).collect())
+}
+
+/// Each test-only feature ([`PRODUCTION_TEST_ONLY_FEATURES`]) `text` turns on, as `(where, crate, feature)`: in its
+/// `[dependencies]` and `[build-dependencies]`, its `[dev-dependencies]` where `dev` is set, any list of its
+/// `[features]`, its own `default` among them.
+fn features_turned_on(text: &str, dev: bool) -> Result<Vec<(String, String, String)>, String> {
+    let doc = document(text)?;
+    let root = doc.as_item().as_table_like().ok_or("not a table")?;
+    let name = root
+        .get("package")
+        .and_then(|p| p.get("name"))
+        .and_then(|n| n.as_str())
+        .ok_or("no package name")?;
+    let names = |item: &toml_edit::Item| -> Vec<String> {
+        item.as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let tables: &[&str] = if dev {
+        &DEP_TABLES
+    } else {
+        &["dependencies", "build-dependencies"]
+    };
+    let mut found = Vec::new();
+    for (krate, feature) in PRODUCTION_TEST_ONLY_FEATURES {
+        for table in tables {
+            let Some(entry) = root
+                .get(table)
+                .and_then(|t| t.as_table_like())
+                .and_then(|t| t.get(krate))
+            else {
+                continue;
+            };
+            let on = entry
+                .as_table_like()
+                .and_then(|spec| spec.get("features"))
+                .is_some_and(|f| names(f).iter().any(|n| n == feature));
+            if on {
+                found.push((format!("{table}.{krate}"), krate.to_owned(), feature.to_owned()));
+            }
+        }
+        if let Some(features) = root.get("features").and_then(|f| f.as_table_like()) {
+            for (key, list) in features.iter() {
+                let on = names(list).iter().any(|n| {
+                    n == &format!("{krate}/{feature}")
+                        || n == &format!("{krate}?/{feature}")
+                        || (name == krate && n == feature)
+                });
+                if on {
+                    found.push((format!("features.{key}"), krate.to_owned(), feature.to_owned()));
+                }
+            }
         }
     }
     Ok(found)

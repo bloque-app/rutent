@@ -1,0 +1,282 @@
+//! The state machine's host, as the core host feeds it (`T-030-01`'s ports; `DEC-26`, ADR-0002): every input the log
+//! takes, in the log's order, is submitted to a host of the host contract running `rutent-stm`'s `Stm`.
+//!
+//! Two hosts, as the settings choose:
+//!
+//! - **Served** ([`Served`]): a host served by another process over the host server's wire, one JSON request per line on
+//!   its standard input and one answer per line on its standard output. This is how VOS's replicas are reached: the
+//!   client links VOS, whose licence keeps it out of this workspace's lock (`T-010-05`), so it runs in a process of its
+//!   own, as `rutent-stm-vos-serve` does for the VOS scenarios. The wire's types are `rutent-stm-vos-wire`'s, written
+//!   here again over the contract's own types, since that crate is a member of the client's workspace, not this one.
+//!   Which server runs, and on which replicas, is the deployment's (`T-030-02`, `T-030-06`).
+//! - **Purpose-built** ([`purpose_built`]): ADR-0002's fallback on this host's disk.
+//!
+//! **Fed from the log, every time.** The host takes each input once (`exactly-once`): a repeat is answered with its
+//! first record. So a host that starts feeds every input the log holds from the first, and the state machine holds what
+//! the log does whatever the host held before; nothing is fed that the log doesn't hold.
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use rutent_contracts::core_internal::{Entry, What};
+use rutent_contracts::state_machine::host::{Delivery, Host, HostError, RefusalRecord};
+use rutent_contracts::state_machine::host::TransitionRecord;
+use rutent_contracts::state_machine::{Id, Order, RecordedInput};
+use rutent_stm::Stm;
+use rutent_stm::purpose_built_store::{DiskStore, PurposeBuiltHost};
+use serde::{Deserialize, Serialize};
+
+use crate::settings;
+
+/// A host running `Stm`, as the core host feeds and reads it.
+pub trait Machine {
+    /// Records and applies one input.
+    ///
+    /// # Errors
+    ///
+    /// As the host refuses or fails.
+    fn submit(&mut self, input: RecordedInput) -> Result<Delivery, HostError>;
+    /// Every order with a record.
+    ///
+    /// # Errors
+    ///
+    /// As the host fails.
+    fn orders(&mut self) -> Result<Vec<Id>, HostError>;
+    /// An order's current state.
+    ///
+    /// # Errors
+    ///
+    /// As the host fails.
+    fn state(&mut self, order: &Id) -> Result<Option<Order>, HostError>;
+}
+
+/// The purpose-built store's host on its directory.
+///
+/// # Errors
+///
+/// As the host refuses to open.
+pub fn purpose_built(dir: &std::path::Path) -> Result<Box<dyn Machine>, HostError> {
+    std::fs::create_dir_all(dir).map_err(|e| HostError::Unavailable {
+        reason: format!("{}: {e}", dir.display()),
+    })?;
+    Ok(Box::new(Hosted(PurposeBuiltHost::<Stm>::open(
+        DiskStore::at(dir),
+    )?)))
+}
+
+/// The host `settings` name.
+///
+/// # Errors
+///
+/// As the host refuses to open, or its server to start.
+pub fn open(settings: &settings::StateMachine) -> Result<Box<dyn Machine>, HostError> {
+    match settings {
+        settings::StateMachine::PurposeBuilt { dir } => purpose_built(dir),
+        settings::StateMachine::Served { program, args } => {
+            Ok(Box::new(Served::start(program, args)?))
+        }
+    }
+}
+
+/// Any host of the host contract running `Stm`, as a [`Machine`].
+struct Hosted<H>(H);
+
+impl<H: Host<Stm>> Machine for Hosted<H> {
+    fn submit(&mut self, input: RecordedInput) -> Result<Delivery, HostError> {
+        self.0.submit(input)
+    }
+
+    fn orders(&mut self) -> Result<Vec<Id>, HostError> {
+        self.0.orders()
+    }
+
+    fn state(&mut self, order: &Id) -> Result<Option<Order>, HostError> {
+        self.0.state(order)
+    }
+}
+
+/// One call on the host server's wire (`rutent-stm-vos-wire`'s `Request`).
+#[derive(Debug, Serialize)]
+#[serde(tag = "call", rename_all = "snake_case")]
+enum Request<'a> {
+    Open,
+    Submit { input: &'a RecordedInput },
+    Orders,
+    State { order: &'a Id },
+}
+
+/// One answer on the wire (`rutent-stm-vos-wire`'s `Answer`).
+#[derive(Debug, Deserialize)]
+#[serde(tag = "answer", rename_all = "snake_case")]
+enum Answer {
+    Done,
+    Recorded { record: TransitionRecord },
+    AlreadyRecorded { record: TransitionRecord },
+    Orders { orders: Vec<Id> },
+    State { state: Option<Order> },
+    Failed { error: WireError },
+}
+
+/// A host error, as the wire carries it (`rutent-stm-vos-wire`'s `Error`).
+#[derive(Debug, Deserialize)]
+#[serde(tag = "error", rename_all = "snake_case")]
+enum WireError {
+    RecordIdReused { refusal: Box<RefusalRecord> },
+    Halted,
+    NotHalted,
+    SnapshotRefused { reason: String },
+    ImportIncomplete,
+    Unavailable { reason: String },
+}
+
+impl From<WireError> for HostError {
+    fn from(e: WireError) -> Self {
+        match e {
+            WireError::RecordIdReused { refusal } => HostError::RecordIdReused { refusal },
+            WireError::Halted => HostError::Halted,
+            WireError::NotHalted => HostError::NotHalted,
+            WireError::SnapshotRefused { reason } => HostError::SnapshotRefused { reason },
+            WireError::ImportIncomplete => HostError::ImportIncomplete,
+            WireError::Unavailable { reason } => HostError::Unavailable { reason },
+        }
+    }
+}
+
+/// A host served by another process over the wire.
+pub struct Served {
+    child: Child,
+    to: ChildStdin,
+    from: BufReader<ChildStdout>,
+}
+
+fn unavailable(reason: impl Into<String>) -> HostError {
+    HostError::Unavailable {
+        reason: reason.into(),
+    }
+}
+
+impl Served {
+    /// Starts the server `program` with `args`, and opens its host.
+    ///
+    /// # Errors
+    ///
+    /// Where the server can't be started, or its host doesn't open.
+    pub fn start(program: &std::path::Path, args: &[String]) -> Result<Self, HostError> {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| unavailable(format!("{}: {e}", program.display())))?;
+        let to = child.stdin.take().ok_or_else(|| unavailable("no stdin"))?;
+        let from = BufReader::new(child.stdout.take().ok_or_else(|| unavailable("no stdout"))?);
+        let mut served = Served { child, to, from };
+        match served.call(&Request::Open)? {
+            Answer::Done => Ok(served),
+            other => Err(unavailable(format!("the server opened no host: {other:?}"))),
+        }
+    }
+
+    fn call(&mut self, request: &Request<'_>) -> Result<Answer, HostError> {
+        let mut line = serde_json::to_vec(request).map_err(|e| unavailable(e.to_string()))?;
+        line.push(b'\n');
+        self.to
+            .write_all(&line)
+            .and_then(|()| self.to.flush())
+            .map_err(|e| unavailable(format!("the server: {e}")))?;
+        let mut answer = String::new();
+        let read = self
+            .from
+            .read_line(&mut answer)
+            .map_err(|e| unavailable(format!("the server: {e}")))?;
+        if read == 0 {
+            return Err(unavailable("the server ended"));
+        }
+        match serde_json::from_str(&answer).map_err(|e| unavailable(e.to_string()))? {
+            Answer::Failed { error } => Err(error.into()),
+            answer => Ok(answer),
+        }
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Machine for Served {
+    fn submit(&mut self, input: RecordedInput) -> Result<Delivery, HostError> {
+        match self.call(&Request::Submit { input: &input })? {
+            Answer::Recorded { record } => Ok(Delivery::Recorded(record)),
+            Answer::AlreadyRecorded { record } => Ok(Delivery::AlreadyRecorded(record)),
+            other => Err(unavailable(format!("not a submit's answer: {other:?}"))),
+        }
+    }
+
+    fn orders(&mut self) -> Result<Vec<Id>, HostError> {
+        match self.call(&Request::Orders)? {
+            Answer::Orders { orders } => Ok(orders),
+            other => Err(unavailable(format!("not the orders: {other:?}"))),
+        }
+    }
+
+    fn state(&mut self, order: &Id) -> Result<Option<Order>, HostError> {
+        match self.call(&Request::State { order })? {
+            Answer::State { state } => Ok(state),
+            other => Err(unavailable(format!("not a state: {other:?}"))),
+        }
+    }
+}
+
+/// The inputs the log holds, in its order.
+pub fn inputs_of(entries: &[(rutent_contracts::core_internal::Receipt, Entry)]) -> Vec<RecordedInput> {
+    entries
+        .iter()
+        .filter_map(|(_, e)| match e {
+            Entry::Verified(v) => match &v.what {
+                What::Input { input } => Some(input.clone()),
+                _ => None,
+            },
+            Entry::Stated(_) => None,
+        })
+        .collect()
+}
+
+/// The machine, and how far into the log's inputs it has been fed.
+pub struct Feed {
+    machine: Box<dyn Machine>,
+    fed: usize,
+}
+
+impl Feed {
+    /// A feed into `machine`, which has been fed nothing by this host yet.
+    pub fn new(machine: Box<dyn Machine>) -> Self {
+        Self { machine, fed: 0 }
+    }
+
+    /// Feeds every input of `inputs`, the log's in its order, past the ones already fed.
+    ///
+    /// # Errors
+    ///
+    /// The host's first failure: what follows it is fed on the next call.
+    pub fn feed(&mut self, inputs: &[RecordedInput]) -> Result<(), HostError> {
+        while let Some(input) = inputs.get(self.fed) {
+            self.machine.submit(input.clone())?;
+            self.fed += 1;
+        }
+        Ok(())
+    }
+
+    /// How many inputs it fed.
+    pub fn fed(&self) -> usize {
+        self.fed
+    }
+
+    /// The machine, to read.
+    pub fn machine(&mut self) -> &mut dyn Machine {
+        &mut *self.machine
+    }
+}

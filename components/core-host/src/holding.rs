@@ -1,0 +1,188 @@
+//! The operator's holding accounts, as the core host gives them to Core (`T-030-01`'s ports; `T-020-26`, `T-020-33`,
+//! `T-020-46`): the register of holding accounts from the settings, each account at a public node opened again from the
+//! register's node, provider and asset as the host starts (`Holdings::reopen_account`, the holding register's asset of
+//! `F-020`'s notes), its wallet asked through the platform in a statement the operator signs.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use rutent_contracts::core_internal::Entry;
+use rutent_contracts::module_interface::PlatformRefusal;
+use rutent_contracts::router_api::PolicyBounds;
+use rutent_contracts::state_machine::SegmentPlan;
+use rutent_core_orch::segments::{Landed, Landings};
+use rutent_core_orch::snapshot::Clock;
+use rutent_core_orch::stuck::{LogRead, OperatorSigns, Show, Wallets, Withdrawals};
+use rutent_prov::holding::wallet::{HandedOnStart, Holdings, Operator, StartError, WalletError};
+use rutent_prov::module::platform::{Platform, World};
+
+use crate::platform::Running;
+use crate::stores::CoreLog;
+
+/// The log, as the mover reads it: the log's own handle, so every read is of the log as it stands then.
+pub struct LogHandle(pub std::rc::Rc<RefCell<CoreLog>>);
+
+impl LogRead for LogHandle {
+    fn entries(&self) -> Vec<Entry> {
+        self.0
+            .borrow()
+            .entries()
+            .iter()
+            .map(|(_, entry)| entry.clone())
+            .collect()
+    }
+}
+
+/// The operator's holding accounts, asked through the platform's wallets for a hand-on's withdrawal: the operator's
+/// statement signed with the operator's key and shown to the mover before the wallet is handed it.
+pub struct HeldWallets<'a, 'b> {
+    /// The host's holding accounts.
+    pub holdings: &'a RefCell<Holdings>,
+    /// The platform, shared with the mover's other calls.
+    pub running: &'a RefCell<Running<'b>>,
+    /// The operator's key, its own copy.
+    pub key: crate::keys::Operator,
+    /// The bounds the statement is made in.
+    pub bounds: &'a PolicyBounds,
+    /// The operator's maker.
+    pub maker: rutent_contracts::router_api::Id,
+    /// Core's clock.
+    pub clock: &'a dyn Clock,
+    /// What the log holds for each order at each node (`Segments::resting_totals`).
+    pub resting: BTreeMap<(String, String), rutent_contracts::router_api::Amount>,
+}
+
+impl Withdrawals for HeldWallets<'_, '_> {
+    fn holder(&self, node: &str) -> Option<String> {
+        self.holdings
+            .borrow()
+            .account(node)
+            .map(|account| account.provider().to_owned())
+    }
+
+    fn withdraw(
+        &mut self,
+        route: &[SegmentPlan],
+        order: &str,
+        amount: &str,
+        asked: &mut Show<'_>,
+    ) -> Result<HandedOnStart, StartError> {
+        let made_at = self
+            .clock
+            .now()
+            .timestamp()
+            .ok_or(StartError::Wallet(WalletError::NotAnswered(
+                PlatformRefusal::Unavailable,
+            )))?;
+        let mut running = self.running.borrow_mut();
+        let operator = OperatorSigns::new(&mut self.key, self.bounds, self.maker.clone(), made_at);
+        Wallets {
+            holdings: &mut self.holdings.borrow_mut(),
+            platform: &mut *running.platform,
+            operator: &operator,
+            resting: &self.resting,
+        }
+        .withdraw(route, order, amount, asked)
+    }
+}
+
+/// The operator's holding accounts, as the segments land the value that settles at their nodes (`T-020-33`).
+pub struct Landing<'a, W: World, O: Operator> {
+    /// The host's holding accounts.
+    pub holdings: &'a mut Holdings,
+    /// The platform.
+    pub platform: &'a mut Platform<W>,
+    /// The operator, whose key signs.
+    pub operator: &'a O,
+}
+
+impl<W: World, O: Operator> Landings for Landing<'_, W, O> {
+    fn holds(&self, node: &str) -> bool {
+        self.holdings.account(node).is_some()
+    }
+
+    fn land(
+        &mut self,
+        node: &str,
+        asset: &str,
+        order: &str,
+        amount: &rutent_contracts::router_api::Amount,
+    ) -> Landed {
+        answered(self.holdings.land(
+            self.platform,
+            self.operator,
+            node,
+            asset,
+            order,
+            amount.as_str(),
+        ))
+    }
+
+    fn release(
+        &mut self,
+        node: &str,
+        asset: &str,
+        order: &str,
+        amount: &rutent_contracts::router_api::Amount,
+    ) -> Landed {
+        answered(self.holdings.release(
+            self.platform,
+            self.operator,
+            node,
+            asset,
+            order,
+            amount.as_str(),
+        ))
+    }
+
+    fn restarted(&self, node: &str) -> bool {
+        self.holdings.restarted(self.platform, node)
+    }
+
+    fn restore(
+        &mut self,
+        node: &str,
+        asset: &str,
+        order: &str,
+        amount: &rutent_contracts::router_api::Amount,
+    ) -> Landed {
+        if self
+            .holdings
+            .account(node)
+            .is_none_or(|account| account.asset() != asset)
+        {
+            return Landed::Unconfirmed;
+        }
+        // A module that runs no process now, one a restarted platform holds until the operator confirms it among
+        // others, was asked nothing: it is asked again once it runs.
+        let Some(transaction) = self
+            .holdings
+            .restore_transaction(self.platform, node, order)
+        else {
+            return Landed::NotNow;
+        };
+        answered(
+            self.holdings
+                .restore(
+                    self.platform,
+                    self.operator,
+                    node,
+                    order,
+                    amount.as_str(),
+                    transaction.as_str(),
+                )
+                .map(|_| ()),
+        )
+    }
+}
+
+/// What the wallet's answer to a landing or a release says to Core: only a refusal that moved nothing is asked again.
+fn answered(result: Result<(), WalletError>) -> Landed {
+    match result {
+        Ok(()) => Landed::Placed,
+        Err(WalletError::NotAnswered(
+            PlatformRefusal::Unavailable | PlatformRefusal::StatementKeyUnavailable,
+        )) => Landed::NotNow,
+        Err(_) => Landed::Unconfirmed,
+    }
+}
