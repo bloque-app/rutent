@@ -28,9 +28,13 @@ use crate::config::{READ_FRAMES, ReaderConfig, WRITE_BYTES, WRITE_FRAMES};
 use crate::egress::{ReaderEgress, Relay, Serving};
 use crate::host::ReaderState;
 use crate::jail;
+use crate::keys::{resolve_seal_key, seal_holds, seal_state};
 use crate::records::START_UP;
 use crate::time::past;
-use crate::wire::{FromReader, ReceiveResult, RpcResult, ToReader, read_frame, write_frame};
+use crate::wire::{
+    FromReader, ReceiveResult, RpcResult, SealResult, ToReader, read_frame, write_frame,
+};
+use rutent_prov::keys::Resolver;
 
 /// The most lines the host keeps of a reader's log.
 const LOG_LINES: usize = 256;
@@ -204,6 +208,7 @@ impl Running {
 
 pub(crate) struct Worker {
     config: Arc<ReaderConfig>,
+    keys: Arc<dyn Resolver + Send + Sync>,
     egress: ReaderEgress,
     shared: Arc<Shared>,
     events: Receiver<Event>,
@@ -217,6 +222,7 @@ pub(crate) struct Worker {
 impl Worker {
     pub(crate) fn new(
         config: Arc<ReaderConfig>,
+        keys: Arc<dyn Resolver + Send + Sync>,
         egress: ReaderEgress,
         shared: Arc<Shared>,
         events: Receiver<Event>,
@@ -224,6 +230,7 @@ impl Worker {
     ) -> Self {
         Worker {
             config,
+            keys,
             egress,
             shared,
             events,
@@ -587,6 +594,17 @@ impl Worker {
             .is_some_and(|n| n.to_string() == id.as_str())
     }
 
+    /// The reader's sealing key, resolved now from the store, given up with an egress call's bound or the phase's end:
+    /// `None` if none is configured or the store gives none.
+    fn seal_secret(&self) -> Option<rutent_contracts::module_interface::SecretValue> {
+        let key = self.config.state_seal_key.as_deref()?;
+        let due = self.serving().until.map_or(
+            Instant::now() + self.config.limits.egress_give_up_after(),
+            |until| until.min(Instant::now() + self.config.limits.egress_give_up_after()),
+        );
+        resolve_seal_key(&*self.keys, &self.config.name, key, Some(due)).ok()
+    }
+
     /// Hands the reader what one of its connections gave, as it arrived, and counts it out of the connection's window
     /// once it is with the reader's writer. A connection's end is news only if the reader hadn't closed it itself.
     fn on_relayed(&mut self, conn: u64, result: ReceiveResult) {
@@ -623,7 +641,11 @@ impl Worker {
         }
         let counted = match frame {
             FromReader::Rpc { .. } => Some(false),
-            FromReader::Open { .. } | FromReader::Send { .. } => Some(true),
+            // A seal is a call to the key store, about the reader's own state, not a question's.
+            FromReader::Open { .. }
+            | FromReader::Send { .. }
+            | FromReader::Seal { .. }
+            | FromReader::CheckSeal { .. } => Some(true),
             _ => None,
         };
         if let Some(background) = counted
@@ -692,6 +714,39 @@ impl Worker {
                 }
             }
             FromReader::Close { conn } => self.egress.close(conn),
+            FromReader::Seal { call, digest } => {
+                let result = match self.seal_secret() {
+                    Some(secret) => match seal_state(
+                        &secret,
+                        &self.config.statement_key,
+                        &self.config.name,
+                        &self.config.network,
+                        &digest,
+                    ) {
+                        Ok(seal) => SealResult::Sealed { seal },
+                        Err(_) => SealResult::Refused {
+                            why: "not_sealed".to_owned(),
+                        },
+                    },
+                    None => SealResult::Refused {
+                        why: "no_seal_key".to_owned(),
+                    },
+                };
+                self.send(&ToReader::Sealed { call, result });
+            }
+            FromReader::CheckSeal { call, digest, seal } => {
+                let holds = self.seal_secret().is_some_and(|secret| {
+                    seal_holds(
+                        &secret,
+                        &self.config.statement_key,
+                        &self.config.name,
+                        &self.config.network,
+                        &digest,
+                        &seal,
+                    )
+                });
+                self.send(&ToReader::SealChecked { call, holds });
+            }
             FromReader::Answer { answer } => {
                 let Phase::Asking {
                     question,
@@ -790,6 +845,20 @@ mod tests {
         ConnectError, Connector, Dial, Dialer, NameResolver, Request, Response,
     };
 
+    /// A key store that holds nothing: the worker under test seals nothing.
+    struct NoKeys;
+
+    impl rutent_prov::keys::Resolver for NoKeys {
+        fn resolve(
+            &self,
+            _provider: &rutent_contracts::module_interface::Identifier,
+            _name: &rutent_contracts::module_interface::Name,
+        ) -> Result<rutent_contracts::module_interface::SecretValue, rutent_prov::keys::ResolveError>
+        {
+            Err(rutent_prov::keys::ResolveError::NotFound)
+        }
+    }
+
     /// A network that reaches nothing: the worker under test asks it nothing.
     struct Nowhere;
 
@@ -845,6 +914,7 @@ mod tests {
             statement_key: rutent_conformance::signing::public_key(&SigningKey::from_bytes(
                 &[3u8; 32],
             )),
+            state_seal_key: None,
             light_client: None,
             limits: ReaderLimits {
                 pending: MAX_PENDING,
@@ -859,7 +929,15 @@ mod tests {
         let egress =
             ReaderEgress::new(config.clone(), network, Arc::new(MemoryRecords::new())).unwrap();
         let (events, receiver) = std::sync::mpsc::channel();
-        let mut worker = Worker::new(config, egress, Arc::new(Shared::new()), receiver, events);
+        let keys: Arc<dyn rutent_prov::keys::Resolver + Send + Sync> = Arc::new(NoKeys);
+        let mut worker = Worker::new(
+            config,
+            keys,
+            egress,
+            Arc::new(Shared::new()),
+            receiver,
+            events,
+        );
 
         // The slow question is with the reader; behind it wait as many questions as the bound lets, each of them
         // already past its deadline.

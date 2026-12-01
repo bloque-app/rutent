@@ -70,6 +70,12 @@ pub fn secret_of(reader: &str) -> SecretValue {
     SecretValue::new(base64url(&key_of(reader).to_bytes())).expect("a secret")
 }
 
+/// The private half of a reader's sealing key, another key than its statement key: the seed `key_of` gives for the
+/// reader's name with `/seal` after it.
+pub fn seal_secret_of(reader: &str) -> SecretValue {
+    SecretValue::new(base64url(&key_of(&format!("{reader}/seal")).to_bytes())).expect("a secret")
+}
+
 /// The public half: the reader's listed statement key.
 pub fn listed_key(reader: &str) -> PublicKey {
     public_key(&key_of(reader))
@@ -238,6 +244,7 @@ pub fn rpc_reader(name: &str, hostile: &[&str]) -> ReaderConfig {
         program: standin(),
         args,
         statement_key: listed_key(name),
+        state_seal_key: None,
         light_client: None,
         limits: limits(),
     }
@@ -271,6 +278,7 @@ pub fn light_reader(
         program: standin(),
         args,
         statement_key: listed_key(name),
+        state_seal_key: None,
         light_client: Some(rule),
         limits: limits(),
     }
@@ -331,6 +339,12 @@ pub fn keys_of(readers: &[ReaderConfig]) -> Arc<MemoryKeys> {
             ),
             secret_of(reader.name.as_str()),
         );
+        if let Some(seal) = &reader.state_seal_key {
+            keys.keys.lock().unwrap().insert(
+                (reader.name.as_str().to_owned(), seal.clone()),
+                seal_secret_of(reader.name.as_str()),
+            );
+        }
     }
     Arc::new(keys)
 }

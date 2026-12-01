@@ -88,6 +88,7 @@ impl Host {
             let shared = Arc::new(Shared::new());
             let worker = Worker::new(
                 reader.clone(),
+                services.keys.clone(),
                 egress,
                 shared.clone(),
                 receiver,

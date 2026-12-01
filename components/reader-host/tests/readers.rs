@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use rutent_contracts::reader::{Answered, NetworkIdentity, Standing};
 use rutent_contracts::router_api::Version;
-use rutent_reader_host::{Host, HostConfig, ReaderState, Services};
+use rutent_reader_host::{Host, HostConfig, ReaderConfig, ReaderState, Services};
 
 const READY: Duration = Duration::from_secs(30);
 
@@ -764,4 +764,71 @@ fn light_clients_background_traffic_is_held_to_its_own_budget_and_never_stops_a_
         "{:?}",
         rig.host.log(&over_budget.name)
     );
+}
+
+// verifies: DEC-28, REQ-MDL-6
+#[test]
+fn host_seals_a_light_clients_saved_state_with_a_key_the_reader_never_holds() {
+    // `T-031-02` part 4, the host's half. The reader has its saved state's digest sealed by the host, with a key the
+    // host resolves from the store under the reader's name, and checks it: the seal holds for that digest alone, and a
+    // seal changed by one character holds for none. Every frame the reader reads is logged (`inspect`): the key is in
+    // none of them.
+    let peer = Peer::serve(GENESIS, true);
+    let mut sealed = light_reader(
+        "kreivo",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(2),
+        &["seal", "inspect"],
+    );
+    sealed.state_seal_key = Some("state-seal".to_owned());
+    // One with no sealing key: its state is never sealed, so it never resumes from one.
+    let unsealed = light_reader(
+        "kreivo-b",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(2),
+        &["seal"],
+    );
+    let rig = Rig::start(
+        vec![sealed.clone(), unsealed.clone()],
+        Arc::new(StubConnector::default()),
+        &[("peer-a.kreivo.example", &peer)],
+    );
+    for reader in [&sealed, &unsealed] {
+        assert!(
+            rig.host.wait_ready(&reader.name, READY),
+            "{:?}",
+            rig.host.log(&reader.name)
+        );
+    }
+    let seen = |reader: &ReaderConfig, what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let log = rig.host.log(&reader.name);
+            if let Some(line) = log.iter().find(|l| l.starts_with("seal: ")) {
+                return line.clone();
+            }
+            assert!(Instant::now() < deadline, "{what}: {log:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    assert_eq!(
+        seen(&sealed, "sealed"),
+        "seal: holds=true other_digest=false tampered=false"
+    );
+    assert_eq!(seen(&unsealed, "unsealed"), "seal: refused no_seal_key");
+    let key = seal_secret_of("kreivo");
+    let log = rig.host.log(&sealed.name);
+    assert!(
+        log.iter().any(|l| l.starts_with("frame "))
+            && !log.iter().any(|l| l.contains(key.as_str())),
+        "no frame the reader read carries its sealing key"
+    );
+
+    // A configuration that names the statement key as the sealing key, or seals an RPC pool's reader, is refused.
+    let mut across = sealed.clone();
+    across.state_seal_key = Some(across.statement_key.as_str().to_owned());
+    assert!(host_config(vec![across]).check().is_err());
+    let mut pool = rpc_reader("base", &[]);
+    pool.state_seal_key = Some("state-seal".to_owned());
+    assert!(host_config(vec![pool]).check().is_err());
 }

@@ -47,6 +47,12 @@ pub struct ReaderConfig {
     /// key's text, under the reader's name, as the platform resolves a provider's, and never hands it to the reader's
     /// process (`REQ-MDL-6` applied to readers).
     pub statement_key: PublicKey,
+    /// The name, in the key store under the reader's name, of the key the host seals the reader's saved state with
+    /// (`T-031-02` part 4): a light client's alone. The host resolves it when it seals or checks a seal, and never
+    /// hands it to the reader's process; it may not be the reader's statement key. A light client without one can't
+    /// have a saved state sealed, so it never resumes from one and syncs from its pinned chain spec each start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_seal_key: Option<String>,
     /// What a light-client reader may reach: required for `light_client`, refused for `rpc_pool`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light_client: Option<LightClientRule>,
@@ -231,6 +237,22 @@ impl HostConfig {
                 }
                 (TrustRule::RpcPool { .. }, Some(_)) => {
                     return bad(&reader.name, "an rpc pool's reader reaches its pool alone");
+                }
+                _ if reader.state_seal_key.is_some() && reader.light_client.is_none() => {
+                    return bad(
+                        &reader.name,
+                        "only a light client has a saved state to seal",
+                    );
+                }
+                _ if reader.state_seal_key.as_deref().is_some_and(|k| {
+                    k == reader.statement_key.as_str()
+                        || rutent_contracts::module_interface::Name::new(k).is_none()
+                }) =>
+                {
+                    return bad(
+                        &reader.name,
+                        "a sealing key is named, and is not the statement key",
+                    );
                 }
                 (_, Some(rule)) if rule.max_connections == 0 || rule.ports.is_empty() => {
                     return bad(

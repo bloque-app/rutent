@@ -19,7 +19,8 @@
 //! it was handed without checking), `no-call` (answers a movement without asking its network), `flood` (asks the pool
 //! without end and never reads) `busy` (asks the pool without end, reading each reply, and never answers) `stream` (keeps sends to a silent
 //! peer, and never answers), `pipeline` (keeps two slow pool requests queued ahead of each reply, and never answers)
-//! `chatty` (sends its first peer ten lines it never gets an answer to on each question, before it answers), and
+//! `seal` (once its checks pass, has the host seal a saved state's digest, checks that seal, the seal under another
+//! digest and a tampered seal, and logs the three results), `chatty` (sends its first peer ten lines it never gets an answer to on each question, before it answers), and
 //! `subscribe` (once its checks pass, sends its first peer `subscribe\n` once, reads the three lines the peer then
 //! streams with no further send, and logs how many lines came in how many frames),
 //! `inspect` (logs its arguments, its environment and every frame it reads) and `probe-network=<address:port>` (tries
@@ -38,7 +39,7 @@ use rutent_contracts::reader::{
 use rutent_contracts::router_api::{Amount, Id};
 use rutent_reader_host::config::Protocol;
 use rutent_reader_host::wire::{
-    FromReader, OpenResult, ReceiveResult, RpcResult, ToReader, read_frame, write_frame,
+    FromReader, OpenResult, ReceiveResult, RpcResult, SealResult, ToReader, read_frame, write_frame,
 };
 use serde_json::{Value, json};
 
@@ -180,6 +181,52 @@ impl Reader {
         let lines = String::from_utf8_lossy(&text).lines().count();
         self.io
             .log(format!("subscribed: {lines} lines in {frames} frames"));
+    }
+
+    /// Asks the host to seal a saved state's digest, and to check that seal, the same seal under another digest, and a
+    /// tampered seal (`T-031-02` part 4). Logs what it got.
+    fn seal_round(&mut self) {
+        let (digest, other) = ("ab".repeat(32), "cd".repeat(32));
+        let call = self.next_call();
+        self.io.send(&FromReader::Seal {
+            call,
+            digest: digest.clone(),
+        });
+        let seal = match self.io.receive() {
+            ToReader::Sealed {
+                call: c,
+                result: SealResult::Sealed { seal },
+            } if c == call => seal,
+            ToReader::Sealed {
+                result: SealResult::Refused { why },
+                ..
+            } => {
+                self.io.log(format!("seal: refused {why}"));
+                return;
+            }
+            _ => std::process::exit(4),
+        };
+        let check = |reader: &mut Reader, digest: &str, seal: &str| {
+            let call = reader.next_call();
+            reader.io.send(&FromReader::CheckSeal {
+                call,
+                digest: digest.to_owned(),
+                seal: seal.to_owned(),
+            });
+            match reader.io.receive() {
+                ToReader::SealChecked { call: c, holds } if c == call => holds,
+                _ => std::process::exit(4),
+            }
+        };
+        let mut tampered = seal.clone().into_bytes();
+        tampered[0] = if tampered[0] == b'A' { b'B' } else { b'A' };
+        let tampered = String::from_utf8(tampered).expect("ascii");
+        let holds = check(self, &digest, &seal);
+        let other = check(self, &other, &seal);
+        let tampered = check(self, &digest, &tampered);
+        self.io.log(format!(
+            "seal: holds={holds} other_digest={other} tampered={tampered}"
+        ));
     }
 
     /// The start-up checks: the network's identity, found through the host.
@@ -480,6 +527,9 @@ fn main() {
         });
         found
     };
+    if reader.hostile("seal") {
+        reader.seal_round();
+    }
     loop {
         let ToReader::Question { question } = reader.io.receive() else {
             std::process::exit(4);

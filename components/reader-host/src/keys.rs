@@ -12,7 +12,7 @@
 
 use std::time::Instant;
 
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::{Signer, SigningKey, Verifier};
 use rutent_contracts::module_interface::{Identifier, Name, SecretValue};
 use rutent_contracts::provider_role::{
     Deployment, PublicKey, Signature, SignatureScheme, Statement, signing_input,
@@ -44,6 +44,95 @@ pub fn resolve_key(
         .map_err(|_| SigningError::NoKey)
 }
 
+/// What a saved state's seal is made over, before the reader, its network and the state's digest: so a seal made
+/// for one purpose, reader or network is no seal for another (`T-031-02` part 4).
+pub const STATE_SEAL_DOMAIN: &str = "rutent-reader-saved-state-v1";
+
+/// The private half of `reader`'s sealing key, named `key` in its configuration, from `keys`, under the reader's name,
+/// given up at `due`.
+pub fn resolve_seal_key(
+    keys: &dyn Resolver,
+    reader: &Id,
+    key: &str,
+    due: Option<Instant>,
+) -> Result<SecretValue, SigningError> {
+    let (Some(provider), Some(name)) = (Identifier::new(reader.as_str()), Name::new(key)) else {
+        return Err(SigningError::NoKey);
+    };
+    keys.resolve_until(&provider, &name, due)
+        .map_err(|_| SigningError::NoKey)
+}
+
+/// Whether `digest` is a state's digest as the wire carries it: the lowercase hex of 32 bytes.
+pub fn is_digest(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn seal_input(reader: &Id, network: &Id, digest: &str) -> Vec<u8> {
+    [STATE_SEAL_DOMAIN, reader.as_str(), network.as_str(), digest]
+        .join("\0")
+        .into_bytes()
+}
+
+/// The sealing key `secret` holds, refused if it is the reader's statement key: a key signs one kind of thing.
+fn seal_key(secret: &SecretValue, statement_key: &PublicKey) -> Result<SigningKey, SigningError> {
+    let key =
+        SigningKey::from_bytes(&decode_seed(secret.as_str()).ok_or(SigningError::MalformedKey)?);
+    if key.verifying_key().to_bytes() == statement_key.bytes() {
+        return Err(SigningError::KeyAcrossPurposes);
+    }
+    Ok(key)
+}
+
+/// Seals the saved state whose digest is `digest` for `reader` of `network` with `secret`, the reader's sealing key:
+/// the base64url text of an Ed25519 signature over [`STATE_SEAL_DOMAIN`], the reader, the network and the digest. The
+/// key is dropped when it returns, and never reaches the reader.
+pub fn seal_state(
+    secret: &SecretValue,
+    statement_key: &PublicKey,
+    reader: &Id,
+    network: &Id,
+    digest: &str,
+) -> Result<String, SigningError> {
+    if !is_digest(digest) {
+        return Err(SigningError::NoSigningInput);
+    }
+    let key = seal_key(secret, statement_key)?;
+    Ok(base64url(
+        &key.sign(&seal_input(reader, network, digest)).to_bytes(),
+    ))
+}
+
+/// Whether `seal` is [`seal_state`]'s seal of `digest`, for `reader` of `network`, under `secret`.
+pub fn seal_holds(
+    secret: &SecretValue,
+    statement_key: &PublicKey,
+    reader: &Id,
+    network: &Id,
+    digest: &str,
+    seal: &str,
+) -> bool {
+    let (true, Ok(key), Some(bytes)) = (
+        is_digest(digest),
+        seal_key(secret, statement_key),
+        decode64(seal),
+    ) else {
+        return false;
+    };
+    let Ok(bytes) = <[u8; 64]>::try_from(bytes) else {
+        return false;
+    };
+    key.verifying_key()
+        .verify(
+            &seal_input(reader, network, digest),
+            &ed25519_dalek::Signature::from_bytes(&bytes),
+        )
+        .is_ok()
+}
+
 /// Why an answer wasn't signed. No variant carries the key (`THR-50`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SigningError {
@@ -55,8 +144,10 @@ pub enum SigningError {
     MalformedKey,
     /// The key resolved isn't the private half of the reader's listed statement key.
     NotTheListedKey,
-    /// The answer has no signing input, or doesn't serialise.
+    /// The answer has no signing input, or doesn't serialise; or a state's digest isn't one.
     NoSigningInput,
+    /// The sealing key resolved is the reader's statement key.
+    KeyAcrossPurposes,
 }
 
 /// The envelope an answer is signed in: the deployment and protocol version it names, the reader as its maker, and
@@ -126,9 +217,17 @@ fn decode_seed(text: &str) -> Option<[u8; 32]> {
     if text.len() != 43 {
         return None;
     }
+    decode64(text)?.try_into().ok()
+}
+
+/// The bytes of base64url text, unpadded, in its one canonical spelling: the bits left over at its end are zero.
+fn decode64(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 4 == 1 {
+        return None;
+    }
     let mut bits = 0u32;
     let mut count = 0u32;
-    let mut out = Vec::with_capacity(33);
+    let mut out = Vec::with_capacity(text.len() * 3 / 4 + 1);
     for c in text.bytes() {
         let value = BASE64URL.iter().position(|b| *b == c)? as u32;
         bits = bits << 6 | value;
@@ -139,11 +238,11 @@ fn decode_seed(text: &str) -> Option<[u8; 32]> {
             bits &= (1 << count) - 1;
         }
     }
-    // 43 characters are 258 bits: the last two must be zero, so the text has one spelling.
+    // The bits past the last whole byte must be zero, so the text has one spelling.
     if bits != 0 {
         return None;
     }
-    out.try_into().ok()
+    Some(out)
 }
 
 #[cfg(test)]
