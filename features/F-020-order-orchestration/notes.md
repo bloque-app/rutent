@@ -12172,7 +12172,8 @@ and deleted after. Results:
 
 ## T-020-69: core-internal's next round, for what `M3`'s last checks routed to `M4`
 
-Issue #363. Branch `f-020/t-020-69`, cut from `m4` at `919a59e2` (`develop` with `M3` merged). `develop`'s
+Issue #363. Branch `f-020/t-020-69`, cut from `m4` at `919a59e2` (`develop` with `M3` merged), rebased onto `m4`
+at `8491d4c4` (`M4`'s rows in PLAN.md). `develop`'s
 `core-internal` changelog holds a `1.0.0` heading, so 1.0.0 is released and this round bumps to **2.0.0**, not a fold.
 
 ### Design, item by item
@@ -12283,3 +12284,37 @@ Issue #363. Branch `f-020/t-020-69`, cut from `m4` at `919a59e2` (`develop` with
   - `core-orch/src/reversal/` (the kept-end retry, the inline decision);
   - `core-audit/src/log/` (the kept index; a `DEC-20` path);
   - `core-authz/src/engine/` (rule 4; a `DEC-20` path).
+
+### Rule-offs
+
+Each rule switched off alone, its test run, and the file restored. Every one turned its test red.
+
+| # | Rule switched off | Where | Test that went red |
+|---|---|---|---|
+| 0 | the end's permit must be the order's latest entry (`latest`) | `contracts/src/core_internal/relations.rs` | `end_admitted_on_a_stale_permit_is_refused_by_the_log` |
+| 1 | `once` reads the index (put back as the old history walk) | the same | `once_check_reads_no_more_than_its_index_as_the_history_grows` |
+| 2 | an index of another history is refused | the same | `once_check_reads_no_more_than_its_index_as_the_history_grows` |
+| 3 | an input is of its order (`order_of`) | `contracts/src/core_internal/relations/index.rs` | `end_admitted_on_a_stale_permit_is_refused_by_the_log` |
+| 4 | the audit log keeps its index as it takes each entry | `components/core-audit/src/log/mod.rs` | `every_action_leaves_its_record` |
+| 5 | a kept end refused by the log is built again on the new permit | `components/core-orch/src/reversal/mod.rs` | `end_kept_while_the_log_was_down_is_recorded_on_its_new_decision` |
+| 6 | `Reversals::dispute` asks policy in its own body (moved to a helper) | the same | `dispute_is_reached_only_through_cores_decided_path` |
+| 7 | `declare_dispute` is crate-visible (made `pub`) | `components/core-orch/src/stuck/mod.rs` | the same |
+| 8 | the scan's finding "a carrier visible outside the crate" | `components/core-authz/src/engine/entry_points.rs` | the same |
+| 9 | `declare_dispute` is one of rule 4's carriers | the same | the same |
+
+Rule 2 first stayed green: the test had no index of a shorter history then. That case was added, and the rule-off
+was run again on the rebased head and went red.
+
+### Local checks
+
+On the rebased head, with the pinned toolchain, the private stand-ins and the wallet:
+
+- `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -D warnings`: clean.
+- `rutent-contracts`, every binary: 264 passed.
+- `rutent-core-audit`, every binary: 149 passed.
+- `rutent-core-orch`, every binary: 421 passed.
+- `rutent-core-authz --lib`: 175 passed.
+- The ending, reversing and stuck scenarios: 50 passed.
+- Invariants and assembly on seeds 11 to 15: 19 passed.
+- `plan-check --strict`: 0 findings. `tag-check --strict`: 2,804 tests, 0 findings.
+- The contract guard: no violations against `origin/m4` (20 paths) or `origin/develop` (21 paths).
