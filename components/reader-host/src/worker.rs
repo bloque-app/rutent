@@ -25,12 +25,12 @@ use rutent_contracts::reader::{
 };
 
 use crate::config::{READ_FRAMES, ReaderConfig, WRITE_BYTES, WRITE_FRAMES};
-use crate::egress::{ReaderEgress, Serving};
+use crate::egress::{ReaderEgress, Relay, Serving};
 use crate::host::ReaderState;
 use crate::jail;
 use crate::records::START_UP;
 use crate::time::past;
-use crate::wire::{FromReader, RpcResult, ToReader, read_frame, write_frame};
+use crate::wire::{FromReader, ReceiveResult, RpcResult, ToReader, read_frame, write_frame};
 
 /// The most lines the host keeps of a reader's log.
 const LOG_LINES: usize = 256;
@@ -56,6 +56,9 @@ pub(crate) enum Event {
     Frame(u64, FromReader, usize),
     /// The process of this generation ended its channel, broke it or went over a bound: why.
     Gone(u64, &'static str),
+    /// What a light client's connection, opened for the process of this generation, gave: its number, and the bytes
+    /// or its end (`T-031-02` part 6).
+    Relayed(u64, u64, ReceiveResult),
     /// The host is stopping.
     Stop,
 }
@@ -184,8 +187,11 @@ struct Running {
     workdir: PathBuf,
     /// Whether the host has held the process to its jail: before then it is served nothing.
     confined: bool,
-    /// The egress calls asked for in the phase it is in.
+    /// The RPC requests asked for in the phase it is in.
     calls: u32,
+    /// The light client's connections and sends asked for in the window that started at `window_from`.
+    background: u32,
+    window_from: Instant,
 }
 
 impl Running {
@@ -314,6 +320,11 @@ impl Worker {
                 {
                     self.down(why)
                 }
+                Some(Event::Relayed(generation, conn, result))
+                    if generation == self.generation && self.running.is_some() =>
+                {
+                    self.on_relayed(conn, result)
+                }
                 Some(_) => {}
             }
         }
@@ -398,6 +409,8 @@ impl Worker {
             workdir,
             confined: false,
             calls: 0,
+            background: 0,
+            window_from: Instant::now(),
         });
         self.phase = Phase::Starting {
             until: Instant::now() + self.config.limits.start_within(),
@@ -533,12 +546,23 @@ impl Worker {
         }
     }
 
-    /// Counts one egress call in the phase; false once the reader asked for more than its bound.
-    fn count_call(&mut self) -> bool {
-        let bound = self.config.limits.calls_per_question;
+    /// Counts one egress call; false once the reader asked for more than its bound. An RPC request counts in the
+    /// phase it serves, a question or the start-up checks. A light client's connection or send is its background
+    /// traffic, counted in its own window whatever the phase (`T-031-02` part 7), so its peers' traffic never stops a
+    /// question at the question's cap, and a quiet stretch between questions never accrues against the next one.
+    fn count_call(&mut self, background: bool) -> bool {
+        let limits = self.config.limits;
         self.running.as_mut().is_some_and(|r| {
-            r.calls += 1;
-            r.calls <= bound
+            if !background {
+                r.calls += 1;
+                return r.calls <= limits.calls_per_question;
+            }
+            if r.window_from.elapsed() >= limits.background_window() {
+                r.window_from = Instant::now();
+                r.background = 0;
+            }
+            r.background += 1;
+            r.background <= limits.background_calls_per_window
         })
     }
 
@@ -563,6 +587,23 @@ impl Worker {
             .is_some_and(|n| n.to_string() == id.as_str())
     }
 
+    /// Hands the reader what one of its connections gave, as it arrived, and counts it out of the connection's window
+    /// once it is with the reader's writer. A connection's end is news only if the reader hadn't closed it itself.
+    fn on_relayed(&mut self, conn: u64, result: ReceiveResult) {
+        match &result {
+            ReceiveResult::Bytes { bytes } => {
+                let n = bytes.len();
+                self.send(&ToReader::Received { conn, result });
+                self.egress.relayed(conn, n);
+            }
+            ReceiveResult::Closed => {
+                if self.egress.ended(conn) {
+                    self.send(&ToReader::Received { conn, result });
+                }
+            }
+        }
+    }
+
     fn on_frame(&mut self, frame: FromReader) {
         if let FromReader::Log { line } = frame {
             self.log(line);
@@ -580,12 +621,19 @@ impl Worker {
             }
             running.confined = true;
         }
-        if matches!(
-            frame,
-            FromReader::Rpc { .. } | FromReader::Open { .. } | FromReader::Send { .. }
-        ) && !self.count_call()
+        let counted = match frame {
+            FromReader::Rpc { .. } => Some(false),
+            FromReader::Open { .. } | FromReader::Send { .. } => Some(true),
+            _ => None,
+        };
+        if let Some(background) = counted
+            && !self.count_call(background)
         {
-            self.log("host: the reader asked for more calls than its bound".to_owned());
+            self.log(if background {
+                "host: the reader's background traffic went over its budget".to_owned()
+            } else {
+                "host: the reader asked for more calls than its bound".to_owned()
+            });
             self.down("reader_hit_a_limit");
             return;
         }
@@ -631,13 +679,17 @@ impl Worker {
                 port,
             } => {
                 let serving = self.serving();
-                let result = self.egress.open(&serving, protocol, &host, port);
+                let (events, generation) = (self.sender.clone(), self.generation);
+                let relay: Relay = Arc::new(move |conn, result| {
+                    let _ = events.send(Event::Relayed(generation, conn, result));
+                });
+                let result = self.egress.open(&serving, protocol, &host, port, relay);
                 self.send(&ToReader::Opened { call, result });
             }
             FromReader::Send { conn, bytes } => {
-                let serving = self.serving();
-                let result = self.egress.send(&serving, conn, &bytes);
-                self.send(&ToReader::Received { conn, result });
+                if let Some(result) = self.egress.send(conn, &bytes) {
+                    self.send(&ToReader::Received { conn, result });
+                }
             }
             FromReader::Close { conn } => self.egress.close(conn),
             FromReader::Answer { answer } => {

@@ -699,3 +699,69 @@ fn reader_host_refuses_more_questions_waiting_than_its_cap() {
     let refused = host_config(vec![reader]).check().unwrap_err();
     assert!(refused.0.contains("MAX_PENDING"), "{refused}");
 }
+
+// verifies: DEC-28, NFR-3
+#[test]
+fn light_clients_background_traffic_is_held_to_its_own_budget_and_never_stops_a_question_at_its_cap()
+ {
+    // `T-031-02` part 7. The light client sends its peers ten lines on each question, its own traffic, and then asks its
+    // one question's worth. A question's cap of two counts none of the ten: every question is answered.
+    let peer = Peer::serve(GENESIS, true);
+    let mut quiet_cap = light_reader(
+        "kreivo",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(2),
+        &["chatty"],
+    );
+    quiet_cap.limits.calls_per_question = 2;
+    // And one whose background budget is smaller than what it sends in a window: held to it, stopped as a limit hit.
+    let mut over_budget = light_reader(
+        "kreivo-b",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(2),
+        &["chatty"],
+    );
+    over_budget.limits.background_calls_per_window = 15;
+    over_budget.limits.background_window_ms = 600_000;
+    let rig = Rig::start(
+        vec![quiet_cap.clone(), over_budget.clone()],
+        Arc::new(StubConnector::default()),
+        &[("peer-a.kreivo.example", &peer)],
+    );
+    for reader in [&quiet_cap, &over_budget] {
+        assert!(
+            rig.host.wait_ready(&reader.name, READY),
+            "{}: {:?}",
+            reader.name,
+            rig.host.log(&reader.name)
+        );
+    }
+    for _ in 0..3 {
+        let answer = ask(&rig.host, &quiet_cap, status_of("0xmove"));
+        assert!(
+            is_final_to(&answer, "dest-1"),
+            "a question's cap counts only its own calls: {answer:?} {:?}",
+            rig.host.log(&quiet_cap.name)
+        );
+    }
+    assert_eq!(rig.host.starts(&quiet_cap.name), 1, "never stopped");
+    // Its checks took two sends (genesis and the open), each question eleven more: the budget of fifteen is passed on
+    // the second question.
+    let first = ask(&rig.host, &over_budget, status_of("0xmove"));
+    assert!(is_final_to(&first, "dest-1"), "{first:?}");
+    let second = ask(&rig.host, &over_budget, status_of("0xmove"));
+    assert_eq!(
+        unreadable(&second),
+        Some("reader_hit_a_limit"),
+        "{:?}",
+        rig.host.log(&over_budget.name)
+    );
+    assert!(
+        rig.host
+            .log(&over_budget.name)
+            .iter()
+            .any(|l| l.contains("background traffic went over its budget")),
+        "{:?}",
+        rig.host.log(&over_budget.name)
+    );
+}

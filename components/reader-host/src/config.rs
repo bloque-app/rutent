@@ -121,9 +121,15 @@ pub struct ReaderLimits {
     /// the host from one reader are bounded too, at four such frames' worth of bytes and [`READ_FRAMES`] in number,
     /// and those waiting for the reader at [`WRITE_FRAMES`] and [`WRITE_BYTES`]: a reader over either is stopped.
     pub max_frame: u32,
-    /// The most egress calls (RPC requests, light-client connections and sends on them) the reader may ask for over one
-    /// question, or over its start-up checks; one more is a limit hit.
+    /// The most RPC requests the reader may ask for over one question, or over its start-up checks; one more is a limit
+    /// hit. A light client's connections and sends are not a question's: they are its background traffic, below.
     pub calls_per_question: u32,
+    /// The most light-client connections and sends on them the reader may ask for in one window of
+    /// [`ReaderLimits::background_window_ms`], whatever it is doing, a question or none (`T-031-02` part 7): its peers'
+    /// traffic is the light client's own, and no question's. One more is a limit hit.
+    pub background_calls_per_window: u32,
+    /// The window [`ReaderLimits::background_calls_per_window`] counts over, in milliseconds.
+    pub background_window_ms: u64,
 }
 
 /// The most questions a reader's configuration may let wait for it ([`ReaderLimits::pending`]): each holds an asker,
@@ -149,6 +155,8 @@ impl Default for ReaderLimits {
             egress_give_up_after_ms: 5_000,
             max_frame: 1 << 20,
             calls_per_question: 64,
+            background_calls_per_window: 12_000,
+            background_window_ms: 60_000,
         }
     }
 }
@@ -167,6 +175,11 @@ impl ReaderLimits {
     /// [`ReaderLimits::restart_after_ms`].
     pub fn restart_after(&self) -> Duration {
         Duration::from_millis(self.restart_after_ms)
+    }
+
+    /// [`ReaderLimits::background_window_ms`].
+    pub fn background_window(&self) -> Duration {
+        Duration::from_millis(self.background_window_ms)
     }
 
     /// [`ReaderLimits::egress_give_up_after_ms`].
@@ -236,6 +249,8 @@ impl HostConfig {
                 || l.egress_give_up_after_ms == 0
                 || l.max_frame == 0
                 || l.calls_per_question == 0
+                || l.background_calls_per_window == 0
+                || l.background_window_ms == 0
             {
                 return bad(&reader.name, "every bound is above zero");
             }

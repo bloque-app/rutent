@@ -481,7 +481,8 @@ impl Dialer for MappedDialer {
 }
 
 /// A stand-in light-client peer on a loopback port: it answers `genesis` with its genesis once it is open, and
-/// `not-yet` before, `status <id>` with the movement final, and `wait` never.
+/// `not-yet` before, `status <id>` with the movement final, `wait` never, and `subscribe` with three lines, each
+/// written on its own a tenth of a second apart, as a peer that pushes what a light client subscribed to.
 pub struct Peer {
     pub address: SocketAddr,
     pub open: Arc<AtomicBool>,
@@ -506,6 +507,15 @@ impl Peer {
                         let Ok(line) = line else { return };
                         // `wait` is never answered: a peer that keeps a light client waiting.
                         if line == "wait" {
+                            continue;
+                        }
+                        if line == "subscribe" {
+                            for n in 1..=3 {
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                                if writer.write_all(format!("tick {n}\n").as_bytes()).is_err() {
+                                    return;
+                                }
+                            }
                             continue;
                         }
                         let reply = match line.split_once(' ').map_or((line.as_str(), ""), |(a, b)| (a, b)) {

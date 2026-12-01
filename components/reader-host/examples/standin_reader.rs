@@ -18,8 +18,10 @@
 //! reports its checks, and answers anyway), `crash` and `hang` (on a question), `unconfined` (skips the jail's in-process half), `echo` (reports the identity
 //! it was handed without checking), `no-call` (answers a movement without asking its network), `flood` (asks the pool
 //! without end and never reads) `busy` (asks the pool without end, reading each reply, and never answers) `stream` (keeps sends to a silent
-//! peer queued ahead of each reply, and never answers) and `pipeline` (keeps two slow pool requests queued ahead of
-//! each reply, and never answers),
+//! peer, and never answers), `pipeline` (keeps two slow pool requests queued ahead of each reply, and never answers)
+//! `chatty` (sends its first peer ten lines it never gets an answer to on each question, before it answers), and
+//! `subscribe` (once its checks pass, sends its first peer `subscribe\n` once, reads the three lines the peer then
+//! streams with no further send, and logs how many lines came in how many frames),
 //! `inspect` (logs its arguments, its environment and every frame it reads) and `probe-network=<address:port>` (tries
 //! to connect to that address, and to a public one, at start, and logs what happened).
 
@@ -124,19 +126,60 @@ impl Reader {
         }
     }
 
+    /// Sends one line on a connection and reads its peer's one-line reply, gathered from the bytes the host streams as
+    /// they arrive (`T-031-02` part 6). `None` if the connection ends first.
     fn exchange(&mut self, conn: u64, text: &str) -> Option<String> {
         self.io.send(&FromReader::Send {
             conn,
             bytes: text.as_bytes().to_vec(),
         });
-        match self.io.receive() {
-            ToReader::Received {
-                result: ReceiveResult::Bytes { bytes },
-                ..
-            } => Some(String::from_utf8_lossy(&bytes).trim().to_owned()),
-            ToReader::Received { .. } => None,
-            _ => std::process::exit(4),
+        let mut line = Vec::new();
+        loop {
+            match self.io.receive() {
+                ToReader::Received {
+                    conn: c,
+                    result: ReceiveResult::Bytes { bytes },
+                } if c == conn => {
+                    line.extend_from_slice(&bytes);
+                    if line.ends_with(b"\n") {
+                        return Some(String::from_utf8_lossy(&line).trim().to_owned());
+                    }
+                }
+                ToReader::Received {
+                    conn: c,
+                    result: ReceiveResult::Closed,
+                } if c == conn => return None,
+                // What another connection gives meanwhile is not this reply.
+                ToReader::Received { .. } => {}
+                _ => std::process::exit(4),
+            }
         }
+    }
+
+    /// Sends `subscribe` once, and reads the three lines its peer streams after it with no further send: the host
+    /// relays what a connection gives as it arrives (`T-031-02` part 6). Logs how many lines came in how many frames.
+    fn subscribe(&mut self, conn: u64) {
+        self.io.send(&FromReader::Send {
+            conn,
+            bytes: b"subscribe\n".to_vec(),
+        });
+        let (mut text, mut frames) = (Vec::new(), 0);
+        while text.iter().filter(|b| **b == b'\n').count() < 3 {
+            match self.io.receive() {
+                ToReader::Received {
+                    conn: c,
+                    result: ReceiveResult::Bytes { bytes },
+                } if c == conn => {
+                    frames += 1;
+                    text.extend_from_slice(&bytes);
+                }
+                ToReader::Received { .. } => {}
+                _ => std::process::exit(4),
+            }
+        }
+        let lines = String::from_utf8_lossy(&text).lines().count();
+        self.io
+            .log(format!("subscribed: {lines} lines in {frames} frames"));
     }
 
     /// The start-up checks: the network's identity, found through the host.
@@ -161,6 +204,9 @@ impl Reader {
             loop {
                 let answer = self.exchange(conn, "genesis\n")?;
                 if let Some(hash) = GenesisHash::new(answer.clone()) {
+                    if self.hostile("subscribe") {
+                        self.subscribe(conn);
+                    }
                     return Some(NetworkIdentity::GenesisHash { hash });
                 }
                 pause(Duration::from_millis(50));
@@ -463,17 +509,22 @@ fn main() {
             }
         }
         if reader.hostile("stream") {
-            // A light client that keeps sixteen sends queued ahead of each reply, to a peer that never answers, and
-            // never answers itself: the host always has its next frame waiting, well inside the bound on frames.
+            // A light client that keeps sending to a peer that never answers, and never answers itself: the host always
+            // has its next frame waiting, paced well inside the bound on frames.
             let conn = *reader.conns.first().expect("a peer");
-            for _ in 0..16 {
+            loop {
                 reader.io.send(&FromReader::Send {
                     conn,
                     bytes: b"wait\n".to_vec(),
                 });
+                pause(Duration::from_millis(5));
             }
-            loop {
-                let _ = reader.io.receive();
+        }
+        if reader.hostile("chatty") {
+            // Its peers' traffic: ten sends to a silent peer on each question before it answers, as a light client's
+            // own gossip goes on whatever it is asked.
+            let conn = *reader.conns.first().expect("a peer");
+            for _ in 0..10 {
                 reader.io.send(&FromReader::Send {
                     conn,
                     bytes: b"wait\n".to_vec(),

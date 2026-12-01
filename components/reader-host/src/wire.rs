@@ -9,7 +9,9 @@
 //! The reader's process has no network of its own. To read its network it asks the host: an [`FromReader::Rpc`] for a
 //! pool of RPC endpoints, which the host sends to each endpoint named and answers only where the quorum agree, or
 //! [`FromReader::Open`], [`FromReader::Send`] and [`FromReader::Close`] for a light client's connections, which the
-//! host opens only by the reader's protocol and port rule and its cap.
+//! host opens only by the reader's protocol and port rule and its cap. A connection is a stream both ways
+//! (`T-031-02` part 6): a send is written and waits for nothing, and what the peer gives reaches the reader as
+//! [`ToReader::Received`] frames as it arrives, in order, ending with [`ReceiveResult::Closed`] if the peer ends it.
 
 use std::io::{self, Read, Write};
 
@@ -85,7 +87,8 @@ pub enum ToReader {
         /// The connection, or why there is none.
         result: OpenResult,
     },
-    /// What a connection gave after an [`FromReader::Send`]: what arrived within the host's wait, which may be nothing.
+    /// What a connection's peer gave, as it arrived; or, once, that the connection is gone, whether the peer ended it
+    /// or a send on it failed. A connection the reader closed itself gives nothing more.
     Received {
         /// The connection.
         conn: u64,
@@ -169,7 +172,7 @@ pub enum FromReader {
         /// The port.
         port: u16,
     },
-    /// Sends bytes on a connection, and asks for what comes back.
+    /// Writes bytes on a connection. Nothing answers it but the peer, through [`ToReader::Received`].
     Send {
         /// The connection.
         conn: u64,
