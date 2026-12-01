@@ -25,6 +25,22 @@ pub struct KeyRefused(pub String);
 /// Where the file can't be read, is readable by its group or by others, or doesn't hold 32 bytes.
 pub fn read_key(path: &Path) -> Result<SigningKey, KeyRefused> {
     let refused = |why: &str| KeyRefused(format!("{}: {why}", path.display()));
+    let bytes = read_secret(path)?;
+    let seed = Zeroizing::new(
+        <[u8; 32]>::try_from(bytes.as_slice())
+            .map_err(|_| refused("doesn't hold an Ed25519 seed of 32 bytes"))?,
+    );
+    Ok(SigningKey::from_bytes(&seed))
+}
+
+/// A secret's file at `path`, a key's or a vault token's, read only where its owner alone may read or write it, and
+/// zeroised when dropped.
+///
+/// # Errors
+///
+/// Where the file can't be read, or is readable or writable by its group or by others.
+pub fn read_secret(path: &Path) -> Result<Zeroizing<Vec<u8>>, KeyRefused> {
+    let refused = |why: &str| KeyRefused(format!("{}: {why}", path.display()));
     let meta = std::fs::metadata(path).map_err(|e| refused(&e.to_string()))?;
     #[cfg(unix)]
     {
@@ -34,12 +50,9 @@ pub fn read_key(path: &Path) -> Result<SigningKey, KeyRefused> {
         }
     }
     let _ = meta;
-    let bytes = Zeroizing::new(std::fs::read(path).map_err(|e| refused(&e.to_string()))?);
-    let seed = Zeroizing::new(
-        <[u8; 32]>::try_from(bytes.as_slice())
-            .map_err(|_| refused("doesn't hold an Ed25519 seed of 32 bytes"))?,
-    );
-    Ok(SigningKey::from_bytes(&seed))
+    Ok(Zeroizing::new(
+        std::fs::read(path).map_err(|e| refused(&e.to_string()))?,
+    ))
 }
 
 /// The public half of `key`, as the contracts write a key.

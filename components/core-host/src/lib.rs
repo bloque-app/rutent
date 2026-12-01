@@ -11,7 +11,7 @@
 //! | the log, the checkpoint store | files, the log's locked while the host runs | [`stores`] |
 //! | the evidence store | a directory, bound to the log | [`stores`] |
 //! | the platform | opened on its file record, the production credential proxy and egress layer, the settings' staging | [`platform`] |
-//! | the proxy's records of use | drained by Core into the log with each operation | [`platform::ProxyUses`] |
+//! | the proxy's records of use | drained by Core into the log with each segment's operation and stuck order's move | [`platform::ProxyUses`] |
 //! | the state machine's host | the served VOS host or the purpose-built store, fed every input the log takes | [`machine`] |
 //! | the reader adapter | Core's link, on the settings' certificates and hosts | [`host`] |
 //! | the notices channel | an outbox file | [`notices`] |

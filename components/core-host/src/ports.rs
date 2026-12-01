@@ -332,14 +332,13 @@ impl Ports for Due<'_> {
     fn run_checkpoints(&mut self) -> Result<usize, String> {
         let checkpointer = &mut self.0.checkpoints;
         let ran = checkpointer.run_due();
-        let published = ran.published.len();
-        // Publication to the deployment's publication point is `T-030-05`'s; the checkpoint store keeps each meanwhile.
-        checkpointer
-            .acknowledge(&ran)
-            .map_err(|why| format!("{why:?}"))?;
+        // Publication to the deployment's publication point is `T-030-05`'s. Until then nothing is published, so
+        // nothing is acknowledged: the store keeps each checkpoint, and `run_due` hands every one out again on the next
+        // tick, so the first publication reaches them all (`REQ-AUD-14`, at least once).
+        self.0.checkpoints_pending = ran.published.len();
         match ran.stopped {
             Some(why) => Err(format!("{why:?}")),
-            None => Ok(published),
+            None => Ok(0),
         }
     }
 

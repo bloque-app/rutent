@@ -207,6 +207,10 @@ pub struct CoreHost {
     /// from waits on `m4-first-corridor` (`F-031`), so no quote is made until then, failing closed.
     pub(crate) prices: Vec<Price>,
     pub(crate) feed: Feed,
+    /// Why the state machine's host last refused an input, while it refuses it: the feed is stalled there.
+    pub(crate) feed_stalled: Option<String>,
+    /// The checkpoints the store holds that no one has published yet (`T-030-05` publishes them).
+    pub(crate) checkpoints_pending: usize,
     pub(crate) schedule: Schedule,
     pub(crate) checkpoints: Checkpointer<FileStore, LogsRead, FileStore>,
     /// The decision records Core signed, as the evidence store keeps them, held to the log's digests, by id.
@@ -407,6 +411,8 @@ impl CoreHost {
             schedule: Schedule::new(),
             checkpoints,
             records: BTreeMap::new(),
+            feed_stalled: None,
+            checkpoints_pending: 0,
         };
         // 7. Core reopens from its log, before it takes a call.
         host.reopen_core()?;
@@ -596,10 +602,35 @@ impl CoreHost {
     }
 
     /// Feeds the state machine every input the log took that it wasn't fed. A host that fails leaves what follows for the
-    /// next call; the log, Core's durable record, holds every input either way.
+    /// next call; the log, Core's durable record, holds every input either way. A refusal stalls the feed at that input
+    /// until the host takes it: it is kept ([`CoreHost::feed_stalled`]) and written to the standard error once, when it
+    /// starts, so the replicas falling behind the log is seen (`T-033-02` makes it a signal).
     pub(crate) fn fed(&mut self) {
         let inputs = machine::inputs_of(self.log.borrow().entries());
-        let _ = self.feed.feed(&inputs);
+        match self.feed.feed(&inputs) {
+            Ok(()) => self.feed_stalled = None,
+            Err(why) => {
+                let why = format!("input {} of the log: {why:?}", self.feed.fed());
+                if self.feed_stalled.as_deref() != Some(why.as_str()) {
+                    eprintln!(
+                        "rutent-core-host: the state machine's host refused {why}; its feed is stalled"
+                    );
+                }
+                self.feed_stalled = Some(why);
+            }
+        }
+    }
+
+    /// Why the state machine's feed is stalled, if it is: the input the host refused, and its answer.
+    pub fn feed_stalled(&self) -> Option<&str> {
+        self.feed_stalled.as_deref()
+    }
+
+    /// How many checkpoints the store holds that no one has published yet. The checkpointer hands each out again on
+    /// every tick until it is published and acknowledged; publication is `T-030-05`'s, so until then none is
+    /// acknowledged and none is lost (`REQ-AUD-14`).
+    pub fn checkpoints_pending(&self) -> usize {
+        self.checkpoints_pending
     }
 
     /// One tick of Core's schedule: each job due on Core's clock, Core's own body of it over the host's ports. The
@@ -668,14 +699,15 @@ impl CoreHost {
         self.feed.machine()
     }
 
-    /// A fresh identifier, as Core draws one: the source every part of Core is lent.
+    /// A fresh identifier, as Core draws one: the source every part of Core is lent. Reached by tests alone in this
+    /// row; Core's own questions draw from the same source.
     pub fn fresh_id(&mut self) -> Id {
         rutent_core_orch::rounds::Fresh::id(&mut self.fresh)
     }
 
     /// Keeps `statement`, as received, in the evidence store, and answers the salted commitment it is kept under
     /// (`calls::Evidence::keep`): the first half of Core taking a statement a caller hands it, which `T-030-03`'s
-    /// transport carries. Nothing is stated in the log by it.
+    /// transport carries. Nothing is stated in the log by it. A seam for `T-030-03`, reached by tests alone in this row.
     ///
     /// # Errors
     ///
@@ -687,7 +719,9 @@ impl CoreHost {
 
     /// Appends the stated entry of `statement`, a maker's signed statement in the contracts' envelope kept under
     /// `commitment`, as received now, claimed by `claimed_by` and unverified, through orchestration's general handle:
-    /// the second half of Core taking a statement.
+    /// the second half of Core taking a statement. A seam for `T-030-03`, reached by tests alone in this row: the
+    /// entry is shaped here as Core's general handle takes a stated entry, and `T-030-03` replaces it with the path
+    /// Core's commands take a statement by.
     ///
     /// # Errors
     ///

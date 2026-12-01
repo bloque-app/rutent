@@ -222,12 +222,42 @@ fn core_host_answers_source_kept_from_the_logs_stated_entries_and_a_digest_it_la
         })
     };
     assert_eq!(kept(&stated), Reply::Given(Said::Yes), "stated in the log");
-    assert_ne!(
+    // A no, not an unreachable source: the engine takes an unreachable input as not known, not as a refusal.
+    assert_eq!(
         kept(&unstated),
-        Reply::Given(Said::Yes),
+        Reply::Given(Said::No),
         "kept, never stated"
     );
-    assert_ne!(kept(&lacking), Reply::Given(Said::Yes), "neither");
+    assert_eq!(kept(&lacking), Reply::Given(Said::No), "neither");
+}
+
+/// A secret's file, a key's or a vault token's, is refused where its group or others may read or write it, and read
+/// where only its owner may.
+// verifies: REQ-OPS-4
+#[test]
+fn core_host_refuses_a_key_or_token_file_others_can_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let deployment = Deployment::new("secrets");
+    let key = deployment.dir.join("operator.key");
+    rutent_core_host::keys::read_key(&key).expect("the owner's alone");
+    let token = deployment.dir.join("role.token");
+    std::fs::write(&token, "a-token\n").expect("a token file");
+    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).expect("its mode");
+    rutent_core_host::keys::read_secret(&token).expect("the owner's alone");
+    for mode in [0o640, 0o604, 0o620] {
+        for path in [&key, &token] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("a mode");
+            assert!(
+                rutent_core_host::keys::read_secret(path).is_err(),
+                "{} at {mode:o}",
+                path.display()
+            );
+        }
+        assert!(
+            rutent_core_host::keys::read_key(&key).is_err(),
+            "the key at {mode:o}"
+        );
+    }
 }
 
 /// The core host's settings name a key per purpose, and one key named for two is refused at start-up.
@@ -256,8 +286,9 @@ fn recent_checkpoints(deployment: &mut Deployment) {
 }
 
 /// The core host is the caller of Core's schedule (`T-020-48`): a tick runs every job due over the host's ports, the
-/// checkpointer's among them, which publishes into the checkpoint store the settings name. The timer that calls it is
-/// `T-030-04`'s.
+/// checkpointer's among them, which stores each due checkpoint in the checkpoint store the settings name. Nothing
+/// publishes them yet (`T-030-05`), so none is acknowledged: each stays pending, handed out again on the next tick, and
+/// none is lost. The timer that calls it is `T-030-04`'s.
 // verifies: REQ-AUD-14
 #[test]
 fn core_host_runs_cores_schedule_over_its_ports() {
@@ -270,14 +301,20 @@ fn core_host_runs_cores_schedule_over_its_ports() {
         "Core's run: {:?}",
         round.ran
     );
-    assert!(
-        matches!(round.checkpoints, Some(Ok(n)) if n >= 2),
-        "the checkpoints due were published: {:?}",
-        round.checkpoints
+    assert_eq!(
+        round.checkpoints,
+        Some(Ok(0)),
+        "none published: no publication point yet"
     );
+    let pending = host.checkpoints_pending();
+    assert!(pending >= 2, "the checkpoints due are pending: {pending}");
     let kept =
         std::fs::read_to_string(deployment.dir.join("checkpoints.jsonl")).expect("the store");
-    assert!(kept.lines().count() >= 2, "{kept}");
+    assert!(kept.lines().count() >= pending, "{kept}");
+    // The next tick hands them out again: none was acknowledged.
+    let _ = host.tick();
+    assert!(host.checkpoints_pending() >= pending, "none dropped");
+    assert_eq!(host.feed_stalled(), None, "the state machine's feed runs");
 }
 
 /// The core host stopped and started again on its disk reopens Core from the log alone: what the log held is held, a
@@ -303,8 +340,15 @@ fn core_host_started_again_reopens_core_from_its_log() {
         let _ = host.tick();
         stated
     };
-    let host = CoreHost::start(&settings).expect("the host starts again");
+    let mut host = CoreHost::start(&settings).expect("the host starts again");
     assert_eq!(host.log().entries().len(), 1);
+    // The checkpoints the first host stored and never published are handed out again after the restart.
+    let _ = host.tick();
+    assert!(
+        host.checkpoints_pending() >= 2,
+        "{}",
+        host.checkpoints_pending()
+    );
     assert_eq!(host.inputs_fed(), 0, "the log holds no input to feed");
     let mut sources = host.sources();
     assert_eq!(

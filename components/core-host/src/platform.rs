@@ -15,8 +15,10 @@
 //!
 //! **One platform, two ports.** Core's segments and stuck orders reach the platform's modules ([`Modules`]) and the
 //! proxy's records of use ([`Uses`]) in one step: each is a view of one [`RefCell`] over the platform, borrowed one call
-//! at a time ([`Shared`], [`ProxyUses`]), so every use the production proxy records is drained by Core into the log
-//! with the operation it came with (`REQ-MDL-8`, `F-024`'s notes).
+//! at a time ([`Shared`], [`ProxyUses`]), so a use the production proxy records in a segment's operation or a stuck
+//! order's move is drained by Core into the log with that operation (`REQ-MDL-8`, `F-024`'s notes). Core's rounds,
+//! reversals and landings take no records of use: a use in one of their calls waits in the proxy until the next drain,
+//! naming its transaction (`F-030`'s notes).
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -112,8 +114,9 @@ pub fn world(
             .tokens
             .get(role)
             .ok_or_else(|| InvalidSettings(format!("the role {role} has no token")))?;
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| InvalidSettings(format!("{}: {e}", path.display())))?;
+        let bytes = crate::keys::read_secret(path).map_err(|e| InvalidSettings(e.0))?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| InvalidSettings(format!("{}: not text", path.display())))?;
         let token = Token::new(text.trim_end())
             .ok_or_else(|| InvalidSettings(format!("the role {role}'s token is not a token")))?;
         let transport = HttpsTransport::for_role(role_settings)

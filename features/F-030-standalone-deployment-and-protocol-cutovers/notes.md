@@ -18,9 +18,15 @@ reversible; the owner's form overrules any of them.
   cleanly holds every provider's releases until the operator confirms them (`T-013-11`): the host reports them
   (`CoreHost::platform_opened`) and never confirms them itself.
 - **The proxy's records of use** are lent to the segments and the stuck mover as `ProxyUses`, over the production
-  proxy's `take_uses`, never `NoProxy`. Core drains them into the log with the operation they came with (`REQ-MDL-8`).
+  proxy's `take_uses`, never `NoProxy`. Core drains them into the log with the segment's operation or the move they
+  came with (`REQ-MDL-8`). Core's rounds, reversals and landings take no records of use (their ports have no `Uses`),
+  so a use made in one of their calls waits in the proxy's buffer until the next segment's or mover's drain. Each use
+  names its transaction, so nothing is lost, but it isn't drained with its own operation. That is Core's ports, not
+  the host's: a fix row of `F-020` if the owner wants every call's uses drained with it.
 - **The state machine's host** is the served VOS host (`T-010-05`) or, as ADR-0002's fallback, the purpose-built store.
-  It is fed every input the log takes, after each call; the log is the durable record either way.
+  It is fed every input the log takes, after each call; the log is the durable record either way. A host that refuses
+  an input stalls the feed there: the host keeps why (`CoreHost::feed_stalled`) and writes it to the standard error
+  when it starts, so replicas falling behind the log are seen. `T-033-02` makes it a signal.
 - **The reader link** is Core's adapter (`T-020-60`) on the settings' CA, chain, key and reader hosts.
 - **The notices** go to an outbox file, signed with the notices' own key.
 - **The clock** is the system's, one for Core, policy and the log.
@@ -34,6 +40,14 @@ reversible; the owner's form overrules any of them.
   (`T-025-05`'s L1).
 - **Core's schedule:** the host implements Core's `Ports` (`src/ports.rs`), so `CoreHost::tick` runs Core's own jobs
   over the host's ports. The timer that calls it is `T-030-04`'s.
+- **Checkpoints are stored, not yet published.** The checkpointer stores each due checkpoint, but publishing them is
+  `T-030-05`'s (the publication point). Until then the host acknowledges none: `run_due` hands every stored,
+  unacknowledged checkpoint out again on each tick, so `T-030-05`'s first publication reaches every one made before it
+  (`REQ-AUD-14`, at least once). The tick reports 0 published, and `CoreHost::checkpoints_pending` says how many wait.
+- **Seams for `T-030-03`.** `CoreHost::keep_statement` and `CoreHost::state_kept` take a statement in two halves, and
+  `CoreHost::fresh_id` draws an identifier from Core's source. Only tests reach them in this row. `state_kept` shapes
+  the stated entry as the log's general handle takes one; `T-030-03` replaces it with the path Core's commands take a
+  statement by, and the R-DIGEST test then runs over that path.
 
 **R-HANDLES holds as `F-025` records it.** Core's three parts run in this one process. The engine holds the policy
 handle, which only the host makes and which isn't `Clone`; orchestration holds the general handle alone. The form item
@@ -48,7 +62,8 @@ decision naming it is refused, failing closed (`core_host_answers_source_kept_fr
 One JSON file per deployment, read at start-up (`src/settings.rs`; `settings.example.json` is the shipped example and a
 test reads it). Every struct refuses a field it doesn't read, at any depth. No setting has a default: a file that leaves
 one out is refused, the staging among them. Keys are one file per purpose (operator, log, notices), each refused if
-another purpose's key is the same or if the file is readable by group or others. `T-030-05` moves them to the key store,
+another purpose's key is the same or if the file is readable or writable by group or others. Each role's vault token
+file is held to the same mode check (`keys::read_secret`). `T-030-05` moves them to the key store,
 resolved by name.
 
 **The staging that replaces `Lifecycle::default()`** (`platform.staging`). The setting is required, so every deployment
@@ -137,10 +152,12 @@ Tests: `production_assembly_depends_on_no_test_only_crate_or_feature` (the fixtu
   | fresh: 128 bits from the operating system | `core_host_draws_question_identifiers_from_the_operating_system` |
   | Source::Kept: read from the log's entries | `core_host_answers_source_kept_from_the_logs_stated_entries_and_a_digest_it_lacks_fails_closed`, `core_host_started_again_reopens_core_from_its_log` |
   | start-up: Core reopened from the log | none |
-  | tick: the checkpointer publishes due checkpoints | `core_host_runs_cores_schedule_over_its_ports` |
+  | tick: the checkpointer stores due checkpoints (re-run in review round 1) | `core_host_runs_cores_schedule_over_its_ports`, `core_host_started_again_reopens_core_from_its_log` |
   | feed: the state machine fed the log's inputs | none |
   | proxy: the production proxy's uses drained | none |
   | boundary: no test-only crate for the core host, any table | `production_assembly_depends_on_no_test_only_crate_or_feature` |
+  | checkpoints: none acknowledged until published (review round 1) | `core_host_runs_cores_schedule_over_its_ports`, `core_host_started_again_reopens_core_from_its_log` |
+  | secrets: a key or token file others can read refused (review round 1) | `core_host_refuses_a_key_or_token_file_others_can_read` |
 
   The settings rule-off also turns the identifiers test red, since that test checks that a `seed` field is refused.
 
@@ -150,3 +167,10 @@ Tests: `production_assembly_depends_on_no_test_only_crate_or_feature` (the fixtu
     through `T-030-03`'s transport; `core host reopened mid order carries the order on` turns red on this rule.
   - *The state machine fed the log's inputs.* Only an order puts an input in the log.
   - *The production proxy's uses drained.* Only a module calling out does, inside a segment.
+- **Review round 1** (row review of `a27e1574`). M2: checkpoints were acknowledged with no publication, so
+  `T-030-05` would never have published those made before it; now none is acknowledged until something publishes.
+  L1: a refused input stalled the feed silently; now it is kept and written to the standard error. L2: the
+  test-only methods are documented as `T-030-03`'s seams. L3: the R-DIGEST test asserts the exact reply, `Given(No)`,
+  for a digest kept but never stated and for one the log lacks; an unreachable source would have passed the old
+  check. L4: token files get the key files' mode check. L5: the proxy's drain is described as it is (above). M1, the
+  two tests, waits on the engineer's ruling.
