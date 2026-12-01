@@ -832,3 +832,80 @@ fn host_seals_a_light_clients_saved_state_with_a_key_the_reader_never_holds() {
     pool.state_seal_key = Some("state-seal".to_owned());
     assert!(host_config(vec![pool]).check().is_err());
 }
+
+// verifies: DEC-28, REQ-MDL-7
+#[test]
+fn light_client_reader_runs_with_threads_sleeps_and_its_own_state_directory_and_no_more() {
+    // `T-031-02` part 5: a light client's jail role. In its jail (on Linux, the empty root with its state directory
+    // bound in, held by the host's check before it is served anything), it may start a thread, sleep, and keep a file
+    // in its state directory across a restart; it may start no process, and write nothing outside that directory.
+    let dir = std::env::temp_dir().join(format!("rutent-light-state-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let peer = Peer::serve(GENESIS, true);
+    let mut reader = light_reader(
+        "kreivo",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(2),
+        &["light-jail", "crash"],
+    );
+    reader.state_dir = Some(dir.clone());
+    let rig = Rig::start(
+        vec![reader.clone()],
+        Arc::new(StubConnector::default()),
+        &[("peer-a.kreivo.example", &peer)],
+    );
+    let jailed = |before: u32| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let wanted = format!(
+            "light-jail: thread=true sleep=true saved=true before={before} fork_denied=true outside_denied=true"
+        );
+        loop {
+            let log = rig.host.log(&reader.name);
+            if log.contains(&wanted) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{wanted}: {log:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    assert!(
+        rig.host.wait_ready(&reader.name, READY),
+        "{:?}",
+        rig.host.log(&reader.name)
+    );
+    jailed(0);
+    // A question makes it crash; the host starts it again, in the same state directory, which it kept.
+    let _ = ask(&rig.host, &reader, status_of("0xmove"));
+    jailed(1);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("starts")).unwrap().trim(),
+        "2",
+        "the state directory holds what each start saved, and the host removed none of it"
+    );
+    assert!(!dir.parent().unwrap().join("escaped").exists());
+
+    // A state directory another user could write, or a link standing for one, is refused.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let open = std::env::temp_dir().join(format!("rutent-light-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&open);
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(rutent_reader_host::jail::state_dir(&open).is_err());
+        let link = std::env::temp_dir().join(format!("rutent-light-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(rutent_reader_host::jail::state_dir(&link).is_err());
+        let _ = std::fs::remove_dir_all(&open);
+        let _ = std::fs::remove_file(&link);
+    }
+    drop(rig);
+    let _ = std::fs::remove_dir_all(&dir);
+}

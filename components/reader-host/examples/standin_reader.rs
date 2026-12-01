@@ -19,7 +19,8 @@
 //! it was handed without checking), `no-call` (answers a movement without asking its network), `flood` (asks the pool
 //! without end and never reads) `busy` (asks the pool without end, reading each reply, and never answers) `stream` (keeps sends to a silent
 //! peer, and never answers), `pipeline` (keeps two slow pool requests queued ahead of each reply, and never answers)
-//! `seal` (once its checks pass, has the host seal a saved state's digest, checks that seal, the seal under another
+//! `light-jail` (once its checks pass, starts a thread, sleeps, counts its starts in a file of its state directory,
+//! tries to start a process and to write outside its state directory, and logs each result), `seal` (once its checks pass, has the host seal a saved state's digest, checks that seal, the seal under another
 //! digest and a tampered seal, and logs the three results), `chatty` (sends its first peer ten lines it never gets an answer to on each question, before it answers), and
 //! `subscribe` (once its checks pass, sends its first peer `subscribe\n` once, reads the three lines the peer then
 //! streams with no further send, and logs how many lines came in how many frames),
@@ -424,6 +425,38 @@ fn probe(io: &mut Io, address: &str) {
     }
 }
 
+/// What a light client may do in its jail, and two things it may not, tried once its checks pass, and logged: a
+/// thread of its own, a timed sleep, its state directory (its working directory) written and read back across starts,
+/// a new process, and a file written outside its state directory.
+fn light_jail(io: &mut Io) {
+    let thread = std::thread::spawn(|| 7).join().is_ok_and(|n| n == 7);
+    let started = std::time::Instant::now();
+    std::thread::sleep(Duration::from_millis(20));
+    let slept = started.elapsed() >= Duration::from_millis(20);
+    // How many starts came before this one, from the state directory, and this one counted in it: written to a new
+    // file and renamed over the old, as a light client saves its state.
+    let before: u32 = std::fs::read_to_string("starts")
+        .ok()
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or(0);
+    let saved = std::fs::write("starts.new", format!("{}\n", before + 1))
+        .and_then(|()| std::fs::rename("starts.new", "starts"))
+        .is_ok();
+    // SAFETY: fork takes nothing; a child, if one were made, exits at once.
+    let forked = unsafe { libc::fork() };
+    if forked == 0 {
+        // SAFETY: the child ends here.
+        unsafe { libc::_exit(0) };
+    }
+    let fork_denied = forked < 0;
+    let outside_denied =
+        std::fs::write("/escaped", b"x").is_err() && std::fs::write("../escaped", b"x").is_err();
+    io.log(format!(
+        "light-jail: thread={thread} sleep={slept} saved={saved} before={before} fork_denied={fork_denied} \
+         outside_denied={outside_denied}"
+    ));
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut hostile = Vec::new();
@@ -460,8 +493,15 @@ fn main() {
     }
     // The provider's jail, from inside, before anything is read: what every reader does first. `unconfined` skips it,
     // for the host to refuse.
+    // A light client confines itself as one (`T-031-02` part 5): threads, timed sleeps and its state directory.
+    let light = args.first().is_some_and(|m| m == "light-client");
+    let confined = if light {
+        rutent_reader_host::jail::confine_light_client()
+    } else {
+        rutent_reader_host::jail::confine_reader()
+    };
     if !hostile.iter().any(|h| h == "unconfined")
-        && let Err(e) = rutent_reader_host::jail::confine_reader()
+        && let Err(e) = confined
     {
         eprintln!("standin_reader: not confined: {e}");
         std::process::exit(5);
@@ -475,7 +515,7 @@ fn main() {
         },
         hostile,
         peers,
-        light: args.first().is_some_and(|m| m == "light-client"),
+        light,
         trust: None,
         endpoints: Vec::new(),
         conns: Vec::new(),
@@ -529,6 +569,9 @@ fn main() {
     };
     if reader.hostile("seal") {
         reader.seal_round();
+    }
+    if reader.hostile("light-jail") {
+        light_jail(&mut reader.io);
     }
     loop {
         let ToReader::Question { question } = reader.io.receive() else {

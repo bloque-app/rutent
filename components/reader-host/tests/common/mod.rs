@@ -245,6 +245,7 @@ pub fn rpc_reader(name: &str, hostile: &[&str]) -> ReaderConfig {
         args,
         statement_key: listed_key(name),
         state_seal_key: None,
+        state_dir: None,
         light_client: None,
         limits: limits(),
     }
@@ -279,6 +280,7 @@ pub fn light_reader(
         args,
         statement_key: listed_key(name),
         state_seal_key: None,
+        state_dir: None,
         light_client: Some(rule),
         limits: limits(),
     }

@@ -53,6 +53,13 @@ pub struct ReaderConfig {
     /// have a saved state sealed, so it never resumes from one and syncs from its pinned chain spec each start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_seal_key: Option<String>,
+    /// A light client's state directory (`T-031-02` parts 4 and 5): where it keeps its saved state between starts,
+    /// its working directory in its jail, and the one directory of the machine's it may read and write. The host
+    /// takes it only if it is a directory, not a symbolic link, owned by the host's user and of mode 0700, and never
+    /// removes it. Without one, a light client gets a new empty directory each start, as every reader does, and keeps
+    /// nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_dir: Option<PathBuf>,
     /// What a light-client reader may reach: required for `light_client`, refused for `rpc_pool`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light_client: Option<LightClientRule>,
@@ -238,11 +245,10 @@ impl HostConfig {
                 (TrustRule::RpcPool { .. }, Some(_)) => {
                     return bad(&reader.name, "an rpc pool's reader reaches its pool alone");
                 }
-                _ if reader.state_seal_key.is_some() && reader.light_client.is_none() => {
-                    return bad(
-                        &reader.name,
-                        "only a light client has a saved state to seal",
-                    );
+                _ if (reader.state_seal_key.is_some() || reader.state_dir.is_some())
+                    && reader.light_client.is_none() =>
+                {
+                    return bad(&reader.name, "only a light client has a saved state");
                 }
                 _ if reader.state_seal_key.as_deref().is_some_and(|k| {
                     k == reader.statement_key.as_str()

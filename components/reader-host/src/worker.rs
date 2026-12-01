@@ -189,6 +189,9 @@ struct Running {
     unwritten: Arc<AtomicUsize>,
     gauge: Arc<Gauge>,
     workdir: PathBuf,
+    /// Whether `workdir` is the host's to remove when the process stops: a new one is; a light client's state
+    /// directory is never removed.
+    own_workdir: bool,
     /// Whether the host has held the process to its jail: before then it is served nothing.
     confined: bool,
     /// The RPC requests asked for in the phase it is in.
@@ -202,7 +205,9 @@ impl Running {
     fn stop(mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.workdir);
+        if self.own_workdir {
+            let _ = std::fs::remove_dir_all(&self.workdir);
+        }
     }
 }
 
@@ -350,28 +355,35 @@ impl Worker {
         self.generation += 1;
         let generation = self.generation;
         self.shared.starts.fetch_add(1, Ordering::SeqCst);
-        // A directory of its own, new, mode 0700: one already there is refused, and left as it is (`T-015-05`).
-        let workdir =
-            match jail::workdir(&std::env::temp_dir(), self.config.name.as_str(), generation) {
-                Ok(workdir) => workdir,
-                Err(e) => {
-                    self.log(format!(
-                        "host: the reader's working directory wasn't made: {e}"
-                    ));
-                    self.phase = Phase::Down {
-                        restart_at: Instant::now() + self.config.limits.restart_after(),
-                        why: "reader_did_not_start",
-                    };
-                    self.set_state(ReaderState::Down);
-                    return;
-                }
-            };
+        // A directory of its own, new, mode 0700: one already there is refused, and left as it is (`T-015-05`). A
+        // light client's state directory instead, where it has one, held to the same rules but kept (`T-031-02`).
+        let own_workdir = self.config.state_dir.is_none();
+        let made = match &self.config.state_dir {
+            Some(dir) => jail::state_dir(dir),
+            None => jail::workdir(&std::env::temp_dir(), self.config.name.as_str(), generation),
+        };
+        let workdir = match made {
+            Ok(workdir) => workdir,
+            Err(e) => {
+                self.log(format!(
+                    "host: the reader's working directory wasn't made: {e}"
+                ));
+                self.phase = Phase::Down {
+                    restart_at: Instant::now() + self.config.limits.restart_after(),
+                    why: "reader_did_not_start",
+                };
+                self.set_state(ReaderState::Down);
+                return;
+            }
+        };
         let started = jail::command(&self.config, &workdir).and_then(|mut command| command.spawn());
         let mut child = match started {
             Ok(child) => child,
             Err(e) => {
                 self.log(format!("host: the reader didn't start: {e}"));
-                let _ = std::fs::remove_dir_all(&workdir);
+                if own_workdir {
+                    let _ = std::fs::remove_dir_all(&workdir);
+                }
                 self.phase = Phase::Down {
                     restart_at: Instant::now() + self.config.limits.restart_after(),
                     why: "reader_did_not_start",
@@ -414,6 +426,7 @@ impl Worker {
             unwritten,
             gauge,
             workdir,
+            own_workdir,
             confined: false,
             calls: 0,
             background: 0,
@@ -632,7 +645,8 @@ impl Worker {
         if let Some(running) = &mut self.running
             && !running.confined
         {
-            if let Some(why) = jail::check_confined(running.pid) {
+            let light = self.config.light_client.is_some();
+            if let Some(why) = jail::check_confined_as(running.pid, light) {
                 self.log(format!("host: the reader is not confined: {why}"));
                 self.down(why);
                 return;
@@ -915,6 +929,7 @@ mod tests {
                 &[3u8; 32],
             )),
             state_seal_key: None,
+            state_dir: None,
             light_client: None,
             limits: ReaderLimits {
                 pending: MAX_PENDING,
