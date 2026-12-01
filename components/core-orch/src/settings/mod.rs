@@ -634,6 +634,13 @@ impl Settings {
         self.public_nodes.get(node).copied()
     }
 
+    /// Each public node's `confirmations`, by network, as the operator set them last, and none for a node without.
+    pub fn confirmations(&self) -> impl Iterator<Item = (&str, Option<u64>)> {
+        self.public_nodes
+            .iter()
+            .map(|(network, node)| (network.as_str(), node.confirmations))
+    }
+
     /// The cadence the operator set for the job named `job`, in whole seconds, if any.
     pub fn cadence(&self, job: &str) -> Option<u64> {
         self.cadences.get(job).copied()

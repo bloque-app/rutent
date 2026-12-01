@@ -315,6 +315,10 @@ pub fn reopen(
         catalogue: Some(deployment.catalogue),
         ..Targets::default()
     });
+    // The operator's confirmations, which the check holds a light client's listing to (`T-031-02` part 8).
+    for (network, confirmations) in settings.confirmations() {
+        deployment.readers.set_confirmations(network, confirmations);
+    }
     // Each listed reader checked before any of its networks starts. A raise the log can't take now is tried again on
     // the next check: the network stays held off every route whatever the raise did.
     let not_started = {

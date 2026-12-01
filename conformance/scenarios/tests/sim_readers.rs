@@ -648,3 +648,67 @@ fn delisted_simulated_network_is_no_longer_listed() {
     );
     assert_eq!(core.public_networks(), kept);
 }
+
+/// A light client's network is final on its relay chain's finality, which no count of confirmations stands for
+/// (`T-031-02` part 8, `F-020`'s gap on `confirmations`): where the operator set `confirmations` on its public node,
+/// Core's start-up check refuses it before asking its reader anything, holds it off every route and raises it to the
+/// operator citing its listing. An EVM network's confirmations are its reader's finality depth, and it starts.
+// verifies: DEC-28
+#[test]
+fn kreivo_listing_that_sets_confirmations_is_refused_at_start_up() {
+    use rutent_contracts::core_internal::{Count, OperatorSetting, ReaderNotStarted};
+    use rutent_contracts::provider_role::OuterNode;
+    use rutent_core_orch::closing::readers::{NotStarted, Standing as Stands};
+
+    let names = [RESERVE, EXCHANGE];
+    let (mut core, _) = core_with("AC-1", &names);
+    let listed = listed_as_routed(&core, &names);
+    let of = |rule: Rule| {
+        listed
+            .iter()
+            .find(|n| rule_of(n.network.as_str()) == rule)
+            .expect("a network of each rule")
+            .network
+            .as_str()
+            .to_owned()
+    };
+    let (light, evm) = (of(Rule::LightClient), of(Rule::RpcPool));
+    for network in [&light, &evm] {
+        core.set_setting(&OperatorSetting::PublicNode {
+            node: OuterNode {
+                network: network.clone(),
+            },
+            listed: true,
+            confirmations: Count::new(2),
+        })
+        .expect("the operator's setting is decided");
+    }
+    let core = rutent_scenarios::harness::Scenario::new("execution", "AC-1", given(&names)).reopen(
+        core,
+        1,
+        &mut rutent_scenarios::assembly::machine::Reference,
+    );
+    assert_eq!(
+        core.readers().standing(&light),
+        Stands::NotStarted(NotStarted::ConfirmationsOnALightClient)
+    );
+    assert!(
+        !core.catalogue().nodes().is_started_network(&light),
+        "held off every route"
+    );
+    assert!(
+        !core
+            .readers()
+            .put()
+            .iter()
+            .any(|put| put.network == light.as_str()),
+        "its reader is asked nothing"
+    );
+    let raises = core.reader_raises();
+    assert!(
+        raises.iter().any(|(network, why, _)| *network == light
+            && *why == ReaderNotStarted::ListingBreaksItsRules),
+        "raised to the operator: {raises:?}"
+    );
+    assert_eq!(core.readers().standing(&evm), Stands::Started);
+}

@@ -54,9 +54,6 @@ mod readers_support;
 /// How many times a start-up check asks again before it gives up, each after a pause.
 const CHECK_TRIES: usize = 200;
 
-/// How many times a light client waits on its peer for the rest of a reply.
-const RECEIVE_TRIES: usize = 4;
-
 struct Reader {
     hostile: Vec<String>,
     light: bool,
@@ -131,29 +128,32 @@ impl Reader {
         }
     }
 
-    /// One request on the peer's connection, and the line it answers.
+    /// One request on the peer's connection, and the line it answers, gathered from what the host streams as it
+    /// arrives (`T-031-02` part 6). `None` if the connection ends first.
     fn exchange(&mut self, line: &str) -> Option<String> {
         let conn = self.conn?;
-        let mut bytes = format!("{line}\n").into_bytes();
+        send(&FromReader::Send {
+            conn,
+            bytes: format!("{line}\n").into_bytes(),
+        });
         let mut got = Vec::new();
-        for _ in 0..RECEIVE_TRIES {
-            send(&FromReader::Send {
-                conn,
-                bytes: std::mem::take(&mut bytes),
-            });
+        loop {
             match receive() {
                 ToReader::Received {
+                    conn: c,
                     result: ReceiveResult::Bytes { bytes },
-                    ..
-                } => got.extend(bytes),
-                ToReader::Received { .. } => return None,
+                } if c == conn => got.extend(bytes),
+                ToReader::Received {
+                    conn: c,
+                    result: ReceiveResult::Closed,
+                } if c == conn => return None,
+                ToReader::Received { .. } => {}
                 _ => std::process::exit(4),
             }
             if got.ends_with(b"\n") {
                 return Some(String::from_utf8_lossy(&got).trim().to_owned());
             }
         }
-        None
     }
 
     /// The `result` of one JSON-RPC request to the network: through the pool for an RPC reader, through its peer for a
@@ -398,8 +398,14 @@ fn main() {
     if args.first().is_some_and(|m| m == "host") {
         host();
     }
-    // The provider's jail, from inside, before anything is read: what every reader does first.
-    if let Err(e) = rutent_reader_host::jail::confine_reader() {
+    // The jail, from inside, before anything is read: what every reader does first; a light client's own role
+    // (`T-031-02` part 5).
+    let confined = if args.first().is_some_and(|m| m == "light-client") {
+        rutent_reader_host::jail::confine_light_client()
+    } else {
+        rutent_reader_host::jail::confine_reader()
+    };
+    if let Err(e) = confined {
         eprintln!("sim_reader: not confined: {e}");
         std::process::exit(5);
     }
