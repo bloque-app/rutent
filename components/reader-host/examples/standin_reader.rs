@@ -491,18 +491,16 @@ fn main() {
             _ => i += 1,
         }
     }
-    // The provider's jail, from inside, before anything is read: what every reader does first. `unconfined` skips it,
-    // for the host to refuse.
-    // A light client confines itself as one (`T-031-02` part 5): threads, timed sleeps and its state directory.
+    // The jail, from inside, before anything is read: what every reader does first, a light client in its own role
+    // (`T-031-02` part 5). `unconfined` skips it, for the host to refuse.
     let light = args.first().is_some_and(|m| m == "light-client");
-    let confined = if light {
-        rutent_reader_host::jail::confine_light_client()
-    } else {
-        rutent_reader_host::jail::confine_reader()
+    let unconfined = hostile.iter().any(|h| h == "unconfined");
+    let confined = match (unconfined, light) {
+        (true, _) => Ok(()),
+        (false, true) => rutent_reader_host::jail::confine_light_client(),
+        (false, false) => rutent_reader_host::jail::confine_reader(),
     };
-    if !hostile.iter().any(|h| h == "unconfined")
-        && let Err(e) = confined
-    {
+    if let Err(e) = confined {
         eprintln!("standin_reader: not confined: {e}");
         std::process::exit(5);
     }

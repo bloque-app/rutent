@@ -405,6 +405,8 @@ pub fn reopen(
         platform: Some(deployment.platform.cutovers()),
         segments: None,
         reversals: Some(&mut reversals),
+        // The adapter took the confirmations before its start-up check (step 2), which refuses a light client's.
+        readers: None,
     });
     segments.set_record_retry_seconds(schedule.cadences().of(super::Job::PublishersRecords));
     // 7. A lifecycle effect's missing result, and the erasures decided and done.

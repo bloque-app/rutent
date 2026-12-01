@@ -317,6 +317,16 @@ impl Readers {
         };
     }
 
+    /// Whether a listing in force names `network`'s reader a light client.
+    pub fn lists_a_light_client(&self, network: &str) -> bool {
+        self.listed.get(network).is_some_and(|listing| {
+            matches!(
+                listing.trust,
+                rutent_contracts::reader::TrustRule::LightClient(_)
+            )
+        })
+    }
+
     /// The listings in force, by network.
     pub fn listed(&self) -> &BTreeMap<String, NetworkListing> {
         &self.listed

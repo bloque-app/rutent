@@ -1840,6 +1840,7 @@ impl Core {
                 platform: Some(&mut self.fleet.platform),
                 segments: Some(&mut self.segments),
                 reversals: Some(&mut self.life.reversals),
+                readers: Some(&mut self.readers),
             },
             &rutent_core_orch::settings::SettingAsked {
                 setting,
