@@ -1,0 +1,18 @@
+{
+  "base": "decision-record-naming-the-calls-each-segment-makes",
+  "patch": [
+    {
+      "op": "add",
+      "path": "/statement/candidates/0/parts/0/operations/0/calls/-",
+      "value": {
+        "callee": "p-z",
+        "kind": "withdrawal"
+      }
+    },
+    {
+      "op": "replace",
+      "path": "/signature/value",
+      "value": "6jLIlwdv5zubxh4v-k-vdLf1t3Xje-uEQiW_HjfFrbaZkjqhYsc741IwIg86oCZCuHvZxV14lYw5FETiqQBJDg"
+    }
+  ]
+}

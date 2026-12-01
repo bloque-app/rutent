@@ -1,0 +1,181 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:router-api:policy-bounds",
+  "title": "Policy bounds",
+  "description": "What the operator allows the router (REQ-QTE-11, REQ-ORD-8, ADR-0006): the hop limit, the most parts a split may have, the providers and tuples never chosen, and the ceilings on value in flight, the operator's own fee and the slippage it sets per tuple, under a named policy version (REQ-AUD-4); and the deployment and protocol version every statement in the snapshot is judged against: a statement that names another is void here (REQ-PRT-1). At most one ceiling per provider or publisher and asset, an asset being its id and decimals, checked by the contract's Rust types. At most one slippage limit per tuple, and an operator's fee whose proportion is at most one, are checked by the Rust types too; so is the rule against a snapshot that every exchange tuple settling within three days has a slippage limit. The older protocol versions in force, with their cutover dates, are named beside it (REQ-PRT-4).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "deployment",
+    "protocol_version",
+    "policy_version",
+    "max_hops",
+    "max_parts",
+    "excluded_providers",
+    "excluded_tuples",
+    "provider_ceilings",
+    "publisher_ceilings",
+    "operator_fee",
+    "slippage_limits"
+  ],
+  "properties": {
+    "deployment": {
+      "$ref": "urn:rutent:provider-role:statement-envelope#/properties/deployment"
+    },
+    "protocol_version": {
+      "$ref": "urn:rutent:provider-role:common#/$defs/protocol_version"
+    },
+    "policy_version": {
+      "$ref": "urn:rutent:provider-role:common#/$defs/version"
+    },
+    "max_hops": {
+      "description": "The most operations a part may have: the search's hop limit.",
+      "$ref": "#/$defs/count"
+    },
+    "max_parts": {
+      "description": "The most parts a split may have; 1 routes without splitting, as v0 does (DEC-8).",
+      "$ref": "#/$defs/count"
+    },
+    "excluded_providers": {
+      "description": "Providers never chosen. Empty if none.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+      }
+    },
+    "excluded_tuples": {
+      "description": "Tuples never chosen. Empty if none.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/tuple_key"
+      }
+    },
+    "provider_ceilings": {
+      "description": "Ceilings on value in flight at one provider. A candidate's value at a provider is the sum, over every operation of every part at that provider, of its amount_in where its from asset is the ceiling's (id and decimals), or else its amount_out where its to asset is, so a split's parts count together and value an exchange produces counts too; to it is added the snapshot's exposure for that provider and asset, or zero. At a publisher, the same is summed over every provider whose figures name that publisher. Above the ceiling's amount, the candidate is dropped as over_ceiling (REQ-ORD-8, THR-136).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "provider",
+          "asset",
+          "amount"
+        ],
+        "properties": {
+          "provider": {
+            "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+          },
+          "asset": {
+            "$ref": "urn:rutent:provider-role:advertisement#/$defs/denomination"
+          },
+          "amount": {
+            "$ref": "urn:rutent:provider-role:common#/$defs/amount"
+          }
+        }
+      }
+    },
+    "publisher_ceilings": {
+      "description": "Ceilings on value in flight across one publisher's providers.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "publisher",
+          "asset",
+          "amount"
+        ],
+        "properties": {
+          "publisher": {
+            "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+          },
+          "asset": {
+            "$ref": "urn:rutent:provider-role:advertisement#/$defs/denomination"
+          },
+          "amount": {
+            "$ref": "urn:rutent:provider-role:common#/$defs/amount"
+          }
+        }
+      }
+    },
+    "operator_fee": {
+      "description": "The operator's own fee (REQ-QTE-2, REQ-QTE-5), taken at the destination, in the request's to unit, from what the providers' terms deliver there: flat + ceil(a * numerator / denominator) on that amount a, capped by its maximum where it gives one and never raised to it. Its proportion is at most one. The floor is judged on what is left after it (REQ-ORD-27); ranking compares the providers' amounts before it (the decision record's ranking).",
+      "$ref": "urn:rutent:router-api:catalogue-snapshot#/$defs/fee_formula"
+    },
+    "slippage_limits": {
+      "description": "The slippage the operator sets per tuple (REQ-QTE-9): the most an exchange's rate may move against the customer on a segment settling within three days (259,200 seconds from segment start, inclusive). Every exchange tuple of the snapshot routed under these bounds that declares settling within three days, by its price or a fresh quote, has one. Empty if no such tuple is routed.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tuple",
+          "max_bps"
+        ],
+        "properties": {
+          "tuple": {
+            "$ref": "#/$defs/tuple_key"
+          },
+          "max_bps": {
+            "description": "The largest move of the rate against the customer, in basis points.",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          }
+        }
+      }
+    },
+    "older_protocol_versions": {
+      "description": "The older protocol versions still in force, each until its cutover date (REQ-PRT-4): a statement under one is taken before its date and void from it. Absent where none is. Each version is named once and is not protocol_version, checked by the contract's Rust types.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "cutover"
+        ],
+        "properties": {
+          "version": {
+            "$ref": "urn:rutent:provider-role:common#/$defs/protocol_version"
+          },
+          "cutover": {
+            "description": "The date from which a statement under the version is void.",
+            "$ref": "urn:rutent:provider-role:common#/$defs/timestamp",
+            "format": "date-time"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "count": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 255
+    },
+    "tuple_key": {
+      "description": "A tuple, by its provider and its two ends.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "from",
+        "to"
+      ],
+      "properties": {
+        "provider": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "from": {
+          "$ref": "urn:rutent:router-api:common#/$defs/endpoint"
+        },
+        "to": {
+          "$ref": "urn:rutent:router-api:common#/$defs/endpoint"
+        }
+      }
+    }
+  }
+}

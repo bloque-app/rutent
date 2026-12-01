@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:router-api:common",
+  "title": "Shared atoms of the router-api contract",
+  "description": "Referenced by the other router-api schemas; validates nothing on its own. Identifiers, versions, amounts, timestamps, nodes and denominations are the provider-role contract's, by reference.",
+  "$defs": {
+    "endpoint": {
+      "description": "A node and an asset, with the unit the asset is counted in there: one whole asset is 10^decimals units (REQ-CAT-11). The node is an inner node by identifier, or an outer node by its network (REQ-CAT-17).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "node",
+        "asset"
+      ],
+      "properties": {
+        "node": {
+          "oneOf": [
+            {
+              "$ref": "urn:rutent:provider-role:advertisement#/$defs/inner_node"
+            },
+            {
+              "$ref": "urn:rutent:provider-role:advertisement#/$defs/outer_node"
+            }
+          ]
+        },
+        "asset": {
+          "$ref": "urn:rutent:provider-role:advertisement#/$defs/denomination"
+        }
+      }
+    },
+    "ratio": {
+      "description": "A rational number, numerator / denominator, in whole numbers so that no figure is rounded on the way in.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "numerator",
+        "denominator"
+      ],
+      "properties": {
+        "numerator": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/amount"
+        },
+        "denominator": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/positive_amount"
+        }
+      }
+    },
+    "call_kind": {
+      "description": "The kind of a cross-module call: a provider-role operation kind, as urn:rutent:provider-role:operation names it and as the module interface's declaration and call records use it (REQ-MDL-21), but never one of the operator's own questions, which no module may call for: holding_balance, a holding's balance; status_query, a status question; hold, a hold request; and inner_segments_query, the question of a private node's record (provider-role 4.0.0). Not the typed operation's kind: a call asks a module for one provider-role operation.",
+      "$ref": "urn:rutent:provider-role:operation#/$defs/operation/properties/kind",
+      "not": {
+        "enum": [
+          "holding_balance",
+          "status_query",
+          "hold",
+          "inner_segments_query"
+        ]
+      }
+    },
+    "declared_call": {
+      "description": "One cross-module call a provider's module declares, as its release's outside.calls lists it (module-interface, REQ-MDL-21): the provider whose module it may call, and the kinds it may ask of it, each once.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "callee",
+        "kinds"
+      ],
+      "properties": {
+        "callee": {
+          "description": "The provider whose module may be called.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "kinds": {
+          "description": "The kinds that may be asked of it, each once.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/call_kind"
+          }
+        }
+      }
+    },
+    "route_call": {
+      "description": "One cross-module call a route segment names (REQ-MDL-21, THR-86): in that segment, the operation's provider's module may call callee's for kind. The platform lets a module call another only where its release declares the call and a segment of its route names it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "callee",
+        "kind"
+      ],
+      "properties": {
+        "callee": {
+          "description": "The provider whose module may be called: the provider of another operation of the same part.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "kind": {
+          "$ref": "#/$defs/call_kind"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,350 @@
+# provider-role changelog
+
+## 4.0.0
+- A reserve declaration admits the optional fields a later version adds (`T-020-54`, the milestone reviewer's Low of
+  2026-11-26): `reserve-declaration.schema.json` no longer closes the object, and `ReserveDeclaration` no longer denies
+  unknown fields, so an older reader ignores a field a later version adds, as that version's entry says. The arrival
+  question's schema says what a provider states of it and no more of Core's log (the review's Low). The contract guard
+  holds an entry that says `Ignorable: yes` to the schema's older text: it refuses an entry that names a field added to
+  an object the older schema closes (`tools/contract-guard`), which is why three entries (the reserve's hold-request answer, whose blame a failed outcome shows
+  and a fee's separate billing) now say `Ignorable: no`. One valid fixture reads a declaration with a field of a
+  later version in the contract's test. Ignorable: yes. (DEC-4, DEC-20, REQ-PRT-2, T-020-54)
+- Breaking: the unreleased 3.1.0 is this major (finding 9 of `M3`'s milestone review of 2026-11-24, `T-020-45`).
+  `check_context` matched the protocol version exactly, so 3.1.0's optional fields, under a new protocol version, made
+  every provider re-sign its statements, its advertisement among them: not a compatible addition, whatever the
+  fields. Every bullet below, 3.1.0's included, is part of this major; `VERSION` is `4.0.0`, and module-interface
+  (5.0.0) and router-api (its unreleased 4.0.0) move with it. Fixtures keep naming protocol 2.0.1, as every major
+  since 2.0.1 has, so a bump leaves them standing. Ignorable: no. (DEC-4, DEC-20, REQ-PRT-1, REQ-PRT-4, T-020-45)
+- A private node's record is asked of its publisher's provider (`T-020-58`, the review of `T-020-48`'s first build, its
+  S3; `REQ-ORD-41`). No operation asked a provider for its record of the segments that ran inside a private node, so
+  the record `CMP-EVIDENCE`'s replay reads, a statement since `T-020-18` (`InnerSegments`, `check_inner_segments`), was
+  read by the deployment from the world it ran in. Now:
+  - `Operation::InnerSegmentsQuery(InnerSegmentsQuery {transaction, provider, node, about})`, `inner_segments_query`: the
+    operator's question, under a transaction of its own, of the record of `node`, asked of a provider whose module's
+    `handles` lists it. `about` lists the transactions asked about, at least one, each once (the schema and `asks_about_each_once` hold it, and an answer to a question that doesn't is `AboutNotAList`): the provider answers with the segments it ran
+    under those transactions alone, never its whole book of the node, so a second order through a node asks for its own
+    segments and gets them (the review of `T-020-58`, M2). It is read-only and never a dry run, and it moves nothing.
+    `ResultBody::InnerSegmentsQuery(InnerSegmentsQueryResult {transaction, node, outcome})`, its outcome `answered`
+    (the provider's own `InnerSegments` for the node, whole, as a nested statement of the answer's maker),
+    `not_known` (it has recorded no segment inside the node) or `refused`.
+  - `check_inner_segments_answer(question, answer)` takes the question and the signed answer and holds the answer to the question
+    (`InnerSegmentsMismatch {AnsweredByAnotherProvider, AnswersAnotherQuestion, OfAnotherNode, RecordOfAnotherMaker,
+    SegmentNotAsked, AboutNotAList, NotAnInnerSegmentsQuestion}`): an answer to another question, transaction, node or provider is no record of the node
+    asked about. That the record's key is one its maker's advertisement lists and that the node is one the maker
+    declares for its publisher stay `check_inner_segments`'s, which the reader runs against the advertisement its
+    catalogue accepted; that its figures add up stays the replay's.
+  - `ResultBody::transaction()` names the question's transaction for it; a result of this kind nested in a status
+    answer is `CarriesNoOperationsResult`, as a status answer and a hold are.
+  - Five valid fixtures and ten invalid, counted from the files: valid `operation-inner-segments-query`, `result-inner-segments-query-answered-with-the-providers-record`,
+    `result-inner-segments-query-not-known`, `answered-inner-segments-query-by-the-providers-record` and
+    `answered-inner-segments-query-not-known`; invalid fixtures `operation-inner-segments-query-without-the-node-asked-about`,
+    `result-inner-segments-query-without-the-node-asked-about`, `result-inner-segments-query-carrying-another-makers-record`,
+    `answered-inner-segments-query-under-another-transaction`, `-about-another-node`, `-carrying-a-record-of-another-node`,
+    `-by-another-provider`, `-carrying-a-segment-not-asked` and `-by-an-answer-to-another-question`, and
+    `operation-inner-segments-query-without-the-transactions-asked-about`. Not ignorable: a reader that ignored the question
+    would take a private node's record from where it can't be asked for, which is the seam this closes, and a module
+    that doesn't handle it is never asked it. Ignorable: no. (DEC-4, DEC-20, REQ-ORD-41, REQ-ORD-3, T-020-58)
+- A reserve may declare that it answers hold requests (`T-020-56`, finding 4 of `M3`'s milestone review; `T-020-47`'s
+  gap 1): `ReserveDeclaration.answers_hold_requests`, optional, read as `false` where absent
+  (`ReserveDeclaration::answers_hold_requests`). Nothing in an advertisement or a declaration said which reserves answer
+  the operator's `hold` request, so a reader could only ask every reserve at every quote. The operator asks a reserve
+  for a hold only where its declaration says it answers them. A reader that ignores the field asks no reserve for a
+  hold, and every quote is shown unheld, as before this major: it loses a hold, never a protection. One valid fixture,
+  `advertisement-reserve-answering-hold-requests`; one invalid, `advertisement-reserve-declaring-hold-requests-as-null`
+  (an optional field is never `null`). Not ignorable by a 3.0.0 reader: its reserve declaration schema closes the
+  object (`additionalProperties: false`), so it refuses the field, and the contract guard holds the entry to that
+  (`T-020-54`); from 4.0.0 the declaration admits the optional fields a later version adds, which an older reader
+  ignores. Ignorable: no. (DEC-4, DEC-20, REQ-QTE-15, REQ-PRT-2, T-020-56, T-020-54)
+- A reader takes statements under the protocol versions in force (finding 11, `REQ-PRT-4`): `check_context(deployment,
+  versions, at)` takes `ProtocolVersions`, the current version and each older one still in force with its `Cutover`,
+  the date from which a statement under it is void, in place of one exact version. A statement under the current
+  version is taken; under an older one only while `at` is before its cutover, and from the cutover on it is void
+  (`ContextMismatch::PastCutover`, a holdout, `THR-64`); under any other it is refused as before
+  (`ContextMismatch::ProtocolVersion`). A time that can't be ordered voids it, failing closed. Nested statements are
+  read the same way, at the same `at`. `ProtocolVersions::only(version)` is a reader with no older version, which takes
+  what it took before. Which versions are in force, and the per-segment reading across a cutover, are Core's
+  (`T-020-54`). Rust only. Ignorable: no. Adds a protection. (DEC-4, DEC-20, REQ-PRT-1, REQ-PRT-4, THR-64, T-020-45)
+- Each entry of this changelog says whether a party may ignore the change (finding 11, `REQ-PRT-2`), as `Ignorable:`
+  followed by yes or no, and an entry bringing a new protection says so and is never ignorable. The contract
+  guard refuses a new entry of this changelog that says neither, or that brings a new protection and says a party may
+  ignore it (`tools/contract-guard`). 3.1.0's entries, folded here, now say it. Ignorable: yes. (DEC-4, DEC-20,
+  REQ-PRT-2, T-020-45)
+- An arrival notice may name where its automatic deposit goes (finding 5, `T-020-50`): an optional `destination`
+  (`DepositDestination {reserve, node, account, asset, set_by, set_for}`), the destination its reserve set from the
+  customer's parameters, and who set them for whom (`REQ-AUZ-9`). Absent, the reserve names none, and the deposit goes
+  to its holder; the reader still resolves the destination (`REQ-ORD-24`) and holds it inside the deposit's
+  authorisation. Two notices of one credit naming different destinations restate it (`same_figures`). One valid
+  fixture, `arrival-notice-naming-its-automatic-deposits-destination`; one invalid, a destination that doesn't say who
+  set it. Not ignorable: it decides where a deposit goes, inside its authorisation (`REQ-AUZ-9`), so a reader that
+  ignored it would send the deposit to its holder against the customer's parameters (the review of `1bb5f4cb`).
+  Ignorable: no. (DEC-4, DEC-20, REQ-ORD-13, REQ-AUZ-9, T-020-45)
+- The carriers Core's own callers need (finding 4, `T-020-47`, `T-013-11`). Read first: a provider's terms
+  (`TupleTerms`, `terms`) and a reserve's hold (`Hold`, `hold`) were already statements of their own, and
+  `Tracking::StatusQuery` already declared that a provider answers status queries; no operation carried any of them
+  to or from a module. Now:
+  - `Operation::StatusQuery(StatusQuery {transaction, provider, about})`, `status_query`: the operator's question,
+    under a transaction of its own, of where the transaction `about` stands, for a provider that declares
+    `status_query` tracking. `ResultBody::StatusQuery(StatusQueryResult {transaction, about, outcome})`, its outcome
+    `answered` (the provider's own result for `about`, whole, as a nested statement of the answer's maker),
+    `not_known` or `refused`. `check_status_answer(question, answer)` takes both signed statements and holds the
+    answer to the question (`StatusMismatch {AnsweredByAnotherProvider, AnswersAnotherQuestion,
+    AboutAnotherTransaction, CarriesAnotherTransactionsResult, CarriesNoOperationsResult, NotAStatusQuestion}`), the
+    answer's maker the provider asked (the review of `1bb5f4cb`). It moves nothing.
+  - `Operation::Hold(HoldRequest {transaction, provider, record, candidate, for, valid_until})`, `hold`: the
+    operator's request that a reserve hold a chosen quote. `ResultBody::Hold(HoldResult {transaction, outcome})`, its
+    outcome `held` (the reserve's own `Hold`, whole) or `refused`. `check_hold_answer(request, answer)` takes both
+    signed statements and holds it to the request (`HoldMismatch {OfAnotherReserve, AnswersAnotherRequest,
+    HoldsAnotherQuote, PastTheValidityAsked, NotAHoldRequest}`), the answer's maker the reserve asked.
+  - A withdrawal's, deposit's, transfer's and conversion's dry-run answer may hand back its provider's own signed terms
+    (`terms`, optional, a nested statement of the result's maker; `ResultBody::terms`).
+  - `ResultBody::transaction()` names the transaction a result answers.
+
+  New variants of `Operation` and `ResultBody`, so module-interface's `OperationKind` gains them (5.0.0). Valid
+  fixtures: `operation-status-query`, `operation-hold-of-a-chosen-quote`,
+  `result-status-query-answered-with-the-providers-result`, `result-status-query-not-known`, `result-hold-held`,
+  `result-withdrawal-handing-back-its-terms`, and two bundles, `answered-status-query-` and `answered-hold-` (a
+  question or request and its answer); seventeen invalid, one per rule. Ignorable: no. (DEC-4, DEC-20, REQ-ORD-1,
+  REQ-QTE-6, REQ-QTE-15, REQ-CAT-16, T-020-45)
+- Docs (the review's Low on this README's wording): the README and the schema descriptions say what a provider states,
+  and no more of Core's internal log, which core-internal's README says instead (`hold.schema.json`,
+  `arrival-notice`, `arrival-answer` and `inner-segments` among them). No shape or rule changed. Ignorable: yes.
+  (DEC-4, DEC-20, T-020-45)
+- A deposit tuple says how it pays out (item `shared-movement-reading`, `T-020-39`): `ReserveTuple.payouts`, optional,
+  `per_order` or `batched` (`Payouts`), read as per order where absent, as reserves were built (`ReserveTuple::payouts`).
+  Only a deposit tuple declares it (`RuleViolation::PayoutsOnAWithdrawal`). A final movement evidences one order's
+  close, so a reserve paying several orders with one movement could never close them; routing drops a route ending
+  there (router-api's `batched_payout`, `T-020-43`). One valid fixture, `advertisement-reserve-paying-out-deposits-in-batches`;
+  two invalid, a withdrawal declaring payouts (the Rust validation) and a declaration of no kind (the schema). Folded
+  into this unreleased minor while `develop` holds 3.0.0. Ignorable: no. Adds a protection. (DEC-4, DEC-20, REQ-ORD-33, T-020-39)
+- Docs (`T-020-18`'s review, item 4): two arrival notices under different transactions are two signed claims, each
+  attributable to its reserve, which neither this contract nor the log can tell from two real credits; a reserve
+  stating one credit twice under two references bears the loss (`arrival.rs`, the README's "Arrivals"). No shape or
+  rule changed. Ignorable: yes. (DEC-4, DEC-20, REQ-AUD-2, REQ-ORD-23, T-020-18)
+- An arrival question names its asset with its unit, and an answer is held to both (`T-020-18`'s review, item 3).
+  `check_answer` compared a notice's asset by its id alone, so a notice of the asset counted in another unit, whose
+  amount means another quantity, answered the question. `ArrivalQuestion.asset` is now a `Denomination` (the schema's
+  `asset` the advertisement's `denomination`), and `check_answer` compares the whole denomination (`InAnotherAsset`).
+  One invalid fixture, `answered-arrival-question-in-another-unit`; the question fixtures name `COP` at 2 decimals.
+  Ignorable: no. Adds a protection. (DEC-4, DEC-20, REQ-ORD-1, REQ-ORD-23, REQ-CAT-11, T-020-18)
+- A record of inner segments is made by a provider stating for its publisher (`T-020-18`'s review, item 2). A
+  publisher holds no key, so `check_inner_segments` requiring its maker to be the publisher refused every record a
+  real publisher could sign. `check_inner_segments(record, advertisement) -> Result<(), Vec<InnerSegmentsViolation
+  {NotItsMakersAdvertisement, OfAnotherPublisher, NodeNotDeclared}>>` now takes the maker's advertisement, the one
+  the catalogue accepted last for it: the advertisement is the maker's own, its `publisher` is the record's, and it
+  declares the record's `node` among its `private_nodes`. `OfAnotherMaker` is gone. The label stays
+  `publishers_word`. The record fixtures are made by `acme-internal-rail` for `acme` at `acme-ledger`; a bundle,
+  `published-inner-segments-` (an advertisement and a record), with one valid fixture and three invalid, replaces
+  `inner-segments-made-by-another-party`. Ignorable: no. (DEC-4, DEC-20, REQ-ORD-41, REQ-ORD-3, REQ-CAT-20, REQ-CAT-22, T-020-18)
+- A publisher's record of the segments inside its private node is a signed statement of its own (`F-015`'s and
+  `T-020-09`'s gap: `CMP-EVIDENCE`'s replay read a record no contract shaped, which the assembly's `Books` filled by
+  hand). One schema, `inner-segments` (`urn:rutent:provider-role:inner-segments`, `INNER_SEGMENTS_SHAPE`,
+  `InnerSegments {node, publisher, standing: Standing {PublishersWord}, segments: Vec<InnerSegment {transaction,
+  asset_in, amount_in, asset_out, amount_out, fee}>}`), made by a provider stating for its
+  publisher, held to its advertisement by `check_inner_segments` (the bullet above). `standing` is a label that travels with the record, always
+  `publishers_word`: inside a private node there is no other witness, so a replay shows consistency with the public
+  exit and never that the segments happened (`REQ-ORD-3`, `AC-35`, `THR-131`). Each segment names the transaction it
+  ran under, as `Books::recorded` asks by node and transactions; the record names none of its own, so its stated
+  entry is about nothing. The contract refuses no figure: a record whose segments don't add up or don't chain is
+  still the publisher's record, and the replay records the mismatch (`REQ-ORD-41`). Minor, folded into 3.1.0 before
+  its release: a shape and a check added, nothing changed. Two valid fixtures, twelve invalid. Ignorable: no. (DEC-4, DEC-20,
+  REQ-ORD-41, REQ-ORD-3, T-020-18)
+- The operator's question to a reserve of what arrived for an order, and the reserve's answer, are signed statements
+  of their own (`T-020-04`'s gap). Core bound an arrival to its order on a balance verification, which says only that
+  funds suffice. Two schemas:
+  - `arrival-question` (`urn:rutent:provider-role:arrival-question`, `ARRIVAL_QUESTION_SHAPE`, `ArrivalQuestion
+    {transaction, provider, session, account, node: OuterNode, asset: Denomination}`), signed with the deployment's operator key
+    (`Statement<ArrivalQuestion>::check_signed_by_operator`, the operation's `NotSignedByOperator`). It names its own
+    transaction, fresh for the order it is asked for, and no order, as no operation does; and the holder's session,
+    since what arrived at an account tells whether its funds suffice for that much (`REQ-CAT-3`, `REQ-CAT-4`).
+  - `arrival-answer` (`urn:rutent:provider-role:arrival-answer`, `ARRIVAL_ANSWER_SHAPE`, `ArrivalAnswer {transaction,
+    outcome: ArrivalOutcome {Arrived(ArrivedCredits {notices: Vec<Statement<ArrivalNotice>>}), NothingArrived,
+    Refused(BalanceRefused)}}`), made by the reserve asked. It names the question's transaction, so its stated entry
+    is about it (`REQ-ORD-1`), and carries the reserve's notice of each credit whole: the same notice it sends of its
+    own accord, under the question's transaction. Its notices are checked as nested statements (`check_shape`,
+    `check_context`: `NestedMaker`), and a refusal never says when it lifts (`INV-9`). A reader keeps each notice
+    it carries as its own stated entry, about its credit's transaction, which an arrival cites: a deposit is keyed
+    on a notice, never on an answer (core-internal's `arrival-names-its-notice`, `T-020-18`'s review, item 1).
+  - `check_answer(question, answer) -> Result<(), Vec<AnswerMismatch {AnswersAnotherQuestion, OfAnotherReserve,
+    AtAnotherNode {notice}, InAnotherAsset {notice}, ToAnotherAccount {notice}}>>` holds the answer to the question.
+
+  Shapes of their own, not an operation kind and a result kind, so `Operation` and `ResultBody` keep their variants:
+  a kind would be a major (3.0.0's ruling), carrying module-interface, released at 4.0.0, to a major with it. Minor,
+  folded into 3.1.0 before its release: two shapes and two checks added, nothing changed. Six valid fixtures, seventeen
+  invalid (`answered-arrival-question-` is a bundle of a question and its answer). Ignorable: no. (DEC-4, DEC-20, REQ-ORD-1,
+  REQ-ORD-23, REQ-CAT-3, REQ-CAT-4, INV-9, T-020-18)
+- A reserve's notice of value arriving is a signed statement of its own (`T-020-04`'s gap). Before it, provider-role
+  had no statement a reserve makes of value arriving, so Core took the outer node, asset, amount, account and holder
+  from the assembly's port and kept the reserve's notice as bytes it read only for the transaction its body names.
+  One schema, `arrival-notice` (`urn:rutent:provider-role:arrival-notice`, `ARRIVAL_NOTICE_SHAPE`, `ArrivalNotice
+  {transaction, node: OuterNode, asset: Denomination, amount, account, holder}`), made by the reserve. Its
+  `transaction` is the one the reserve gives the credit, its per-credit reference, the same in every notice of the
+  credit: the deposit's signed transaction core-internal's log already keys on (`arrival-names-its-notice`,
+  `one-order-per-deposit`), so the notice's stated entry is about it. `check_one_credit(earlier, later) ->
+  Result<Credits {One, Two}, CreditRestated {OtherFigures}>` knows two notices of one credit, signed at different
+  times, as one: the same maker, the same transaction, the same figures (`ArrivalNotice::same_figures`); another
+  maker or transaction is another credit, and the same transaction with other figures is refused. Minor, folded into
+  3.1.0 before its release: a shape and a check added, nothing changed. Three valid fixtures, eleven invalid
+  (`arrival-notices-` is a bundle of two notices). Ignorable: no. (DEC-4, DEC-20, REQ-ORD-14, REQ-ORD-23, REQ-AUD-2, T-020-18)
+- A hold names its own `transaction`, its id (the review of round 3, item 2), required in the schema and `Hold`, so
+  Core appends its stated entry about it and the log keys the hold on it: a hold kept again under a new commitment is
+  the same hold. One invalid fixture, `hold-without-its-transaction`. Ignorable: no. (DEC-4, DEC-20, REQ-QTE-15, T-020-01)
+- A valid fixture, `hold-of-another-records-candidate-of-the-same-id`: a hold of `c1` of record `dr-0099`, which
+  router-api's `HeldQuote::check_hold` refuses for the choice round's `c1` of `dr-0004` (the review of round 3,
+  item 1). No shape or rule changed here. Ignorable: yes. (DEC-4, DEC-20, REQ-QTE-15, T-020-01)
+- A provider's terms and a reserve's hold are signed statements of their own (round 3 of the contract, item q).
+  Core kept a provider's fee terms and a held quote only in memory, with nothing signed behind them. Two schemas:
+  `terms` (`urn:rutent:provider-role:terms`, `TupleTerms {tuple: TermsTuple {provider, from, to: TupleEnd {node,
+  asset}}, fee: FeeFormula {flat, proportional: Proportion {numerator, denominator}, maximum}, slippage}`), made by
+  the tuple's provider, its slippage regime present exactly where the tuple sets a rate (`check_terms`,
+  `TermsViolation`); and `hold` (`urn:rutent:provider-role:hold`, `Hold {record: HeldRecord {id, digest:
+  RecordDigest}, candidate, for: HeldFor, valid_until}`), made by the reserve that starts each part, redeemed only
+  for its order or an order accepted in its session (`check_redemption`, `RedemptionRefused`). Shapes
+  `TERMS_SHAPE` and `HOLD_SHAPE`. Terms bind from the later of `made_at` and Core's `received_at`. The fee formula
+  and the tuple's ends restate router-api's in this contract's own atoms, since this contract refers to no other;
+  router-api's `fee_formula` and `endpoint` keep their own definitions. Minor, folded into 3.1.0 before its release:
+  two shapes added, nothing changed. Four valid fixtures, seven invalid. Ignorable: no. Adds a protection. (DEC-4, DEC-20, REQ-QTE-5, REQ-QTE-6,
+  REQ-QTE-15, T-020-01, T-020-07)
+- "Less the charge" has a stated unit (round 3 of the contract, item s). Under a tuple that reports `gross`, a
+  segment that keeps its asset delivers its `amount_out` less its charge; `amount_out` is in the out unit and the fee
+  in the origin unit, which differ where a reserve's two ends count in different decimals, so Core's reading
+  (`segments::judge::handed_on`) subtracted unlike units. The charge subtracted is the fee restated in the
+  operation's out asset's unit: multiplied out exactly where it is finer, divided and rounded up where it is
+  coarser, so what arrives is never overstated. Two functions, `charge_in_out_unit(fee, origin_decimals,
+  out_decimals)` and `less_the_charge(amount_out, fee, origin_decimals, out_decimals)`, which router-api's
+  confirmation rule reads, with unit tests across 2, 6 and equal decimals. The fee's own unit, the origin unit, and
+  `check_amounts` are unchanged. Minor, folded into 3.1.0 before its release: two functions added. Ignorable: yes. (DEC-4, DEC-20,
+  REQ-CAT-11, INV-1, T-020-01)
+- A failed result may show whose fault the failure was, the customer's or the operator's: an optional `fault` on
+  the `failed` outcome (`REQ-ORD-11`). Until the party it names accepts it, the provider carries the reversal.
+  Before it, no shape carried it, so `T-020-12`'s Core read a stopgap prefix (`fault:`) in an evidence piece's
+  reference. Minor, folded into 3.1.0 before its release: an optional field, absent on the wire where not shown. A
+  valid and an invalid fixture. The 3.0.0 schema closes the `failed` outcome, so a 3.0.0 reader refuses the field:
+  not ignorable (the contract guard's check of an entry against the older schema, `T-020-54`). Ignorable: no.
+  (DEC-4, DEC-20, REQ-ORD-11, T-020-01, T-020-12, T-020-54)
+- A fee may say whether its provider bills it separately, outside the amounts it reports: an optional
+  `billed_separately` on the result's `fee`. Absent means the provider doesn't say. Before it, no shape carried it, so
+  a fee record (`REQ-AUD-11`) had to state what no provider said. Minor: an optional field, absent on the wire where
+  not given, so a 3.0.0 statement reads the same. A valid and an invalid fixture. The protocol version moves with
+  it, and `check_context` matches it exactly, so a statement made under 3.0.0 is refused under 3.1.0: a provider
+  re-signs its statements, its advertisement among them, under 3.1.0. The 3.0.0 schema closes the `fee`, so a 3.0.0
+  reader refuses the field: not ignorable (`T-020-54`). Ignorable: no. (DEC-4, DEC-20, REQ-AUD-11, T-020-54, T-020-09)
+
+## 3.0.0
+- Breaking: a holding account's balance gets its own operation and result, `holding_balance`, so `CMP-CORE-AUDIT`
+  reads the balance from the account's module and not from the host's own record of what it sent it. Before, no
+  shape carried a balance (a `balance_verification` answers yes or no for a stated amount, `INV-9`), so the plain
+  wallet's host side could report only the sum it had itself recorded, and a wallet that lost its record (a
+  restarted provider process) still looked whole. The operation names the provider, the node and the asset, and no
+  session: it is the operator's own question and changes nothing. The result is the balance in whole units of the
+  asset, zero included, or a refusal with its class. `Operation` and `ResultBody` gain a variant and the schemas
+  gain the kind, so a reader on 2.x rejects it on the wire and an exhaustive Rust match breaks: a major (`DEC-4`).
+  Valid and invalid fixtures, and Rust tests. Fixtures keep naming protocol 2.0.1. (DEC-4, DEC-20, T-016-02)
+
+## 2.4.0
+- A verifier gets the statement's bytes as received: `signing_input(received)` gives the bytes a maker signs under
+  the signing rule, the RFC 8785 canonical form of the statement's text with only the top-level `signature.value`
+  removed, refusing text that isn't an envelope (`NotAnEnvelope`) or isn't I-JSON. `member(json, path)` gives a
+  nested statement's own text exactly as it sits in the outer one, such as a judgement in a verifier's result.
+  The role suite's `SignatureVerifier` is handed those bytes (`T-010-03`; F-002's notes: the verifier canonicalises
+  the JSON as received, never a re-serialisation). Minor: two functions added, no schema, type or rule changes.
+  (DEC-4, DEC-20, T-010-03)
+
+## 2.3.0
+- One canonical JSON encoder, `provider_role::canonical`, written to RFC 8785, the scheme the signing rule and the
+  host contract's `exactly-once` name: `canonicalize(json)` and `to_canonical(value)`, which refuses a value holding
+  NaN or an infinity (`NonFiniteNumber`) before `serde_json` could write it as `null`. Members sort by their names'
+  UTF-16 code units; numbers are written as the doubles they denote, as ECMAScript writes them, ties to even; strings
+  escape only `"`, `\` and the C0 controls. Its own parser refuses duplicate member names, lone surrogates,
+  noncharacters (RFC 7493 §2.1), numbers beyond a double and nesting past 128, where `serde_json::Value` would keep
+  the last of two members silently. It passes RFC 8785's §3.2.2, §3.2.3 and Appendix B vectors, the NaN and Infinity
+  rows included, and expands a number's exact value only where an even neighbour of its shortest digits reads back, so
+  a long array of short numbers costs no expansion. Before, both rules named RFC 8785 and no code in `contracts/`
+  wrote it; the VOS program's dedup and the native client wrote `serde_json`'s own form (`EXP-1` outcome, finding 7).
+  Minor: added, no schema, type or rule changes, and the host contract's wording now has the encoder it names. (DEC-4,
+  DEC-20, DEC-26, T-010-03)
+
+## 2.2.0
+- The Rust code behind this contract (`contracts/src/provider_role`) is `no_std` with `alloc`:
+  it uses `core` and `alloc` paths, and the crate's
+  default `std` feature turns on `std` only for its dependencies and tests. Minor, not major: no schema, Rust type or
+  behaviour changes, and every consumer that builds with default features builds unchanged. Fixtures keep naming
+  their current version. (DEC-4, DEC-20, DEC-26, T-010-01)
+
+## 2.1.0
+- After review round 1 on the M1 pull request (findings 3 and 6): `check_amounts(operation, result, terms)`
+  publishes the rules that tie a result's amounts to the operation it answers, and returns the segment's
+  `Remainder`. A result's `amount_in` is what left the origin, the charge included, whether the tuple reports gross
+  or net. Its fee is in the asset the segment takes in (a conversion's `from`), in the origin unit, and at most
+  `amount_in`, as the router counts it. For `exact_in`, and always for withdrawals and deposits, `amount_in` is at
+  most the stated amount; the difference is the remainder at the origin node, below the tuple's fill increment, or
+  zero where it declares none (`INV-1`, `REQ-CAT-11`, `REQ-QTE-5`, `THR-108`). Dry-run answers are held to the same
+  rules. `answered-operation-` bundle fixtures; the role suite applies the check. Minor, not major: no schema or
+  Rust type changes, every valid fixture stays valid, and the fee rule asks of a result what the router already
+  asks of every quote and operation. Fixtures keep naming 2.0.1. (DEC-4, DEC-20, T-002-03)
+
+## 2.0.1
+- The newer-than check for `made_at` now fails closed: a time that isn't in the schema's form (UTC `Z`, at most 9
+  fraction digits, so no `+05:00` offset) is never newer, instead of being compared as text. The README adds that
+  the catalogue refuses an advertisement made more than a bounded skew ahead of its own clock. Every fixture's
+  `protocol_version` names 2.0.1. (DEC-4, DEC-20, T-002-03)
+
+## 2.0.0
+- Breaking, after the M1 security review: every advertised key states its `purpose`, required, `advertising` or
+  `statements`. An advertisement is signed with an `advertising` key it lists (`SignedWithStatementsKey`), and a
+  key is listed once by its bytes, whatever the purposes (`KeyListedTwice`). `validate_successor(previous, next)`
+  checks a later advertisement against the accepted one: same provider and deployment, made after it
+  (`SuccessorNotNewer`, so a replayed older advertisement can't undo a key's removal), signed with a key the
+  accepted one lists for `advertising`, scheme and bytes, and promoting none of its `statements` keys. So a module's outside part,
+  which resolves its statement key, can no longer sign an advertisement that adds a key and then sign its
+  successor release with it, nor rewrite the offers. The README states what the catalogue (`F-012`) must hold:
+  the first advertisement's keys by the operator's grant, no replay of an older advertisement or a dropped
+  statements key, and a key's purpose across the whole history, every deployment and every provider; and that the
+  credential proxy (`F-014`) resolves only a release's declared statements key.
+  (DEC-4, DEC-20, T-002-03)
+- Breaking: every key in the Rust envelope and types is a `PublicKey`: `Deployment.operator_key`,
+  `Signature.key`, `SigningKey.public_key` and a judgement's `holder_key`. It is built only from the canonical
+  encoding and compares by its decoded bytes, so an alias with nonzero unused bits can't pass a "differs from"
+  check; the docs state that the verifier (`M2`) must refuse non-canonical base64 and non-canonical points.
+  Fixtures name protocol version 2.0.0. (DEC-4, DEC-20, T-002-03)
+
+## 1.0.0
+- Frozen at C1: from here a change needs a version bump, a changelog entry naming a DEC-*, and the owner's click. (DEC-3, DEC-4, DEC-20, T-006-01)
+
+## 0.4.0
+- The reversal operation, added in T-002-03 after review, since T-002-02's operation list lacked it: an
+  exchange's or ramp's `reversal` of a segment, answered by a true undo with evidence, outcome unknown, or a
+  refusal that leaves it owed, never a failure (REQ-CAT-15, REQ-ORD-3); and the reserve's
+  `reversal_confirmation`, answered by its own signed statement (`urn:rutent:provider-role:reversal-confirmation`)
+  that one credit arrived, naming only the segment's transaction, amount and asset, or by `not_confirmed`.
+  A nested confirmation shares its result's context and maker. (DEC-4, DEC-14, ADR-0008, T-002-03)
+- No optional field accepts `null`: a judgement's `holder_key`, a withdrawal's `session`, a tuple's `increment`,
+  the `evidence` and `safe_retry` declarations and each offer are either present with a value or absent, in Rust
+  as in the schemas. (DEC-4, T-002-03)
+
+## 0.3.0
+- Operation and result schemas per role, with the statement envelope every party statement travels in:
+  withdrawal, deposit, transfer, conversion with a detailed quote, balance verification and judgement; dry runs;
+  outcome unknown as its own result; refusal classes. Fixtures are now named by shape. (DEC-4, DEC-16, T-002-02)
+- Tightened after review: the signing rule (RFC 8785 canonical JSON, Ed25519, integers at most 2^53 - 1); a
+  deployment bound to its operator's key; the advertisement enveloped, with the provider's signing keys; a
+  standalone enveloped judgement with an optional holder key, and a judgement question without a transaction;
+  evidence as a list naming whose each piece is; the signed quote's direction, slippage regime, what voids it and
+  settlement time; a session on withdrawal dry runs; no lifting time on balance refusals. (DEC-4, T-002-02)
+- Makers bound to keys: an advertisement is made by its provider and signed with a key it publishes; an
+  operation is signed with its deployment's operator key; a nested judgement shares its result's context and
+  maker. Keys and signatures have one canonical encoding. A reserve's dry-run answer states what voids it and
+  its settlement time. The signing rule says the top-level signature.value, the JSON as received, and no
+  duplicate member names. (DEC-4, T-002-02)
+
+## 0.2.0
+- Tightened after review: a tuple listed twice is invalid; the evidence grade is the provider's weakest; private
+  nodes are unique identifiers and an outer node names only its network, both implied by the advertisement; ramp
+  and reserve tuples declare their unit at each end; a verifier-only provider needn't declare evidence or safe
+  retry; the node schema is removed. (DEC-4, DEC-13, DEC-16, T-002-01)
+- Integers must be plain JSON integers, which the Rust types enforce and the README records; a reserve tuple
+  listed twice gets its own invalid fixture. (DEC-4, T-002-01)
+
+## 0.1.0
+- Advertisement and declaration schemas: the four categories, tuples per role, private nodes and their
+  publisher, per-tuple terms, evidence, safe retry, tracking, required inputs and a reserve's declaration.
+  (DEC-4, DEC-13, DEC-16, T-002-01)
