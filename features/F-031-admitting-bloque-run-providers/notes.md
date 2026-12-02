@@ -89,7 +89,10 @@ The rest name the Kreivo reader itself, and come with it.
 - **This EVM network's rules (`T-031-03`, `DEC-13`).** Written for any EVM network the reader is listed for; `T-031-08`
   adds a rule only where the second network's finality isn't this one.
   - **A movement** is one ERC-20 `Transfer` log of a successful transaction, named `<transaction hash>:<log index>`: the
-    hash in lowercase hex, and the log's index in its block in decimal. Its destination is the recipient and its asset
+    hash in lowercase hex, and the log's index among its own transaction's logs, in decimal. Not the block-wide
+    `logIndex`: a short reorg that re-includes the transaction in another block changes that, so the old id would find
+    nothing (the segment stalls) or another of the transaction's transfers (a figure mismatch). The transaction's own
+    order of logs survives re-inclusion. `T-031-09` spells the id the same way, read as this index. Its destination is the recipient and its asset
     the token's contract, both lowercase `0x` addresses; its amount is the value in the token's base unit, in decimal.
     A failed transaction, another kind of log, or a native-coin transfer is unknown to this reader.
   - **Finality.** Final once its block is `n` blocks deep counting its own, `n` being the node's `confirmations`. The
@@ -105,6 +108,17 @@ The rest name the Kreivo reader itself, and come with it.
     client, or clients that answer receipts alike.
   - **`confirmations` left unset** on the node: Core has nothing to hold the reader's depth to, and the reader's own
     depth stands.
-  - **Set live.** As with a light client's (`T-031-02` part 8), a live `confirmations` that differs from the reader's
-    depth is taken, and refused at the next start-up check.
+  - **Set live.** As `T-031-02` part 8 refuses one on a light client's network, a live `confirmations` on a started
+    network that differs from the depth its reader declared is refused before anything changes (`SettingRefused::NotTaken`).
+    Taken, the reader would answer final at its own depth, perhaps a shallower one, until the next start-up check,
+    which would then hold the network off every route. Core holds the declared depth from the reader's last passed
+    start-up check. The reader's own depth is taken, and so is any count on a network that hasn't started, which the
+    next start-up check holds to it.
+  - **Changing the depth.** The depth is the reader's `--confirmations`, in the reader host's configuration. Change that
+    and restart the reader. Core's next start-up check (when Core reopens, or the host moves) then refuses the network (`OtherDepth`, raised), which stops it
+    answering final at the old depth. Set `confirmations` to the new depth (taken, since the network hasn't started);
+    the check after that starts it.
+  - **Already in the log.** A `confirmations` the log holds already, decided before Core stopped, is held to the
+    reader's depth by Core's start-up check (`OtherDepth`). As with part 8, the live refusal runs only where the caller
+    passes the readers in `Targets`.
 
