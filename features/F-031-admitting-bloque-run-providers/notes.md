@@ -59,7 +59,12 @@ The rest name the Kreivo reader itself, and come with it.
   - The state directory is the operator's: a directory, not a link, the host user's, mode 0700. The host never removes it.
 - **`confirmations` on a light client's network (part 8).** Refused on both paths in.
   - **Set live.** The setting's target refuses it before anything changes (`SettingRefused::NotTaken`), so its result is
-    `failed`, and the network runs on.
+    `failed`, and the network runs on. This holds only where the caller hands the settings Core's readers
+    (`Targets::readers`). `Targets::default()` leaves it out, and the rule is then off without a word. Today only the
+    scenarios' assembly applies live settings with the readers. Both of `reopen`'s calls pass none: step 6 on purpose,
+    since step 2 hands the adapter the confirmations. The production core host (`T-030-01`) doesn't apply live settings
+    yet. **A seam:** the row that wires the core host's live settings (`T-030-03`, or whichever does) must pass
+    `readers`. Until it does, the next reopening's start-up check still refuses the network, so the rule fails closed.
   - **Already in the log** (decided before this check existed, or completed by a reopening). Core's start-up check
     refuses the network before asking its reader anything, and raises it as `ListingBreaksItsRules`, so the
     core-internal contract is unchanged.

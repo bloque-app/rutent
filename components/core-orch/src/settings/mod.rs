@@ -138,7 +138,9 @@ pub struct Targets<'a> {
     /// Core's reversals: how often a reversal is asked again (`reversal_retries`, `T-020-61`).
     pub reversals: Option<&'a mut crate::reversal::Reversals>,
     /// Core's reader adapter: a public node's `confirmations`, which its start-up check holds a light client's
-    /// listing to, and which a live setting may not give a light client's network (`T-031-02` part 8).
+    /// listing to, and which a live setting may not give a light client's network (`T-031-02` part 8). Left out, as
+    /// `Targets::default()` leaves it, a live `confirmations` on a light client's network is not refused here, only at
+    /// the next reopening's start-up check: a caller applying live settings passes it.
     pub readers: Option<&'a mut crate::closing::Readers>,
 }
 
