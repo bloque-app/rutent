@@ -588,11 +588,6 @@ mod linux {
         let sealed = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
         let state = super::LIGHT_CLIENT_STATE.trim_start_matches('/');
         if role == Role::LightClient {
-            let workdir = std::env::current_dir()
-                .map_err(|e| format!("the state directory: {e}"))?
-                .to_str()
-                .ok_or("the state directory's path isn't text")?
-                .to_owned();
             mount(
                 "rutent-empty",
                 "/tmp",
@@ -607,7 +602,9 @@ mod linux {
                 "mkdir the state directory's mount point",
             )?;
             let at = format!("/tmp/{state}");
-            mount(&workdir, &at, None, libc::MS_BIND, None)?;
+            // The state directory is the working directory, bound by `.`: its path may lie under `/tmp`, which the
+            // empty root now covers, but the working directory still names the directory itself.
+            mount(".", &at, None, libc::MS_BIND, None)?;
             mount(
                 "none",
                 &at,
