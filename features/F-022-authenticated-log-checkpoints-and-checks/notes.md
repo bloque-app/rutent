@@ -1399,3 +1399,112 @@ bytes, and every one is asked before an erasure is decided.
   read the same way. A stuck decision's evidence no longer rests on that answer: orchestration holds each digest to a
   logged statement itself (`T-020-53`, `F-020`'s notes).
 
+
+## T-022-12: the log stamps a stated entry's `received_at` from its own clock at the append
+
+Issue #371. Branch `f-022/t-022-12`, from `m4` at `97c9e584` (`T-020-69` merged, whose contract text says the log
+records its own clock's reading in place of the writer's). Edits `components/core-audit/src/log/` (`mod.rs`,
+`keys.rs`) and `tests/log.rs`, a `DEC-20` path. No contract changes: the shape already carries `received_at`, and
+`T-020-69` stated the rule.
+
+**R-BACKDATE's (a) is closed.** The owner's item `thr3-skew-window` (2026-11-25: accept for v0, fix in `M4`) left one
+window: within the skew of the log's clock (300 s), orchestration could stamp a statement as received just before a
+revocation that recent, and it was attributed. The log now records a stated entry's `received_at` from its own clock
+at the append, so no writer names the time the attribution reads. A writer's `received_at` is only its claim, as its
+attribution is.
+
+### Design
+
+1. **The stamp** (`Settings::received_now`, `keys.rs`). The log's `Clock` reading, to the nanosecond, as an RFC 3339
+   UTC time: its fraction of a second written out with trailing zeros dropped, none where the second is whole. A
+   whole-second stamp would put a statement received a fraction after a revocation before it, a sub-second skew
+   window of its own. A clock outside the years 0 to 9999 is `Unavailable`: the log can't say when it received the
+   entry, so it records nothing.
+2. **Where** (`AuditLog::append_through`). After the entry's `check` and the path rule, before attribution: the claim
+   is rebuilt with the stamp, and `attribute` (so `revoked_before_receipt`) reads the log's time. Every stated entry is
+   stamped, an advertisement included, whose acceptance in the register reads its `received_at` too.
+3. **A retry is one entry** (`REQ-MDL-8`). The equal-entry rule matched the record's bytes. A retry is stamped again,
+   so its bytes differ, and it would have been recorded twice. The log now also keeps each stated entry's place by the
+   digest of its claim (`claimed`): attribution put back to unverified by the maker it names, and `received_at` set to
+   one fixed time (`CLAIMED_AT`). A stated entry whose claim the log took answers the first receipt, at the first's
+   time and attribution, whatever time either names. The map is filled in `State::take`, so on an append and on the
+   read back alike. An earlier record's claim keeps its first place where two match.
+4. **Two holds dropped** (`Register::admits`). `T-022-09`'s hold of a late statement's received time to the clock (only
+   where a revocation of its maker is dated after that time) and `T-022-01`'s hold of an advertisement's received time
+   to the clock both hold by construction now: the time is the clock's. A rule that can't fail can't be ruled off, so
+   both are gone, with their refusals `STATEMENT_OFF_THE_LOGS_CLOCK` and `ADVERTISEMENT_OFF_THE_LOGS_CLOCK` and the
+   helper `revoked_after`. A catalogue change's effect is still held to the skew of the clock, since its time is the
+   decision's, not the log's.
+
+### Named tests
+
+| Test | Where | Tag |
+|---|---|---|
+| `log stamps a statement's received time from its own clock at the append` | `components/core-audit/tests/log.rs` | `THR-3`, `REQ-AUD-1` |
+| `statement stated as received before a revocation inside the skew is attributed to no one` | the same | `THR-3` |
+
+- **The stamp test.** At a clock one nanosecond past a whole second, an operator's question whose writer names a time
+  four days earlier is recorded at the clock's reading, verified. The same claim again, the clock moved on and naming
+  a time ahead of it, answers the first receipt and records nothing. A provider's answer naming a time ahead of the
+  clock is recorded at the clock's reading (`…07.25Z`).
+- **The skew test.** A provider's answer received before the revocation, by the log's clock, is verified. After the
+  revocation, its writer naming a second before it: thirty seconds later (inside the skew), and a day later, it is
+  recorded at the clock's time and attributed to no one.
+
+### Tests changed, and why
+
+- `a_late_statement_dated_before_a_revocation_is_not_taken` (`T-022-09`) is gone. It tested the dropped hold: a
+  writer's time behind the clock was `Unavailable`, and one inside the skew before the revocation was attributed,
+  which is the window this row closes. The skew test takes its place, the same world and times, asserting the
+  opposite inside the skew.
+- `an_advertisement_or_a_catalogue_change_off_the_logs_clock_is_not_taken` is now
+  `an_advertisement_is_received_at_the_logs_clock_and_a_catalogue_change_off_it_is_not_taken`. An advertisement whose
+  writer names a time an hour ahead of the clock is recorded at the clock's time and accepted, where it was refused.
+  The catalogue change retried after the skew is still `Unavailable`.
+- `every_action_leaves_its_record` asserted that a stated entry's recorded `received_at` was the one handed in. It now
+  asserts the log's clock.
+
+### Rule-offs
+
+Each rule switched off alone, `tests/log.rs`'s four tests above run, and the file restored. Every one went red.
+
+| # | Rule switched off | Where | Tests that went red |
+|---|---|---|---|
+| 0 | the log stamps `received_at` (the writer's kept) | `log/mod.rs` | all four |
+| 1 | a retry matches its claim whatever its time | the same | the stamp test (a second entry) |
+| 2 | the claim is matched at no time of its own | the same | the stamp test |
+| 3 | the stamp keeps the fraction of a second | `log/keys.rs` | the stamp test |
+
+### Local checks
+
+On `m4` at `97c9e584` with the row's change, the pinned toolchain, and the private stand-ins and wallet:
+
+- `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -D warnings`: clean.
+- `rutent-core-audit`, every binary: 150 passed.
+- `rutent-core-orch`, every binary: 421 passed.
+- `rutent-core-authz --lib`: 175 passed.
+- `rutent-scenarios`, every binary: 637 passed; invariants and assembly on seeds 11 to 15: 19 passed.
+- `plan-check --strict`: 0 findings. `tag-check --strict`: 2,805 tests, 0 findings. `rutent-records --test names`: 7
+  passed.
+- The contract guard: no violations against `origin/develop`.
+
+### Defaults taken (reversible)
+
+- **The checkpoint test worlds weren't rewritten.** The row asks for it, after F-025's note that holding every
+  statement's time to the clock (the form's option (c)) failed six `checkpoints.rs` tests, whose worlds append
+  entries dated days before their clock. Stamping (option (b)) ignores the writer's time instead of refusing it, so
+  those worlds pass unchanged. They still name a `received_at`, since the field is the writer's claim and stays in the
+  shape.
+- **A retry is matched by its claim.** The contract says an equal entry appended again is appended once, and entries
+  that differ in anything are two. The writer's `received_at` is no longer anything the log records, so two claims
+  that differ only there are one entry. A writer that states a statement again on purpose keeps it again in the
+  evidence store, which answers a new salted commitment, so its claim differs.
+- **Orchestration still writes a time.** Core's journals keep building `received_at` from its own clock. Every place
+  in Core that reads a stated entry's received time reads the entry as the log recorded it (`Terms::take` reads it
+  back by receipt; the reopen, listing and catalogue readers read the history), so none acts on its own time.
+
+### Gaps, with owners
+
+- **The contract's text still says "until then the log records the writer's"** (`calls.rs`'s `Log::append`,
+  `types.rs`'s `StatedEntry::received_at`, the stated-entry schema). Only `T-020-69` edits `contracts/` in `M4`
+  (PLAN.md), so the line comes out in `core-internal`'s next round. Owner: `F-020`.

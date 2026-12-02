@@ -30,9 +30,7 @@ use rutent_core_audit::log::merkle::{leaf_hash, sha256, verify_inclusion};
 use rutent_core_audit::log::{
     ADVERTISEMENT_NOT_KEPT, AuditLog, Clock, FileStore, General, KEPT_BYTES_DIFFER, KeptInMemory,
     MemoryStore, Policy, Settings, Store, StoreError, digest,
-    keys::{
-        ADVERTISEMENT_OFF_THE_LOGS_CLOCK, CHANGE_BEFORE_ITS_TUPLES_LAST, CHANGE_OFF_THE_LOGS_CLOCK,
-    },
+    keys::{CHANGE_BEFORE_ITS_TUPLES_LAST, CHANGE_OFF_THE_LOGS_CLOCK},
     record,
 };
 use serde_json::{Value, json};
@@ -731,9 +729,15 @@ fn every_action_leaves_its_record() {
                     recorded["attribution"], handed["attribution"],
                     "world {place}"
                 );
-                for field in ["what", "when", "received_at", "outcome", "about"] {
+                for field in ["what", "when", "outcome", "about"] {
                     assert_eq!(recorded[field], handed[field], "world {place}: {field}");
                 }
+                // Received at the log's own clock, not at the time its writer named (`T-022-12`).
+                assert_eq!(
+                    s.received_at.unix_nanos(),
+                    TestClock.unix_nanos(),
+                    "world {place}: received_at"
+                );
             }
         }
         for field in ["what", "when", "outcome"] {
@@ -1856,37 +1860,86 @@ fn changes_at_one_instant_are_ordered_by_their_effects() {
     ));
 }
 
-/// A statement's received time is held to the log's own clock where a revocation of its maker's grant is dated after
-/// it, as an advertisement's is: orchestration can't date a late statement before the revocation. A statement
-/// received that long before it is appended is unavailable, and recorded nowhere (`THR-3`).
-// verifies: THR-3
+/// The log records a stated entry's `received_at` from its own clock at the append, to the nanosecond, in place of the
+/// writer's, as it records its own attribution: the time a writer names, behind the clock or ahead of it, is only its
+/// claim. A retry of the claim, stamped again later and naming another time, answers the first receipt and records
+/// nothing (`THR-3`, `REQ-AUD-1`, `REQ-MDL-8`, `T-022-12`).
+// verifies: THR-3, REQ-AUD-1
 #[test]
-fn a_late_statement_dated_before_a_revocation_is_not_taken() {
+fn log_stamps_a_statements_received_time_from_its_own_clock_at_the_append() {
     let mut run = Run::new(MemoryStore::new());
     run.admit_providers();
-    run.revoke("us-bank", "2026-11-07T00:00:00Z");
-    set_now("2026-11-08T00:00:00Z");
+    let body = json!({"kind": "balance_verification", "transaction": "tx-s-1"});
+    let stamped = |run: &Run<MemoryStore>, receipt: &Receipt| match run.at(receipt) {
+        Entry::Stated(s) => s.received_at.as_str().to_owned(),
+        Entry::Verified(_) => panic!("a stated entry"),
+    };
+    // The writer names a time four days behind the clock.
+    set_now("2026-11-10T09:00:00.000000001Z");
+    let question = run.claim(&question_of("tx-s-1"), &operator_key(), body.clone());
+    assert_eq!(question["received_at"], "2026-11-06T15:04:06Z");
+    let asked = run.append(question.clone()).unwrap();
+    assert_eq!(stamped(&run, &asked), "2026-11-10T09:00:00.000000001Z");
+    assert!(verified_at(&run, &asked));
+    // The same claim again, later and naming a time ahead of the clock: its first receipt, nothing recorded.
     let before = run.log.len();
-    assert_eq!(
-        try_answered_received(
-            &mut run,
-            "us-bank",
-            "tx-c-1",
-            "2026-11-06T15:04:05Z",
-            "2026-11-06T23:59:59Z"
-        ),
-        Err(AppendFailure::Unavailable)
-    );
-    assert_eq!(run.log.len(), before + 1, "its question alone");
-    // Dated within the skew of the clock, it is the log's to attribute.
-    set_now("2026-11-07T00:00:30Z");
-    assert!(answered_received(
+    set_now("2026-11-10T09:00:07.25Z");
+    let mut again = question;
+    again["received_at"] = "2026-11-11T00:00:00Z".into();
+    assert_eq!(run.append(again).unwrap(), asked);
+    assert_eq!(run.log.len(), before);
+    // The answer, its writer naming a time ahead of the clock: received at the clock's reading.
+    let mut answer = question_answer("us-bank", "tx-s-1");
+    answer["received_at"] = "2026-11-10T09:04:00Z".into();
+    let answer = run.claim(&answer, &statements_key("us-bank"), body);
+    let answered = run.append(answer).unwrap();
+    assert_eq!(stamped(&run, &answered), "2026-11-10T09:00:07.25Z");
+    assert!(verified_at(&run, &answered));
+}
+
+/// A statement stated as received before a revocation of its maker's grant, inside the skew of the log's clock, is
+/// attributed to no one: the log receives it at its own clock, after the revocation, whatever time its writer names
+/// (`THR-3`, item `thr3-skew-window`, R-BACKDATE's (a), `T-022-12`). Long after the revocation, it is recorded so too,
+/// never unavailable. The same statement received before the revocation, by the log's clock, is its maker's.
+// verifies: THR-3
+#[test]
+fn statement_stated_as_received_before_a_revocation_inside_the_skew_is_attributed_to_no_one() {
+    let mut run = Run::new(MemoryStore::new());
+    run.admit_providers();
+    set_now("2026-11-06T23:59:59Z");
+    let received = try_answered_received(
         &mut run,
         "us-bank",
-        "tx-c-2",
+        "tx-c-0",
         "2026-11-06T15:04:05Z",
-        "2026-11-06T23:59:59Z"
-    ));
+        "2026-11-06T23:59:59Z",
+    )
+    .unwrap();
+    assert!(
+        verified_at(&run, &received),
+        "received before the revocation"
+    );
+    run.revoke("us-bank", "2026-11-07T00:00:00Z");
+    // Thirty seconds after the revocation, well inside the skew (300 s); its writer names a second before it.
+    for (at, transaction) in [
+        ("2026-11-07T00:00:30Z", "tx-c-1"),
+        ("2026-11-08T00:00:00Z", "tx-c-2"),
+    ] {
+        set_now(at);
+        let receipt = try_answered_received(
+            &mut run,
+            "us-bank",
+            transaction,
+            "2026-11-06T15:04:05Z",
+            "2026-11-06T23:59:59Z",
+        )
+        .unwrap();
+        assert!(!verified_at(&run, &receipt), "{transaction}");
+        let Entry::Stated(stated) = run.at(&receipt) else {
+            panic!("a stated entry");
+        };
+        assert_eq!(stated.received_at.as_str(), at);
+    }
 }
 
 /// The operator's statements verify only under the deployment's `operator_key`, the deployment's own setting: a
@@ -3017,28 +3070,24 @@ fn a_module_the_operator_publishes_signs_with_its_accepted_releases_key() {
     assert!(answered_for(&mut run, MODULE, OPERATOR, &release, "tx-m-7"));
 }
 
-/// The log takes an advertisement only as received within the skew of its own clock, and a catalogue change's
-/// effect only as dated within it: dated ahead of the clock, each is refused; behind it, as an append retried
-/// after the skew is, each is unavailable, so its writer keeps it rather than drop it as broken.
+/// The log receives an advertisement at its own clock, whatever time its writer names, ahead of the clock or behind it
+/// (`T-022-12`); and it takes a catalogue change's effect only as dated within the skew of its clock: dated behind it,
+/// as an append retried after the skew is, it is unavailable, so its writer keeps it rather than drop it as broken.
 // verifies: REQ-AUD-2, REQ-MDL-8, INV-7
 #[test]
-fn an_advertisement_or_a_catalogue_change_off_the_logs_clock_is_not_taken() {
+fn an_advertisement_is_received_at_the_logs_clock_and_a_catalogue_change_off_it_is_not_taken() {
     let mut run = Run::new(MemoryStore::new());
     run.grant("us-bank", GRANTED_AT);
     let ad = advertised("us-bank", &advertising_key("us-bank"), "us-bank");
     set_now("2026-11-06T00:00:01Z");
-    assert_eq!(
-        run.advertise_raw("us-bank", &ad, "2026-11-06T01:00:01Z"),
-        Err(AppendFailure::Refused(Violation(
-            ADVERTISEMENT_OFF_THE_LOGS_CLOCK
-        )))
-    );
-    set_now("2026-11-06T02:00:00Z");
-    assert_eq!(
-        run.advertise_raw("us-bank", &ad, "2026-11-06T00:00:01Z"),
-        Err(AppendFailure::Unavailable)
-    );
-    assert!(!answered(
+    let receipt = run
+        .advertise_raw("us-bank", &ad, "2026-11-06T01:00:01Z")
+        .unwrap();
+    let Entry::Stated(stated) = run.at(&receipt) else {
+        panic!("a stated entry");
+    };
+    assert_eq!(stated.received_at.as_str(), "2026-11-06T00:00:01Z");
+    assert!(answered(
         &mut run,
         "us-bank",
         &statements_key("us-bank"),
@@ -3051,7 +3100,6 @@ fn an_advertisement_or_a_catalogue_change_off_the_logs_clock_is_not_taken() {
         run.try_change_catalogue("us-bank", "revoke_grant", "2026-11-07T00:00:00Z"),
         Err(AppendFailure::Unavailable)
     );
-    run.advertise("us-bank", &ad).unwrap();
     assert!(answered(
         &mut run,
         "us-bank",
