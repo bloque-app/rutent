@@ -1540,7 +1540,7 @@ fn a_later_advertisement_signs_in_keys_only_as_a_successor() {
 
 /// A provider's key signs only while a grant of it is in force: an advertisement recorded before any grant is
 /// accepted for nothing, and once the grant is revoked a statement made after the revocation is recorded
-/// unverified, while one made before it still verifies.
+/// unverified, while one received before it verified.
 // verifies: REQ-AUD-2, REQ-CAT-2
 #[test]
 fn a_provider_signs_only_under_a_grant_in_force() {
@@ -1570,6 +1570,14 @@ fn a_provider_signs_only_under_a_grant_in_force() {
         "tx-g-2",
         "2026-11-06T15:04:05Z"
     ));
+    set_now("2026-11-06T23:59:59Z");
+    assert!(answered(
+        &mut run,
+        "us-bank",
+        &statements_key("us-bank"),
+        "tx-g-4",
+        "2026-11-06T23:59:59Z"
+    ));
     run.revoke("us-bank", "2026-11-07T00:00:00Z");
     assert!(!answered(
         &mut run,
@@ -1577,13 +1585,6 @@ fn a_provider_signs_only_under_a_grant_in_force() {
         &statements_key("us-bank"),
         "tx-g-3",
         "2026-11-07T00:00:01Z"
-    ));
-    assert!(answered(
-        &mut run,
-        "us-bank",
-        &statements_key("us-bank"),
-        "tx-g-4",
-        "2026-11-06T23:59:59Z"
     ));
 }
 
@@ -1664,21 +1665,34 @@ fn a_statement_received_after_its_grants_revocation_is_refused_whatever_its_maki
     ));
 }
 
-/// A statement received before its grant's revocation stays attributed, though the revocation is recorded by the time
-/// it is appended: the rule reads the statement's own received time, never when the log was asked to record it.
+/// A statement received before its grant's revocation stays attributed once the revocation is recorded: received
+/// is when the log takes it, at its own clock (`T-022-12`), so a retry of it after the revocation answers the entry the
+/// log recorded, attributed as it was.
 // verifies: REQ-AUD-2
 #[test]
 fn a_statement_received_before_the_revocation_stays_attributed() {
     let mut run = Run::new(MemoryStore::new());
     run.admit_providers();
+    set_now("2026-11-06T23:59:59Z");
+    let body = json!({"kind": "balance_verification", "transaction": "tx-r-4"});
+    let question = run.claim(&question_of("tx-r-4"), &operator_key(), body.clone());
+    run.append(question).unwrap();
+    let answer = run.claim(
+        &question_answer("us-bank", "tx-r-4"),
+        &statements_key("us-bank"),
+        body,
+    );
+    let received = run.append(answer.clone()).unwrap();
+    assert!(verified_at(&run, &received));
     run.revoke("us-bank", "2026-11-07T00:00:00Z");
-    assert!(answered_received(
-        &mut run,
-        "us-bank",
-        "tx-r-4",
-        "2026-11-06T15:04:05Z",
-        "2026-11-06T23:59:59Z"
-    ));
+    assert!(verified_at(&run, &received));
+    let before = run.log.len();
+    assert_eq!(
+        run.append(answer).unwrap(),
+        received,
+        "the retry, after the revocation"
+    );
+    assert_eq!(run.log.len(), before);
     // A grant never revoked attributes whatever it is received after.
     assert!(answered_received(
         &mut run,
@@ -1731,6 +1745,14 @@ fn a_statement_after_a_grant_made_again_is_attributed_only_from_the_new_grant() 
 fn statement_received_between_a_revocations_effect_and_its_result_is_unattributed() {
     let mut run = Run::new(MemoryStore::new());
     run.admit_providers();
+    // One received before the effect stays attributed.
+    assert!(answered_received(
+        &mut run,
+        "us-bank",
+        "tx-e-3",
+        "2026-11-06T15:04:05Z",
+        "2026-11-06T23:59:59Z"
+    ));
     let at = "2026-11-07T00:00:00Z";
     set_now(at);
     // The effect is admitted; its result is not given yet.
@@ -1752,14 +1774,6 @@ fn statement_received_between_a_revocations_effect_and_its_result_is_unattribute
         "tx-e-2",
         "2026-11-06T15:04:05Z",
         "2026-11-07T00:00:02Z"
-    ));
-    // One received before the effect stays attributed.
-    assert!(answered_received(
-        &mut run,
-        "us-bank",
-        "tx-e-3",
-        "2026-11-06T15:04:05Z",
-        "2026-11-06T23:59:59Z"
     ));
 }
 
@@ -1940,6 +1954,77 @@ fn statement_stated_as_received_before_a_revocation_inside_the_skew_is_attribute
         };
         assert_eq!(stated.received_at.as_str(), at);
     }
+}
+
+/// A revocation's effect may be dated up to the skew ahead of the log's clock. A statement the log takes after it is
+/// received after it all the same: the log stamps its maker's statement a nanosecond after the revocation, so it is
+/// attributed to no one, whatever the clocks say. Another provider's statement, taken at the same instant, is received
+/// at the clock's reading and is its maker's (`THR-3`, item `thr3-skew-window`, `T-022-12`).
+// verifies: THR-3
+#[test]
+fn statement_appended_after_a_revocation_dated_ahead_of_the_clock_is_attributed_to_no_one() {
+    let mut run = Run::new(MemoryStore::new());
+    run.admit_providers();
+    // Two minutes ahead of the clock, inside the skew: admitted, and done.
+    set_now("2026-11-06T23:58:00Z");
+    let revoked = run
+        .try_change_catalogue("us-bank", "revoke_grant", "2026-11-07T00:00:00Z")
+        .unwrap();
+    run.end(&revoked, "done", "2026-11-07T00:00:00Z");
+    set_now("2026-11-06T23:59:00Z");
+    for (maker, transaction, verified, received) in [
+        ("us-bank", "tx-v-1", false, "2026-11-07T00:00:00.000000001Z"),
+        ("eu-bank", "tx-v-2", true, "2026-11-06T23:59:00Z"),
+    ] {
+        let receipt = try_answered_received(
+            &mut run,
+            maker,
+            transaction,
+            "2026-11-06T15:04:05Z",
+            "2026-11-06T23:59:00Z",
+        )
+        .unwrap();
+        assert_eq!(verified_at(&run, &receipt), verified, "{maker}");
+        let Entry::Stated(stated) = run.at(&receipt) else {
+            panic!("a stated entry");
+        };
+        assert_eq!(stated.received_at.as_str(), received, "{maker}");
+    }
+}
+
+/// A stated entry retried after the log lost its answer, the record durable, and again after the log is reopened,
+/// is recorded once: each retry is stamped again and names another time, and answers the first receipt, matched by
+/// its claim, which the log reads back with its history (`REQ-MDL-8`, `INV-7`, `T-022-12`).
+// verifies: REQ-MDL-8, INV-7
+#[test]
+fn stated_entry_retried_after_a_lost_answer_or_a_reopening_is_recorded_once() {
+    let store = Faulty::default();
+    let mut run = Run::new(store.clone());
+    set_now("2026-11-10T09:00:00Z");
+    let claim = run.claim(
+        &question_of("tx-r-1"),
+        &operator_key(),
+        json!({"kind": "balance_verification", "transaction": "tx-r-1"}),
+    );
+    store.plan(&[Some(Fault::After)]);
+    assert_eq!(run.append(claim.clone()), Err(AppendFailure::Unavailable));
+    assert_eq!(store.records().len(), 1, "the write reached the store");
+    set_now("2026-11-10T09:00:01Z");
+    let mut again = claim.clone();
+    again["received_at"] = "2026-11-10T09:00:01Z".into();
+    let receipt = run.append(again.clone()).unwrap();
+    assert_eq!((store.records().len(), run.log.len()), (1, 1));
+    let Entry::Stated(stated) = run.at(&receipt) else {
+        panic!("a stated entry");
+    };
+    assert_eq!(stated.received_at.as_str(), "2026-11-10T09:00:00Z");
+    // Reopened a minute later, the same claim, as first handed in and as retried.
+    set_now("2026-11-10T09:01:00Z");
+    run.log = AuditLog::open(settings(), store.clone(), run.kept.clone()).unwrap();
+    for retry in [claim, again] {
+        assert_eq!(run.append(retry).unwrap(), receipt);
+    }
+    assert_eq!((store.records().len(), run.log.len()), (1, 1));
 }
 
 /// The operator's statements verify only under the deployment's `operator_key`, the deployment's own setting: a
@@ -3501,14 +3586,10 @@ fn a_verifiers_class_grant_is_read_at_its_statements_own_time() {
             .unwrap();
     };
 
-    // Revoked on the 7th; statements made on the 6th, inside the grant's window, received before the revocation and
-    // appended after it: the class is read as it stood at their own `made_at`.
+    // Statements made on the 6th, inside the grant's window, and received before its revocation on the 7th: the class
+    // is read as it stood at their own `made_at`.
     let mut run = Run::new(MemoryStore::new());
     granted(&mut run);
-    run.carry_out(
-        json!({"kind": "change_catalogue", "change": "revoke_grant", "provider": name, "class": "kyc-basic"}),
-        "2026-11-07T00:00:00Z",
-    );
     let (inside, before, later) = (
         "2026-11-06T15:04:05Z",
         "2026-11-06T23:59:59Z",
@@ -3563,6 +3644,10 @@ fn a_verifiers_class_grant_is_read_at_its_statements_own_time() {
         "claimed as a provider, backdated"
     );
     // The same statement of its class received after the revocation is attributed to no one (`THR-3`).
+    run.carry_out(
+        json!({"kind": "change_catalogue", "change": "revoke_grant", "provider": name, "class": "kyc-basic"}),
+        "2026-11-07T00:00:00Z",
+    );
     let late = stating(
         &mut run,
         shape,

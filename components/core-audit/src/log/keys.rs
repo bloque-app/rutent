@@ -18,8 +18,8 @@
 //!   log's order and none is backdated behind another.
 //! - **A provider's advertisement** is accepted from the bytes the evidence store keeps for a stated entry of the
 //!   advertisement's shape, once the log has recorded the entry, and only while the provider's grant is in force at
-//!   the entry's `received_at`, which is the log's own clock at the append ([`Settings::received_now`], `T-022-12`). It is held to provider-role's rules
-//!   and the catalogue's rules on keys and publishers, as `F-012` holds them:
+//!   the entry's `received_at`, which the log stamps at the append (`Register::receives`, `T-022-12`). It is held
+//!   to provider-role's rules and the catalogue's rules on keys and publishers, as `F-012` holds them:
 //!   - it is this deployment's and protocol version's, of the advertisement's shape, and passes
 //!     `validate_statement`, every key it lists a canonical point that isn't of small order;
 //!   - it offers a way to follow an outcome, and each private node it declares is on record for no other
@@ -44,9 +44,11 @@
 //!   revoked after it and no later than the statement's `received_at` (`Register::revoked_before_receipt`, the
 //!   contract's `revoked_before_receipt` over the register), a backdated statement of a revoked key and a genuine
 //!   result made before the revocation alike, a revocation at the instant of receipt counting as before it. A
-//!   grant made again is a new grant: it attributes only what is made under it. The received time is the log's own
-//!   clock at the append, never the writer's, so no writer states a statement as received before a revocation it
-//!   came after, not even inside the skew (`THR-3`, item `thr3-skew-window`, `T-022-12`).
+//!   grant made again is a new grant: it attributes only what is made under it. The received time is the log's
+//!   stamp at the append, never the writer's (`Register::receives`): its own clock, or a nanosecond after the
+//!   maker's latest revocation where that is dated at or ahead of the clock. So a statement the log takes after a
+//!   revocation is received after it, whatever time its writer names or the revocation is dated at, inside the skew
+//!   too (`THR-3`, item `thr3-skew-window`, `T-022-12`).
 //! - **The party a maker states for** is the publisher its advertisement accepted last names, for a provider, and the
 //!   operator's party for the operator and for a module the operator publishes: one with a done release the log
 //!   held no grant of when the release was done, and no advertisement. `attribute` holds such a module to the
@@ -136,13 +138,6 @@ impl Settings {
     pub fn on(mut self, clock: Rc<dyn Clock>) -> Self {
         self.clock = clock;
         self
-    }
-
-    /// When the log receives a stated entry it is appending now: its own clock's reading, to the nanosecond, which
-    /// it records in place of the writer's `received_at` (`THR-3`, `T-022-12`). A clock outside the years a timestamp
-    /// states is unavailable: the log can't say when it received the entry, so it records nothing.
-    pub fn received_now(&self) -> Result<Timestamp, AppendFailure> {
-        timestamp(self.clock.unix_nanos()).ok_or(AppendFailure::Unavailable)
     }
 
     fn skew(&self) -> i128 {
@@ -511,7 +506,7 @@ impl Register {
     /// is dated no earlier than its tuple's last change, or its class's for a verifier's grant (`T-020-30`), so a
     /// tuple's changes run in the log's order and on a clock orchestration doesn't hold. Every other entry it takes as
     /// it is. A stated entry's `received_at`, an advertisement's included, is the log's own clock at the append
-    /// ([`Settings::received_now`]), so it needs no hold here (`T-022-12`).
+    /// (`Register::receives`), so it needs no hold here (`T-022-12`).
     pub(super) fn admits(&self, settings: &Settings, entry: &Entry) -> Result<(), AppendFailure> {
         match entry {
             Entry::Verified(VerifiedEntry {
@@ -550,6 +545,36 @@ impl Register {
             }
             _ => Ok(()),
         }
+    }
+
+    /// When the log receives a stated entry its writer says `maker` made, which it is appending now, to the
+    /// nanosecond: the time it records in place of the writer's `received_at` (`THR-3`, `T-022-12`). That is its own
+    /// clock's reading, except where the register holds a revocation of a grant of `maker` dated at or after it: a
+    /// revocation's effect may be dated up to the skew ahead of the clock (`on_the_clock`), and a statement the log
+    /// takes after the revocation is received after it, so the stamp is then a nanosecond after the latest one.
+    /// Otherwise `revoked_before_receipt` would read the statement as received before a revocation the log already
+    /// held, and attribute it. A revocation a `failed` result undid is no longer in the register, and moves nothing.
+    /// A time outside the years a timestamp states is unavailable: the log can't say when it received the entry, so
+    /// it records nothing.
+    pub(super) fn receives(
+        &self,
+        settings: &Settings,
+        maker: &str,
+    ) -> Result<Timestamp, AppendFailure> {
+        let now = settings.clock.unix_nanos();
+        let revoked = self
+            .grants
+            .get(maker)
+            .into_iter()
+            .flat_map(|tuples| tuples.values().flatten())
+            .filter(|(_, granted, _)| !granted)
+            .map(|(at, _, _)| *at)
+            .max();
+        let at = match revoked {
+            Some(at) if at >= now => at.saturating_add(1),
+            _ => now,
+        };
+        timestamp(at).ok_or(AppendFailure::Unavailable)
     }
 
     /// Whether a grant of `provider` is in force at `at`: for one of its tuples, the last grant or revocation made

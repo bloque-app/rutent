@@ -9,9 +9,10 @@
 //!
 //! 1. The entry's own `check`, which recurses into everything it holds (`REQ-AUD-1`, `REQ-AUD-6`: no shape of the
 //!    contract holds a secret's value or a balance, and identity only by reference).
-//! 2. For a stated entry, its `received_at` is the log's own clock at the append, in place of the writer's
-//!    ([`Settings::received_now`], `THR-3`, `T-022-12`), as its attribution is the log's: the writer's time is only
-//!    its claim, so no writer states a statement as received before a revocation it came after. Then
+//! 2. For a stated entry, its `received_at` is the log's own stamp at the append, in place of the writer's: its
+//!    clock, or a nanosecond after its maker's latest revocation where that is dated at or ahead of the clock
+//!    (`keys::Register::receives`, `THR-3`, `T-022-12`), as its attribution is the log's. The writer's time is only
+//!    its claim, so no statement the log takes after a revocation reads as received before it. Then
 //!    `core-internal`'s [`attribute`]: the log, not the writer, attributes it, from the bytes the evidence store
 //!    keeps under its commitment ([`KeptStatements`]), the keys in the log's own register ([`keys`]) and a strict
 //!    Ed25519 check ([`Ed25519Strict`]), and refuses one whose bytes aren't kept (`REQ-AUD-2`). The receipt is of the
@@ -482,9 +483,12 @@ impl<S: Store, K: KeptStatements> AuditLog<S, K> {
                 if let Some(&index) = claimed(claim).and_then(|c| self.state.stated.get(&c)) {
                     return Ok(self.state.history[index].0.clone());
                 }
-                // The log's own clock, never the writer's (`THR-3`, `T-022-12`).
+                // The log's own stamp, never the writer's (`THR-3`, `T-022-12`).
                 let claim = StatedEntry {
-                    received_at: self.settings.received_now()?,
+                    received_at: self
+                        .state
+                        .register
+                        .receives(&self.settings, claim.attribution.maker().acts.as_str())?,
                     ..claim.clone()
                 };
                 match attribute_stated(&self.settings, &self.state, &mut self.kept, &claim)? {

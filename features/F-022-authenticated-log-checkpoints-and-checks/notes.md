@@ -1408,30 +1408,40 @@ records its own clock's reading in place of the writer's). Edits `components/cor
 `T-020-69` stated the rule.
 
 **R-BACKDATE's (a) is closed.** The owner's item `thr3-skew-window` (2026-11-25: accept for v0, fix in `M4`) left one
-window: within the skew of the log's clock (300 s), orchestration could stamp a statement as received just before a
-revocation that recent, and it was attributed. The log now records a stated entry's `received_at` from its own clock
-at the append, so no writer names the time the attribution reads. A writer's `received_at` is only its claim, as its
-attribution is.
+window: within the skew of the log's clock (300 s), a statement could be read as received just before a revocation
+that recent, and attributed. It had two sides. The writer named the statement's received time, and orchestration
+could name one before the revocation; and a revocation's effect may be dated up to the skew *ahead* of the log's
+clock, so even a received time the log read off its own clock could fall before a revocation the log already held
+(the row review's M1 on #372, with a probe). The log now stamps every stated entry's `received_at` itself, and no
+statement it takes after a revocation reads as received before it, whatever time its writer names or the revocation
+is dated at.
 
 ### Design
 
-1. **The stamp** (`Settings::received_now`, `keys.rs`). The log's `Clock` reading, to the nanosecond, as an RFC 3339
-   UTC time: its fraction of a second written out with trailing zeros dropped, none where the second is whole. A
-   whole-second stamp would put a statement received a fraction after a revocation before it, a sub-second skew
-   window of its own. A clock outside the years 0 to 9999 is `Unavailable`: the log can't say when it received the
-   entry, so it records nothing.
-2. **Where** (`AuditLog::append_through`). After the entry's `check` and the path rule, before attribution: the claim
+1. **The stamp** (`Register::receives`, `keys.rs`). The log's `Clock` reading, to the nanosecond, as an RFC 3339 UTC
+   time: its fraction of a second written out with trailing zeros dropped, none where the second is whole. A
+   whole-second stamp would put a statement received a fraction after a revocation before it, a sub-second window of
+   its own. A time outside the years 0 to 9999 is `Unavailable`: the log can't say when it received the entry, so it
+   records nothing.
+2. **The revocation floor.** Where the register holds a revocation of a grant of the entry's maker dated at or after
+   the clock's reading, the stamp is a nanosecond after the latest such revocation. So "appended after the
+   revocation" always means "received after it", with no refusal for an honest writer and none for a revocation
+   dated ahead (refusing it would delay a revocation by up to the skew). The register holds a revocation from its
+   admitted effect until a `failed` result undoes it (`T-022-11`), so an undone one moves nothing. Only that maker's
+   statements are stamped ahead of the clock, and they are attributed to no one anyway.
+3. **Where** (`AuditLog::append_through`). After the entry's `check` and the path rule, before attribution: the claim
    is rebuilt with the stamp, and `attribute` (so `revoked_before_receipt`) reads the log's time. Every stated entry is
    stamped, an advertisement included, whose acceptance in the register reads its `received_at` too.
-3. **A retry is one entry** (`REQ-MDL-8`). The equal-entry rule matched the record's bytes. A retry is stamped again,
+4. **A retry is one entry** (`REQ-MDL-8`). The equal-entry rule matched the record's bytes. A retry is stamped again,
    so its bytes differ, and it would have been recorded twice. The log now also keeps each stated entry's place by the
-   digest of its claim (`claimed`): attribution put back to unverified by the maker it names, and `received_at` set to
-   one fixed time (`CLAIMED_AT`). A stated entry whose claim the log took answers the first receipt, at the first's
-   time and attribution, whatever time either names. The map is filled in `State::take`, so on an append and on the
-   read back alike. An earlier record's claim keeps its first place where two match.
-4. **Two holds dropped** (`Register::admits`). `T-022-09`'s hold of a late statement's received time to the clock (only
+   digest of its claim (`claimed`): attribution put back to unverified by the maker it names (`attribute` sets `who`
+   to the claim's own `claimed_by`, so an entry and its claim give one digest), and `received_at` set to one fixed
+   time (`CLAIMED_AT`). A stated entry whose claim the log took answers the first receipt, at the first's time and
+   attribution, whatever time either names. The map is filled in `State::take`, so on an append and on the read back
+   alike (after a lost answer, and on reopening). An earlier record's claim keeps its first place where two match.
+5. **Two holds dropped** (`Register::admits`). `T-022-09`'s hold of a late statement's received time to the clock (only
    where a revocation of its maker is dated after that time) and `T-022-01`'s hold of an advertisement's received time
-   to the clock both hold by construction now: the time is the clock's. A rule that can't fail can't be ruled off, so
+   to the clock both hold by construction now: the time is the log's. A rule that can't fail can't be ruled off, so
    both are gone, with their refusals `STATEMENT_OFF_THE_LOGS_CLOCK` and `ADVERTISEMENT_OFF_THE_LOGS_CLOCK` and the
    helper `revoked_after`. A catalogue change's effect is still held to the skew of the clock, since its time is the
    decision's, not the log's.
@@ -1450,6 +1460,15 @@ attribution is.
 - **The skew test.** A provider's answer received before the revocation, by the log's clock, is verified. After the
   revocation, its writer naming a second before it: thirty seconds later (inside the skew), and a day later, it is
   recorded at the clock's time and attributed to no one.
+- Beside them, unnamed:
+  - `statement_appended_after_a_revocation_dated_ahead_of_the_clock_is_attributed_to_no_one` (`THR-3`, the review's
+    M1 as a test): a revocation dated two minutes ahead of the clock is admitted and done; a minute later by the
+    clock, its maker's answer is stamped a nanosecond after the revocation and attributed to no one, while another
+    provider's, at the same instant, is stamped at the clock and verified.
+  - `stated_entry_retried_after_a_lost_answer_or_a_reopening_is_recorded_once` (`REQ-MDL-8`, `INV-7`, the review's L1):
+    a write that reaches the store but answers `Unavailable`, a retry a second later naming another time, and, the
+    log reopened a minute later, the claim as first handed in and as retried: one record, one receipt, the first
+    stamp.
 
 ### Tests changed, and why
 
@@ -1463,30 +1482,46 @@ attribution is.
   The catalogue change retried after the skew is still `Unavailable`.
 - `every_action_leaves_its_record` asserted that a stated entry's recorded `received_at` was the one handed in. It now
   asserts the log's clock.
+- Four tests appended a statement after a revocation already in the log, with the log's clock set back to before the
+  revocation's time, to stand for "received before the revocation, appended after it". That is the floor's case:
+  received is now when the log takes it, so each such statement is appended before the revocation instead, and each
+  test keeps its point:
+  - `a_statement_received_before_the_revocation_stays_attributed` (`T-022-09`, named): received before, verified, and
+    still verified once the revocation is recorded; a retry of it after the revocation answers that entry.
+  - `statement_received_between_a_revocations_effect_and_its_result_is_unattributed` (`T-022-11`, named): its "one
+    received before the effect stays attributed" case now comes first.
+  - `a_provider_signs_only_under_a_grant_in_force`: the statement made and received before the revocation comes before
+    it.
+  - `a_verifiers_class_grant_is_read_at_its_statements_own_time`: the revocation comes after the statements its first
+    block reads the class of, and before the late one. A revocation can no longer widen a class for anything appended
+    after it, since all of that is received after it.
 
 ### Rule-offs
 
-Each rule switched off alone, `tests/log.rs`'s four tests above run, and the file restored. Every one went red.
+Each rule switched off alone, `tests/log.rs`'s tests above run, and the file restored. Every one went red.
 
 | # | Rule switched off | Where | Tests that went red |
 |---|---|---|---|
-| 0 | the log stamps `received_at` (the writer's kept) | `log/mod.rs` | all four |
-| 1 | a retry matches its claim whatever its time | the same | the stamp test (a second entry) |
-| 2 | the claim is matched at no time of its own | the same | the stamp test |
-| 3 | the stamp keeps the fraction of a second | `log/keys.rs` | the stamp test |
+| 0 | the log stamps `received_at` (the writer's kept) | `log/mod.rs` | both named tests, the floor and retry tests, the advertisement test, `every_action_leaves_its_record` |
+| 1 | a retry matches its claim whatever its time | the same | the stamp test, the retry test, `a_statement_received_before_the_revocation_stays_attributed` |
+| 2 | the claim is matched at no time of its own | the same | the same three |
+| 3 | the stamp keeps the fraction of a second | `log/keys.rs` | the stamp test, the floor test |
+| 4 | a revocation dated at or ahead of the clock floors the stamp | the same | the floor test |
+| 5 | the claim map is read back with the history (cleared at the end of the read back, the review's L1 probe) | `log/mod.rs` | the retry test |
 
 ### Local checks
 
 On `m4` at `97c9e584` with the row's change, the pinned toolchain, and the private stand-ins and wallet:
 
-- `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -D warnings`: clean.
-- `rutent-core-audit`, every binary: 150 passed.
+- `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -D warnings`, and `cargo doc -p
+  rutent-core-audit --no-deps` with `-D warnings`: clean.
+- `rutent-core-audit`, every binary: 152 passed.
 - `rutent-core-orch`, every binary: 421 passed.
 - `rutent-core-authz --lib`: 175 passed.
 - `rutent-scenarios`, every binary: 637 passed; invariants and assembly on seeds 11 to 15: 19 passed.
-- `plan-check --strict`: 0 findings. `tag-check --strict`: 2,805 tests, 0 findings. `rutent-records --test names`: 7
+- `plan-check --strict`: 0 findings. `tag-check --strict`: 2,807 tests, 0 findings. `rutent-records --test names`: 7
   passed.
-- The contract guard: no violations against `origin/develop`.
+- The contract guard: no violations against `origin/m4` (4 paths) or `origin/develop` (24 paths).
 
 ### Defaults taken (reversible)
 
@@ -1494,7 +1529,7 @@ On `m4` at `97c9e584` with the row's change, the pinned toolchain, and the priva
   statement's time to the clock (the form's option (c)) failed six `checkpoints.rs` tests, whose worlds append
   entries dated days before their clock. Stamping (option (b)) ignores the writer's time instead of refusing it, so
   those worlds pass unchanged. They still name a `received_at`, since the field is the writer's claim and stays in the
-  shape.
+  shape. A row item left undone is the engineer's to drop: raised in `ALERTS.md` (2026-12-02, the review's L2).
 - **A retry is matched by its claim.** The contract says an equal entry appended again is appended once, and entries
   that differ in anything are two. The writer's `received_at` is no longer anything the log records, so two claims
   that differ only there are one entry. A writer that states a statement again on purpose keeps it again in the
@@ -1502,9 +1537,21 @@ On `m4` at `97c9e584` with the row's change, the pinned toolchain, and the priva
 - **Orchestration still writes a time.** Core's journals keep building `received_at` from its own clock. Every place
   in Core that reads a stated entry's received time reads the entry as the log recorded it (`Terms::take` reads it
   back by receipt; the reopen, listing and catalogue readers read the history), so none acts on its own time.
+- **A stuck decision's showing still compares times** (`core-authz`'s `core_sources::shown_in`: the result's
+  `received_at` no later than the decision's `decided_at`; the review's L3). The two now come from two clocks, the
+  log's and Core's. The assembly gives both one clock (`conformance/scenarios`' `assembly::settings`), as a deployment
+  that runs the log in Core's process on the host's clock does. On one clock, the log stamps the result during an
+  append Core makes before it decides, so the stamp is no later than Core's reading unless the clock steps back. If
+  it does, the decision is refused, which fails closed, and the stuck order is decided again later. Two clocks that
+  disagree by up to the skew could refuse a decision the same way, or admit one whose result the log took a moment
+  after Core's reading. A result the floor stamps ahead of the clock is its revoked maker's and attributed to no one,
+  which `shown_in` never matches. A position compare would be exact, but `core-authz` isn't this row's to edit; it is
+  a gap below.
 
 ### Gaps, with owners
 
 - **The contract's text still says "until then the log records the writer's"** (`calls.rs`'s `Log::append`,
-  `types.rs`'s `StatedEntry::received_at`, the stated-entry schema). Only `T-020-69` edits `contracts/` in `M4`
-  (PLAN.md), so the line comes out in `core-internal`'s next round. Owner: `F-020`.
+  `types.rs`'s `StatedEntry::received_at`, the stated-entry schema, `core-internal`'s README). Only `T-020-69` edits
+  `contracts/` in `M4` (PLAN.md), so the line comes out in `core-internal`'s next round: #373. Owner: `F-020`.
+- **`shown_in` by log position**, rather than by the result's and the decision's times, if a review wants it exact
+  across a clock that steps back. Owner: `F-020` (Core's sources), `REQ-AUZ-1`.
