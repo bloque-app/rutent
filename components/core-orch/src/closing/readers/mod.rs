@@ -133,6 +133,10 @@ pub enum NotStarted {
     /// (`T-031-02` part 8, `F-020`'s gap on `confirmations`): its finality is its relay chain's, which no count of
     /// confirmations stands for, so a setting that says otherwise is refused before its reader is asked anything.
     ConfirmationsOnALightClient,
+    /// Its listing's trust rule is an RPC pool's, and its reader declared another finality than the `confirmations`
+    /// the operator set on its public node (`T-031-03` part 2): that setting is the reader's finality depth, so a reader
+    /// that would answer final at another depth doesn't start.
+    OtherDepth,
 }
 
 /// Where a network stands with Core's adapter.
@@ -393,6 +397,8 @@ impl Readers {
                     Some(NotStarted::OtherIdentity)
                 } else if rules.trust != listing.trust {
                     Some(NotStarted::OtherTrust)
+                } else if self.declares_another_depth(network, &listing.trust, &rules.finality) {
+                    Some(NotStarted::OtherDepth)
                 } else {
                     None
                 }
@@ -404,6 +410,21 @@ impl Readers {
             None => self.standing.remove(network),
         };
         self.standing(network)
+    }
+
+    /// Whether `network`'s reader, read through an RPC pool, declares a finality other than the `confirmations` the
+    /// operator set on its public node (`T-031-03` part 2). Nothing to hold it to where none are set.
+    fn declares_another_depth(
+        &self,
+        network: &str,
+        trust: &rutent_contracts::reader::TrustRule,
+        finality: &Finality,
+    ) -> bool {
+        let Some(count) = self.confirmations.get(network) else {
+            return false;
+        };
+        matches!(trust, rutent_contracts::reader::TrustRule::RpcPool { .. })
+            && !matches!(finality, Finality::Confirmations { count: depth } if u64::from(depth.get()) == *count)
     }
 
     /// Core's start-up check (`T-020-60` (2), (7)), as it runs when Core opens or reopens (`schedule::reopen`) and

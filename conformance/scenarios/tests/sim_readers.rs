@@ -736,3 +736,67 @@ fn kreivo_listing_that_sets_confirmations_is_refused_at_start_up() {
     );
     assert_eq!(core.readers().standing(&evm), Stands::Started);
 }
+
+/// An EVM network's `confirmations` are its reader's finality depth (`T-031-03` part 2): Core's start-up check holds the
+/// depth the reader declares in its `network_rules` to them. A reader that declares another doesn't start: it is held
+/// off every route and raised to the operator, citing its listing. The stand-in EVM readers declare a depth of 2.
+// verifies: REQ-ORD-39, DEC-28
+#[test]
+fn evm_reader_declaring_another_depth_than_its_nodes_confirmations_is_refused_at_start_up() {
+    use rutent_contracts::core_internal::{Count, OperatorSetting, ReaderNotStarted};
+    use rutent_contracts::provider_role::OuterNode;
+    use rutent_core_orch::closing::readers::{NotStarted, Standing as Stands};
+
+    let names = [RESERVE, EXCHANGE];
+    let (mut core, _) = core_with("AC-1", &names);
+    let listed = listed_as_routed(&core, &names);
+    let evm = listed
+        .iter()
+        .find(|n| rule_of(n.network.as_str()) == Rule::RpcPool)
+        .expect("an EVM network")
+        .network
+        .as_str()
+        .to_owned();
+    let confirmed = |count: u64| OperatorSetting::PublicNode {
+        node: OuterNode {
+            network: evm.clone(),
+        },
+        listed: true,
+        confirmations: Count::new(count),
+    };
+    // Taken live: the depth is checked when the network next starts.
+    core.set_setting(&confirmed(3))
+        .expect("an EVM network takes confirmations");
+    let core = rutent_scenarios::harness::Scenario::new("execution", "AC-1", given(&names)).reopen(
+        core,
+        1,
+        &mut rutent_scenarios::assembly::machine::Reference,
+    );
+    assert_eq!(
+        core.readers().standing(&evm),
+        Stands::NotStarted(NotStarted::OtherDepth)
+    );
+    assert!(
+        !core.catalogue().nodes().is_started_network(&evm),
+        "held off every route"
+    );
+    let raises = core.reader_raises();
+    assert!(
+        raises
+            .iter()
+            .any(|(network, why, _)| *network == evm
+                && *why == ReaderNotStarted::ListingBreaksItsRules),
+        "raised to the operator: {raises:?}"
+    );
+
+    // Set to the reader's depth, it starts at the next check.
+    let (mut core, _) = core_with("AC-1", &names);
+    core.set_setting(&confirmed(2))
+        .expect("an EVM network takes confirmations");
+    let core = rutent_scenarios::harness::Scenario::new("execution", "AC-1", given(&names)).reopen(
+        core,
+        1,
+        &mut rutent_scenarios::assembly::machine::Reference,
+    );
+    assert_eq!(core.readers().standing(&evm), Stands::Started);
+}
