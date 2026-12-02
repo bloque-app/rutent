@@ -9,12 +9,18 @@
 //!
 //! 1. The entry's own `check`, which recurses into everything it holds (`REQ-AUD-1`, `REQ-AUD-6`: no shape of the
 //!    contract holds a secret's value or a balance, and identity only by reference).
-//! 2. For a stated entry, `core-internal`'s [`attribute`]: the log, not the writer, attributes it, from the bytes
-//!    the evidence store keeps under its commitment ([`KeptStatements`]), the keys in the log's own register
-//!    ([`keys`]) and a strict Ed25519 check ([`Ed25519Strict`]), and refuses one whose bytes aren't kept
-//!    (`REQ-AUD-2`). The receipt is of the entry recorded.
+//! 2. For a stated entry, its `received_at` is the log's own stamp at the append, in place of the writer's: its
+//!    clock, or a nanosecond after its maker's latest revocation where that is dated at or ahead of the clock
+//!    (`keys::Register::receives`, `THR-3`, `T-022-12`), as its attribution is the log's. The writer's time is only
+//!    its claim, so no statement the log takes after a revocation reads as received before it. Then
+//!    `core-internal`'s [`attribute`]: the log, not the writer, attributes it, from the bytes the evidence store
+//!    keeps under its commitment ([`KeptStatements`]), the keys in the log's own register ([`keys`]) and a strict
+//!    Ed25519 check ([`Ed25519Strict`]), and refuses one whose bytes aren't kept (`REQ-AUD-2`). The receipt is of the
+//!    entry recorded.
 //! 3. An equal entry already in the log answers with its own receipt and is not appended again, so a retry after a
-//!    failed append records it once (`REQ-MDL-8`).
+//!    failed append records it once (`REQ-MDL-8`). For a stated entry, equal means equal to the claim the log took,
+//!    whatever `received_at` either names: a retry is stamped again, and would otherwise be a second entry. Its
+//!    receipt is the first's, recorded at the first's time.
 //! 4. [`admit_indexed`], the whole citation table, over the log's history and the index it keeps of it
 //!    ([`HistoryIndex`]: the record ids its inputs name, each order's latest decision, effect or input), on the path
 //!    the entry came by, so no row walks the history for what the index holds (`REQ-OPS-1`, `T-020-69`).
@@ -232,7 +238,30 @@ struct State {
     index: HistoryIndex,
     leaves: Vec<Hash>,
     recorded: HashMap<Hash, usize>,
+    /// Each stated entry's place by the digest of the claim it was recorded from ([`claimed`]): what a retry of it
+    /// matches, the log having stamped its own time on both (`T-022-12`).
+    stated: HashMap<Hash, usize>,
     register: Register,
+}
+
+/// The time a stated entry's claim is matched at: none the writer or the log named, so a retry stamped again matches
+/// the claim the log took first.
+const CLAIMED_AT: &str = "1970-01-01T00:00:00Z";
+
+/// The digest of the claim `stated` was recorded from, or would be: unverified, claimed by the maker it names, at no
+/// time of its own ([`CLAIMED_AT`]). The log's attribution and its stamp are all it changes in a claim, the
+/// attribution only to `verified` by the same maker, so an entry and the claim it came from have one digest.
+fn claimed(stated: &StatedEntry) -> Option<Hash> {
+    let claim = StatedEntry {
+        attribution: Attribution::Unverified {
+            claimed_by: stated.attribution.maker().clone(),
+        },
+        received_at: rutent_contracts::router_api::Timestamp::new(CLAIMED_AT)?,
+        ..stated.clone()
+    };
+    record(&Entry::Stated(claim))
+        .ok()
+        .map(|bytes| merkle::sha256(&bytes))
 }
 
 impl State {
@@ -251,6 +280,11 @@ impl State {
             .record(settings, &self.history, &entry, advertisement);
         self.leaves.push(merkle::leaf_hash(bytes));
         self.recorded.insert(hash, index);
+        if let Entry::Stated(stated) = &entry
+            && let Some(claim) = claimed(stated)
+        {
+            self.stated.entry(claim).or_insert(index);
+        }
         self.index.take(&entry);
         self.history.push((receipt.clone(), entry));
         receipt
@@ -445,7 +479,19 @@ impl<S: Store, K: KeptStatements> AuditLog<S, K> {
         }
         let (entry, advertisement) = match entry {
             Entry::Stated(claim) => {
-                match attribute_stated(&self.settings, &self.state, &mut self.kept, claim)? {
+                // A retry of a claim the log took answers its receipt, whatever time either names (`REQ-MDL-8`).
+                if let Some(&index) = claimed(claim).and_then(|c| self.state.stated.get(&c)) {
+                    return Ok(self.state.history[index].0.clone());
+                }
+                // The log's own stamp, never the writer's (`THR-3`, `T-022-12`).
+                let claim = StatedEntry {
+                    received_at: self
+                        .state
+                        .register
+                        .receives(&self.settings, claim.attribution.maker().acts.as_str())?,
+                    ..claim.clone()
+                };
+                match attribute_stated(&self.settings, &self.state, &mut self.kept, &claim)? {
                     Attributed::NotKept => {
                         return Err(AppendFailure::Refused(Violation(
                             STATED_WITHOUT_ITS_KEPT_BYTES,
