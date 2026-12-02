@@ -21,7 +21,8 @@ use rutent_contracts::core_internal::calls::{
     AppendFailure, DecisionEntry, GeneralEntry, KeptStatements, Log, PolicyLog, is_decision,
 };
 use rutent_contracts::core_internal::{
-    Attribution, Entry, HandedOver, Receipt, StatedEntry, VerifiedEntry, Violation, What,
+    Attribution, Entry, HandedOver, HistoryIndex, Receipt, StatedEntry, VerifiedEntry, Violation,
+    What,
 };
 use rutent_contracts::provider_role::{ADVERTISEMENT_SHAPE, Deployment, VERSION};
 use rutent_contracts::router_api::{Id, Timestamp};
@@ -743,6 +744,8 @@ fn every_action_leaves_its_record() {
     }
     // Every grant (its decision, effect and result), advertisement and world entry is in the log, once.
     assert_eq!(run.log.len(), 4 * PROVIDERS.len() + world.len());
+    // The index the log admits over is its history's, kept entry by entry (`T-020-69`).
+    assert_eq!(run.log.index(), &HistoryIndex::of(run.log.entries()));
 }
 
 /// A refused decision, a refused read, a refused order and a request left unanswered are each recorded, with their
@@ -937,6 +940,9 @@ fn failure_between_record_and_effect_leaves_no_effect() {
         let reopened = AuditLog::open(settings(), store.clone(), run.kept.clone()).unwrap();
         assert_eq!(reopened.entries(), run.log.entries());
         assert_eq!(reopened.root(), run.log.root());
+        // Its index, through the failed write, the read back and the reopening, is its history's (`T-020-69`).
+        assert_eq!(run.log.index(), &HistoryIndex::of(run.log.entries()));
+        assert_eq!(reopened.index(), run.log.index());
     }
 }
 

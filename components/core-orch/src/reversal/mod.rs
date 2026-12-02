@@ -58,8 +58,9 @@
 //!   `accept_fault` command, which rests on policy's permitted decision of that login's `accept_fault` under a permission
 //!   of its own (`T-020-68`). The `reversal_carrier` records it, resting on both. A dispute over it, by the party it
 //!   names, is policy's `dispute_fault`, which [`Reversals::dispute`] asks itself, and on its permit declares the part
-//!   stuck through [`Stuck::dispute`], so it is resolved in the stuck order's two steps; the log refuses a dispute's
-//!   declaration no permitted decision is behind (`dispute-rests-on-a-permitted-dispute`).
+//!   stuck through the stuck orders' `declare_dispute`, visible in this crate alone, so it is resolved in the stuck
+//!   order's two steps; the log refuses a dispute's declaration no permitted decision is behind
+//!   (`dispute-rests-on-a-permitted-dispute`).
 //! - **Ending** ([`Reversals::end`], `REQ-ORD-12`). Policy's `end_order`, which [`Reversals::end`] asks itself before
 //!   anything of the order, the log refusing an `end_requested` no permitted decision is behind
 //!   (`end-requested-rests-on-a-permitted-end`, `T-020-68`). An order ends without completing only until its first segment
@@ -1942,7 +1943,8 @@ impl Reversals {
     /// asks first, before anything of the order: on the permit the part is declared stuck, `dispute`, through the
     /// stuck orders, and resolved in their two steps (`REQ-ORD-11`, `REQ-AUZ-4`). The provider carries the reversal
     /// until then. There is no other way to it: the log refuses a dispute's declaration no permitted decision is behind
-    /// (`dispute-rests-on-a-permitted-dispute`, `T-020-68`).
+    /// (`dispute-rests-on-a-permitted-dispute`, `T-020-68`), and the stuck orders' declaration is visible in this crate
+    /// alone, reached from here once the permit is taken, which the source scan's rule 4 holds (`T-020-69`).
     ///
     /// # Errors
     ///
@@ -1956,15 +1958,22 @@ impl Reversals {
         at: At<'_>,
         by: &Actor,
     ) -> Result<Receipt, ReversalError> {
-        let permitted = decided(
+        // Asked here, in this function's own body, so the scan's rule 4 sees the permit taken before the declaration.
+        let request = decision_request(
             parts,
-            decisions,
             by,
             Action::DisputeFault {
                 order: at.order.clone(),
                 segment: at.segment.clone(),
             },
         )?;
+        let decision = decisions
+            .decide(&request)
+            .map_err(|_| ReversalError::NotAnAcceptance)?;
+        let Some(_permit) = decision.permit() else {
+            return Err(ReversalError::NotPermitted(decision.outcome));
+        };
+        let permitted = request.request;
         let reversal = self
             .reversals
             .get_mut(&key(at.order, at.segment))
@@ -1982,7 +1991,8 @@ impl Reversals {
             segments: &mut *parts.segments,
             exposures: &mut *parts.exposures,
         };
-        let declared = stuck.dispute(&mut stuck_parts, at.order, at.part, parts.core, &permitted);
+        let declared =
+            stuck.declare_dispute(&mut stuck_parts, at.order, at.part, parts.core, &permitted);
         if let Some(showing) = self
             .reversals
             .get_mut(&key(at.order, at.segment))
@@ -2004,10 +2014,15 @@ impl Reversals {
 
     /// Ends `order` without completing, on `by`'s request, as policy decides its `end_order`, which this asks first,
     /// before anything of the order (see the module's docs): only while a part of it hasn't passed its first segment,
-    /// and none of such a part's segments moves value. The `end_requested` input is built once and appended until the
-    /// log takes it; then the order Core follows takes it, and no segment of an ended part is handed over
-    /// ([`crate::segments::SegmentsError::Ended`]). There is no other way to it: the log refuses an `end_requested` no
-    /// permitted decision is behind (`end-requested-rests-on-a-permitted-end`, `T-020-68`).
+    /// and none of such a part's segments moves value. The `end_requested` input is built on the permit and appended in
+    /// the same step, with nothing between; then the order Core follows takes it, and no segment of an ended part is
+    /// handed over ([`crate::segments::SegmentsError::Ended`]). There is no other way to it: the log refuses an
+    /// `end_requested` no permitted decision is behind (`end-requested-rests-on-a-permitted-end`, `T-020-68`), and one
+    /// whose permit isn't the order's latest decision, effect or input (its `latest`, R-STALE-END, `T-020-69`).
+    ///
+    /// An end kept from an earlier call the log couldn't take is appended first, as built: where the log took it
+    /// already, its answer lost, the log answers its receipt. Otherwise the log refuses it, since this call's own
+    /// decision now follows its permit, and the end is built again on this call's permit.
     ///
     /// # Errors
     ///
@@ -2028,6 +2043,17 @@ impl Reversals {
                 order: order.clone(),
             },
         )?;
+        if self
+            .ends
+            .get(order.as_str())
+            .is_some_and(|(step, _)| step.receipt.is_none())
+        {
+            match self.record_end(parts, order) {
+                // Refused, and dropped: built again below, on this call's permit.
+                Err(ReversalError::Append(AppendFailure::Refused(_))) => {}
+                kept => return kept,
+            }
+        }
         if !self.ends.contains_key(order.as_str()) {
             if let Some(moving) = in_motion(parts.segments, order)? {
                 return Err(ReversalError::InMotion(moving));
@@ -3030,6 +3056,20 @@ fn party_of(fault: Fault, by: &Actor) -> Result<Carrier, ReversalError> {
     }
 }
 
+/// The request for policy's decision of `action`, asked by `by`, under a fresh request id, at Core's clock.
+fn decision_request(
+    parts: &mut Parts<'_>,
+    by: &Actor,
+    action: Action,
+) -> Result<DecisionRequest, ReversalError> {
+    Ok(DecisionRequest {
+        request: parts.fresh.id(),
+        caller: by.clone(),
+        action,
+        at: journal::now(parts.clock)?,
+    })
+}
+
 /// Asks policy to decide `action`, asked by `by`: policy appends its decision to the log on its own handle, and only
 /// its permit goes on. Answers the request's id, which the input recorded on the permit carries as its record id, so
 /// the log binds the input to this decision and to no other (`T-020-68`, the review of #359).
@@ -3043,12 +3083,7 @@ pub(crate) fn decided(
     by: &Actor,
     action: Action,
 ) -> Result<Id, ReversalError> {
-    let request = DecisionRequest {
-        request: parts.fresh.id(),
-        caller: by.clone(),
-        action,
-        at: journal::now(parts.clock)?,
-    };
+    let request = decision_request(parts, by, action)?;
     let decision = decisions
         .decide(&request)
         .map_err(|_| ReversalError::NotAnAcceptance)?;

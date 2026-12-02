@@ -16,7 +16,9 @@ use crate::router_api::Id;
 use crate::state_machine::Observed;
 
 mod closing;
+mod index;
 pub use closing::CLOSING_RELATIONS;
+pub use index::{HistoryIndex, Index, order_of};
 
 /// Whether a row asks for an earlier entry that answers it, or for none that does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,14 +75,42 @@ pub struct DeploymentOperator {
 
 /// A verified entry as the rows of [`RELATIONS`] read it: with the deployment's operator, by the maker it signs its
 /// own statements as, so a row can tell the operator's own statements from a module's it publishes, and by its
-/// party, so a row can tell the operator's people from anyone stating the operator's role. It reads as the entry
-/// itself.
+/// party, so a row can tell the operator's people from anyone stating the operator's role; and with what the log's
+/// index answers about it, so a row reads that and doesn't walk the history for it. It reads as the entry itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedCiting {
     /// The verified entry.
     pub entry: VerifiedEntry,
     /// The deployment's operator.
     pub operator: DeploymentOperator,
+    /// What the log's index answers about the entry ([`Index`]), read once for it before any row.
+    pub index: IndexRead,
+}
+
+/// What the log's [`Index`] answers about an entry it is asked to admit: read once for it, before any row, so no row
+/// walks the history for it (`REQ-OPS-1`, `T-020-69`). Only an input is asked about; any other entry reads as the
+/// default, nothing named and no order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IndexRead {
+    /// Whether an input already in the log names the record id this input carries: the end and dispute rows' `once`.
+    pub record_named: bool,
+    /// Where in the history the latest decision, effect or input of this input's order sits ([`order_of`]): the end
+    /// row's `latest`.
+    pub latest_of_order: Option<usize>,
+}
+
+impl IndexRead {
+    /// What `index` answers about `entry`: for an input, whether its record id is named, and where its order's
+    /// latest decision, effect or input sits; for anything else, nothing.
+    fn of(index: &dyn Index, entry: &VerifiedEntry) -> Self {
+        match input(entry) {
+            Some(i) => IndexRead {
+                record_named: index.input_named(i.record_id.as_str()),
+                latest_of_order: index.latest_of_order(i.subject.order.as_str()),
+            },
+            None => IndexRead::default(),
+        }
+    }
 }
 
 impl core::ops::Deref for VerifiedCiting {
@@ -3015,11 +3045,18 @@ pub static RELATIONS: [Relation; 125] = [
                 "once",
                 "an end_order decision is the request of one end, and no other input names it",
             ),
+            (
+                "latest",
+                "an order ends in the same decided step as its permit: nothing of the order decided, carried out or observed between",
+            ),
         ],
         // An `end_requested` input is Core's record of the end policy permitted (`Action::EndOrder`), which policy
         // appends on its own handle before Core records the end (`T-020-68`, the third security pass's L10). It is bound
         // to its own decision: the input's record id is the decision's request id, and no earlier input names it, so a
-        // permit an end that didn't go ahead left behind is never another end's (the review of #359).
+        // permit an end that didn't go ahead left behind is never another end's (the review of #359). And it is bound
+        // to it by position (R-STALE-END, `T-020-69`): the permit is the latest decision, effect or input of the order
+        // in the log (`order_of`), so a permit left from before the order moved on, which a deployment's own id source
+        // could hand back, admits nothing. Both are read from the log's index, not by walking the history.
         cites: |e, _| match ended_on_request(e) {
             Some(_) => by_fields(0),
             None => none(),
@@ -3039,7 +3076,11 @@ pub static RELATIONS: [Relation; 125] = [
                         o.as_str() == order && request.request.as_str() == record,
                         &[
                             v.outcome == (Outcome::Permitted {}),
-                            !record_named_before(record, h),
+                            !e.index.record_named,
+                            e.index
+                                .latest_of_order
+                                .and_then(|at| h.get(at))
+                                .is_some_and(|(_, latest)| core::ptr::eq(latest, t)),
                         ],
                     ),
                     _ => Match::NotTarget,
@@ -3070,7 +3111,8 @@ pub static RELATIONS: [Relation; 125] = [
         // A `stuck_declared` input of `dispute` is Core's record of the dispute policy permitted
         // (`Action::DisputeFault`), about a segment of the part it declares stuck, which policy appends on its own handle
         // before Core declares it (`T-020-68`, the third security pass's L10). It is bound to its own decision as an end
-        // is: the input's record id is the decision's request id, named by no earlier input (the review of #359).
+        // is: the input's record id is the decision's request id, named by no earlier input (the review of #359), which
+        // the log's index answers. It isn't held to position, as an end is: see `F-020`'s notes, `T-020-69`.
         cites: |e, _| match disputed_part(e) {
             Some(_) => by_fields(0),
             None => none(),
@@ -3091,7 +3133,7 @@ pub static RELATIONS: [Relation; 125] = [
                         &[
                             part_of_segment(order, segment.as_str(), h) == Some(part),
                             v.outcome == (Outcome::Permitted {}),
-                            !record_named_before(record, h),
+                            !e.index.record_named,
                         ],
                     ),
                     _ => Match::NotTarget,
@@ -6691,19 +6733,6 @@ fn standing_at(
     }
 }
 
-/// The part `entry` would move value from where it sits, where it is one that waits for value in motion: a
-/// `route_recalculated`, `destination_changed`, `waiting_at_floor` or `handed_on` of the part, a stuck decision
-/// for it, or its resolution's effect.
-/// Whether an input of `history` already names `record` as its record id: a decision's request id an earlier end or
-/// dispute was bound to.
-fn record_named_before(record: &str, history: &History) -> bool {
-    history.iter().any(|(_, e)| {
-        verified(e)
-            .and_then(input)
-            .is_some_and(|i| i.record_id.as_str() == record)
-    })
-}
-
 /// The order and part a `stuck_declared` input of `dispute` declares stuck, where `entry` is one.
 fn disputed_part(entry: &VerifiedEntry) -> Option<(&str, &str)> {
     input(entry)
@@ -6746,6 +6775,9 @@ fn order_parts<'a>(order: &str, history: &'a History) -> Vec<&'a str> {
     parts
 }
 
+/// The part `entry` would move value from where it sits, where it is one that waits for value in motion: a
+/// `route_recalculated`, `destination_changed`, `waiting_at_floor` or `handed_on` of the part, a stuck decision
+/// for it, or its resolution's effect.
 fn motion_subject<'a>(
     entry: &'a VerifiedEntry,
     history: &'a History,
@@ -7353,14 +7385,47 @@ pub static STATED_RELATIONS: [Relation<StatedCiting>; 3] = [
 /// refused even where its type was got round. Before that, the entry is held to its own shape's rules
 /// ([`Entry::check`]): one built in memory field by field, which no deserialisation checked, is refused as one read
 /// from the wire would be.
+///
+/// It builds `history`'s index in one walk ([`HistoryIndex::of`]) and admits over it ([`admit_indexed`]); the log,
+/// which keeps its index as it goes, calls [`admit_indexed`] itself.
 pub fn admit_entry(
     history: &[(Receipt, Entry)],
     entry: &Entry,
     through: Through,
     operator: &DeploymentOperator,
 ) -> Result<(), Violation> {
+    admit_indexed(
+        history,
+        &HistoryIndex::of(history),
+        entry,
+        through,
+        operator,
+    )
+}
+
+/// The refusal to admit over an index of another history: it indexes another number of entries than the history
+/// holds.
+pub const INDEX_OF_ANOTHER_HISTORY: &str =
+    "the log admits over the index of its own history, which indexes every entry of it";
+
+/// [`admit_entry`] over `history` with `index`, the log's index of it ([`Index`]), which the rows read where they
+/// would otherwise walk the history for each entry they weigh: the log keeps its index as it takes each entry
+/// ([`HistoryIndex::take`]), so an admission reads it and builds nothing (`REQ-OPS-1`, `T-020-69`). An index that
+/// indexes another number of entries than `history` holds is of another history, and nothing is admitted over it
+/// ([`INDEX_OF_ANOTHER_HISTORY`]). What it answers is the rows' answer, so it must answer as [`HistoryIndex::of`]
+/// `history` would.
+pub fn admit_indexed(
+    history: &[(Receipt, Entry)],
+    index: &dyn Index,
+    entry: &Entry,
+    through: Through,
+    operator: &DeploymentOperator,
+) -> Result<(), Violation> {
     // An entry built in memory is held to its shape's rules, as one read from the wire is when it deserialises.
     entry.check()?;
+    if index.len() != history.len() {
+        return Err(Violation(INDEX_OF_ANOTHER_HISTORY));
+    }
     let decision = matches!(entry, Entry::Verified(v) if super::calls::is_decision(&v.what));
     match (through, decision) {
         (Through::General, true) => {
@@ -7376,6 +7441,7 @@ pub fn admit_entry(
             let citing = VerifiedCiting {
                 entry: entry.clone(),
                 operator: operator.clone(),
+                index: IndexRead::of(index, entry),
             };
             admit_under(&RELATIONS, &citing, history)?;
             admit_under(&CLOSING_RELATIONS, &citing, history)

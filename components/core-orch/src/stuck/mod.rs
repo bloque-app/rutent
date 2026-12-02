@@ -80,8 +80,10 @@
 //! The order Core follows takes each part's `stuck_resolved` ([`Segments::observe`]), and a part its resolution
 //! ended is never handed over or timed again.
 //!
-//! **A dispute** (`T-020-12`'s seam): [`Stuck::dispute`] records a part declared stuck in a dispute over who carries
-//! a reversal (`REQ-ORD-11`), as [`Stuck::no_route`] records a part left no route, so it is resolved as any stuck part.
+//! **A dispute** (`T-020-12`'s seam): `Stuck::declare_dispute` records a part declared stuck in a dispute over who
+//! carries a reversal (`REQ-ORD-11`), as [`Stuck::no_route`] records a part left no route, so it is resolved as any
+//! stuck part. It is visible in this crate alone, reached only through [`crate::reversal::Reversals::dispute`], which
+//! asks policy and takes the permit first (`T-020-69`).
 //!
 //! **The production mover** (`T-020-16`): [`Mover`] carries a decided `deliver` out on the platform, in place of
 //! [`Unbuilt`], which fails every resolution. It runs only on an effect the log admitted on a stuck move's permit; see
@@ -930,8 +932,11 @@ impl Stuck {
     /// so the part is declared here and resolved in the two steps as any stuck part. Nothing is rolled back.
     ///
     /// `decided` is the request id of policy's permitted `dispute_fault`, which the declaration carries as its record id
-    /// so the log binds it to that decision alone (`dispute-rests-on-a-permitted-dispute`, `T-020-68`).
-    pub fn dispute(
+    /// so the log binds it to that decision alone (`dispute-rests-on-a-permitted-dispute`, `T-020-68`). Visible in this
+    /// crate alone, and reached only through Core's decided path, [`crate::reversal::Reversals::dispute`], which asks
+    /// policy and takes the permit first; the source scan's rule 4 holds that no function visible outside the crate
+    /// reaches it otherwise (`T-020-69`, the milestone reviewer's check of `T-020-68`).
+    pub(crate) fn declare_dispute(
         &mut self,
         parts: &mut Parts<'_>,
         order: &Id,
