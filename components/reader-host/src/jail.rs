@@ -36,8 +36,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-#[cfg(any(target_os = "linux", test))]
-use rutent_prov::confine::LIGHT_CLIENT_STATE;
 #[cfg(target_os = "linux")]
 use rutent_prov::confine::PROVIDER_ADDRESS_SPACE;
 use rutent_prov::confine::{Limits, Role, confine, isolated};
@@ -129,7 +127,7 @@ pub fn confine_reader() -> Result<(), String> {
 
 /// Confines the calling process as a light-client reader (`T-031-02` part 5): a provider's confinement, and threads of
 /// its own, timed sleeps and its state directory, which is its working directory, bound in its empty root at
-/// [`LIGHT_CLIENT_STATE`] on Linux. What a light client's program calls first.
+/// [`Role::STATE_DIRECTORY`] on Linux. What a light client's program calls first.
 pub fn confine_light_client() -> Result<(), String> {
     confine(Role::LightClient)
 }
@@ -185,7 +183,7 @@ fn root_is_empty(mountinfo: &str) -> bool {
 }
 
 /// Whether `mountinfo` shows a light client's jail: the empty root, and one mount beside it, its state directory at
-/// [`LIGHT_CLIENT_STATE`], `nosuid`, `nodev` and `noexec`; nothing else.
+/// [`Role::STATE_DIRECTORY`], `nosuid`, `nodev` and `noexec`; nothing else.
 #[cfg(any(target_os = "linux", test))]
 fn root_holds_its_state_alone(mountinfo: &str) -> bool {
     let mounts: Vec<&str> = mountinfo
@@ -205,7 +203,7 @@ fn root_holds_its_state_alone(mountinfo: &str) -> bool {
             .all(|o| options.split(',').any(|x| x == *o))
     };
     is_empty_root(root)
-        && matches!(fields.as_slice(), [_, _, _, _, point, options, ..] if *point == LIGHT_CLIENT_STATE && sealed(options))
+        && matches!(fields.as_slice(), [_, _, _, _, point, options, ..] if *point == Role::STATE_DIRECTORY && sealed(options))
 }
 
 /// Whether one line of `mountinfo` is the jail's empty root: the root of its file system at `/`, read-only, a `tmpfs`.

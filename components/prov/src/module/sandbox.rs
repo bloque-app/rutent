@@ -142,6 +142,12 @@ pub enum Role {
     LightClient,
 }
 
+impl Role {
+    /// Where a light-client reader's state directory is in its jail on Linux ([`LIGHT_CLIENT_STATE`]): named on the
+    /// role, so the reader host checks its mount through the admitted `Role` alone.
+    pub const STATE_DIRECTORY: &'static str = LIGHT_CLIENT_STATE;
+}
+
 /// The highest file descriptor [`isolated`] closes in a child before it runs, where it can't close them all at once,
 /// whatever the parent's limit.
 pub const CLOSE_UP_TO: i32 = 65_536;
