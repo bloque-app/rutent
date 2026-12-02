@@ -31,6 +31,24 @@ The row's named tests that belong to the built parts are in this PR:
 
 The rest name the Kreivo reader itself, and come with it.
 
+## T-031-03, the first EVM network's reader: what this PR builds, and what waits
+
+- **Built.**
+  - The reader, `rutent-evm-reader`, a binary of the reader host's crate (`components/reader-host/src/bin/`). It names
+    no network and no endpoint: its chain id and pool come from the host's `Start` frame, its depth from its one
+    argument, `--confirmations`.
+  - Part 1: a pool that names a `wss` endpoint fails the reader's start-up check.
+  - Part 2: the reader declares its depth as `Finality::Confirmations`, and Core's start-up check holds it to the
+    public node's `confirmations` (`NotStarted::OtherDepth`, raised as `ListingBreaksItsRules`). This edit to Core's
+    reader adapter was ruled by the milestone reviewer on 2026-12-02 and added to the row's Edits.
+  - The four named tests, and Core's, run against stand-in JSON-RPC nodes the test controls, through the real host and
+    the real reader (the milestone reviewer, 2026-12-02). The run against a live test network is `T-032-02`'s. Its endpoints go
+    into CI secrets only when the owner puts them there, never into the repository.
+- **Waiting.** Part 3, matching. `movement_of` is unreadable (`holding_address_unknown`) until `T-031-09`, the plan row
+  the milestone reviewer asked for, on which the launch providers' rows depend. There the question carries the holding
+  account's address, the asset, the expected amount and the provider's reported transaction, the catalogue holds each
+  account's address per network (`F-016`'s gap), and the reader ties the reported transfer first.
+
 ## Readings
 
 - **What counts as background traffic (part 7).** The row says a light client's traffic between questions accrues against
@@ -68,3 +86,25 @@ The rest name the Kreivo reader itself, and come with it.
   - **Already in the log** (decided before this check existed, or completed by a reopening). Core's start-up check
     refuses the network before asking its reader anything, and raises it as `ListingBreaksItsRules`, so the
     core-internal contract is unchanged.
+- **This EVM network's rules (`T-031-03`, `DEC-13`).** Written for any EVM network the reader is listed for; `T-031-08`
+  adds a rule only where the second network's finality isn't this one.
+  - **A movement** is one ERC-20 `Transfer` log of a successful transaction, named `<transaction hash>:<log index>`: the
+    hash in lowercase hex, and the log's index in its block in decimal. Its destination is the recipient and its asset
+    the token's contract, both lowercase `0x` addresses; its amount is the value in the token's base unit, in decimal.
+    A failed transaction, another kind of log, or a native-coin transfer is unknown to this reader.
+  - **Finality.** Final once its block is `n` blocks deep counting its own, `n` being the node's `confirmations`. The
+    pool must agree that a block exists at height `b + n - 1`, by `eth_getBlockTransactionCountByNumber`, and then agree
+    again on the same receipt. Pending before that. A depth the pool doesn't agree on is unreadable, not pending: the
+    host refuses any other answer to a question whose calls the pool didn't agree on, so one lagging endpoint in a pool
+    of two holds the answer back until it catches up.
+  - **Reorgs.** `ReorgRule::DepthBound` at the same depth. A movement this run of the reader saw and the pool then no
+    longer has is `reorged_out`. A restarted reader has seen nothing, so it answers such a movement `unknown`. Core
+    keeps what it was told before.
+  - **What the pool compares.** The host compares whole JSON answers. Nodes running different clients can add
+    different fields to a receipt, and then never agree. That fails closed (unreadable), so a pool should run one
+    client, or clients that answer receipts alike.
+  - **`confirmations` left unset** on the node: Core has nothing to hold the reader's depth to, and the reader's own
+    depth stands.
+  - **Set live.** As with a light client's (`T-031-02` part 8), a live `confirmations` that differs from the reader's
+    depth is taken, and refused at the next start-up check.
+
