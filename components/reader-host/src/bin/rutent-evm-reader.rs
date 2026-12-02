@@ -29,7 +29,8 @@
 //!   on the same receipt, in the same block. Before that it is pending.
 //! - **Reorgs.** A movement can be undone to that depth, and not beyond it.
 //! - **A movement** is one ERC-20 `Transfer` log of a successful transaction, by `<transaction hash>:<log index>`, the
-//!   log's index in its block, in decimal. Its destination is the transfer's recipient, its asset the token's contract,
+//!   log's index among its own transaction's logs (not the block-wide `logIndex`, which changes when a reorg re-includes
+//!   the transaction in another block), in decimal. Its destination is the transfer's recipient, its asset the token's contract,
 //!   both as lowercase `0x` addresses, and its amount the transferred value in the token's base unit, in decimal.
 //!   Anything else is unknown to this reader. A movement it saw in this run and the pool then no longer has is reorged
 //!   out; one it never saw is unknown.
@@ -282,7 +283,9 @@ impl Reader {
         let Some(read) = transfer_in(&receipt, index) else {
             return Ok(self.gone(movement));
         };
-        let deep = read.block + u64::from(self.depth.get()) - 1;
+        let Some(deep) = read.block.checked_add(u64::from(self.depth.get()) - 1) else {
+            return Err(unread("block_out_of_range"));
+        };
         let count = self.rpc(
             "eth_getBlockTransactionCountByNumber",
             json!([format!("{deep:#x}")]),
@@ -317,7 +320,7 @@ struct Read {
     block: u64,
 }
 
-/// The ERC-20 transfer at log index `index` of a successful transaction's receipt, or `None`: no receipt, a failed
+/// The ERC-20 transfer that is log `index` of a successful transaction's own logs, or `None`: no receipt, a failed
 /// transaction, no such log, a log removed by a reorg, or a log that isn't a transfer.
 fn transfer_in(receipt: &Value, index: u64) -> Option<Read> {
     if receipt.is_null() || receipt["status"].as_str() != Some("0x1") {
@@ -326,8 +329,7 @@ fn transfer_in(receipt: &Value, index: u64) -> Option<Read> {
     let block = quantity(receipt["blockNumber"].as_str()?)?;
     let log = receipt["logs"]
         .as_array()?
-        .iter()
-        .find(|log| log["logIndex"].as_str().and_then(quantity) == Some(index))?;
+        .get(usize::try_from(index).ok()?)?;
     if log["removed"].as_bool() == Some(true) {
         return None;
     }
@@ -473,7 +475,8 @@ mod tests {
                 }],
             })
         };
-        let read = transfer_in(&receipt("0x1", TRANSFER), 3).expect("a transfer");
+        // The transaction's first log, whatever its index in the block.
+        let read = transfer_in(&receipt("0x1", TRANSFER), 0).expect("a transfer");
         assert_eq!(read.block, 16);
         assert_eq!(
             read.movement.destination.as_str(),
@@ -481,10 +484,10 @@ mod tests {
         );
         assert_eq!(read.movement.asset.as_str(), token.to_ascii_lowercase());
         assert_eq!(read.movement.amount.as_str(), "100");
-        assert_eq!(transfer_in(&receipt("0x0", TRANSFER), 3), None);
-        assert_eq!(transfer_in(&receipt("0x1", &word("1")), 3), None);
-        assert_eq!(transfer_in(&receipt("0x1", TRANSFER), 4), None);
-        assert_eq!(transfer_in(&Value::Null, 3), None);
+        assert_eq!(transfer_in(&receipt("0x0", TRANSFER), 0), None);
+        assert_eq!(transfer_in(&receipt("0x1", &word("1")), 0), None);
+        assert_eq!(transfer_in(&receipt("0x1", TRANSFER), 3), None);
+        assert_eq!(transfer_in(&Value::Null, 0), None);
     }
 
     // verifies: DEC-28

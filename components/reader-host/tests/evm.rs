@@ -36,11 +36,13 @@ fn movement() -> String {
     format!("{TX}:0")
 }
 
-/// A stand-in node's view of its chain: its head, and the receipts it has.
+/// A stand-in node's view of its chain: its head, the receipts it has, and a receipt the movement moves to once the
+/// node has answered for it, as a reorg that re-includes the transaction in another block between two reads.
 #[derive(Clone, Default)]
 struct Chain {
     head: u64,
     receipts: BTreeMap<String, Value>,
+    moves_to: Option<Value>,
 }
 
 type Shared = Arc<Mutex<Chain>>;
@@ -83,13 +85,19 @@ fn node(chain: Shared) -> Answerer {
         let request: Value =
             serde_json::from_str(body).map_err(|_| rutent_prov::egress::ConnectError::NoAnswer)?;
         let id = request["id"].clone();
-        let chain = chain.lock().unwrap().clone();
+        let mut chain = chain.lock().unwrap();
         let result = match request["method"].as_str() {
             Some("eth_chainId") => json!(format!("{:#x}", CHAIN_ID.parse::<u64>().unwrap())),
-            Some("eth_getTransactionReceipt") => request["params"][0]
-                .as_str()
-                .and_then(|hash| chain.receipts.get(hash).cloned())
-                .unwrap_or(Value::Null),
+            Some("eth_getTransactionReceipt") => {
+                let read = request["params"][0]
+                    .as_str()
+                    .and_then(|hash| chain.receipts.get(hash).cloned())
+                    .unwrap_or(Value::Null);
+                if let Some(moved) = chain.moves_to.take() {
+                    chain.receipts.insert(TX.to_owned(), moved);
+                }
+                read
+            }
             Some("eth_getBlockTransactionCountByNumber") => {
                 let height = request["params"][0]
                     .as_str()
@@ -359,6 +367,35 @@ fn evm_reader_answers_final_only_at_the_listed_confirmations_on_two_agreeing_rpc
     let answer = status(&rig, &reader);
     assert!(
         matches!(standing(&answer), Some(Standing::ReorgedOut(_))),
+        "{answer:?}"
+    );
+}
+
+/// The receipt's second read, once the movement's block is deep enough, is what ties "deep enough" to "still in that
+/// block": a movement the pool moves to another block between the two reads is unreadable, not final at the old one.
+// verifies: REQ-ORD-39, DEC-13
+#[test]
+fn evm_reader_with_a_movement_moved_while_it_reads_is_unreadable() {
+    let reader = evm_reader("evm-moved", &POOL, 3);
+    let mut moved = receipt(DEST, 1_000_000);
+    moved["blockHash"] = json!(format!("0x{:064x}", BLOCK + 1));
+    moved["blockNumber"] = json!(format!("{:#x}", BLOCK + 1));
+    moved["logs"][0]["blockNumber"] = json!(format!("{:#x}", BLOCK + 1));
+    let (a, b, c) = (chain(12, DEST), chain(12, DEST), chain(12, DEST));
+    for node in [&a, &b, &c] {
+        node.lock().unwrap().moves_to = Some(moved.clone());
+    }
+    let connector = pool([Some(a), Some(b), Some(c)]);
+    let rig = Rig::start(vec![reader.clone()], connector, &[]);
+    assert!(rig.host.wait_ready(&reader.name, READY));
+    assert_eq!(
+        unreadable(&status(&rig, &reader)),
+        Some("movement_moved_while_read")
+    );
+    // Read again, the pool agrees on the new block, one short of the depth: pending.
+    let answer = status(&rig, &reader);
+    assert!(
+        matches!(standing(&answer), Some(Standing::Pending(_))),
         "{answer:?}"
     );
 }
