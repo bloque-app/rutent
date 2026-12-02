@@ -25,12 +25,16 @@ use rutent_contracts::reader::{
 };
 
 use crate::config::{READ_FRAMES, ReaderConfig, WRITE_BYTES, WRITE_FRAMES};
-use crate::egress::{ReaderEgress, Serving};
+use crate::egress::{ReaderEgress, Relay, Serving};
 use crate::host::ReaderState;
 use crate::jail;
+use crate::keys::{resolve_seal_key, seal_holds, seal_state};
 use crate::records::START_UP;
 use crate::time::past;
-use crate::wire::{FromReader, RpcResult, ToReader, read_frame, write_frame};
+use crate::wire::{
+    FromReader, ReceiveResult, RpcResult, SealResult, ToReader, read_frame, write_frame,
+};
+use rutent_prov::keys::Resolver;
 
 /// The most lines the host keeps of a reader's log.
 const LOG_LINES: usize = 256;
@@ -56,6 +60,9 @@ pub(crate) enum Event {
     Frame(u64, FromReader, usize),
     /// The process of this generation ended its channel, broke it or went over a bound: why.
     Gone(u64, &'static str),
+    /// What a light client's connection, opened for the process of this generation, gave: its number, and the bytes
+    /// or its end (`T-031-02` part 6).
+    Relayed(u64, u64, ReceiveResult),
     /// The host is stopping.
     Stop,
 }
@@ -182,22 +189,31 @@ struct Running {
     unwritten: Arc<AtomicUsize>,
     gauge: Arc<Gauge>,
     workdir: PathBuf,
+    /// Whether `workdir` is the host's to remove when the process stops: a new one is; a light client's state
+    /// directory is never removed.
+    own_workdir: bool,
     /// Whether the host has held the process to its jail: before then it is served nothing.
     confined: bool,
-    /// The egress calls asked for in the phase it is in.
+    /// The RPC requests asked for in the phase it is in.
     calls: u32,
+    /// The light client's connections and sends asked for in the window that started at `window_from`.
+    background: u32,
+    window_from: Instant,
 }
 
 impl Running {
     fn stop(mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.workdir);
+        if self.own_workdir {
+            let _ = std::fs::remove_dir_all(&self.workdir);
+        }
     }
 }
 
 pub(crate) struct Worker {
     config: Arc<ReaderConfig>,
+    keys: Arc<dyn Resolver + Send + Sync>,
     egress: ReaderEgress,
     shared: Arc<Shared>,
     events: Receiver<Event>,
@@ -211,6 +227,7 @@ pub(crate) struct Worker {
 impl Worker {
     pub(crate) fn new(
         config: Arc<ReaderConfig>,
+        keys: Arc<dyn Resolver + Send + Sync>,
         egress: ReaderEgress,
         shared: Arc<Shared>,
         events: Receiver<Event>,
@@ -218,6 +235,7 @@ impl Worker {
     ) -> Self {
         Worker {
             config,
+            keys,
             egress,
             shared,
             events,
@@ -314,6 +332,11 @@ impl Worker {
                 {
                     self.down(why)
                 }
+                Some(Event::Relayed(generation, conn, result))
+                    if generation == self.generation && self.running.is_some() =>
+                {
+                    self.on_relayed(conn, result)
+                }
                 Some(_) => {}
             }
         }
@@ -332,28 +355,35 @@ impl Worker {
         self.generation += 1;
         let generation = self.generation;
         self.shared.starts.fetch_add(1, Ordering::SeqCst);
-        // A directory of its own, new, mode 0700: one already there is refused, and left as it is (`T-015-05`).
-        let workdir =
-            match jail::workdir(&std::env::temp_dir(), self.config.name.as_str(), generation) {
-                Ok(workdir) => workdir,
-                Err(e) => {
-                    self.log(format!(
-                        "host: the reader's working directory wasn't made: {e}"
-                    ));
-                    self.phase = Phase::Down {
-                        restart_at: Instant::now() + self.config.limits.restart_after(),
-                        why: "reader_did_not_start",
-                    };
-                    self.set_state(ReaderState::Down);
-                    return;
-                }
-            };
+        // A directory of its own, new, mode 0700: one already there is refused, and left as it is (`T-015-05`). A
+        // light client's state directory instead, where it has one, held to the same rules but kept (`T-031-02`).
+        let own_workdir = self.config.state_dir.is_none();
+        let made = match &self.config.state_dir {
+            Some(dir) => jail::state_dir(dir),
+            None => jail::workdir(&std::env::temp_dir(), self.config.name.as_str(), generation),
+        };
+        let workdir = match made {
+            Ok(workdir) => workdir,
+            Err(e) => {
+                self.log(format!(
+                    "host: the reader's working directory wasn't made: {e}"
+                ));
+                self.phase = Phase::Down {
+                    restart_at: Instant::now() + self.config.limits.restart_after(),
+                    why: "reader_did_not_start",
+                };
+                self.set_state(ReaderState::Down);
+                return;
+            }
+        };
         let started = jail::command(&self.config, &workdir).and_then(|mut command| command.spawn());
         let mut child = match started {
             Ok(child) => child,
             Err(e) => {
                 self.log(format!("host: the reader didn't start: {e}"));
-                let _ = std::fs::remove_dir_all(&workdir);
+                if own_workdir {
+                    let _ = std::fs::remove_dir_all(&workdir);
+                }
                 self.phase = Phase::Down {
                     restart_at: Instant::now() + self.config.limits.restart_after(),
                     why: "reader_did_not_start",
@@ -396,8 +426,11 @@ impl Worker {
             unwritten,
             gauge,
             workdir,
+            own_workdir,
             confined: false,
             calls: 0,
+            background: 0,
+            window_from: Instant::now(),
         });
         self.phase = Phase::Starting {
             until: Instant::now() + self.config.limits.start_within(),
@@ -533,12 +566,23 @@ impl Worker {
         }
     }
 
-    /// Counts one egress call in the phase; false once the reader asked for more than its bound.
-    fn count_call(&mut self) -> bool {
-        let bound = self.config.limits.calls_per_question;
+    /// Counts one egress call; false once the reader asked for more than its bound. An RPC request counts in the
+    /// phase it serves, a question or the start-up checks. A light client's connection or send is its background
+    /// traffic, counted in its own window whatever the phase (`T-031-02` part 7), so its peers' traffic never stops a
+    /// question at the question's cap, and a quiet stretch between questions never accrues against the next one.
+    fn count_call(&mut self, background: bool) -> bool {
+        let limits = self.config.limits;
         self.running.as_mut().is_some_and(|r| {
-            r.calls += 1;
-            r.calls <= bound
+            if !background {
+                r.calls += 1;
+                return r.calls <= limits.calls_per_question;
+            }
+            if r.window_from.elapsed() >= limits.background_window() {
+                r.window_from = Instant::now();
+                r.background = 0;
+            }
+            r.background += 1;
+            r.background <= limits.background_calls_per_window
         })
     }
 
@@ -563,6 +607,34 @@ impl Worker {
             .is_some_and(|n| n.to_string() == id.as_str())
     }
 
+    /// The reader's sealing key, resolved now from the store, given up with an egress call's bound or the phase's end:
+    /// `None` if none is configured or the store gives none.
+    fn seal_secret(&self) -> Option<rutent_contracts::module_interface::SecretValue> {
+        let key = self.config.state_seal_key.as_deref()?;
+        let due = self.serving().until.map_or(
+            Instant::now() + self.config.limits.egress_give_up_after(),
+            |until| until.min(Instant::now() + self.config.limits.egress_give_up_after()),
+        );
+        resolve_seal_key(&*self.keys, &self.config.name, key, Some(due)).ok()
+    }
+
+    /// Hands the reader what one of its connections gave, as it arrived, and counts it out of the connection's window
+    /// once it is with the reader's writer. A connection's end is news only if the reader hadn't closed it itself.
+    fn on_relayed(&mut self, conn: u64, result: ReceiveResult) {
+        match &result {
+            ReceiveResult::Bytes { bytes } => {
+                let n = bytes.len();
+                self.send(&ToReader::Received { conn, result });
+                self.egress.relayed(conn, n);
+            }
+            ReceiveResult::Closed => {
+                if self.egress.ended(conn) {
+                    self.send(&ToReader::Received { conn, result });
+                }
+            }
+        }
+    }
+
     fn on_frame(&mut self, frame: FromReader) {
         if let FromReader::Log { line } = frame {
             self.log(line);
@@ -573,19 +645,31 @@ impl Worker {
         if let Some(running) = &mut self.running
             && !running.confined
         {
-            if let Some(why) = jail::check_confined(running.pid) {
+            let light = self.config.light_client.is_some();
+            if let Some(why) = jail::check_confined_as(running.pid, light) {
                 self.log(format!("host: the reader is not confined: {why}"));
                 self.down(why);
                 return;
             }
             running.confined = true;
         }
-        if matches!(
-            frame,
-            FromReader::Rpc { .. } | FromReader::Open { .. } | FromReader::Send { .. }
-        ) && !self.count_call()
+        let counted = match frame {
+            FromReader::Rpc { .. } => Some(false),
+            // A seal is a call to the key store, about the reader's own state, not a question's.
+            FromReader::Open { .. }
+            | FromReader::Send { .. }
+            | FromReader::Seal { .. }
+            | FromReader::CheckSeal { .. } => Some(true),
+            _ => None,
+        };
+        if let Some(background) = counted
+            && !self.count_call(background)
         {
-            self.log("host: the reader asked for more calls than its bound".to_owned());
+            self.log(if background {
+                "host: the reader's background traffic went over its budget".to_owned()
+            } else {
+                "host: the reader asked for more calls than its bound".to_owned()
+            });
             self.down("reader_hit_a_limit");
             return;
         }
@@ -631,15 +715,52 @@ impl Worker {
                 port,
             } => {
                 let serving = self.serving();
-                let result = self.egress.open(&serving, protocol, &host, port);
+                let (events, generation) = (self.sender.clone(), self.generation);
+                let relay: Relay = Arc::new(move |conn, result| {
+                    let _ = events.send(Event::Relayed(generation, conn, result));
+                });
+                let result = self.egress.open(&serving, protocol, &host, port, relay);
                 self.send(&ToReader::Opened { call, result });
             }
             FromReader::Send { conn, bytes } => {
-                let serving = self.serving();
-                let result = self.egress.send(&serving, conn, &bytes);
-                self.send(&ToReader::Received { conn, result });
+                if let Some(result) = self.egress.send(conn, &bytes) {
+                    self.send(&ToReader::Received { conn, result });
+                }
             }
             FromReader::Close { conn } => self.egress.close(conn),
+            FromReader::Seal { call, digest } => {
+                let result = match self.seal_secret() {
+                    Some(secret) => match seal_state(
+                        &secret,
+                        &self.config.statement_key,
+                        &self.config.name,
+                        &self.config.network,
+                        &digest,
+                    ) {
+                        Ok(seal) => SealResult::Sealed { seal },
+                        Err(_) => SealResult::Refused {
+                            why: "not_sealed".to_owned(),
+                        },
+                    },
+                    None => SealResult::Refused {
+                        why: "no_seal_key".to_owned(),
+                    },
+                };
+                self.send(&ToReader::Sealed { call, result });
+            }
+            FromReader::CheckSeal { call, digest, seal } => {
+                let holds = self.seal_secret().is_some_and(|secret| {
+                    seal_holds(
+                        &secret,
+                        &self.config.statement_key,
+                        &self.config.name,
+                        &self.config.network,
+                        &digest,
+                        &seal,
+                    )
+                });
+                self.send(&ToReader::SealChecked { call, holds });
+            }
             FromReader::Answer { answer } => {
                 let Phase::Asking {
                     question,
@@ -738,6 +859,20 @@ mod tests {
         ConnectError, Connector, Dial, Dialer, NameResolver, Request, Response,
     };
 
+    /// A key store that holds nothing: the worker under test seals nothing.
+    struct NoKeys;
+
+    impl rutent_prov::keys::Resolver for NoKeys {
+        fn resolve(
+            &self,
+            _provider: &rutent_contracts::module_interface::Identifier,
+            _name: &rutent_contracts::module_interface::Name,
+        ) -> Result<rutent_contracts::module_interface::SecretValue, rutent_prov::keys::ResolveError>
+        {
+            Err(rutent_prov::keys::ResolveError::NotFound)
+        }
+    }
+
     /// A network that reaches nothing: the worker under test asks it nothing.
     struct Nowhere;
 
@@ -793,6 +928,8 @@ mod tests {
             statement_key: rutent_conformance::signing::public_key(&SigningKey::from_bytes(
                 &[3u8; 32],
             )),
+            state_seal_key: None,
+            state_dir: None,
             light_client: None,
             limits: ReaderLimits {
                 pending: MAX_PENDING,
@@ -807,7 +944,15 @@ mod tests {
         let egress =
             ReaderEgress::new(config.clone(), network, Arc::new(MemoryRecords::new())).unwrap();
         let (events, receiver) = std::sync::mpsc::channel();
-        let mut worker = Worker::new(config, egress, Arc::new(Shared::new()), receiver, events);
+        let keys: Arc<dyn rutent_prov::keys::Resolver + Send + Sync> = Arc::new(NoKeys);
+        let mut worker = Worker::new(
+            config,
+            keys,
+            egress,
+            Arc::new(Shared::new()),
+            receiver,
+            events,
+        );
 
         // The slow question is with the reader; behind it wait as many questions as the bound lets, each of them
         // already past its deadline.

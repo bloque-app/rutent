@@ -129,6 +129,10 @@ pub enum NotStarted {
     OtherTrust,
     /// Not checked since it was listed, or since Core opened.
     Unchecked,
+    /// Its listing's trust rule is a light client's, and the operator set `confirmations` on its public node
+    /// (`T-031-02` part 8, `F-020`'s gap on `confirmations`): its finality is its relay chain's, which no count of
+    /// confirmations stands for, so a setting that says otherwise is refused before its reader is asked anything.
+    ConfirmationsOnALightClient,
 }
 
 /// Where a network stands with Core's adapter.
@@ -182,6 +186,8 @@ pub struct Readers {
     versions: ProtocolVersions,
     listed: BTreeMap<String, NetworkListing>,
     standing: BTreeMap<String, NotStarted>,
+    /// The operator's `confirmations` on each public node that has them, as Core's settings hold them.
+    confirmations: BTreeMap<String, u64>,
     random: Box<dyn RandomSource>,
     clock: Box<dyn Clock>,
     put: RefCell<VecDeque<Put>>,
@@ -214,6 +220,7 @@ impl Readers {
             versions,
             listed: BTreeMap::new(),
             standing: BTreeMap::new(),
+            confirmations: BTreeMap::new(),
             random: Box::new(SystemRandom),
             clock,
             put: RefCell::new(VecDeque::new()),
@@ -301,6 +308,25 @@ impl Readers {
         }
     }
 
+    /// The operator's `confirmations` on `network`'s public node, as Core's settings hold them, or none: what Core's
+    /// next start-up check holds a light client's listing to ([`NotStarted::ConfirmationsOnALightClient`]).
+    pub fn set_confirmations(&mut self, network: &str, confirmations: Option<u64>) {
+        match confirmations {
+            Some(count) => self.confirmations.insert(network.to_owned(), count),
+            None => self.confirmations.remove(network),
+        };
+    }
+
+    /// Whether a listing in force names `network`'s reader a light client.
+    pub fn lists_a_light_client(&self, network: &str) -> bool {
+        self.listed.get(network).is_some_and(|listing| {
+            matches!(
+                listing.trust,
+                rutent_contracts::reader::TrustRule::LightClient(_)
+            )
+        })
+    }
+
     /// The listings in force, by network.
     pub fn listed(&self) -> &BTreeMap<String, NetworkListing> {
         &self.listed
@@ -348,6 +374,15 @@ impl Readers {
             return Standing::NotListed;
         };
         if self.standing.get(network) == Some(&NotStarted::ListingBreaksItsRules) {
+            return self.standing(network);
+        }
+        if matches!(
+            listing.trust,
+            rutent_contracts::reader::TrustRule::LightClient(_)
+        ) && self.confirmations.contains_key(network)
+        {
+            self.standing
+                .insert(network.to_owned(), NotStarted::ConfirmationsOnALightClient);
             return self.standing(network);
         }
         let answered = self.ask_listed(network, listing, Asked::NetworkRules(NoDetail {}), clock);

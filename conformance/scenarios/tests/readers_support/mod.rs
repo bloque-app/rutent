@@ -480,6 +480,8 @@ impl Readers {
                 statement_key: rutent_conformance::signing::public_key(
                     &ed25519_dalek::SigningKey::from_bytes(&seed),
                 ),
+                state_seal_key: None,
+                state_dir: None,
                 light_client: light.then(light_rule),
                 limits: ReaderLimits {
                     hang_after_ms: 10_000,

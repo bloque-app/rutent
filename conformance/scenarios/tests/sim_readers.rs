@@ -648,3 +648,91 @@ fn delisted_simulated_network_is_no_longer_listed() {
     );
     assert_eq!(core.public_networks(), kept);
 }
+
+/// A light client's network is final on its relay chain's finality, which no count of confirmations stands for
+/// (`T-031-02` part 8, `F-020`'s gap on `confirmations`). Set live, a public node's `confirmations` on it are refused
+/// before anything changes, and the network goes on as it was. A setting the log holds already, such as one decided
+/// before Core stopped and completed by its reopening, is refused by Core's start-up check: its reader is asked
+/// nothing, it is held off every route and raised to the operator citing its listing. An EVM network's confirmations
+/// are its reader's finality depth, and it starts with them.
+// verifies: DEC-28
+#[test]
+fn kreivo_listing_that_sets_confirmations_is_refused_at_start_up() {
+    use rutent_contracts::core_internal::{
+        Action, CatalogueChange, Count, OperatorSetting, ReaderNotStarted,
+    };
+    use rutent_contracts::provider_role::OuterNode;
+    use rutent_core_orch::closing::readers::{NotStarted, Standing as Stands};
+    use rutent_core_orch::settings::SettingRefused;
+
+    let names = [RESERVE, EXCHANGE];
+    let (mut core, _) = core_with("AC-1", &names);
+    let listed = listed_as_routed(&core, &names);
+    let of = |rule: Rule| {
+        listed
+            .iter()
+            .find(|n| rule_of(n.network.as_str()) == rule)
+            .expect("a network of each rule")
+            .network
+            .as_str()
+            .to_owned()
+    };
+    let (light, evm) = (of(Rule::LightClient), of(Rule::RpcPool));
+    let confirmed = |network: &str| OperatorSetting::PublicNode {
+        node: OuterNode {
+            network: network.to_owned(),
+        },
+        listed: true,
+        confirmations: Count::new(2),
+    };
+    // Live: refused on the light client's network, which runs on; taken on the EVM network's.
+    assert!(matches!(
+        core.set_setting(&confirmed(&light)),
+        Err(SettingRefused::NotTaken(_))
+    ));
+    assert_eq!(core.readers().standing(&light), Stands::Started);
+    core.set_setting(&confirmed(&evm))
+        .expect("an EVM network takes confirmations");
+    // One the log holds already: decided, its effect appended, and Core stopped before its result.
+    core.effect_without_its_result(Action::ChangeCatalogue {
+        change: CatalogueChange::SetSetting,
+        provider: rutent_scenarios::kit::operator_login().party,
+        version: None,
+        tuple: None,
+        class: None,
+        advertising_keys: Vec::new(),
+        statement_key: None,
+        setting: Some(Box::new(confirmed(&light))),
+        versions: Vec::new(),
+        public_network: None,
+    })
+    .expect("the setting's effect is in the log");
+    let core = rutent_scenarios::harness::Scenario::new("execution", "AC-1", given(&names)).reopen(
+        core,
+        1,
+        &mut rutent_scenarios::assembly::machine::Reference,
+    );
+    assert_eq!(
+        core.readers().standing(&light),
+        Stands::NotStarted(NotStarted::ConfirmationsOnALightClient)
+    );
+    assert!(
+        !core.catalogue().nodes().is_started_network(&light),
+        "held off every route"
+    );
+    assert!(
+        !core
+            .readers()
+            .put()
+            .iter()
+            .any(|put| put.network == light.as_str()),
+        "its reader is asked nothing"
+    );
+    let raises = core.reader_raises();
+    assert!(
+        raises.iter().any(|(network, why, _)| *network == light
+            && *why == ReaderNotStarted::ListingBreaksItsRules),
+        "raised to the operator: {raises:?}"
+    );
+    assert_eq!(core.readers().standing(&evm), Stands::Started);
+}

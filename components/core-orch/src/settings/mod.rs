@@ -137,6 +137,11 @@ pub struct Targets<'a> {
     pub platform: Option<&'a mut dyn Cutovers>,
     /// Core's reversals: how often a reversal is asked again (`reversal_retries`, `T-020-61`).
     pub reversals: Option<&'a mut crate::reversal::Reversals>,
+    /// Core's reader adapter: a public node's `confirmations`, which its start-up check holds a light client's
+    /// listing to, and which a live setting may not give a light client's network (`T-031-02` part 8). Left out, as
+    /// `Targets::default()` leaves it, a live `confirmations` on a light client's network is not refused here, only at
+    /// the next reopening's start-up check: a caller applying live settings passes it.
+    pub readers: Option<&'a mut crate::closing::Readers>,
 }
 
 /// What takes an older protocol version's cutover date: the module platform's admission of a release assertion.
@@ -634,6 +639,13 @@ impl Settings {
         self.public_nodes.get(node).copied()
     }
 
+    /// Each public node's `confirmations`, by network, as the operator set them last, and none for a node without.
+    pub fn confirmations(&self) -> impl Iterator<Item = (&str, Option<u64>)> {
+        self.public_nodes
+            .iter()
+            .map(|(network, node)| (network.as_str(), node.confirmations))
+    }
+
     /// The cadence the operator set for the job named `job`, in whole seconds, if any.
     pub fn cadence(&self, job: &str) -> Option<u64> {
         self.cadences.get(job).copied()
@@ -703,7 +715,22 @@ fn apply_one(setting: &OperatorSetting, targets: &mut Targets<'_>) -> Result<(),
                 catalogue.set_evidence_floor(catalogue_tuple(tuple), *grade);
             }
         }
-        OperatorSetting::PublicNode { node, listed, .. } => {
+        OperatorSetting::PublicNode {
+            node,
+            listed,
+            confirmations,
+        } => {
+            // A light client's network is final on its relay chain's finality, which no count stands for: refused
+            // before anything changes, so the setting's result is `failed` and it isn't the operator's.
+            if let Some(readers) = targets.readers.as_deref_mut() {
+                if confirmations.is_some() && readers.lists_a_light_client(&node.network) {
+                    return Err(format!(
+                        "{} is read by a light client, final on its relay chain: it takes no confirmations",
+                        node.network
+                    ));
+                }
+                readers.set_confirmations(&node.network, confirmations.map(Count::get));
+            }
             if let Some(catalogue) = targets.catalogue.as_deref_mut() {
                 list(catalogue, &node.network, *listed)?;
             }
