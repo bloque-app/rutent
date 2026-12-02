@@ -192,6 +192,9 @@ pub struct Readers {
     standing: BTreeMap<String, NotStarted>,
     /// The operator's `confirmations` on each public node that has them, as Core's settings hold them.
     confirmations: BTreeMap<String, u64>,
+    /// The depth each network read through an RPC pool declared at its last passed start-up check (`T-031-03` part 2):
+    /// what a live `confirmations` on a started network is held to.
+    declared: BTreeMap<String, u64>,
     random: Box<dyn RandomSource>,
     clock: Box<dyn Clock>,
     put: RefCell<VecDeque<Put>>,
@@ -225,6 +228,7 @@ impl Readers {
             listed: BTreeMap::new(),
             standing: BTreeMap::new(),
             confirmations: BTreeMap::new(),
+            declared: BTreeMap::new(),
             random: Box::new(SystemRandom),
             clock,
             put: RefCell::new(VecDeque::new()),
@@ -331,6 +335,20 @@ impl Readers {
         })
     }
 
+    /// The depth `network`'s started reader declared, where it is read through an RPC pool and that depth isn't
+    /// `confirmations`: a live `confirmations` it then refuses, as the reader would answer final at its own depth until
+    /// the next start-up check, which would then hold the network off every route (`T-031-03` part 2). Nothing for a
+    /// network that hasn't started, which Core's next start-up check holds to the setting.
+    pub fn runs_at_another_depth(&self, network: &str, confirmations: u64) -> Option<u64> {
+        if !self.listed.contains_key(network) || self.standing.contains_key(network) {
+            return None;
+        }
+        self.declared
+            .get(network)
+            .copied()
+            .filter(|depth| *depth != confirmations)
+    }
+
     /// The listings in force, by network.
     pub fn listed(&self) -> &BTreeMap<String, NetworkListing> {
         &self.listed
@@ -390,9 +408,17 @@ impl Readers {
             return self.standing(network);
         }
         let answered = self.ask_listed(network, listing, Asked::NetworkRules(NoDetail {}), clock);
+        let mut declared = None;
         let outcome = match answered {
             Err(why) => Some(NotStarted::Unread(why)),
             Ok(Answered::NetworkRules { rules }) => {
+                if let (
+                    rutent_contracts::reader::TrustRule::RpcPool { .. },
+                    Finality::Confirmations { count },
+                ) = (&listing.trust, &rules.finality)
+                {
+                    declared = Some(u64::from(count.get()));
+                }
                 if rules.identity != listing.identity {
                     Some(NotStarted::OtherIdentity)
                 } else if rules.trust != listing.trust {
@@ -405,6 +431,14 @@ impl Readers {
             }
             Ok(_) => Some(NotStarted::Unread(Unreadable::Malformed)),
         };
+        match (&outcome, declared) {
+            (None, Some(depth)) => {
+                self.declared.insert(network.to_owned(), depth);
+            }
+            _ => {
+                self.declared.remove(network);
+            }
+        }
         match outcome {
             Some(why) => self.standing.insert(network.to_owned(), why),
             None => self.standing.remove(network),
