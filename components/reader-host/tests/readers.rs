@@ -838,7 +838,10 @@ fn host_seals_a_light_clients_saved_state_with_a_key_the_reader_never_holds() {
 fn light_client_reader_runs_with_threads_sleeps_and_its_own_state_directory_and_no_more() {
     // `T-031-02` part 5: a light client's jail role. In its jail (on Linux, the empty root with its state directory
     // bound in, held by the host's check before it is served anything), it may start a thread, sleep, and keep a file
-    // in its state directory across a restart; it may start no process, and write nothing outside that directory.
+    // in its state directory across a restart; it may start no process, and write nothing outside that directory. On
+    // Linux it may make nothing but regular files in it (no directory, link or FIFO) and no socket, refused by
+    // `seccomp` (`EPERM`), and Landlock refuses it the root's listing (`EACCES`), which nothing else in its jail
+    // refuses: Landlock's rule is reached, not only the read-only root.
     let dir = std::env::temp_dir().join(format!("rutent-light-state-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir(&dir).unwrap();
@@ -862,12 +865,25 @@ fn light_client_reader_runs_with_threads_sleeps_and_its_own_state_directory_and_
     );
     let jailed = |before: u32| {
         let deadline = Instant::now() + Duration::from_secs(20);
-        let wanted = format!(
+        let mut wanted = format!(
             "light-jail: thread=true sleep=true saved=true before={before} fork_denied=true outside_denied=true"
         );
+        // On Linux the whole line. On macOS its profile lets the reader make what it likes beneath its state directory,
+        // and holds its network at the connection, not the socket, so what it made there isn't checked.
+        if cfg!(target_os = "linux") {
+            wanted.push_str(" dir=EPERM link=EPERM fifo=EPERM socket=EPERM root_listing=EACCES");
+        }
+        let held = |line: &String| {
+            if cfg!(target_os = "linux") {
+                *line == wanted
+            } else {
+                line.strip_prefix(wanted.as_str())
+                    .is_some_and(|rest| rest.starts_with(" dir="))
+            }
+        };
         loop {
             let log = rig.host.log(&reader.name);
-            if log.contains(&wanted) {
+            if log.iter().any(held) {
                 return;
             }
             assert!(Instant::now() < deadline, "{wanted}: {log:?}");

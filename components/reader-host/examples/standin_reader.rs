@@ -425,9 +425,11 @@ fn probe(io: &mut Io, address: &str) {
     }
 }
 
-/// What a light client may do in its jail, and two things it may not, tried once its checks pass, and logged: a
-/// thread of its own, a timed sleep, its state directory (its working directory) written and read back across starts,
-/// a new process, and a file written outside its state directory.
+/// What a light client may do in its jail, and what it may not, tried once its checks pass, and logged: a thread of
+/// its own, a timed sleep, its state directory (its working directory) written and read back across starts; a new
+/// process, a file written outside its state directory, a directory, a symbolic link or a FIFO made inside it, a
+/// socket, and a listing of the root. On Linux the root's listing is the one only Landlock refuses: `seccomp` lets a
+/// light client open and list directories, and the empty root is readable, so its `EACCES` is Landlock's rule.
 fn light_jail(io: &mut Io) {
     let thread = std::thread::spawn(|| 7).join().is_ok_and(|n| n == 7);
     let started = std::time::Instant::now();
@@ -451,10 +453,53 @@ fn light_jail(io: &mut Io) {
     let fork_denied = forked < 0;
     let outside_denied =
         std::fs::write("/escaped", b"x").is_err() && std::fs::write("../escaped", b"x").is_err();
+    // Each refused, with the error that refused it: `seccomp`'s is `EPERM`, Landlock's `EACCES`.
+    let refused = |made: std::io::Result<()>| match made {
+        Ok(()) => "made".to_owned(),
+        Err(e) => e
+            .raw_os_error()
+            .map_or_else(|| e.to_string(), |n| errno_name(n).to_owned()),
+    };
+    let dir = refused(std::fs::create_dir("made-dir"));
+    let link = refused(std::os::unix::fs::symlink("starts", "made-link"));
+    // SAFETY: a NUL-terminated path that outlives the call.
+    let fifo = refused(
+        match unsafe { libc::mkfifo(c"made-fifo".as_ptr(), 0o600) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        },
+    );
+    // SAFETY: socket takes plain integers; a descriptor, if one were made, is closed at once.
+    let socket = refused(
+        match unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) } {
+            fd if fd >= 0 => {
+                // SAFETY: the descriptor just made.
+                unsafe { libc::close(fd) };
+                Ok(())
+            }
+            _ => Err(std::io::Error::last_os_error()),
+        },
+    );
+    let root = refused(std::fs::read_dir("/").map(|_| ()));
+    // Where the jail lets them be made (macOS's profile, beneath the state directory), they go again.
+    let _ = std::fs::remove_dir("made-dir");
+    let _ = std::fs::remove_file("made-link");
+    let _ = std::fs::remove_file("made-fifo");
     io.log(format!(
         "light-jail: thread={thread} sleep={slept} saved={saved} before={before} fork_denied={fork_denied} \
-         outside_denied={outside_denied}"
+         outside_denied={outside_denied} dir={dir} link={link} fifo={fifo} socket={socket} root_listing={root}"
     ));
+}
+
+/// The name of the error number `n` this act logs, or the number.
+fn errno_name(n: i32) -> String {
+    match n {
+        libc::EPERM => "EPERM".to_owned(),
+        libc::EACCES => "EACCES".to_owned(),
+        libc::EROFS => "EROFS".to_owned(),
+        libc::ENOSYS => "ENOSYS".to_owned(),
+        n => format!("errno {n}"),
+    }
 }
 
 fn main() {
