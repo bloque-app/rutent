@@ -1535,6 +1535,7 @@ dependencies = [
  "rutent-core-authz",
  "rutent-core-orch",
  "rutent-prov",
+ "rutent-router",
  "rutent-stm",
  "serde",
  "serde_json",

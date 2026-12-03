@@ -1,0 +1,24 @@
+# intake changelog
+
+## 1.0.0
+- The eighth contract, Core's order intake on the core host's transport: the surface an integrator's SDK pins to
+  (`T-030-15`, the milestone reviewer's rulings of 2026-12-03 on the row and on its contract). It is versioned on its
+  own, so Core's internal contract changes without moving an integrator: it names none of Core's internal types or
+  URNs, only provider-role's, router-api's and module-interface's.
+  - **The calls.** Each a JSON body sent as `POST /v1/<call>`: `open_session` (`OpenSessionRequest`, carried by the
+    engineer's ruling of 2026-12-03, so the SDK can open the session an order names), `open` (`OpenRequest`),
+    `quote` (`QuoteRequest`), `accept` (`AcceptRequest`, with its optional owner and hold) and `told`
+    (`ToldRequest`). No body names its caller: the transport takes it from the certificate.
+  - **The key.** An open names the caller's own idempotency key, required, in provider-role's identifier grammar (128
+    characters at most). The same body again under it is told the first order; another body is refused as
+    `conflicting`, with nothing recorded; `told` by the key finds an order whose answer was lost (`REQ-ORD-19`).
+  - **The answers.** `SessionTold` (tag `answer`: `opened` or `refused`, with `SessionRefusal`, policy's classes copied
+    and `not_known` of intake's own), `Told` (tag `told`: `refused` with no order, or `exists` with its `Status`) and
+    `NotTold` (tag `not_told`: why nothing is told). `RefusalClass` and `ShownAs` are intake's own copies of Core's
+    lists. The quote shown is `Quote`, with its `Price` line by line.
+  - **Its rules.** Every struct refuses unknown fields; optional fields refuse `null`; inputs and needs are absent or
+    non-empty; an input's name and value hold to provider-role's grammar for them. The Rust types alone hold a quote
+    to its price (`shown_as`, `delivers`) and a quote told to the order it is told of.
+  - **Fixtures.** Counted from the files, 30 valid and 44 invalid; three are refused by the Rust types alone. Each
+    invalid fixture is one change from a valid one, and breaks only the rule it names.
+  (DEC-4, REQ-ORD-19, REQ-ORD-18, REQ-AUZ-1, T-030-15)

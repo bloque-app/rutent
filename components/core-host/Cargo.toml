@@ -19,6 +19,9 @@ rutent-core-orch = { path = "../core-orch" }
 rutent-core-authz = { path = "../core-authz" }
 rutent-core-audit = { path = "../core-audit" }
 rutent-prov = { path = "../prov" }
+# The router, which Core's intake routes an order's quote with over the transport (`T-030-15`): one of the libraries the
+# production assembly reaches (`tools/boundary-check`).
+rutent-router = { path = "../router" }
 # The state machine's host on disk, ADR-0002's fallback beside VOS (`T-010-05`): the purpose-built store.
 rutent-stm = { path = "../stm", features = ["purpose-built-store"] }
 serde = { version = "1.0.229", features = ["derive"] }

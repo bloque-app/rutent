@@ -780,14 +780,14 @@ impl Intake {
                         .ok()
                     })
                     .filter(|s| s.shape == ORDER_INPUTS_SHAPE && &s.statement.order == order)
-                    .map(|s| s.statement.inputs)
+                    .map(|s| (s.statement.inputs, s.statement.needs))
             });
             // Failing closed: an order whose inputs statement can't be read back is held, never run again with its
             // inputs missing.
             if matches!(read, Some(None)) {
                 intake.held.insert(order.as_str().to_owned());
             }
-            let stated = read.flatten().unwrap_or_default();
+            let (stated, stated_needs) = read.flatten().unwrap_or_default();
             let asked = OrderRequest {
                 request: request.clone(),
                 caller: (**caller).clone(),
@@ -801,7 +801,8 @@ impl Intake {
                     .filter(|(name, _)| name.as_str() != DESTINATION_INPUT)
                     .map(|(name, value)| (name.clone(), value.clone()))
                     .collect(),
-                needs: Vec::new(),
+                // The needs the request named, as the kept statement fixes them (`T-030-15`).
+                needs: stated_needs.iter().map(need_of).collect(),
             };
             let mut ran = asked.clone();
             ran.inputs.insert(
@@ -1979,8 +1980,10 @@ fn opened(desk: &mut Desk<'_, '_>, request: OrderRequest) -> Result<Kept, Intake
     // The order as opened, the log's one record of it before its acceptance, for a Core that reopens to read its open
     // orders from (`T-020-46`). The tuples' inputs stay out of the log (`REQ-AUD-6`).
     // The order's inputs, which may carry accounts, as the operator's statement of them, kept in the evidence store:
-    // the log holds its salted commitment alone, which `order_opened` names (`T-020-46`, `REQ-AUD-6`).
-    let inputs = if kept.request.inputs.is_empty() {
+    // the log holds its salted commitment alone, which `order_opened` names (`T-020-46`, `REQ-AUD-6`). The statement
+    // holds the order's needs too, so a Core that reopens holds a repeat to them and quotes again with them
+    // (`T-030-15`).
+    let inputs = if kept.request.inputs.is_empty() && kept.request.needs.is_empty() {
         None
     } else {
         let made_at = record::now(desk.parts.clock)?;
@@ -1993,6 +1996,7 @@ fn opened(desk: &mut Desk<'_, '_>, request: OrderRequest) -> Result<Kept, Intake
             OrderInputs {
                 order: order.clone(),
                 inputs: kept.request.inputs.clone(),
+                needs: kept.request.needs.iter().map(filing_need).collect(),
             },
         )
         .map_err(|_| IntakeError::Unofferable)?;
@@ -2092,10 +2096,12 @@ fn same_request(first: &OrderRequest, again: &OrderRequest) -> bool {
         }
 }
 
-/// [`same_request`], for a request rebuilt from the log (`T-020-46`): `logged` holds its inputs as the operator's
-/// statement of them names them, the destination's account apart, which intake sets, and no needs, which the log
-/// doesn't hold, so `again` repeats it where it is the same in every field the log holds.
+/// [`same_request`], for a request rebuilt from the log (`T-020-46`): `logged` holds its inputs and needs as the
+/// operator's statement of them names them, the destination's account apart, which intake sets, so `again` repeats it
+/// where it is the same in every field the log and the statement hold.
 fn same_logged_request(logged: &OrderRequest, again: &OrderRequest) -> bool {
+    // The needs are the kept statement's since `T-030-15`, so a repeat is held to them as to the inputs: one that
+    // differs only in its needs is another request.
     same_request(
         logged,
         &OrderRequest {
@@ -2105,10 +2111,31 @@ fn same_logged_request(logged: &OrderRequest, again: &OrderRequest) -> bool {
                 .filter(|(name, _)| name.as_str() != DESTINATION_INPUT)
                 .map(|(name, value)| (name.clone(), value.clone()))
                 .collect(),
-            needs: Vec::new(),
             ..again.clone()
         },
     )
+}
+
+/// A need, as the operator's statement of an order's inputs keeps it (`T-030-15`).
+fn filing_need(need: &Need) -> rutent_contracts::core_internal::FilingNeed {
+    rutent_contracts::core_internal::FilingNeed {
+        tuple: need.tuple.clone(),
+        person: need.person.clone(),
+        verifier: need.verifier.clone(),
+        subject: need.subject.clone(),
+        class: need.class.clone(),
+    }
+}
+
+/// A need, as the operator's statement of an order's inputs kept it.
+fn need_of(need: &rutent_contracts::core_internal::FilingNeed) -> Need {
+    Need {
+        tuple: need.tuple.clone(),
+        person: need.person.clone(),
+        verifier: need.verifier.clone(),
+        subject: need.subject.clone(),
+        class: need.class.clone(),
+    }
 }
 
 /// Whether `caller` speaks for the request's requester: an actor for its party, in the customer's role, a person or

@@ -454,3 +454,56 @@ impl Drop for Deployment {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
+
+/// Serves `host`, already started on `settings`, on its transport, while `calls` runs against the transport's address
+/// on a thread of its own: what the calls came to.
+pub fn serve_calls<T: Send + 'static>(
+    host: &mut rutent_core_host::CoreHost,
+    settings: &Settings,
+    calls: impl FnOnce(std::net::SocketAddr) -> T + Send + 'static,
+) -> T {
+    use rutent_core_host::transport::{Served, Transport, TransportTls, serve};
+    let tls = TransportTls::from_settings(settings).expect("the transport's TLS");
+    let (transport, asked) =
+        Transport::start(settings.transport.listen, tls).expect("the transport listens");
+    let address = transport.address();
+    let caller = std::thread::spawn(move || calls(address));
+    let served = serve(host, &asked, || caller.is_finished());
+    assert_eq!(served, Served::Ended);
+    drop(transport);
+    caller.join().expect("the calls ran")
+}
+
+/// A call as plain HTTPS, presenting `caller`'s certificate: `POST /v1/<call>` with `body`. The answer's status and
+/// JSON body, or `None` where the transport answered nothing.
+pub fn https(
+    address: std::net::SocketAddr,
+    root: &[u8],
+    caller: &Caller,
+    call: &str,
+    body: &Value,
+) -> Option<(u16, Value)> {
+    let client = rutent_core_host::transport::client::Client::new(
+        root,
+        &std::fs::read(&caller.chain).expect("the chain"),
+        &std::fs::read(&caller.key).expect("the key"),
+    )
+    .expect("a client");
+    let body = serde_json::to_vec(body).expect("JSON");
+    let (status, answer) = client.call(address, HOST_NAME, call, &body).ok()?;
+    Some((status, serde_json::from_slice(&answer).ok()?))
+}
+
+/// The number of entries of `call` the log holds, by its verified entries' `call`.
+pub fn entries_of(host: &rutent_core_host::CoreHost, call: &str) -> usize {
+    host.log()
+        .entries()
+        .iter()
+        .filter(|(_, entry)| match entry {
+            rutent_contracts::core_internal::Entry::Verified(v) => {
+                serde_json::to_value(&v.what).expect("JSON")["call"] == call
+            }
+            rutent_contracts::core_internal::Entry::Stated(_) => false,
+        })
+        .count()
+}

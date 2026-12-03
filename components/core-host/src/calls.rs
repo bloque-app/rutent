@@ -247,6 +247,18 @@ impl CoreHost {
         let Ok(Value::Object(mut body)) = serde_json::from_slice::<Value>(body) else {
             return malformed("the body is not a JSON object");
         };
+        // Intake's calls (`T-030-15`): the `intake` contract's bodies, which name no role. The caller acts in the
+        // customer's role, which the register must list for its login.
+        if crate::intake::CALLS.contains(&call) {
+            let caller = match self.caller(login, Role::Customer) {
+                Ok(caller) => caller,
+                Err(why) => return (403, refusal(why)),
+            };
+            let answered = self.intake_call(&caller, call, Value::Object(body));
+            self.fed();
+            self.watch_storage();
+            return answered;
+        }
         let Some(Ok(role)) = body.remove("role").map(serde_json::from_value::<Role>) else {
             return malformed("the body names no role the caller acts in");
         };

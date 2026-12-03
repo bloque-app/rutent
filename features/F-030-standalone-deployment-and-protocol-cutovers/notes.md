@@ -473,3 +473,91 @@ tell from its absence; both were fixed and the rules run again.
 
 No dependency is new to the lock: `core-host` now names `rustls` and `rustls-webpki` (both already locked and
 recorded), and `core-orch` names `rcgen` for its tests.
+
+## T-030-15: order intake on the transport, with its idempotency key
+
+Built by builder B (from builder A, the engineer, 2026-12-03), after `T-030-03`. `PLAN.md` runs it after `T-030-14`,
+since both edit `components/core-host/`; `T-030-14` (builder A's) hasn't started, and the engineer put this row first.
+The two touch different parts of the host: this row adds the transport's intake calls and its own module.
+
+### What is built
+
+- **`intake` 1.0.0**, the eighth contract, the surface the SDK pins to (`contracts/intake/`, `contracts/src/intake/`,
+  `contracts/tests/intake.rs`; `INTEGRATORS.md`'s section on filing an order under its key). It names no
+  `core-internal` type or URN, so `core-internal`'s majors never move it. Its requests are `open` (the key, the
+  parties, the origin reserve, the session, the destination, the route asked for, the inputs and the needs, its need
+  shape its own), `quote`, `accept` (with the destination's new owner and the hold, where named) and `told` (by the
+  key). Its answers are `told` (refused, or an order and its status, the quote shown among them) and `not_told` (why
+  Core told nothing).
+- **The transport's intake calls** (`components/core-host/src/intake.rs`): `POST /v1/open`, `/quote`, `/accept` and
+  `/told`, their bodies the contract's, naming no role and no caller. The caller is the certificate's login, mapped to
+  the actor the register lists for it in the customer's role (403 otherwise), and Core's own intake answers: 200 with
+  `told` or `not_told`. A body that isn't the contract's (a key missing or outside the identifier grammar, a caller
+  named, an unknown field) is 400, with nothing recorded and no key drawn.
+- **The session an order is opened in** (`POST /v1/open_session`, the engineer's ruling of 2026-12-03). An order opens
+  only in a session policy holds open for its requester (`T-021-02`), and no other row served one on the transport,
+  so `intake` 1.0.0 carries it and the SDK files an order end to end from the contract's first release. It is policy's
+  own entry point: the caller is the certificate's, the holder the caller's party unless the body names the account's
+  holder (for a delegate), policy holds it to the holder or its delegate and bounds it in time, and its answer is
+  recorded before it is given. The answer is `opened` with the session and when it ends, or `refused` with policy's
+  class (`not_known` where policy couldn't decide).
+- **The key** is the request identifier intake already keeps (`T-020-03`), held under the party the caller acts for, so
+  a party's actors share it and another party's same key opens its own order. The route's request id is set from it
+  and its round to a shortlist, Core's to set again for each round, so a repeated body is the same request.
+- **The order's needs in its kept statement** (`core-internal`'s `order-inputs`, a shape change inside the unreleased
+  3.0.0, no new version). The operator's statement of an order's inputs now holds its needs too, kept where the order
+  carries an input or a need, never with both empty. A Core that reopens reads them back, holds a repeat to them, and
+  quotes the order again with them. Before, `same_logged_request` dropped the needs, so a body differing only in its
+  needs was told the first order after a reopen, and a reopened order was quoted without them.
+
+### Readings (reversible)
+
+1. **The caller's role** on intake's calls is the customer's, always: the contract's bodies name no role.
+2. **`told` by a key** that names no request of the caller's party, or one whose status policy doesn't let the caller
+   read, is `not_told: no_such_order`, as Core's intake tells nothing for either.
+3. **Core's answer as the contract's** goes through JSON: the contract's shapes are written to match Core's, but for
+   an absent field, which Core writes as `null` and the contract leaves out. An answer that doesn't fit is 503, never
+   a guess; the tests read each status they reach.
+
+### What isn't here, and where it goes
+
+- **Two named tests need a quote shown**, and the core host quotes from no provider before `T-030-02` (`T-030-01`'s
+  notes, gaps 2 and 4): `acceptance retried after a lost answer starts the order once` and `order reopened before its
+  acceptance is quoted again with its needs`. By the engineer's ruling of 2026-12-03 they run at Core's intake level,
+  in `components/core-orch/tests/intake.rs` with its stand-in providers and a stand-in verifier, through the same
+  `Intake` the transport calls; `PLAN.md`'s `T-030-02` runs them against the deployment, its core host quoting.
+
+### Tests and rule-offs
+
+Against the core host, in `components/core-host/tests/intake.rs`, over the transport, each caller's certificate under the
+accepted intermediate:
+- `retry_after_a_timeout_gets_back_the_first_order_not_a_second` (the first open's connection closed unread);
+- `retry_after_the_core_host_restarts_gets_back_the_first_order` (the answer lost, the host started again);
+- `different_body_under_a_used_key_is_refused_with_nothing_recorded`;
+- `body_differing_only_in_its_needs_is_refused_after_a_reopen`;
+- `same_key_from_another_caller_opens_its_own_order` (and the party's agent repeating its person's request gets the
+  first order);
+- `open_without_a_key_is_refused_with_nothing_recorded`;
+- `open_with_a_key_outside_the_identifier_grammar_is_refused_with_nothing_recorded`;
+- `intakes_calls_over_the_transport_take_the_caller_from_its_certificate_never_the_body`;
+- the session's three: `caller_opens_a_session_over_the_transport_and_files_an_order_in_it`,
+  `session_policy_refuses_over_the_transport_opens_nothing` and
+  `second_caller_cannot_file_an_order_in_the_first_callers_session`.
+
+At Core's intake level, in `components/core-orch/tests/intake.rs` (the engineer's ruling, above):
+`acceptance_retried_after_a_lost_answer_starts_the_order_once` and
+`order_reopened_before_its_acceptance_is_quoted_again_with_its_needs` (a stand-in verifier the need names, asked again
+after the reopen). The contract's own: `contracts/tests/intake.rs`, 12 tests over 30 valid and 44 invalid fixtures,
+`each_intake_contract_invalid_fixture_breaks_only_the_rule_it_names` among them; `core-internal`'s `order-inputs`
+gains a valid fixture with needs and no input, and an invalid one with neither.
+
+**Rule-offs.** Each switched off alone, the tests above run, and restored; a last run on the restored tree was green.
+
+| Rule switched off | Tests that went red |
+|---|---|
+| the route is asked under the caller's key, so a repeat is the same request | both retries, the needs test, the other-caller test |
+| the caller is the certificate's login | `same_key_from_another_caller_opens_its_own_order` |
+| a reopened request reads its needs back from the kept statement | `body_differing_only_in_its_needs_is_refused_after_a_reopen`, `order_reopened_before_its_acceptance_is_quoted_again_with_its_needs` |
+| a repeat after a reopen is held to its needs | the same two |
+
+A session is bounded to fifteen minutes by policy (`LONGEST_SESSION_SECS`); the tests open ten.

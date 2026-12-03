@@ -1520,3 +1520,104 @@ fn authorisation_names_the_payers_account_as_its_origin() {
     );
     assert_admitted(&env);
 }
+
+// Intake on the transport (`T-030-15`): the two named tests that need a quote shown, run here, through the same `Intake`
+// the core host's transport calls, since the core host quotes from no provider yet. Against the deployment they run in
+// `T-030-02` (`PLAN.md`, the engineer's ruling of 2026-12-03).
+
+/// The statements the evidence store keeps, read back as a Core that reopens reads them.
+struct Kept(Vec<Vec<u8>>);
+
+impl rutent_core_orch::segments::Reopening for Kept {
+    fn record(&self, _: &Id) -> Option<rutent_contracts::router_api::DecisionRecord> {
+        None
+    }
+
+    fn kept(&mut self, commitment: &Digest) -> Option<Vec<u8>> {
+        self.0
+            .iter()
+            .enumerate()
+            .find(|(place, bytes)| &intake_support::commitment(*place, bytes) == commitment)
+            .map(|(_, bytes)| bytes.clone())
+    }
+}
+
+/// The caller's acceptance is carried out and its answer lost: the same acceptance again records nothing more, asks
+/// policy nothing more, and is told the order accepted, started once.
+// verifies: REQ-ORD-19, AC-23
+#[test]
+fn acceptance_retried_after_a_lost_answer_starts_the_order_once() {
+    let mut env = Env::new();
+    let mut sim = env.sim();
+    let (order, digest) = env.quoted(&mut sim, &order_request("client-req-1", customer()));
+    let first = env.accept(&mut sim, &order, &customer(), &digest).unwrap();
+    assert!(matches!(status_of(&first), Status::Accepted { .. }));
+    // The answer is lost; the caller sends the same acceptance again, twice.
+    let recorded = env.len_but_reads();
+    for _ in 0..2 {
+        let again = env.accept(&mut sim, &order, &customer(), &digest).unwrap();
+        assert_eq!(again, first, "told the same");
+    }
+    assert_eq!(env.len_but_reads(), recorded, "nothing more recorded");
+    assert_eq!(env.acceptances().len(), 1);
+    assert_eq!(
+        env.started(),
+        vec![order.as_str().to_owned()],
+        "started once"
+    );
+    assert_eq!(env.policy.asked.len(), 1, "policy asked once");
+    assert_admitted(&env);
+}
+
+/// An order whose request names needs, quoted and then reopened from the log before its acceptance, is quoted again
+/// with its needs: the operator's statement of its inputs keeps them, so the reopened request holds them, the
+/// verifier they name is asked again, and the request repeated without them is another request.
+// verifies: NFR-6
+#[test]
+fn order_reopened_before_its_acceptance_is_quoted_again_with_its_needs() {
+    let mut env = Env::new();
+    env.add_verifier("id-check");
+    let mut sim = env.sim();
+    let mut request = order_request("client-req-1", customer());
+    request.needs = vec![rutent_core_orch::rounds::Need {
+        tuple: snapshot_support::deposit_tuple(RESERVE),
+        person: id("person-1"),
+        verifier: id("id-check"),
+        subject: "subject-1".into(),
+        class: "kyc.natural_person".into(),
+    }];
+    let (order, _) = env.quoted(&mut sim, &request);
+    let asked = sim.asked("id-check").len();
+    assert!(asked >= 1, "the verifier the need names is asked");
+
+    // Core reopens from its log, the order quoted and not yet accepted.
+    let statements = env.store.borrow().kept.clone();
+    env.intake = rutent_core_orch::intake::Intake::reopened(&env.history(), &mut Kept(statements));
+    assert_eq!(
+        env.intake.request_of(&order).map(|r| r.needs.clone()),
+        Some(request.needs.clone()),
+        "the reopened request holds its needs"
+    );
+    let told = env.quote(&mut sim, &order).unwrap();
+    assert!(
+        matches!(status_of(&told), Status::Quoted { .. }),
+        "{told:?}"
+    );
+    assert!(
+        sim.asked("id-check").len() > asked,
+        "quoted again with its needs: the verifier asked again"
+    );
+
+    // The same request without its needs is another request, refused with nothing recorded.
+    let mut bare = request.clone();
+    bare.needs.clear();
+    let recorded = env.len_but_reads();
+    assert_eq!(
+        env.open(&mut sim, &bare),
+        Err(IntakeError::Conflicting {
+            order: Some(order.clone())
+        })
+    );
+    assert_eq!(env.len_but_reads(), recorded);
+    assert_admitted(&env);
+}
