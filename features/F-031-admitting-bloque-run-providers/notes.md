@@ -114,8 +114,46 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
   `<hash>:<position>`, its hash the simulated hash of the operation's transaction, which each succeeded result names as
   its public transaction. The simulated reader matches as the EVM reader does. The world records no sender, so `from`
   narrows nothing there.
-- **The pool's agreement.** The host still compares whole JSON answers, so endpoints on different clients never agree on
-  a receipt. `T-031-10` makes it agree on the fields the reader reads, and `T-032-02` waits on it.
+- **The pool's agreement.** When `T-031-09` merged, the host still compared whole JSON answers, so endpoints on different
+  clients never agreed on a receipt. `T-031-10` makes it agree on the fields the reader reads (below), and `T-032-02`
+  waits on it.
+
+## T-031-10, a pool agrees on what its reader reads
+
+- **The defect.** The host compared each endpoint's whole JSON answer. Nodes on different clients add different fields
+  to a receipt (gas figures, a type, a chain's own fee fields) and leave out others (a receipt log's `removed`, its
+  `logIndex`), so a pool of independent operators never agreed, and every movement read through it was unreadable. The
+  review agent's review of `T-031-03` (L1) found it. The milestone reviewer ruled it a host defect, not a configuration
+  rule. So the old note's advice to run one client in a pool goes.
+- **What the pool compares** (`components/reader-host/src/agreement.rs`), per method of the EVM reader's calls:
+  - `eth_chainId` and `eth_blockNumber`: the quantity;
+  - `eth_getBlockTransactionCountByNumber`: the quantity, or `null`;
+  - `eth_getTransactionReceipt`: `null`, or the status, the block's number and hash, and each log's address, topics and
+    data, the logs in their order (the order is each log's position among its transaction's own, which the movement id
+    names);
+  - `eth_getLogs`: each log's address, topics, data, transaction hash and `removed`, in their order;
+  - an error: that there is one. The reader reads nothing more from it, and an error is unreadable either way.
+  - Any other method is compared whole, as before, so a reader asking something the host doesn't know agrees no more
+    easily than it did.
+- **Canonical forms.** A quantity is `0x` and lowercase hex digits with no leading zeros. A hash, an address or data is `0x`
+  and lowercase hex digits of the field's length. Hex case and a quantity's leading zeros are spellings of one value,
+  so endpoints that differ only there agree.
+- **Omitted or malformed fields.** A field the reader reads that an endpoint leaves out, or gives in no form of that
+  field's (a hash of the wrong length, a number as a JSON number), makes that answer agree with no other. That holds
+  even against another endpoint that leaves the field out too: leaving a field out is never agreement.
+- **What the reader gets.** The host hands the reader the agreed fields alone, in the JSON-RPC answer's shape: `jsonrpc`,
+  the request's `id`, and `result` or `error`. So a reader reads nothing that an endpoint said and the quorum didn't
+  agree on. The EVM reader reads only those fields already. A receipt log's `removed`, which it checks where the host
+  gives one, is absent, and absent reads as not removed: a receipt is of the chain the node holds, and a log removed by
+  a reorg is no longer in it.
+- **Unchanged.** The quorum, the trust rule, `too_few_rpc_answers` and `rpc_answers_disagree`, and the host's own
+  chain-id check, which now reads the agreed quantity.
+- **Tests** (`components/reader-host/tests/evm.rs`, the real reader under the real host against stand-in nodes, as
+  `T-031-03`'s run): `two endpoints with different clients agree on one receipt` covers one node dressed as another
+  client's (fields added and left out, hex in upper case, quantities padded) agreeing with a plain node, then a third
+  client's agreeing with it. `endpoints that differ on a field the reader reads disagree` covers status, block number,
+  block hash, a log's address, topic, data and position, a status left out, and a block hash in no form of a hash, each
+  `rpc_answers_disagree`; and two nodes that both leave the status out still disagree.
 
 ## Readings
 
@@ -171,9 +209,8 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
   - **Reorgs.** `ReorgRule::DepthBound` at the same depth. A movement this run of the reader saw and the pool then no
     longer has is `reorged_out`. A restarted reader has seen nothing, so it answers such a movement `unknown`. Core
     keeps what it was told before.
-  - **What the pool compares.** The host compares whole JSON answers. Nodes running different clients can add
-    different fields to a receipt, and then never agree. That fails closed (unreadable), so a pool should run one
-    client, or clients that answer receipts alike.
+  - **What the pool compares.** Since `T-031-10`, the fields the reader reads, each in its canonical form, not whole
+    answers (see `T-031-10` below).
   - **`confirmations` left unset** on the node: Core has nothing to hold the reader's depth to, and the reader's own
     depth stands.
   - **Set live.** As `T-031-02` part 8 refuses one on a light client's network, a live `confirmations` on a started

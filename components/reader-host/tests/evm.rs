@@ -81,6 +81,12 @@ fn chain(head: u64, to: &str) -> Shared {
 
 /// A stand-in JSON-RPC node over `chain`, as a real one answers the calls the reader makes.
 fn node(chain: Shared) -> Answerer {
+    client(chain, |_, _| {})
+}
+
+/// A stand-in node over `chain` on a client of its own, which `dress`es each answer it gives a call of a method as that
+/// client does: fields of its own added, some left out, hex in another case.
+fn client(chain: Shared, dress: impl Fn(&str, &mut Value) + Send + Sync + 'static) -> Answerer {
     Box::new(move |body: &str| {
         let request: Value =
             serde_json::from_str(body).map_err(|_| rutent_prov::egress::ConnectError::NoAnswer)?;
@@ -154,7 +160,9 @@ fn node(chain: Shared) -> Answerer {
                     "error": {"code": -32601, "message": "method not found"}}));
             }
         };
-        ok(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+        let mut answer = json!({"jsonrpc": "2.0", "id": id, "result": result});
+        dress(request["method"].as_str().unwrap_or_default(), &mut answer);
+        ok(answer)
     })
 }
 
@@ -307,6 +315,144 @@ fn evm_reader_with_disagreeing_rpcs_is_unreadable() {
     assert!(rig.host.wait_ready(&deep.name, READY));
     let answer = status(&rig, &deep);
     assert!(unreadable(&answer).is_some(), "{answer:?}");
+}
+
+/// A client that adds a receipt's gas figures and a field of its own chain's, leaves out each log's `removed` and its
+/// index, spells hashes and the token's address in upper case, and pads its quantities with zeros: what a node of
+/// another client than the first answers for the same chain.
+fn another_client(method: &str, answer: &mut Value) {
+    let result = &mut answer["result"];
+    match method {
+        "eth_getTransactionReceipt" if result.is_object() => {
+            result["effectiveGasPrice"] = json!("0x3b9aca00");
+            result["cumulativeGasUsed"] = json!("0x5208");
+            result["type"] = json!("0x2");
+            result["l1Fee"] = json!("0x10");
+            let hash = result["blockHash"].as_str().unwrap().to_ascii_uppercase();
+            result["blockHash"] = json!(hash.replacen("0X", "0x", 1));
+            result["blockNumber"] = json!(format!("0x{BLOCK:04x}"));
+            for log in result["logs"].as_array_mut().unwrap() {
+                let log = log.as_object_mut().unwrap();
+                log.remove("removed");
+                log.remove("logIndex");
+                let address = log["address"].as_str().unwrap()[2..].to_ascii_uppercase();
+                log.insert("address".into(), json!(format!("0x{address}")));
+            }
+        }
+        "eth_chainId" | "eth_blockNumber" => {
+            let digits = result.as_str().unwrap()[2..].to_owned();
+            *result = json!(format!("0x00{digits}"));
+        }
+        _ => {}
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn two_endpoints_with_different_clients_agree_on_one_receipt() {
+    // Two nodes of the same chain on different clients, the third down: their whole answers differ, the fields the
+    // reader reads don't, so the pool agrees and the movement is final as they both say.
+    let reader = evm_reader("evm-clients", &POOL, 1);
+    let connector = Arc::new(StubConnector::default());
+    connector.set(host_of(POOL[0]), node(chain(20, DEST)));
+    connector.set(host_of(POOL[1]), client(chain(20, DEST), another_client));
+    connector.set(host_of(POOL[2]), failing());
+    let rig = Rig::start(vec![reader.clone()], connector.clone(), &[]);
+    assert!(rig.host.wait_ready(&reader.name, READY));
+    let answer = status(&rig, &reader);
+    assert!(is_final_to(&answer, DEST), "{answer:?}");
+
+    // A third client that adds fields of yet another kind agrees with both.
+    connector.set(host_of(POOL[0]), failing());
+    connector.set(
+        host_of(POOL[2]),
+        client(chain(20, DEST), |method, answer| {
+            if method == "eth_getTransactionReceipt" && answer["result"].is_object() {
+                answer["result"]["logsBloom"] = json!(format!("0x{}", "0".repeat(512)));
+                answer["result"]["from"] = json!(OTHER);
+            }
+        }),
+    );
+    let answer = status(&rig, &reader);
+    assert!(is_final_to(&answer, DEST), "{answer:?}");
+}
+
+// verifies: DEC-28, REQ-ORD-39
+#[test]
+fn endpoints_that_differ_on_a_field_the_reader_reads_disagree() {
+    let reader = evm_reader("evm-fields", &POOL, 1);
+    let connector = pool([Some(chain(20, DEST)), Some(chain(20, DEST)), None]);
+    let rig = Rig::start(vec![reader.clone()], connector.clone(), &[]);
+    assert!(rig.host.wait_ready(&reader.name, READY));
+    assert!(is_final_to(&status(&rig, &reader), DEST));
+
+    // Each a node whose receipt differs from the first's on one field the reader reads, or leaves it out.
+    type Change = fn(&mut Value);
+    let changes: [(&str, Change); 9] = [
+        ("status", |r| r["status"] = json!("0x0")),
+        ("block number", |r| r["blockNumber"] = json!("0xb")),
+        ("block hash", |r| {
+            r["blockHash"] = json!(format!("0x{:064x}", BLOCK + 1));
+        }),
+        ("a log's address", |r| {
+            r["logs"][0]["address"] = json!(OTHER)
+        }),
+        ("a log's topic", |r| {
+            r["logs"][0]["topics"][1] = json!(format!("0x{:0>64}", "5".repeat(40)));
+        }),
+        ("a log's data", |r| {
+            r["logs"][0]["data"] = json!(format!("0x{:064x}", 999_999));
+        }),
+        ("a log's position", |r| {
+            let first = r["logs"][0].clone();
+            r["logs"].as_array_mut().unwrap().insert(0, first);
+        }),
+        ("the status, left out", |r| {
+            r.as_object_mut().unwrap().remove("status");
+        }),
+        ("the block hash, in no form of a hash", |r| {
+            r["blockHash"] = json!("0x1234");
+        }),
+    ];
+    for (field, change) in changes {
+        let other = chain(20, DEST);
+        let mut receipt = receipt(DEST, 1_000_000);
+        change(&mut receipt);
+        other
+            .lock()
+            .unwrap()
+            .receipts
+            .insert(TX.to_owned(), receipt);
+        set(&connector, [Some(chain(20, DEST)), Some(other), None]);
+        assert_eq!(
+            unreadable(&status(&rig, &reader)),
+            Some("rpc_answers_disagree"),
+            "{field}"
+        );
+    }
+
+    // Two nodes that both leave out the status agree on nothing: a field left out is never taken as agreement.
+    let without_status = || {
+        let shared = chain(20, DEST);
+        shared
+            .lock()
+            .unwrap()
+            .receipts
+            .get_mut(TX)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("status");
+        shared
+    };
+    set(
+        &connector,
+        [Some(without_status()), Some(without_status()), None],
+    );
+    assert_eq!(
+        unreadable(&status(&rig, &reader)),
+        Some("rpc_answers_disagree")
+    );
 }
 
 // verifies: DEC-28

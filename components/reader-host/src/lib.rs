@@ -33,7 +33,8 @@
 //!    makes is the host's to make, through `CMP-PROV`'s egress layer, only to a destination the reader declares, and
 //!    each is recorded with destination, reader, version and request ([`records`]).
 //! 5. **The trust rules.** For `rpc_pool`, the host asks the pool's endpoints and hands the reader an answer only
-//!    where at least the quorum of them agree; disagreement or too few answers is unreadable. The quorum binds which
+//!    where at least the quorum of them agree on the fields the reader reads, each in its canonical form, never on whole
+//!    answers (the private `agreement` module, `T-031-10`); disagreement or too few answers is unreadable. The quorum binds which
 //!    endpoints agreed on what the host was asked to fetch, not what the reader then says they said: a reader's
 //!    content is the operator's to trust (`DEC-28`), as its program is. For `light_client`, the
 //!    reader checks the network's genesis and the metadata it relies on before it answers anything, and until it has
@@ -54,6 +55,7 @@
 //!
 //! The wire between the host and a reader's process is [`wire`]'s.
 
+mod agreement;
 pub mod config;
 pub mod egress;
 mod host;

@@ -10,8 +10,9 @@
 //!   destination, every redirect checked, the name resolved once per connection and every address it gives held to
 //!   the public ranges (`B-17`), TLS verified for the declared name and never downgraded (`B-18`), and one record per
 //!   call, refused ones included. The host hands the reader a body only where at least the pool's quorum of the
-//!   endpoints asked answered it and no other body reached the quorum ([`rutent_contracts::reader::LEAST_QUORUM`] at
-//!   least).
+//!   endpoints asked agreed on it and no other body reached the quorum ([`rutent_contracts::reader::LEAST_QUORUM`] at
+//!   least). They agree on the fields the reader reads, each in its canonical form, not on their whole answers, and
+//!   the body is those fields alone (the private `agreement` module, `T-031-10`).
 //! - **A light client**: its peers are discovered, so its rule is per protocol and port, not
 //!   per address, with a cap on the connections it holds. The egress layer has no session interface (its
 //!   [`rutent_prov::egress::Connector`] makes one request and one answer), so the host opens the connection itself
@@ -41,6 +42,7 @@ use rutent_prov::egress::{
     ThreadedResolver, TlsConnector,
 };
 
+use crate::agreement::{Compared, compared};
 use crate::config::{Protocol, ReaderConfig};
 use crate::records::{CallRecord, CallRecords, ConnectionOutcome, ConnectionRecord, ToRecords};
 use crate::time::now_rfc3339;
@@ -305,7 +307,8 @@ impl ReaderEgress {
         Some(serving.until.map_or(own, |until| until.min(own)))
     }
 
-    /// Sends `body` to each endpoint named, through the egress layer, and gives what at least the quorum agreed on.
+    /// Sends `body` to each endpoint named, through the egress layer, and gives what at least the quorum agreed on: the
+    /// fields the reader reads from the answer, each in its canonical form ([`crate::agreement`]).
     /// The second value is true when the reader named a destination it did not declare: the host then answers the
     /// question it is on as unreadable, whatever the pool agreed, since a reader's own code is not trusted to keep to
     /// its list.
@@ -324,7 +327,8 @@ impl ReaderEgress {
             return (unreadable("no_time"), false);
         };
         let mut undeclared = false;
-        let mut answers: Vec<(String, serde_json::Value)> = Vec::new();
+        let asking = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
+        let mut answers: Vec<Compared> = Vec::new();
         let mut asked: Vec<String> = Vec::new();
         for text in endpoints {
             let endpoint = endpoint_of(text).unwrap_or(Endpoint {
@@ -354,14 +358,13 @@ impl ReaderEgress {
                 started_at: &started_at,
                 due: self.due(serving),
             };
-            let host = endpoint.host.clone();
             let mut log = ToRecords(&*self.records);
             match self.egress.send(&call, endpoint, request, &mut log) {
                 Outcome::Completed(response) => {
                     let value = serde_json::from_slice(&response.body).unwrap_or_else(|_| {
                         serde_json::Value::String(String::from_utf8_lossy(&response.body).into())
                     });
-                    answers.push((host, value));
+                    answers.push(compared(&asking, &value));
                 }
                 Outcome::Refused(Refusal::UndeclaredDestination | Refusal::UndeclaredOperation) => {
                     undeclared = true;
@@ -374,17 +377,27 @@ impl ReaderEgress {
         if undeclared {
             return (unreadable("undeclared_destination"), true);
         }
-        let mut groups: Vec<(&serde_json::Value, usize)> = Vec::new();
-        for (_, value) in &answers {
-            match groups.iter_mut().find(|(v, _)| *v == value) {
-                Some((_, n)) => *n += 1,
-                None => groups.push((value, 1)),
+        // An answer missing a field the reader reads, or holding one in no form of its own, is a group of its own: it
+        // agrees with no other, another like it included.
+        let mut groups: Vec<(Option<&serde_json::Value>, usize)> = Vec::new();
+        for answer in &answers {
+            match answer {
+                Compared::Fields(value) => {
+                    match groups.iter_mut().find(|(v, _)| *v == Some(value)) {
+                        Some((_, n)) => *n += 1,
+                        None => groups.push((Some(value), 1)),
+                    }
+                }
+                Compared::Disagreeing => groups.push((None, 1)),
             }
         }
-        let reaching: Vec<&(&serde_json::Value, usize)> =
-            groups.iter().filter(|(_, n)| *n >= quorum).collect();
+        let reaching: Vec<&serde_json::Value> = groups
+            .iter()
+            .filter(|(_, n)| *n >= quorum)
+            .filter_map(|(value, _)| *value)
+            .collect();
         let result = match reaching.as_slice() {
-            [(value, _)] => RpcResult::Agreed {
+            [value] => RpcResult::Agreed {
                 body: match value {
                     serde_json::Value::String(text) => text.clone(),
                     other => other.to_string(),
