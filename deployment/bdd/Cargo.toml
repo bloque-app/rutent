@@ -1,0 +1,14 @@
+[package]
+name = "rutent-deployment-bdd"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# The harness that runs tests against the standalone deployment from outside (`T-030-02`, `REQ-OPS-5`, `DEC-18`): it
+# reaches the deployment through its transport alone, and controls its processes through `rutent-standalone`'s
+# command line. It links no crate of rutent's, the supervisor's included.
+[dependencies]
