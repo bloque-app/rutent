@@ -241,7 +241,10 @@ fn publishers_emitted_record_is_read_by_the_assemblys_books() {
         .world()
         .network(CHAIN)
         .expect("the public node's network")
-        .status(&MovementId::new(tx_ramp.as_str()).expect("an id"));
+        .status(
+            &MovementId::new(rutent_conformance::sim::movement_id(tx_ramp.as_str(), 0))
+                .expect("an id"),
+        );
     let Status::Final(movement) = movement else {
         panic!("the movement out is final: {movement:?}");
     };
@@ -283,14 +286,16 @@ fn replayed(
     let nodes = [node(core, first), node(core, second)];
     let exit = transaction(&second.1[1]);
     let net = core.world().network(network).expect("a network").clone();
-    let Status::Final(movement) = net.status(&MovementId::new(exit.as_str()).expect("an id"))
-    else {
+    let Status::Final(movement) = net.status(
+        &MovementId::new(rutent_conformance::sim::movement_id(exit.as_str(), 0)).expect("an id"),
+    ) else {
         panic!("the exit is on the network, final");
     };
     replay_route(
         &nodes,
         &RouteEnd::Public(PublicExit {
-            movement: MovementId::new(exit.as_str()).expect("an id"),
+            movement: MovementId::new(rutent_conformance::sim::movement_id(exit.as_str(), 0))
+                .expect("an id"),
             network: network.to_owned(),
             destination: movement.destination,
             stated: Stated {
@@ -849,7 +854,11 @@ fn a_waiting_segments_record_survives_another_orders_read_of_the_same_node() {
         .network_mut(&format!("{RESERVE}-bank"))
         .expect("the bank's network")
         .record(
-            rutent_evidence::MovementId::new(deposit.as_str()).expect("an id"),
+            rutent_evidence::MovementId::new(rutent_conformance::sim::movement_id(
+                deposit.as_str(),
+                0,
+            ))
+            .expect("an id"),
             rutent_evidence::Movement {
                 destination: OTHER.to_owned(),
                 asset: "COP".to_owned(),
@@ -900,7 +909,11 @@ fn put_on_the_banks_record(core: &mut Core, deposit: &Id) {
         .network_mut(&format!("{RESERVE}-bank"))
         .expect("the bank's network")
         .record(
-            rutent_evidence::MovementId::new(deposit.as_str()).expect("an id"),
+            rutent_evidence::MovementId::new(rutent_conformance::sim::movement_id(
+                deposit.as_str(),
+                0,
+            ))
+            .expect("an id"),
             rutent_evidence::Movement {
                 destination: OTHER.to_owned(),
                 asset: "COP".to_owned(),

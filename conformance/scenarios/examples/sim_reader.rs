@@ -21,25 +21,26 @@
 //! quorum, and checks the network's chain id first (`eth_chainId`); a `light-client` reader (the Substrate rule) opens
 //! a connection to its peer, through the host's rule by protocol and port, and checks the network's genesis first
 //! (`rutent_genesis`). Each then answers the network's rules (`rutent_rules`), where a movement stands
-//! (`rutent_movementStatus`) and the movement the network ties to a transaction: by default the movement the
-//! transaction names, as the simulated providers give each movement its transaction; with `--match destination`, the
-//! first movement the network recorded to that movement's destination of its amount (`rutent_movementsTo`), the
-//! harness's shared-movement fault (`REQ-ORD-38`).
+//! (`rutent_movementStatus`) and the movement the network ties to a segment's question, matched as the EVM reader
+//! matches one (`T-031-09`): among the movements the reported transaction made (`rutent_movementsIn`), or, with none
+//! reported, those to the address of exactly the amount (`rutent_movementsTo`); with `--match destination`, the first
+//! movement the network recorded to the destination of the amount, the harness's shared-movement fault (`REQ-ORD-38`).
 //!
 //! A hostile act makes it misbehave, for the host and Core to hold: `crash` (on a question), `malformed` (answers
 //! something that is no answer), `other-movement` (answers about another movement or transaction than the one asked)
 //! `other-identity` (answers its rules naming another network's identity than the one it checked, a start-up liar),
 //! `unread-movements` (answers its rules, but no movement: every movement question is unreadable), `hang` (answers its
 //! rules, then never answers a movement question: the host's timeout path, `reader_hung`), `pending` (answers every
-//! final movement as still pending, as a network that hasn't finalised it would),
+//! final movement as still pending, as a network that hasn't finalised it would), `upper-case` (ties a movement by
+//! its id in upper case, another spelling of the same movement, which Core refuses on a network listed by chain id),
 //! and `undeclared` (also asks an endpoint it doesn't declare: the world's own host for the network, and for a light
 //! client a port its rule doesn't name). A key the listing doesn't name is the harness's to plant, in the host's
 //! configuration: the reader never holds a key.
 
 use rutent_contracts::provider_role::NoDetail;
 use rutent_contracts::reader::{
-    Answered, Asked, ChainId, Finality, GenesisHash, NetworkIdentity, NetworkRules, ReaderAnswer,
-    Reason, ReorgRule, Standing, Tied, TrustRule,
+    Ambiguous, Answered, Asked, ChainId, Finality, GenesisHash, MOST_CANDIDATES, NetworkIdentity,
+    NetworkRules, ReaderAnswer, Reason, ReorgRule, Standing, Tied, TrustRule,
 };
 use rutent_contracts::router_api::Id;
 use rutent_reader_host::config::Protocol;
@@ -281,37 +282,128 @@ impl Reader {
                         },
                     })
             }
-            Asked::MovementOf { transaction } => self
-                .movement_of(transaction.as_str())
-                .map(|movement| Answered::MovementOf { movement }),
+            Asked::MovementOf { .. } => self.movement_of(asked).map(|found| match found {
+                Found::Tied(movement) => Answered::MovementOf {
+                    movement,
+                    ambiguous: None,
+                },
+                Found::Ambiguous(ambiguous) => Answered::MovementOf {
+                    movement: None,
+                    ambiguous: Some(ambiguous),
+                },
+            }),
         };
         answered.unwrap_or_else(|why| unreadable(&why))
     }
 
-    /// The movement the network ties to `transaction`: the one it names, or, matching by destination, the first the
-    /// network recorded to that movement's destination of its amount.
-    fn movement_of(&mut self, transaction: &str) -> Result<Option<Tied>, String> {
-        let (Standing::Pending(moved) | Standing::Final(moved)) = self.status(transaction)? else {
-            return Ok(None);
+    /// The movement the network ties to a segment's question (`T-031-09`), as the EVM reader matches one: the
+    /// transfers in the transaction its provider reported (the one at its log position, where it names one), or, with
+    /// none reported, the transfers to `to` of exactly the amount; of those, each of the asset, reaching `to` where it is
+    /// named, of at least the amount (exactly, by the fallback). One is tied, none is none, and several are named
+    /// candidates, at most [`MOST_CANDIDATES`]. The simulated world records no sender, so `from` narrows nothing here.
+    /// Matching by destination (`--match destination`), the harness's shared-movement fault, it ties the first movement
+    /// the network recorded to the destination of the amount, whatever the question's transaction.
+    fn movement_of(&mut self, asked: &Asked) -> Result<Found, String> {
+        let Asked::MovementOf {
+            asset,
+            amount,
+            to,
+            reported,
+            ..
+        } = asked
+        else {
+            return Err("network_answer_malformed".to_owned());
         };
-        let mut id = transaction.to_owned();
-        if self.ties {
-            let first = self.read(
-                "rutent_movementsTo",
-                json!([moved.destination.as_str(), moved.amount.as_str()]),
-            )?;
-            if let Some(first) = first.get(0).and_then(Value::as_str) {
-                id = first.to_owned();
+        let wanted: u128 = amount
+            .as_str()
+            .parse()
+            .map_err(|_| "network_answer_malformed")?;
+        let listed = match (reported, to) {
+            _ if self.ties => match to {
+                Some(to) => {
+                    self.read("rutent_movementsTo", json!([to.as_str(), amount.as_str()]))?
+                }
+                None => json!([]),
+            },
+            (Some(reported), _) => self.read("rutent_movementsIn", json!([reported.hash]))?,
+            (None, Some(to)) => {
+                self.read("rutent_movementsTo", json!([to.as_str(), amount.as_str()]))?
+            }
+            (None, None) => json!([]),
+        };
+        let mut ids: Vec<String> = listed
+            .as_array()
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(position) = reported.as_ref().and_then(|r| r.log_position)
+            && !self.ties
+        {
+            ids.retain(|id| {
+                id.rsplit_once(':')
+                    .is_some_and(|(_, p)| p == position.to_string())
+            });
+        }
+        let mut found = Vec::new();
+        for id in ids {
+            let (Standing::Pending(moved) | Standing::Final(moved)) = self.status(&id)? else {
+                continue;
+            };
+            let carried: u128 = moved.amount.as_str().parse().unwrap_or(0);
+            let enough = if reported.is_some() && !self.ties {
+                carried >= wanted
+            } else {
+                carried == wanted
+            };
+            if moved.asset == *asset
+                && to.as_ref().is_none_or(|to| moved.destination == *to)
+                && enough
+            {
+                found.push((id, moved.destination));
+            }
+            if self.ties && !found.is_empty() {
+                break;
             }
         }
-        let (Standing::Pending(tied) | Standing::Final(tied)) = self.status(&id)? else {
-            return Ok(None);
-        };
-        Ok(Some(Tied {
-            id: Id::new(id).ok_or("network_answer_malformed")?,
-            destination: tied.destination,
-        }))
+        Ok(match found.len() {
+            0 => Found::Tied(None),
+            1 => {
+                let (id, destination) = found.remove(0);
+                let id = if self.hostile("upper-case") {
+                    match id.split_once(':') {
+                        Some((hash, n)) => {
+                            format!("0x{}:{n}", hash.trim_start_matches("0x").to_uppercase())
+                        }
+                        None => id,
+                    }
+                } else {
+                    id
+                };
+                Found::Tied(Some(Tied {
+                    id: Id::new(id).ok_or("network_answer_malformed")?,
+                    destination,
+                }))
+            }
+            n => Found::Ambiguous(Ambiguous {
+                candidates: found
+                    .into_iter()
+                    .take(MOST_CANDIDATES)
+                    .map(|(id, _)| Id::new(id).ok_or("network_answer_malformed"))
+                    .collect::<Result<_, _>>()?,
+                more: n > MOST_CANDIDATES,
+            }),
+        })
     }
+}
+
+/// What a `movement_of` question finds: a movement or none, or several equal candidates.
+enum Found {
+    Tied(Option<Tied>),
+    Ambiguous(Ambiguous),
 }
 
 /// `asked`, about another movement or transaction than the one it names: a hostile reader's answer.
@@ -321,9 +413,13 @@ fn another(asked: &Asked) -> Asked {
         Asked::MovementStatus { movement } => Asked::MovementStatus {
             movement: other(movement),
         },
-        Asked::MovementOf { transaction } => Asked::MovementOf {
-            transaction: other(transaction),
-        },
+        Asked::MovementOf { transaction, .. } => {
+            let mut asked = asked.clone();
+            if let Asked::MovementOf { transaction: t, .. } = &mut asked {
+                *t = other(transaction);
+            }
+            asked
+        }
         Asked::NetworkRules(_) => Asked::MovementStatus {
             movement: Id::new("another-movement").expect("an id"),
         },

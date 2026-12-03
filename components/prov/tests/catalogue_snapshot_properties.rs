@@ -57,7 +57,9 @@ fn random_catalogue(rng: &mut Rng) -> Catalogue {
             catalogue.add_public_node(node).unwrap();
             if rng.chance(3) {
                 catalogue.publish_operator_module("wallet").unwrap();
-                catalogue.register_public_holding(node, "wallet").unwrap();
+                catalogue
+                    .register_public_holding(node, "wallet", &format!("{}-holding", node))
+                    .unwrap();
             }
         }
     }

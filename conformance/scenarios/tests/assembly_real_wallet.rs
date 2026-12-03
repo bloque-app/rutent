@@ -2260,7 +2260,10 @@ fn reversal_back_into_a_held_public_node_is_confirmed_from_the_networks_reader()
     assert_ne!(under.as_str(), tx, "never the forward segment's");
     assert_eq!(
         (movement.network.as_str(), movement.id.as_str()),
-        (NODE, under.as_str()),
+        (
+            NODE,
+            rutent_conformance::sim::movement_id(under.as_str(), 0).as_str()
+        ),
         "the movement back into the holding account, on the node's network, under the reversal's own transaction"
     );
     assert_eq!(

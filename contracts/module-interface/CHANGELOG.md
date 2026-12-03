@@ -1,5 +1,10 @@
 # module-interface changelog
 
+## 6.0.0
+- Breaking, forced by provider-role 5.0.0 / reader 2.0.0 (`T-031-09`; the contract guard's major rule; the milestone
+  reviewer, 2026-12-03): its Rust module uses `crate::provider_role`, so its shapes changed with provider-role's
+  major. No shape, type or rule of its own changed. `VERSION` is `6.0.0`. (DEC-4, T-031-09)
+
 ## 5.0.0
 - Breaking, following provider-role 4.0.0 (`T-020-45`, findings 4 and 9 of `M3`'s milestone review of 2026-11-24): the
   declaration's `handles` and a call's kinds take provider-role's operation kinds by reference, and provider-role's

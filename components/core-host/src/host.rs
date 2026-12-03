@@ -548,7 +548,10 @@ impl CoreHost {
                 }
                 let _ = catalogue.publish_operator_module(&account.provider);
                 let _ = catalogue.add_public_node(node);
-                let _ = catalogue.register_public_holding(node, &account.provider);
+                // The register was held to its addresses at start-up (`Registers::from_settings`): each canonical, and
+                // each held once, so the catalogue refuses none of them for its address.
+                let _ =
+                    catalogue.register_public_holding(node, &account.provider, &account.address);
             }
             for account in registers.publisher_accounts.values() {
                 let _ = catalogue.register_private_holding(

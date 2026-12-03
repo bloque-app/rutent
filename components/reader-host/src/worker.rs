@@ -168,7 +168,8 @@ enum Phase {
     },
     Ready,
     Asking {
-        question: ReaderQuestion,
+        /// Boxed: a `movement_of` question carries its matching fields (`T-031-09`).
+        question: Box<ReaderQuestion>,
         reply: Sender<Reply>,
         until: Instant,
         tainted: bool,
@@ -529,7 +530,7 @@ impl Worker {
             running.calls = 0;
         }
         self.phase = Phase::Asking {
-            question: question.clone(),
+            question: Box::new(question.clone()),
             reply,
             until: Instant::now() + self.config.limits.hang_after(),
             tainted: false,
@@ -959,7 +960,7 @@ mod tests {
         let slow = question(0, "2099-01-01T00:00:00Z");
         let (slow_reply, slow_replied) = std::sync::mpsc::channel();
         worker.phase = Phase::Asking {
-            question: slow.clone(),
+            question: Box::new(slow.clone()),
             reply: slow_reply,
             until: Instant::now() + Duration::from_secs(60),
             tainted: false,

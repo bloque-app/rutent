@@ -2270,6 +2270,20 @@ pub enum Difference {
         /// Why it didn't start.
         why: ReaderNotStarted,
     },
+    /// A segment's movement its network's reader couldn't single out (`T-031-09`, `DEC-13`): several of the network's
+    /// movements match its `movement_of` question equally, so none is tied to it. The segment settles nothing on any of
+    /// them and waits, and no other segment waits on it; it moves nothing (ADR-0009). Raised once per segment; it cites
+    /// the segment's result.
+    AmbiguousMovement {
+        /// The order.
+        order: Id,
+        /// The segment.
+        segment: Id,
+        /// The network, as its listing names it.
+        network: Id,
+        /// The candidates, as the reader named them: at most the reader contract's number, and whether there were more.
+        candidates: crate::reader::Ambiguous,
+    },
     /// A material change in a provider's p99 settlement time (`REQ-ORD-6`).
     SettlementTime {
         /// The provider.

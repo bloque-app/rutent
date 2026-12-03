@@ -426,7 +426,7 @@ fn public_node_setting_set_by_the_operator_takes_effect_on_its_nodes_segments() 
     let _ = catalogue.publish_operator_module("operator-wallet");
     assert!(
         catalogue
-            .register_public_holding(node, "operator-wallet")
+            .register_public_holding(node, "operator-wallet", &format!("{}-holding", node))
             .is_err(),
         "no account holds value at a node the operator doesn't list"
     );
@@ -476,7 +476,7 @@ fn public_node_setting_set_by_the_operator_takes_effect_on_its_nodes_segments() 
     assert!(catalogue.nodes().is_public(node));
     assert!(
         catalogue
-            .register_public_holding(node, "operator-wallet")
+            .register_public_holding(node, "operator-wallet", &format!("{}-holding", node))
             .is_ok(),
         "the node's segments can leave their value in its holding account"
     );
@@ -544,7 +544,7 @@ fn public_node_unlisted_by_the_operator_is_no_longer_on_the_catalogues_public_li
     let _ = catalogue.publish_operator_module("operator-wallet");
     assert!(
         catalogue
-            .register_public_holding(node, "operator-wallet")
+            .register_public_holding(node, "operator-wallet", &format!("{}-holding", node))
             .is_err()
     );
     assert!(!settings.public_node(node).expect("its settings").listed);

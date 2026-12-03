@@ -2011,7 +2011,7 @@ mod tests {
             .expect("a public node");
         deployment
             .catalogue
-            .register_public_holding("bank-ledger", "operator-wallet")
+            .register_public_holding("bank-ledger", "operator-wallet", "bank-ledger-holding")
             .expect("its holding account");
         let mut schedule = Schedule::new();
         let round = schedule.tick(1_764_000_000, &mut Jobs::new(&mut deployment));

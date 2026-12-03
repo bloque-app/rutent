@@ -274,7 +274,11 @@ impl Core {
                 };
                 let _ = catalogue.publish_operator_module(&provider);
                 let _ = catalogue.add_public_node(&node);
-                let _ = catalogue.register_public_holding(&node, &provider);
+                let _ = catalogue.register_public_holding(
+                    &node,
+                    &provider,
+                    &rutent_conformance::sim::holding_address(&node),
+                );
             }
             for account in registers.borrow().publisher_accounts.values() {
                 let _ = catalogue.register_private_holding(

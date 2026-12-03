@@ -72,7 +72,7 @@ impl rutent_core_orch::closing::PublicRecords for NoRecords {
     fn movement(
         &self,
         _: &str,
-        _: &Id,
+        _: &rutent_core_orch::closing::Matching,
     ) -> Result<Option<rutent_core_orch::closing::Moved>, rutent_core_orch::closing::Unreadable>
     {
         Ok(None)

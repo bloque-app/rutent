@@ -98,6 +98,7 @@ fn operator_registers_a_plain_wallet_as_a_nodes_holding_account() {
             "polygon",
             POLYGON_WALLET,
             "USDC",
+            "polygon-holding",
         )
         .expect("the operator registers the wallet");
 
@@ -154,7 +155,8 @@ fn wallet_that_does_not_run_is_not_registered_and_neither_is_a_node_the_operator
             &s.platform,
             "polygon",
             POLYGON_WALLET,
-            "USDC"
+            "USDC",
+            "polygon-holding",
         ),
         Err(RegisterError::NotRunning(POLYGON_WALLET.to_owned()))
     );
@@ -168,7 +170,8 @@ fn wallet_that_does_not_run_is_not_registered_and_neither_is_a_node_the_operator
             &s.platform,
             "polygon",
             POLYGON_WALLET,
-            "USDC"
+            "USDC",
+            "polygon-holding",
         ),
         Err(RegisterError::NotRunning(POLYGON_WALLET.to_owned()))
     );
@@ -190,7 +193,8 @@ fn wallet_that_does_not_run_is_not_registered_and_neither_is_a_node_the_operator
             &s.platform,
             "polygon",
             ETHEREUM_WALLET,
-            "USDC"
+            "USDC",
+            "polygon-holding",
         ),
         Err(RegisterError::NotRunning(ETHEREUM_WALLET.to_owned()))
     );
@@ -203,7 +207,8 @@ fn wallet_that_does_not_run_is_not_registered_and_neither_is_a_node_the_operator
             &s.platform,
             "unlisted",
             ETHEREUM_WALLET,
-            "USDC"
+            "USDC",
+            "unlisted-holding",
         ),
         Err(RegisterError::Node(NodeError::NotPublic("unlisted".into())))
     );
@@ -254,6 +259,7 @@ fn wallet_refuses_another_asset_or_node_and_a_bad_amount_and_holds_nothing_for_t
             "polygon",
             POLYGON_WALLET,
             "USDC",
+            "polygon-holding",
         )
         .expect("registered");
     holdings
@@ -388,6 +394,7 @@ fn release_above_what_an_order_holds_is_refused_and_changes_nothing() {
             "polygon",
             POLYGON_WALLET,
             "USDC",
+            "polygon-holding",
         )
         .expect("registered");
     holdings
@@ -459,6 +466,7 @@ fn account_whose_wallet_lost_its_record_is_read_short_of_what_the_host_attribute
             "polygon",
             POLYGON_WALLET,
             "USDC",
+            "polygon-holding",
         )
         .expect("registered");
     for (order, amount) in [("o-1", "100"), ("o-2", "50")] {
@@ -519,6 +527,7 @@ fn account_whose_wallet_cannot_be_read_shows_its_failure_and_not_a_missing_accou
             "polygon",
             POLYGON_WALLET,
             "USDC",
+            "polygon-holding",
         )
         .expect("registered");
     holdings
@@ -528,6 +537,7 @@ fn account_whose_wallet_cannot_be_read_shows_its_failure_and_not_a_missing_accou
             "ethereum",
             ETHEREUM_WALLET,
             "USDC",
+            "ethereum-holding",
         )
         .expect("registered");
 
@@ -562,6 +572,7 @@ fn registering_is_refused_for_a_taken_node_a_taken_wallet_a_blank_asset_and_a_pr
             "polygon",
             POLYGON_WALLET,
             "USDC",
+            "polygon-holding",
         )
         .expect("registered");
 
@@ -572,7 +583,8 @@ fn registering_is_refused_for_a_taken_node_a_taken_wallet_a_blank_asset_and_a_pr
             &s.platform,
             "polygon",
             ETHEREUM_WALLET,
-            "USDC"
+            "USDC",
+            "polygon-holding",
         ),
         Err(RegisterError::NodeTaken("polygon".into()))
     );
@@ -582,7 +594,8 @@ fn registering_is_refused_for_a_taken_node_a_taken_wallet_a_blank_asset_and_a_pr
             &s.platform,
             "ethereum",
             POLYGON_WALLET,
-            "USDC"
+            "USDC",
+            "ethereum-holding",
         ),
         Err(RegisterError::WalletTaken {
             provider: POLYGON_WALLET.into(),
@@ -595,7 +608,8 @@ fn registering_is_refused_for_a_taken_node_a_taken_wallet_a_blank_asset_and_a_pr
             &s.platform,
             "ethereum",
             ETHEREUM_WALLET,
-            "  "
+            "  ",
+            "ethereum-holding",
         ),
         Err(RegisterError::BlankAsset)
     );
@@ -608,7 +622,8 @@ fn registering_is_refused_for_a_taken_node_a_taken_wallet_a_blank_asset_and_a_pr
             &s.platform,
             &private,
             ETHEREUM_WALLET,
-            "USDC"
+            "USDC",
+            &format!("{}-holding", private),
         ),
         Err(RegisterError::Node(NodeError::NotPublic(private.clone())))
     );
@@ -678,6 +693,7 @@ fn value_between_segments_rests_only_in_a_nodes_holding_account() {
             "polygon",
             POLYGON_WALLET,
             "USDC",
+            "polygon-holding",
         )
         .expect("registered");
     holdings
@@ -687,6 +703,7 @@ fn value_between_segments_rests_only_in_a_nodes_holding_account() {
             "ethereum",
             ETHEREUM_WALLET,
             "USDC",
+            "ethereum-holding",
         )
         .expect("registered");
 
@@ -909,6 +926,7 @@ fn release_the_wallet_holds_no_record_of_is_not_known_never_refused() {
             "polygon",
             POLYGON_WALLET,
             "USDC",
+            "polygon-holding",
         )
         .expect("registered");
     for (order, amount) in [("o-1", "100"), ("o-2", "50")] {
@@ -994,6 +1012,7 @@ fn wallets_balance_answer_attributes_every_order_it_holds() {
             "polygon",
             POLYGON_WALLET,
             "USDC",
+            "polygon-holding",
         )
         .expect("registered");
     let held = [("o-1", 100u128), ("o-2", 50u128)];
@@ -1063,6 +1082,7 @@ fn restore_transaction_is_new_for_each_process_of_the_wallets_module() {
             "polygon",
             POLYGON_WALLET,
             "USDC",
+            "polygon-holding",
         )
         .expect("registered");
     let first = holdings
@@ -1109,6 +1129,7 @@ fn reopened_account_takes_up_its_transactions_after_the_highest_the_record_knows
             "polygon",
             POLYGON_WALLET,
             "USDC",
+            "polygon-holding",
         )
         .expect("registered");
     let land = |s: &mut Signed, holdings: &mut Holdings, amount: &str| {
@@ -1168,6 +1189,7 @@ fn restore_on_a_reopened_account_attributes_what_the_wallet_still_holds() {
             "polygon",
             POLYGON_WALLET,
             "USDC",
+            "polygon-holding",
         )
         .expect("registered");
     before

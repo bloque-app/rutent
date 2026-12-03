@@ -1523,23 +1523,39 @@ impl Reversals {
                         .iter()
                         .rev()
                         .find(|s| !s.failed())
-                        .map(|s| s.transaction.clone())
+                        .map(|s| (s.transaction.clone(), reported_return(s)))
                 });
-                let returned = match under.ok_or(NotCounted::NotReturned).and_then(|under| {
-                    read_return(asking.records, asking.closing, &target, confirmer, &under)
-                }) {
-                    Ok(returned) => returned,
-                    Err(why) => {
-                        return Ok(Confirmation::NotCompleted {
-                            statement: None,
-                            why,
-                        });
-                    }
-                };
+                // The holding account's address on the node's network, as the catalogue registers it (`T-031-09`):
+                // what the movement back reaches.
+                let address = target
+                    .node
+                    .as_deref()
+                    .and_then(|node| parts.catalogue.nodes().holding(node))
+                    .and_then(|account| account.address.as_deref())
+                    .and_then(Id::new);
+                let returned =
+                    match under
+                        .ok_or(NotCounted::NotReturned)
+                        .and_then(|(under, reported)| {
+                            let back = Back {
+                                under: &under,
+                                address: address.as_ref().ok_or(NotCounted::NotReturned)?,
+                                reported,
+                            };
+                            read_return(asking.records, asking.closing, &target, &back)
+                        }) {
+                        Ok(returned) => returned,
+                        Err(why) => {
+                            return Ok(Confirmation::NotCompleted {
+                                statement: None,
+                                why,
+                            });
+                        }
+                    };
                 let kept = asking.providers.keep_reading(
                     confirmer,
                     &format!("{READING_PREFIX}{}", target.transaction.as_str()),
-                    &reading_text(&target, &returned),
+                    &reading_text(&target, &returned, confirmer),
                 );
                 if !kept {
                     return Ok(Confirmation::NotCompleted {
@@ -2923,16 +2939,50 @@ pub const READING_PREFIX: &str = "reading/";
 /// the network ties to the reversed segment's transaction, into the holding account, final under the network's rules,
 /// of the segment's asset and amount in full. A reader unreadable now settles nothing and is asked again on the next
 /// pass (ADR-0007 as amended); anything else short of that is not the value back, and nothing is asked.
+/// What the movement back is matched by (`T-031-09`): the reversal's own transaction, the holding account's address on
+/// the node's network, and the transaction the failed provider reported for its reversal.
+struct Back<'a> {
+    under: &'a Id,
+    address: &'a Id,
+    reported: Option<rutent_contracts::provider_role::PublicTransaction>,
+}
+
+/// The transaction the failed provider reported bringing the value back, as its reversal's answer names it
+/// (provider-role 5.0.0, `T-031-09`).
+fn reported_return(
+    sent: &asks::Sent,
+) -> Option<rutent_contracts::provider_role::PublicTransaction> {
+    let (bytes, _) = sent.answer.as_ref()?;
+    let result: Statement<rutent_contracts::provider_role::ResultBody> =
+        serde_json::from_slice(bytes).ok()?;
+    match result.statement {
+        rutent_contracts::provider_role::ResultBody::Reversal(r) => match r.outcome {
+            rutent_contracts::provider_role::ReversalOutcome::Succeeded(s) => s.public_transaction,
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn read_return(
     records: &dyn crate::closing::PublicRecords,
     closing: &crate::closing::Closing,
     target: &Target,
-    holder: &Id,
-    under: &Id,
+    back: &Back<'_>,
 ) -> Result<Returned, NotCounted> {
     let network = target.node.as_deref().ok_or(NotCounted::NotReturned)?;
+    let matching = crate::closing::Matching {
+        transaction: back.under.clone(),
+        asset: Id::new(target.asset.as_str()).ok_or(NotCounted::NotReturned)?,
+        amount: rutent_contracts::router_api::Amount::new(target.amount.clone())
+            .ok_or(NotCounted::NotReturned)?,
+        to: Some(back.address.clone()),
+        from: None,
+        reported: back.reported.clone(),
+    };
+    let holder = back.address;
     let moved = records
-        .movement(network, under)
+        .movement(network, &matching)
         .map_err(|_| NotCounted::ReaderUnreadable)?
         .ok_or(NotCounted::NotReturned)?;
     if moved.destination != holder.as_str() || closing.relied_on(network, moved.id.as_str()) {
@@ -2963,16 +3013,16 @@ fn read_return(
 }
 
 /// The reading the deployment hands the holding account for `target`'s reversal, as its module reads it: the reversed
-/// segment's transaction, the network and the movement on it, where it went, its asset and amount as the network
-/// records them, where it stands as the reader says (`final`: Core asks nothing on a pending one), and the reader and
-/// version that read it
-/// (`T-020-60` (6)).
-fn reading_text(target: &Target, returned: &Returned) -> String {
+/// segment's transaction, the network and the movement on it, the account it reached (`holder`, the account's own name,
+/// which Core checked the movement reached at the account's address on the network, `T-031-09`), its asset and amount
+/// as the network records them, where it stands as the reader says (`final`: Core asks nothing on a pending one), and
+/// the reader and version that read it (`T-020-60` (6)).
+fn reading_text(target: &Target, returned: &Returned, holder: &Id) -> String {
     serde_json::json!({
         "segment": target.transaction.as_str(),
         "network": returned.network,
         "movement": returned.moved.id.as_str(),
-        "destination": returned.figures.destination,
+        "destination": holder.as_str(),
         "asset": returned.figures.asset,
         "amount": returned.figures.amount,
         "standing": returned.standing,

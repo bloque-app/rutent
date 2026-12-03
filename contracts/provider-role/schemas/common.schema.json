@@ -64,6 +64,27 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 9007199254740991
+    },
+    "public_transaction": {
+      "description": "The on-chain transaction at a segment's public end, as its provider reports it (DEC-13; 5.0.0, T-031-09): its hash on its network, in its one canonical spelling, and, optionally, the transfer's position among the transaction's own logs, counted from zero. The reader verifies the transaction itself.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hash"
+      ],
+      "properties": {
+        "hash": {
+          "description": "The transaction's hash in its one canonical spelling: 0x and 64 lower-case hexadecimal characters, the spelling of the networks the launch paths touch. Another spelling of one transaction would be two to whatever keys by it (the review agent's review of T-031-03, M1).",
+          "type": "string",
+          "pattern": "^0x[0-9a-f]{64}$"
+        },
+        "log_position": {
+          "description": "The transfer's position among the transaction's own logs, counted from zero.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        }
+      }
     }
   }
 }

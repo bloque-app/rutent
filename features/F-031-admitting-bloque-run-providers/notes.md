@@ -44,10 +44,78 @@ The rest name the Kreivo reader itself, and come with it.
   - The four named tests, and Core's, run against stand-in JSON-RPC nodes the test controls, through the real host and
     the real reader (the milestone reviewer, 2026-12-02). The run against a live test network is `T-032-02`'s. Its endpoints go
     into CI secrets only when the owner puts them there, never into the repository.
-- **Waiting.** Part 3, matching. `movement_of` is unreadable (`holding_address_unknown`) until `T-031-09`, the plan row
+- **Waiting** (done in `T-031-09`, below). Part 3, matching. `movement_of` is unreadable (`holding_address_unknown`) until `T-031-09`, the plan row
   the milestone reviewer asked for, on which the launch providers' rows depend. There the question carries the holding
   account's address, the asset, the expected amount and the provider's reported transaction, the catalogue holds each
   account's address per network (`F-016`'s gap), and the reader ties the reported transfer first.
+
+## T-031-09, matching a movement to a segment on a shared holding wallet
+
+What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and how this PR builds it.
+
+- **The contracts.**
+  - `provider-role` 5.0.0: a succeeded movement, conversion or reversal names its `public_transaction`, a hash in one
+    canonical spelling (`0x` and 64 lowercase hex) with an optional log position.
+  - `reader` 2.0.0: `movement_of` carries the asset, the amount, the addresses at the segment's public end Core knows
+    (`to`, `from`) and the reported transaction. It names a reported transaction, or both addresses. An answer may be
+    `ambiguous`, naming at most eight candidates and whether there are more.
+  - `core-internal` 3.0.0: a raise may name an `ambiguous_movement`.
+  - The contract guard forces a major on every contract that references a moved one, so `module-interface` 6.0.0,
+    `router-api` 5.0.0, `state-machine` 4.0.0 and `host` 4.0.0 move too, though no shape of theirs changed. The launch
+    modules (`T-031-04` to `T-031-07`) declare `module-interface` 6.0.0.
+- **What Core names.** At the segment's public end:
+  - a part's final deposit: `to` is the route's destination;
+  - a segment that leaves value at a public node: `to` is the holding account's registered address;
+  - a segment that takes value from a public node: `from` is the holding account's address. Only an inner node has
+    a holding account: value from an outside node, though it may share its network's name with a public node, leaves
+    a customer's account, and Core names no address for it (the row review of #379, M1);
+  - always: the asset, the amount it holds the movement to, and the provider's reported transaction.
+  Core names every address it knows. A question with no reported transaction and not both addresses isn't asked, and
+  the segment has no public match.
+- **Residual: a withdrawal with neither address known rests on the reported transaction alone; closes when the reserve
+  registers its receiving address per network (future row).** A withdrawal from a customer's account on a public network
+  is from the customer's address to the reserve's own, and Core knows neither. With no address named, a provider could
+  cite an unrelated public transfer of that asset of at least the amount, and it is accepted. That is no weaker than
+  before this row, when the network's own matching gave the destination, and the hash and "one movement, one segment"
+  make it stronger.
+- **Certification.** A provider whose success moves value on a public network names the transaction there, in its
+  canonical spelling, or it fails certification (`Check::PublicTransactionNamed`): a deposit to its destination, a
+  transfer to a node, a withdrawal from its origin, and a reversal back to its origin, unless the advertisement declares
+  that node private. A provider's omission or casing slip is caught before admission, not at a live segment.
+- **The catalogue.** A public holding account names its address on its node's network. One without it is refused, and
+  so is one naming an address another public node's account holds. The catalogue doesn't record a network's chain, so
+  an address is held once across the public list: a reversible default, to loosen to (chain, address) once the catalogue
+  records chain ids. A private node's account has no address. An EVM address, `0x` and 40 hexadecimal characters, is
+  held in lower case, as a reader answers it, whatever casing its checksum gave it, so one address in two casings is
+  held once and Core's comparisons with a reader's answer hold (the row review of #379, L1). Any other address is held
+  as given for now: a Substrate address spells the same key differently under each network's SS58 prefix, so its one
+  spelling is network-aware, and `T-031-02` part 8 checks it by the SS58 prefix of the node's network (the milestone
+  reviewer, 2026-12-03). That is a gap until then, not a rule.
+  - **The core host.** The production core host (`T-030-01`, merged after this row was written) registers each public
+    account from the deployment's register of holding accounts, which now names its address. The host refuses to start
+    on a holding account whose address is missing or not in its canonical form: blank, with whitespace around it, or
+    an EVM address in anything but `0x` and 40 lower-case hexadecimal characters (the milestone reviewer, 2026-12-03).
+- **Ambiguity.** An `ambiguous` answer leaves only its own segment waiting, settling nothing and graded nothing down, as
+  an unreadable one. Core raises `AmbiguousMovement` once per segment, citing the segment's result. A restart that lost
+  Core's record finds the raise in the log and doesn't raise it again.
+- **One spelling of a movement** (the review agent's review of `T-031-03`, M1). The EVM reader answers any other
+  spelling of a movement's id `unknown`, never the movement it spells. Core, on a network listed by chain id, takes no
+  evidence from a movement tied by a non-canonical id (`Unreadable::NotCanonical`), whatever the reader holds. Kreivo
+  isn't listed by chain id, so `T-031-02` writes its own canonical spelling and its reader holds it.
+- **The EVM reader's matching.** By the reported transaction's receipt: the transfers of the asset among its own logs,
+  to and from the addresses the question names, of at least the amount, or the one at the reported log position.
+  Otherwise, the fallback, by `eth_getLogs` over the last 10,000 blocks, filtered by the token's contract and both
+  addresses' topics: the transfers of exactly the amount, each named by its transaction's own log index.
+- **Reversals back into a held public node** (`T-020-60` (6)). The return is matched by the holding account's address
+  and the transaction the failed provider reported for its reversal. The reading Core hands the plain wallet names the
+  account the return reached, by the account's own name, which is what the wallet confirms on; Core checked the
+  movement reached the account's address on the network.
+- **The simulated world.** A public node's holding address is the node's own name. A movement's id is
+  `<hash>:<position>`, its hash the simulated hash of the operation's transaction, which each succeeded result names as
+  its public transaction. The simulated reader matches as the EVM reader does. The world records no sender, so `from`
+  narrows nothing there.
+- **The pool's agreement.** The host still compares whole JSON answers, so endpoints on different clients never agree on
+  a receipt. `T-031-10` makes it agree on the fields the reader reads, and `T-032-02` waits on it.
 
 ## Readings
 

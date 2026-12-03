@@ -546,7 +546,11 @@ pub fn joined(
     for node in spec.public_nodes() {
         let _ = catalogue.publish_operator_module(OPERATOR_WALLET);
         let _ = catalogue.add_public_node(&node);
-        let _ = catalogue.register_public_holding(&node, OPERATOR_WALLET);
+        let _ = catalogue.register_public_holding(
+            &node,
+            OPERATOR_WALLET,
+            &rutent_conformance::sim::holding_address(&node),
+        );
     }
 }
 

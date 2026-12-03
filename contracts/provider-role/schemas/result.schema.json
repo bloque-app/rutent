@@ -837,6 +837,10 @@
         },
         "evidence": {
           "$ref": "#/$defs/outcome_evidence"
+        },
+        "public_transaction": {
+          "description": "The on-chain transaction that brought the value back, where the segment's origin is a public node (5.0.0, T-031-09): the value reaches the node's holding account, so a reversal back at a node its advertisement doesn't declare private names it, or its provider fails certification.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/public_transaction"
         }
       }
     },
@@ -960,6 +964,10 @@
         },
         "evidence": {
           "$ref": "#/$defs/outcome_evidence"
+        },
+        "public_transaction": {
+          "description": "The on-chain transaction at the segment's public end, where it moved value on a public network (5.0.0, T-031-09). A segment that reaches the route's destination or a holding account on a public network names it, or its provider fails certification.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/public_transaction"
         }
       }
     },
@@ -994,6 +1002,10 @@
         },
         "evidence": {
           "$ref": "#/$defs/outcome_evidence"
+        },
+        "public_transaction": {
+          "description": "The on-chain transaction at the segment's public end, where it moved value on a public network (5.0.0, T-031-09). A segment that reaches the route's destination or a holding account on a public network names it, or its provider fails certification.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/public_transaction"
         }
       }
     },
