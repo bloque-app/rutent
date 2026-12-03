@@ -3421,6 +3421,42 @@ pub enum What {
         )]
         inputs: Option<Digest>,
     },
+    /// The core host's revocation list as Core read it (`T-030-03`, the milestone reviewer's ruling of 2026-12-03): the
+    /// SHA-256 digest of the list's file, the list it follows, and the logins it adds and removes against that list,
+    /// each once and none in both, so an un-revoke reads from the log alone. Written when the host starts and whenever the digest
+    /// changes. The list changes only through the deployment's reviewed path, never by hand on a host; who revoked is
+    /// not attributed here (a decided `revoke_login` is a later row).
+    Revocations {
+        /// The digest of the list's file.
+        digest: crate::module_interface::Digest,
+        /// The receipt of the `revocations` entry of the list before it; absent for the first. Each change so names
+        /// the one it follows, and is never the same entry as an earlier one, which the log would answer with the
+        /// earlier receipt: a list put back as it once was is a change of its own.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        follows: Option<Receipt>,
+        /// The logins revoked since the list before it.
+        #[serde(default, skip_serializing_if = "alloc::vec::Vec::is_empty")]
+        added: alloc::vec::Vec<Id>,
+        /// The logins no longer revoked.
+        #[serde(default, skip_serializing_if = "alloc::vec::Vec::is_empty")]
+        removed: alloc::vec::Vec<Id>,
+    },
+    /// A call the core host's transport refused before any entry point, because the login its caller's certificate
+    /// names is on the revocation list in force (`T-030-03`).
+    RevokedCall {
+        /// The refusal's id, fresh from Core's source: two refusals of the same call are two entries.
+        refusal: Id,
+        /// The login.
+        login: Id,
+        /// The call it asked for.
+        asked: Token,
+        /// The receipt of the `revocations` entry of the list in force.
+        revocations: Receipt,
+    },
 }
 
 /// Why an order's wait for its customer ended (`T-020-45`).

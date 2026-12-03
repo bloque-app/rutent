@@ -13,6 +13,14 @@
   - Its candidates follow the reader's rules: two or more, at most eight, each once (`Raise::check`).
   - One valid fixture, and one invalid one with a single candidate.
   (DEC-4, DEC-13, REQ-ORD-39, T-031-09)
+- `T-030-03` (#382), the milestone reviewer's ruling of 2026-12-03 on the core host's revocation list (`REQ-AUZ-1`,
+  `REQ-AUD-1`): two verified entries Core writes, observed. `revocations {digest, follows, added, removed}`, the list's digest,
+  the list it follows, and the logins it adds and removes against it, each once and none in both (a Rust rule, fixture
+  `verified-entry-of-revocations-adding-and-removing-one-login`); and `revoked_call {refusal, login, asked, revocations}`, a
+  call the transport refused for a revoked login, under a fresh id, citing the list in force. Neither is ever the same
+  entry as another, which the log would answer with the first one's receipt. A shape change inside this unreleased
+  major, no new version: #379 (`T-031-09`) landed first and took 3.0.0, and this change of #382 joins it, so the two
+  read as one milestone's change of the contract. The relation count is unmoved. (DEC-4, DEC-20, T-030-03)
 
 ## 2.0.0
 - `T-020-69`, what `M3`'s last checks routed to `M4` (`REQ-AUZ-1`, `REQ-OPS-1`, `THR-3`). Breaking: the log admits

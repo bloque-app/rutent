@@ -572,6 +572,13 @@ accepted, so a fixture breaking two rules can't pass on its first refusal (`T-02
   commitment of the operator's statement of the order's inputs (`order-inputs`), kept in the evidence store, so the log
   holds no account: the request, caller, parties, origin reserve, session, destination and route asked for; the
   tuples' inputs only through that commitment (`REQ-AUD-6`).
+- **The core host's revocation list** (`revocations {digest, follows, added, removed}`, `T-030-03`, the milestone reviewer's
+  ruling of 2026-12-03): written by Core when the host starts and whenever the list's digest changes, naming the
+  logins it adds and removes against the list it follows (`follows`, absent for the first), each once and none in
+  both, so an un-revoke reads from the log alone. **A call refused for a revoked login** (`revoked_call {refusal, login, asked, revocations}`, under a fresh id): the transport's
+  refusal before any entry point, citing the receipt of the list in force. Neither carries who revoked: the list
+  changes only through the deployment's reviewed path, and a decided `revoke_login` is a later row. No relation reads
+  either.
 - **A revocation** counts from its admitted `revoke_grant` effect until a `failed` result undoes it
   (`revoked_before_receipt`, `F-025`'s L5); a grant still takes force only from its `done` result.
 

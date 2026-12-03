@@ -23,9 +23,11 @@
 //! | fresh identifiers | 128 bits from the operating system | [`fresh`] |
 //! | the keys | four, resolved by name from the key store, none another | [`keys`] |
 //! | settings | one file, no unknown field | [`settings`] |
+//! | callers | `core-internal`'s commands and reads as JSON over HTTPS, each caller's certificate chained to the operator's root through an accepted intermediate and naming its login; a revoked login reaches nothing | [`transport`], [`calls`] |
 //!
 //! Nothing test-only reaches this crate, and nothing of ours depends on it (`tools/boundary-check`).
 
+pub mod calls;
 pub mod fresh;
 pub mod holding;
 pub mod host;
@@ -37,6 +39,7 @@ pub mod policy;
 pub mod ports;
 pub mod settings;
 pub mod stores;
+pub mod transport;
 
 pub use host::{CoreHost, StartRefused};
 pub use settings::Settings;

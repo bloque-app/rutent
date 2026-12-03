@@ -39,6 +39,11 @@ pub struct Settings {
     pub platform: Platform,
     /// Where the state machine's host runs.
     pub state_machine: StateMachine,
+    /// The operator's CA: its offline root and the intermediates accepted under it (`m4-operator-ca`), which the
+    /// transport holds its callers to and Core's reader link holds each reader host to.
+    pub operator_ca: OperatorCa,
+    /// Core's transport (`T-030-03`): where it listens, its own certificate, and the logins revoked.
+    pub transport: Transport,
     /// Core's adapter for each public network's reader service (`T-020-60`, `DEC-28`).
     pub readers: Readers,
     /// The notices channel.
@@ -235,12 +240,39 @@ pub enum StateMachine {
     },
 }
 
-/// Core's reader link.
+/// The operator's CA (`m4-operator-ca`): an offline root the owner holds, and intermediates whose keys are in the key
+/// store, which issue the leaf certificates online.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperatorCa {
+    /// The root's certificate, PEM: the one anchor of the transport and of the reader link.
+    pub root: PathBuf,
+    /// The intermediates accepted, each by the SHA-256 digest of its certificate (DER) in lower-case hexadecimal. A
+    /// chain through any other is refused before any entry point, even one the root signed; withdrawing an
+    /// intermediate is taking it off this list, in force from the core host's next start (`T-030-03`, `T-033-01`).
+    pub intermediates: Vec<String>,
+}
+
+/// Core's transport (`T-030-03`): `core-internal`'s commands and reads, as JSON over HTTPS with client certificates.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Transport {
+    /// Where it listens.
+    pub listen: SocketAddr,
+    /// The core host's server certificate, then its intermediate, PEM, issued under the operator's CA.
+    pub chain: PathBuf,
+    /// Its private key, PEM, held to the secrets' mode check.
+    pub key: PathBuf,
+    /// The logins revoked: a JSON array of logins, read again for every call, so a revocation is in force from the
+    /// next call. A file that can't be read refuses every call.
+    pub revoked: PathBuf,
+}
+
+/// Core's reader link, anchored on the operator's root and held to its accepted intermediates
+/// ([`OperatorCa`]).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Readers {
-    /// The operator's CA, PEM: the one anchor of the link.
-    pub ca: PathBuf,
     /// Core's client certificate chain, PEM.
     pub chain: PathBuf,
     /// Core's client key, PEM.

@@ -4,12 +4,13 @@
 //! onto a volume that lost them (`T-030-05`'s drill), and exits; the host is then started as on any other day, and its
 //! start runs the log's own checks over what was restored before Core takes a call.
 //!
-//! It starts every port, reopens Core from its log, and then holds Core for its callers. The transport that takes
-//! their calls (`T-030-03`) and the timer that runs Core's schedule (`T-030-04`) are added on this binary; until then it
-//! starts, reports what the platform holds for the operator, and waits to be stopped.
+//! It starts every port, reopens Core from its log, starts the transport (`T-030-03`), and then answers its callers on
+//! the thread that holds Core, one call at a time. The timer that runs Core's schedule (`T-030-04`) is added on this
+//! binary.
 
 use std::process::ExitCode;
 
+use rutent_core_host::transport::{Served, Transport, TransportTls, serve};
 use rutent_core_host::{CoreHost, Settings};
 
 fn main() -> ExitCode {
@@ -41,7 +42,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    let host = match CoreHost::start(&settings) {
+    let mut host = match CoreHost::start(&settings) {
         Ok(host) => host,
         Err(e) => {
             eprintln!("{e}");
@@ -58,14 +59,28 @@ fn main() -> ExitCode {
         host.deployment().name,
         host.log().entries().len()
     );
-    // The seam for `T-030-03`'s transport and `T-030-04`'s timer: until they run here, Core is held and nothing calls it.
-    // Each call they make is followed by a look at `CoreHost::stopped`: a host whose store failed a write or a sync
-    // exits here, for its supervisor to start it again on what the disk holds (R-FSYNC).
-    loop {
-        if let Some(why) = host.stopped() {
-            eprintln!("{why}");
+    let tls = match TransportTls::from_settings(&settings) {
+        Ok(tls) => tls,
+        Err(e) => {
+            eprintln!("the transport: {e}");
             return ExitCode::FAILURE;
         }
-        std::thread::park();
+    };
+    let (transport, asked) = match Transport::start(settings.transport.listen, tls) {
+        Ok(started) => started,
+        Err(e) => {
+            eprintln!("the transport: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    eprintln!("the transport listens on {}", transport.address());
+    // Each call is answered on this thread, and the host is looked at after each: a host whose store failed a write or
+    // a sync exits here, for its supervisor to start it again on what the disk holds (R-FSYNC).
+    match serve(&mut host, &asked, || false) {
+        Served::Stopped(why) => {
+            eprintln!("{why}");
+            ExitCode::FAILURE
+        }
+        Served::Ended => ExitCode::SUCCESS,
     }
 }

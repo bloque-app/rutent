@@ -25,7 +25,10 @@ fn core_host_starts_on_a_fresh_deployment_with_the_settings_staging() {
     let host = CoreHost::start(&deployment.settings()).expect("the host starts");
     assert_eq!(host.deployment().name, "fresh");
     assert!(host.platform_opened().held.is_empty());
-    assert!(host.log().entries().is_empty());
+    assert!(
+        only_the_revocation_list(&host),
+        "the log holds the transport's revocation list alone (`T-030-03`)"
+    );
     assert_eq!(
         host.staging(),
         rutent_prov::module::lifecycle::Staging::new(25, 3_600, 20),
@@ -151,7 +154,7 @@ fn second_core_host_on_the_same_log_is_refused_at_start_up() {
         Ok(_) => panic!("a second host started on the same log"),
     }
     // The second host left the first's log as it was.
-    assert!(first.log().entries().is_empty());
+    assert!(only_the_revocation_list(&first));
     drop(first);
     CoreHost::start(&settings).expect("a host starts once the first has stopped");
 }
@@ -418,7 +421,8 @@ fn core_host_started_again_reopens_core_from_its_log() {
         stated
     };
     let mut host = CoreHost::start(&settings).expect("the host starts again");
-    assert_eq!(host.log().entries().len(), 1);
+    // The revocation list recorded at the first start, unchanged since, and the statement.
+    assert_eq!(host.log().entries().len(), 2);
     // The checkpoints the first host published are acknowledged in the store: none is handed out again.
     let published = host.publication().checkpoints().len();
     assert!(published >= 2, "{published}");
@@ -434,4 +438,15 @@ fn core_host_started_again_reopens_core_from_its_log() {
         }),
         Reply::Given(Said::Yes)
     );
+}
+
+/// Whether the log holds one entry, the transport's revocation list as a fresh host records it at start: empty, naming
+/// no login (`T-030-03`).
+fn only_the_revocation_list(host: &CoreHost) -> bool {
+    use rutent_contracts::core_internal::{Entry, What};
+    matches!(
+        host.log().entries(),
+        [(_, Entry::Verified(v))] if matches!(&v.what,
+            What::Revocations { added, removed, .. } if added.is_empty() && removed.is_empty())
+    )
 }
