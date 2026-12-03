@@ -63,14 +63,45 @@ fn zombie(pid: u32) -> bool {
         .unwrap_or(false)
 }
 
+/// Ends what is left of the process group process `name` led, where its leader has ended: a process it started that
+/// outlived it (a state machine's node holding its store, say) is killed, so the next start finds nothing in its way.
+fn sweep(run: &Run, name: &str) -> Result<(), Failed> {
+    let Some(pid) = std::fs::read_to_string(run.pid_file(name))
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+    else {
+        return Ok(());
+    };
+    end_group(pid)?;
+    let _ = std::fs::remove_file(run.pid_file(name));
+    Ok(())
+}
+
+/// Kills every process left in the group `pid` led, and waits until none is, at most 10 s.
+fn end_group(pid: u32) -> Result<(), Failed> {
+    let until = Instant::now() + Duration::from_secs(10);
+    while group_left(pid) {
+        signal_group(pid, libc::SIGKILL);
+        if Instant::now() > until {
+            return Err(format!(
+                "the processes of group {pid} are left after a KILL"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
 /// Starts `managed` and waits until it is ready. Its pid, or why it isn't ready: it ended first (with the tail of its
-/// log), or it took too long (it is then killed).
+/// log), or it took too long. Either way, every process of its group is then killed, so nothing it started outlives
+/// it; and what a leader that ended earlier left in its group is killed before the start.
 pub fn start(run: &Run, managed: &Managed) -> Result<u32, Failed> {
     use std::io::Write as _;
     use std::os::unix::process::CommandExt as _;
     if let Some(pid) = running(run, managed.name) {
         return Err(format!("{} runs already, pid {pid}", managed.name));
     }
+    sweep(run, managed.name)?;
     let path = run.log(managed.name);
     let mut log = std::fs::OpenOptions::new()
         .create(true)
@@ -99,10 +130,15 @@ pub fn start(run: &Run, managed: &Managed) -> Result<u32, Failed> {
     let until = Instant::now() + managed.within;
     loop {
         if let Ok(Some(status)) = child.try_wait() {
+            let swept = end_group(pid);
             let _ = std::fs::remove_file(run.pid_file(managed.name));
             return Err(format!(
-                "{} ended ({status}) before it was ready; its log says:\n{}",
+                "{} ended ({status}) before it was ready{}; its log says:\n{}",
                 managed.name,
+                swept
+                    .err()
+                    .map(|e| format!(", and {e}"))
+                    .unwrap_or_default(),
                 tail(&path, from)
             ));
         }
@@ -118,6 +154,7 @@ pub fn start(run: &Run, managed: &Managed) -> Result<u32, Failed> {
         if Instant::now() > until {
             signal_group(pid, libc::SIGKILL);
             let _ = child.wait();
+            let _ = end_group(pid);
             let _ = std::fs::remove_file(run.pid_file(managed.name));
             return Err(format!(
                 "{} was not ready within {:?}; its log says:\n{}",
