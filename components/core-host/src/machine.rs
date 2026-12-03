@@ -142,12 +142,17 @@ impl From<WireError> for HostError {
     }
 }
 
-/// A host served by another process over the wire.
+/// A host served by another process over the wire. Dropped, it closes the server's standard input, which ends the
+/// server: `rutent-stm-vos-serve` then stops the nodes it started before it exits, so none of them is left holding its
+/// store for the next start to find locked. A server that hasn't ended within [`SERVER_STOPS_WITHIN`] is killed.
 pub struct Served {
     child: Child,
-    to: ChildStdin,
+    to: Option<ChildStdin>,
     from: BufReader<ChildStdout>,
 }
+
+/// How long a dropped [`Served`] waits for its server to end once its input is closed, before it kills it.
+pub const SERVER_STOPS_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn unavailable(reason: impl Into<String>) -> HostError {
     HostError::Unavailable {
@@ -176,7 +181,11 @@ impl Served {
                 .take()
                 .ok_or_else(|| unavailable("no stdout"))?,
         );
-        let mut served = Served { child, to, from };
+        let mut served = Served {
+            child,
+            to: Some(to),
+            from,
+        };
         match served.call(&Request::Open)? {
             Answer::Done => Ok(served),
             other => Err(unavailable(format!("the server opened no host: {other:?}"))),
@@ -186,9 +195,12 @@ impl Served {
     fn call(&mut self, request: &Request<'_>) -> Result<Answer, HostError> {
         let mut line = serde_json::to_vec(request).map_err(|e| unavailable(e.to_string()))?;
         line.push(b'\n');
-        self.to
-            .write_all(&line)
-            .and_then(|()| self.to.flush())
+        let to = self
+            .to
+            .as_mut()
+            .ok_or_else(|| unavailable("the server is stopping"))?;
+        to.write_all(&line)
+            .and_then(|()| to.flush())
             .map_err(|e| unavailable(format!("the server: {e}")))?;
         let mut answer = String::new();
         let read = self
@@ -207,6 +219,14 @@ impl Served {
 
 impl Drop for Served {
     fn drop(&mut self) {
+        drop(self.to.take());
+        let until = std::time::Instant::now() + SERVER_STOPS_WITHIN;
+        while std::time::Instant::now() < until {
+            match self.child.try_wait() {
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Ok(Some(_)) | Err(_) => return,
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
