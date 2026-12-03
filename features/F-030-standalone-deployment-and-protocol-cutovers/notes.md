@@ -100,11 +100,13 @@ run resumes (`schedule::resume`). Only then is the state machine fed and a call 
   admission and confirmation are decided commands, carried by `T-030-03`'s transport). What's missing is that release
   store, written when a release is admitted and read in accepted order at start-up. Per `T-033-01`'s text, this is a fix
   row of `F-030`; its drill (`restored platform re-admits releases in the order they were accepted`) tests it.
-- **Two named tests of the row are not written:** `secret uses of the production proxy reach the log` (`REQ-MDL-8`) and
-  `core host reopened mid order carries the order on` (`NFR-6`). Both need an order in flight in the core host, and the
-  host can't start one yet:
+- **Two named tests moved to `T-030-02`:** `secret uses of the production proxy reach the log` (`REQ-MDL-8`) and
+  `core host reopened mid order carries the order on` (`NFR-6`), by the engineer's ruling of 2026-12-02 on #365
+  (`agents/builder-a/RULING-T-030-01-tests.md`); `PLAN.md` moves both names to `T-030-02`'s tests in one hunk. Both need
+  an order in flight in the core host, and the host can't start one yet. Four pieces are missing, and `T-030-02`, the
+  first row that runs an order end to end in the core host, picks them up:
   1. commands on an order reach Core only through intake's desk, which is crate-private; the public entry is
-     `T-030-03`'s transport;
+     `T-030-03`'s transport, and intake's calls on it are `T-030-15`'s;
   2. the host quotes from no advertised prices: where a corridor's prices come from is the first corridor's
      (`m4-first-corridor`, `F-031`), so no quote is made, failing closed;
   3. Core's catalogue rebuild is given no grant terms, so a log holding a grant refuses to reopen
@@ -115,8 +117,8 @@ run resumes (`schedule::resume`). Only then is the state machine fed and a call 
   dev-dependencies as the reader host is held in the scenarios. That gives the tests modules, but not 1 to 3. The
   wiring both tests would check is in place (`ProxyUses`; reopen and resume through Core's own path), and
   `core_host_started_again_reopens_core_from_its_log` covers a reopen with no order. Raised to the engineer, with a
-  proposal to move both tests to `T-030-02`, whose deployment runs an order end to end. Until ruled, the row is partly
-  met.
+  proposal to move both tests to `T-030-02`, whose deployment runs an order end to end; the engineer accepted it
+  (2026-12-02). This row was taken over by builder B on 2026-12-03 to land it.
 - **Core's closing reports no executed price** and **no module states terms** in production: `T-020-47` and `F-031`,
   as §4.4's table says.
 
@@ -161,7 +163,7 @@ Tests: `production_assembly_depends_on_no_test_only_crate_or_feature` (the fixtu
 
   The settings rule-off also turns the identifiers test red, since that test checks that a `seed` field is refused.
 
-  **Three rules no test catches yet**, each tied to the two tests above that wait on the engineer:
+  **Three rules no test catches yet**, each tied to the two tests above, now `T-030-02`'s:
   - *Core reopened from the log.* A fresh deployment's log holds no order, decision or setting, so a Core that never
     reopens holds what a reopened one does. The evidence needs an order or a decided command in the log, and both come
     through `T-030-03`'s transport; `core host reopened mid order carries the order on` turns red on this rule.
