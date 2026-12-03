@@ -1522,6 +1522,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "rutent-core-host"
+version = "0.0.0"
+dependencies = [
+ "ed25519-dalek",
+ "getrandom 0.3.4",
+ "rcgen",
+ "rutent-contracts",
+ "rutent-core-audit",
+ "rutent-core-authz",
+ "rutent-core-orch",
+ "rutent-prov",
+ "rutent-stm",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "rutent-core-orch"
 version = "0.0.0"
 dependencies = [

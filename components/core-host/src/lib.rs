@@ -1,0 +1,40 @@
+//! The production assembly (`T-030-01`, `REQ-OPS-4`): the core host, which wires Core's ports to a real deployment and
+//! takes the scenario assembly's role in production.
+//!
+//! Core's three parts (`CMP-CORE-ORCH`, `CMP-CORE-AUTHZ`, `CMP-CORE-AUDIT`) and the four libraries run in this one
+//! process, so the log's two handles stay apart as `F-025` records them (R-HANDLES): the policy engine holds the policy
+//! handle, and nothing else does ([`policy::PolicyHandle`]); orchestration holds the general handle alone
+//! ([`host::GeneralHandle`]).
+//!
+//! | Port | What the core host gives | Module |
+//! |---|---|---|
+//! | the log, the checkpoint store | files, the log's locked while the host runs | [`stores`] |
+//! | the evidence store | a directory, bound to the log | [`stores`] |
+//! | the platform | opened on its file record, the production credential proxy and egress layer, the settings' staging | [`platform`] |
+//! | the proxy's records of use | drained by Core into the log with each segment's operation and stuck order's move | [`platform::ProxyUses`] |
+//! | the state machine's host | the served VOS host or the purpose-built store, fed every input the log takes | [`machine`] |
+//! | the reader adapter | Core's link, on the settings' certificates and hosts | [`host`] |
+//! | the notices channel | an outbox file | [`notices`] |
+//! | the clock | the system's, one for Core, policy and the log | [`host`] |
+//! | policy | `CMP-CORE-AUTHZ`'s engine over Core's sources and the deployment's registers | [`policy`] |
+//! | the registers | the settings' registers; filings forwarded to Core's sources; the holding register with each asset | [`policy`], [`holding`] |
+//! | fresh identifiers | 128 bits from the operating system | [`fresh`] |
+//! | the keys | files, one per purpose | [`keys`] |
+//! | settings | one file, no unknown field | [`settings`] |
+//!
+//! Nothing test-only reaches this crate, and nothing of ours depends on it (`tools/boundary-check`).
+
+pub mod fresh;
+pub mod holding;
+pub mod host;
+pub mod keys;
+pub mod machine;
+pub mod notices;
+pub mod platform;
+pub mod policy;
+pub mod ports;
+pub mod settings;
+pub mod stores;
+
+pub use host::{CoreHost, StartRefused};
+pub use settings::Settings;

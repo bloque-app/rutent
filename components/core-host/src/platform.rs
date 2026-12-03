@@ -1,0 +1,447 @@
+//! The module platform as the core host opens and reaches it (`T-030-01`'s ports; `T-013-10`, `T-013-11`).
+//!
+//! **Opened on its record.** The platform keeps what it carried out, its releases' state and who accepted each in a
+//! file record ([`FileRecord`]), created empty on the first start and opened on every later one
+//! ([`Platform::open`]): a repeat after a restart is answered as one in the same run is (`INV-8`). A record that
+//! didn't end with the platform's clean close holds every provider's releases until the operator confirms them
+//! (`unclean-end-release-hold`'s default), which the host reports as it starts ([`Opened::held`]) and never confirms
+//! itself: the operator's confirmation is a decided command (`T-020-49`), which `T-030-03`'s transport carries.
+//!
+//! **The production world.** The credential proxy over each role's vault bucket, the egress layer over the operating
+//! system's resolver behind a [`ThreadedResolver`] and a [`TlsConnector`] that trusts only the roots the settings name
+//! (`T-014-05`, `B-17`, `B-18`).
+//!
+//! **Staging** is the settings', never `Lifecycle::default()`.
+//!
+//! **One platform, two ports.** Core's segments and stuck orders reach the platform's modules ([`Modules`]) and the
+//! proxy's records of use ([`Uses`]) in one step: each is a view of one [`RefCell`] over the platform, borrowed one call
+//! at a time ([`Shared`], [`ProxyUses`]), so a use the production proxy records in a segment's operation or a stuck
+//! order's move is drained by Core into the log with that operation (`REQ-MDL-8`, `F-024`'s notes). Core's rounds,
+//! reversals and landings take no records of use: a use in one of their calls waits in the proxy until the next drain,
+//! naming its transaction (`F-030`'s notes).
+
+use std::cell::RefCell;
+use std::path::Path;
+use std::time::Duration;
+
+use rutent_contracts::core_internal::Effect;
+use rutent_contracts::module_interface::{Identifier, PlatformRefusal};
+use rutent_contracts::provider_role::{JudgementOutcome, JudgementResult, ResultBody};
+use rutent_contracts::provider_role::{Operation, Statement};
+use rutent_contracts::router_api::{DecisionRecord, Id};
+use rutent_core_orch::rounds::Providers;
+use rutent_core_orch::segments::{Answered, Modules, Uses};
+use rutent_prov::catalogue::Instant;
+use rutent_prov::egress::{SystemResolver, ThreadedResolver, TlsConnector};
+use rutent_prov::module::children::Paths;
+use rutent_prov::module::lifecycle::{LifecycleRefusal, SegmentRecord, Staging};
+use rutent_prov::module::platform::Platform;
+use rutent_prov::module::record::FileRecord;
+use rutent_prov::module::types::{Envelope, Events, Handled};
+use rutent_prov::proxy::{
+    CredentialProxy, HttpsTransport, InvalidSettings, KvResolver, ProxySettings, RouteNotNamed,
+    Token, Use, kv_bucket,
+};
+
+use crate::settings;
+
+/// The platform's world in production (`T-014-05`).
+pub type ProductionWorld = rutent_prov::proxy::ProductionWorld<
+    KvResolver<HttpsTransport>,
+    ThreadedResolver<SystemResolver>,
+    TlsConnector,
+>;
+
+/// The module platform the core host runs.
+pub type CorePlatform = Platform<ProductionWorld>;
+
+/// Why the platform didn't open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlatformRefused(pub String);
+
+/// What opening the platform found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Opened {
+    /// The providers whose releases the platform holds until the operator confirms them, each with the versions it
+    /// holds: the record it opened on didn't end with a clean close (`T-013-11`).
+    pub held: Vec<(String, Vec<String>)>,
+}
+
+/// The staging `setting` names.
+///
+/// # Errors
+///
+/// Where its share isn't 1 to 100.
+pub fn staging(setting: settings::Staging) -> Result<Option<Staging>, PlatformRefused> {
+    match setting {
+        settings::Staging::AtOnce => Ok(None),
+        settings::Staging::Staged {
+            share_percent,
+            window_seconds,
+            minimum_operations,
+        } => Staging::new(share_percent, window_seconds, minimum_operations)
+            .map(Some)
+            .ok_or_else(|| PlatformRefused("a staged share is 1 to 100 percent".to_owned())),
+    }
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, PlatformRefused> {
+    std::fs::read(path).map_err(|e| PlatformRefused(format!("{}: {e}", path.display())))
+}
+
+/// The production world `settings` describe, for the deployment `envelope` names: the proxy's settings read and checked,
+/// each role's bucket reached over HTTPS with its token, and the egress layer over the system's resolver and the roots.
+///
+/// # Errors
+///
+/// Where a file can't be read, the proxy's settings are refused or name another deployment, a role has no token, or
+/// the roots aren't certificates.
+pub fn world(
+    settings: &settings::Platform,
+    envelope: &Envelope,
+) -> Result<ProductionWorld, PlatformRefused> {
+    let text = String::from_utf8(read(&settings.proxy)?)
+        .map_err(|_| PlatformRefused("the proxy's settings aren't text".to_owned()))?;
+    let proxy_settings =
+        ProxySettings::from_json(&text).map_err(|e| PlatformRefused(e.to_string()))?;
+    if proxy_settings.deployment != envelope.deployment {
+        return Err(PlatformRefused(
+            "the proxy's settings name another deployment".to_owned(),
+        ));
+    }
+    let proxy = CredentialProxy::new(&proxy_settings, |role, role_settings| {
+        let path = settings
+            .tokens
+            .get(role)
+            .ok_or_else(|| InvalidSettings(format!("the role {role} has no token")))?;
+        let bytes = crate::keys::read_secret(path).map_err(|e| InvalidSettings(e.0))?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| InvalidSettings(format!("{}: not text", path.display())))?;
+        let token = Token::new(text.trim_end())
+            .ok_or_else(|| InvalidSettings(format!("the role {role}'s token is not a token")))?;
+        let transport = HttpsTransport::for_role(role_settings)
+            .map_err(|e| InvalidSettings(format!("the role {role}'s store: {e}")))?;
+        kv_bucket(role_settings, token, transport)
+    })
+    .map_err(|e: InvalidSettings| PlatformRefused(e.to_string()))?;
+    let connector = TlsConnector::new(&read(&settings.egress_roots)?)
+        .map_err(|e| PlatformRefused(format!("the egress roots: {e:?}")))?;
+    Ok(rutent_prov::proxy::ProductionWorld::new(
+        proxy,
+        ThreadedResolver::new(SystemResolver),
+        connector,
+    ))
+}
+
+/// The platform `settings` describe, over `world`, on its record: created empty where there is none, opened where
+/// there is; then staged and given its deadline as the settings say.
+///
+/// # Errors
+///
+/// Where the record can't be made or opened (another platform holds it, among others), or the platform refuses it.
+pub fn open(
+    settings: &settings::Platform,
+    world: ProductionWorld,
+    envelope: Envelope,
+) -> Result<(CorePlatform, Opened), PlatformRefused> {
+    let refused = |e: std::io::Error| {
+        PlatformRefused(format!(
+            "the platform's record {}: {e}",
+            settings.record.display()
+        ))
+    };
+    let record = match std::fs::symlink_metadata(&settings.record) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            FileRecord::create(&settings.record).map_err(refused)?
+        }
+        _ => FileRecord::open(&settings.record).map_err(refused)?,
+    };
+    let mut platform = Platform::open(
+        Paths::new(&settings.executables),
+        world,
+        envelope,
+        Box::new(record),
+    )
+    .map_err(PlatformRefused)?;
+    platform.set_staging(staging(settings.staging)?);
+    platform.set_deadline(Duration::from_millis(settings.deadline_ms));
+    let providers: Vec<String> = platform
+        .lifecycle()
+        .providers()
+        .map(str::to_owned)
+        .collect();
+    let held = providers
+        .into_iter()
+        .filter_map(|p| {
+            let versions = platform.awaiting_confirmation(&p)?;
+            Some((p, versions.into_iter().collect()))
+        })
+        .collect();
+    Ok((platform, Opened { held }))
+}
+
+/// The platform, as Core's segments, reversals, rounds and stuck orders reach it, one call at a time.
+pub struct Running<'a> {
+    /// The platform.
+    pub platform: &'a mut CorePlatform,
+}
+
+/// Hands `question` to `provider`'s module and answers what came back: a verifier's judgement as its own signed
+/// statement, any other result as itself (`T-024-18`).
+fn ask_platform(platform: &mut CorePlatform, provider: &Id, question: &[u8]) -> Option<Vec<u8>> {
+    let operation: Statement<Operation> = serde_json::from_slice(question).ok()?;
+    match platform.handle(provider.as_str(), &operation) {
+        Handled::Answered(result) => match result.statement {
+            ResultBody::Judgement(JudgementResult {
+                outcome: JudgementOutcome::Judged(judged),
+            }) => serde_json::to_vec(&*judged.judgement).ok(),
+            _ => serde_json::to_vec(&*result).ok(),
+        },
+        Handled::Refused(_) => None,
+    }
+}
+
+impl Providers for Running<'_> {
+    fn ask(&mut self, provider: &Id, question: &[u8]) -> Option<Vec<u8>> {
+        ask_platform(self.platform, provider, question)
+    }
+}
+
+impl Modules for Running<'_> {
+    fn operation_deadline(&self) -> Duration {
+        Modules::operation_deadline(&*self.platform)
+    }
+
+    fn begin_segment(
+        &mut self,
+        provider: &Id,
+        transaction: &Identifier,
+    ) -> Result<String, PlatformRefusal> {
+        Modules::begin_segment(self.platform, provider, transaction)
+    }
+
+    fn name_calls(
+        &mut self,
+        transaction: &Identifier,
+        record: &DecisionRecord,
+        at: (usize, usize),
+        segment: &Identifier,
+    ) -> Result<usize, RouteNotNamed> {
+        Modules::name_calls(self.platform, transaction, record, at, segment)
+    }
+
+    fn carry_out(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        operation: &Statement<Operation>,
+    ) -> Answered {
+        Modules::carry_out(self.platform, effect, provider, operation)
+    }
+
+    fn status(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        asking: &Id,
+        about: &Statement<Operation>,
+    ) -> Answered {
+        Modules::status(self.platform, effect, provider, asking, about)
+    }
+
+    fn ask_for_record(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        question: &Statement<Operation>,
+    ) -> Answered {
+        Modules::ask_for_record(self.platform, effect, provider, question)
+    }
+
+    fn ask_for_balance(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        question: &Statement<Operation>,
+    ) -> Answered {
+        Modules::ask_for_balance(self.platform, effect, provider, question)
+    }
+
+    fn repeat_operation(&mut self, effect: &Effect, provider: &Id, transaction: &Id) -> Answered {
+        Modules::repeat_operation(self.platform, effect, provider, transaction)
+    }
+
+    fn recorded_answer(&mut self, effect: &Effect, provider: &Id, transaction: &Id) -> Answered {
+        Modules::recorded_answer(self.platform, effect, provider, transaction)
+    }
+
+    fn take_events(&mut self) -> Events {
+        Modules::take_events(self.platform)
+    }
+
+    fn end_segment(&mut self, transaction: &Identifier) -> Option<SegmentRecord> {
+        Modules::end_segment(self.platform, transaction)
+    }
+
+    fn end_calls(&mut self, transaction: &Identifier) {
+        Modules::end_calls(self.platform, transaction);
+    }
+
+    fn staged(&self, provider: &Id) -> Option<String> {
+        Modules::staged(&*self.platform, provider)
+    }
+
+    fn promote(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        by: &Id,
+        at: Instant,
+    ) -> Result<String, LifecycleRefusal> {
+        Modules::promote(self.platform, effect, provider, by, at)
+    }
+}
+
+impl rutent_core_orch::schedule::ReversalPlatform for Running<'_> {
+    fn modules(&mut self) -> &mut dyn Modules {
+        self
+    }
+
+    fn providers(&mut self) -> &mut dyn Providers {
+        self
+    }
+}
+
+/// The platform's modules, shared with the proxy's records of use ([`ProxyUses`]) and the holding accounts' wallets.
+pub struct Shared<'a, 'b>(pub &'a RefCell<Running<'b>>);
+
+impl Providers for Shared<'_, '_> {
+    fn ask(&mut self, provider: &Id, question: &[u8]) -> Option<Vec<u8>> {
+        self.0.borrow_mut().ask(provider, question)
+    }
+}
+
+impl Modules for Shared<'_, '_> {
+    fn operation_deadline(&self) -> Duration {
+        self.0.borrow().operation_deadline()
+    }
+
+    fn begin_segment(
+        &mut self,
+        provider: &Id,
+        transaction: &Identifier,
+    ) -> Result<String, PlatformRefusal> {
+        self.0.borrow_mut().begin_segment(provider, transaction)
+    }
+
+    fn name_calls(
+        &mut self,
+        transaction: &Identifier,
+        record: &DecisionRecord,
+        at: (usize, usize),
+        segment: &Identifier,
+    ) -> Result<usize, RouteNotNamed> {
+        self.0
+            .borrow_mut()
+            .name_calls(transaction, record, at, segment)
+    }
+
+    fn carry_out(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        operation: &Statement<Operation>,
+    ) -> Answered {
+        self.0.borrow_mut().carry_out(effect, provider, operation)
+    }
+
+    fn status(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        asking: &Id,
+        about: &Statement<Operation>,
+    ) -> Answered {
+        self.0.borrow_mut().status(effect, provider, asking, about)
+    }
+
+    fn ask_for_record(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        question: &Statement<Operation>,
+    ) -> Answered {
+        self.0
+            .borrow_mut()
+            .ask_for_record(effect, provider, question)
+    }
+
+    fn ask_for_balance(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        question: &Statement<Operation>,
+    ) -> Answered {
+        self.0
+            .borrow_mut()
+            .ask_for_balance(effect, provider, question)
+    }
+
+    fn repeat_operation(&mut self, effect: &Effect, provider: &Id, transaction: &Id) -> Answered {
+        self.0
+            .borrow_mut()
+            .repeat_operation(effect, provider, transaction)
+    }
+
+    fn recorded_answer(&mut self, effect: &Effect, provider: &Id, transaction: &Id) -> Answered {
+        self.0
+            .borrow_mut()
+            .recorded_answer(effect, provider, transaction)
+    }
+
+    fn take_events(&mut self) -> Events {
+        self.0.borrow_mut().take_events()
+    }
+
+    fn end_segment(&mut self, transaction: &Identifier) -> Option<SegmentRecord> {
+        self.0.borrow_mut().end_segment(transaction)
+    }
+
+    fn end_calls(&mut self, transaction: &Identifier) {
+        self.0.borrow_mut().end_calls(transaction);
+    }
+
+    fn staged(&self, provider: &Id) -> Option<String> {
+        self.0.borrow().staged(provider)
+    }
+
+    fn promote(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        by: &Id,
+        at: Instant,
+    ) -> Result<String, LifecycleRefusal> {
+        self.0.borrow_mut().promote(effect, provider, by, at)
+    }
+}
+
+impl rutent_core_orch::schedule::ReversalPlatform for Shared<'_, '_> {
+    fn modules(&mut self) -> &mut dyn Modules {
+        self
+    }
+
+    fn providers(&mut self) -> &mut dyn Providers {
+        self
+    }
+}
+
+/// The production proxy's records of use, as Core drains them after each operation (`CredentialProxy::take_uses`,
+/// `REQ-MDL-8`): never `NoProxy`, which records none.
+pub struct ProxyUses<'a, 'b>(pub &'a RefCell<Running<'b>>);
+
+impl Uses for ProxyUses<'_, '_> {
+    fn take_uses(&mut self) -> Vec<Use> {
+        self.0.borrow_mut().platform.world.proxy().take_uses()
+    }
+}
