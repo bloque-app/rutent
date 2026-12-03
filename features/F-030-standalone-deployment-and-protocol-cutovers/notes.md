@@ -611,3 +611,107 @@ gains a valid fixture with needs and no input, and an invalid one with neither.
 | a repeat after a reopen is held to its needs | the same two |
 
 A session is bounded to fifteen minutes by policy (`LONGEST_SESSION_SECS`); the tests open ten.
+
+## T-030-02: the standalone deployment (partial)
+
+Built by builder C. This first part is the deployment, its CI job, and the tests that need no order in flight.
+
+### What is built
+
+- **The supervisor**, `rutent-standalone` (`deployment/standalone/`, its `README.md`). `make RUN` writes a run: the CA
+  made for it (a root, the intermediate the settings accept, and every leaf under it: the transport's, Core's on the
+  reader link, the reader host's, and each caller's, naming its login in a `urn:rutent:login:` URI), the core host's
+  settings, the reader host's configuration, the deployment's four key seeds and the key store's token (each secret
+  owner-only), and `harness.json`. `up` starts the key store, the core host and the reader host, each ready before
+  the next. `kill` (any signal, to the process group), `start`, `restart`, `status` and `processes` control them; the
+  host actions `lose-volume`, `restore`, `tamper-copy` and `untamper-copy` are refused while the core host runs;
+  `digest` gives the log's store and copy, and the evidence store and its copy, by SHA-256; `down` stops the run.
+- **What runs.** The core host, on its settings, with the state machine on three VOS replicas served by
+  `rutent-stm-vos-serve` as its child; the reader host; the key store. `RUN/copies` stands for the copies kept off the
+  core host's host, and `RUN/publication` for the checkpoints' publication point. Each process runs in a process group
+  of its own. Nothing that integrates with rutent is present.
+- **The harness**, `rutent-deployment-bdd` (`deployment/bdd/`). It is handed `harness.json` and nothing else of the
+  run, named by `RUTENT_STANDALONE`; every test fails without it. Calls go through the release `rutent-core-call`, or
+  as an agent's plain HTTPS; processes are controlled through `rutent-standalone`'s command line.
+- **The workspace.** `deployment/` is a workspace of its own, with its own lock, both members MIT and on no crate of
+  rutent's (the engineer's ruling of 2026-12-03, (a)); `licences/RECORD` lists them.
+- **The state machine's restart** (the milestone reviewer's ruling of 2026-12-03, in `PLAN.md`'s row). The host server
+  refused an existing cluster directory: rutent's own code, `F-010`'s (`VosHarness::fresh`, which the server always
+  called). Now `VosHarness::fresh` records the cluster's members (`members`: replicas and spares) and still refuses an
+  existing directory, so an import still needs an empty one; `VosHarness::attach` hands back the store of an existing
+  cluster, nothing removed, once its recorded members are the harness's. The server attaches a cluster already under
+  its directory and opens it, its nodes started again on their own data; a member mismatch exits non-zero with the
+  reason before any node starts; an import there is refused. The core host feeds it the whole log again
+  (`machine.rs`), each input it holds answered with its first record. The supervisor never clears `RUN/stm`.
+  `T-030-06` builds on this: its three replicas reattach to their cluster, never wiped, since a wipe there loses a
+  replica's state.
+- **The job**, `.github/workflows/deployment.yml`: builds VOS and the release binaries on the runner, writes the
+  release manifest of their digests, checks the deployment's workspace's format, lint and documentation, brings the
+  run up on three VOS replicas, runs the harness's tests one at a time, and uploads the processes' logs.
+  `stm-vos.yml` now runs on this row's branches too, for the reattach test.
+
+### Readings (reversible)
+
+1. **The state machine reattaches.** A directory that holds a cluster's directory (`h1`) is attached, whether or not a
+   node ever started in it: `fresh` writes the members' record before the first node starts, so a server that ended
+   in between leaves a directory an open then starts afresh. A directory with no members' record is refused.
+2. **The key store** is the development key-store container `ci.yml` pins by digest (the engineer's ruling, (c)),
+   run through `docker` on a loopback port over plain HTTP, which `KeyStoreSettings` allows on loopback for
+   development. Its storage is in memory, so each start writes the four keys again from the run's seeds. Its token is
+   the run's, handed to the container through `docker`'s environment, never on a command line. It is no process of the
+   supervisor's groups, and no release binary.
+3. **The publication point is read as a public artefact.** `harness.json` names it beside the transport: the drill
+   compares what it holds before and after.
+4. **Losing the volume is a host action.** `lose-volume` moves `RUN/host` aside, under `RUN/lost`, for the logs, and
+   puts an empty directory in its place; the copies, the publication point and the state machine's cluster are not on
+   it. The copy's tampering is a host action too, and the stores' digests are read through the supervisor, never by
+   the harness from the host's files.
+5. **The purpose-built store is for local runs only.** VOS's nodes need Linux (6.7 or later, with userfaultfd
+   write-protect); `--state-machine purpose-built` runs the core host's purpose-built store for a run on another host.
+   CI runs VOS.
+6. **The reader host is undumpable** (`jail::harden_host`), so its `/proc` entries are root's. The test of the release
+   binaries reads its executable through `sudo -n`, which the runner allows; where `sudo` can't, the test fails.
+7. **The reader host runs with no reader.** Its configuration admits an empty list, so it starts and listens; the
+   readers come with `T-031-02`'s.
+8. **No provider process runs.** The platform starts one for a release it admits; the host admits none yet.
+9. **Checkpoints every 5 s from the run's start**, so a test sees one published within seconds; a schedule begun far
+   before the start would be caught up 64 a tick, each tick long (`T-030-04` above).
+10. **The callers.** The operator's login holds `grant_read` and `setting:operator_fee`; a regulator's examiner reads
+    the trail by a permission the operator grants it over the transport.
+
+### What waits, and on what
+
+- **The end-to-end order** (`standalone deployment runs an order end to end with no higher order platform`),
+  `T-030-01`'s two moved tests (`secret uses of the production proxy reach the log`,
+  `core host reopened mid order carries the order on`): they wait on #386 (`T-030-15`'s intake on the transport) and on
+  `T-030-16` (the prices Core quotes from, grant terms, and a release store with admission and re-admission; builder B,
+  the engineer's ruling of 2026-12-03). No placeholder is built for them. **The row stays open for them.**
+- **Readers on a network:** `T-031-02` part 2's reader (builder E).
+- **`T-030-05`'s drill against the deployment** is here (`deployment/bdd/tests/restore.rs`); its run id below closes
+  what `T-030-05`'s notes left open.
+
+### Tests
+
+In `deployment/bdd/tests/`, against the deployment:
+- `deployments_processes_start_from_the_release_binaries_alone` (`REQ-OPS-4`; Linux only);
+- `harness_reaches_the_deployment_only_through_its_transport` (`REQ-OPS-5`);
+- `core_host_restarted_rebuilds_its_state_from_the_log_and_leaves_the_log_and_its_copies_unchanged` (`NFR-6`,
+  `REQ-OPS-4`; the engineer's ruling);
+- `log_and_checkpoints_restored_on_the_deployment_from_their_copies_keep_every_receipt_and_the_publication_point` and
+  `tampered_copy_of_the_log_restores_but_the_core_host_refuses_to_start_and_its_transport_never_listens`
+  (`T-030-05`'s drill).
+
+In `components/stm/vos-program/client/tests/vos_node.rs`, on Linux in `stm-vos.yml`:
+`three_vos_nodes_reattached_to_their_directory_keep_every_record_and_a_restarted_replica_catches_up` (three replicas
+take an order and stop whole; an import and a one-replica harness are refused on their directory; a new harness
+reattaches them; they take a second order while one replica is down; that replica catches up).
+
+**CI run:** `deployment.yml` run id (builder C fills it in); `stm-vos.yml` run id (builder C fills it in).
+
+**Local checks** (macOS, on `db2eb87f`): the deployment's workspace's fmt, clippy (`-D warnings`) and `cargo doc`
+(`-D warnings`); the VOS client and host server's clippy and the client's `cargo doc` (`--features vos`; compiled, not
+run: VOS's nodes need Linux); plan-check and tag-check, strict, 0 findings; plan-names, report mode, 0; licence-check;
+`rutent-records`' and `rutent-boundary-check`'s tests; the contract guard against `origin/m4`. The deployment made and
+brought up here with `--state-machine purpose-built` and the key-store container: four of the five deployment tests
+pass against it (the restart, both drills, and the transport test); the release binaries' test fails here, as it
+must off Linux, since it reads `/proc`.
