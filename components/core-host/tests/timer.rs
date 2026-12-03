@@ -261,11 +261,32 @@ fn tick_past_its_bound_raises_a_signal() {
     // A bound of two periods of 100 ms: a tick held a second is past it.
     let deployment = deployment("timer-late", 100, 2, 3);
     let (mut host, mut timer) = warmed(&deployment);
+    // The running tick, read from another thread as the binary's watchdog and `T-033-02`'s exporter read it: a tick
+    // that hangs is seen while it runs, not only once it returns (the row reviewer's L1 on #385).
+    let running = timer.running();
+    assert_eq!(running.running_for(Instant::now()), None, "no tick runs");
+    let watcher = {
+        let running = running.clone();
+        std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < until {
+                if running.past_bound(Instant::now()) {
+                    let raised = running.signal_if_past_bound(Instant::now());
+                    let again = running.signal_if_past_bound(Instant::now());
+                    return Some((raised, again));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            None
+        })
+    };
     let ticks = Cell::new(0);
+    let seen_while_running = Cell::new(false);
     let mut tick = |host: &mut CoreHost| {
         ticks.set(ticks.get() + 1);
         if ticks.get() == 2 {
             std::thread::sleep(Duration::from_secs(1));
+            seen_while_running.set(running.past_bound(Instant::now()));
         }
         host.tick()
     };
@@ -277,6 +298,16 @@ fn tick_past_its_bound_raises_a_signal() {
         timer.last()
     );
     serve(&mut host, &mut timer, || ticks.get() >= 2, &mut tick);
+    assert!(
+        seen_while_running.get(),
+        "the running tick read past its bound"
+    );
+    assert_eq!(
+        watcher.join().expect("the watcher"),
+        Some((true, false)),
+        "another thread raised the signal for the running tick, once"
+    );
+    assert!(!timer.running_past_bound(Instant::now()), "and it ended");
     let late = timer
         .signals()
         .late

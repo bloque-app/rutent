@@ -78,6 +78,8 @@ fn main() -> ExitCode {
     // Each call and each tick runs on this thread, and the host is looked at after each: a host whose store failed a
     // write or a sync exits here, for its supervisor to start it again on what the disk holds (R-FSYNC).
     let mut timer = Timer::new(&settings.tick);
+    // A tick that hangs raises the late signal while it runs, from a thread of its own (`T-030-04`).
+    let _watchdog = rutent_core_host::timer::watch(timer.running(), timer.period());
     match serve(&mut host, &asked, &mut timer, || false) {
         Served::Stopped(why) => {
             eprintln!("{why}");

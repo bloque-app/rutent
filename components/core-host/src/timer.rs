@@ -19,7 +19,13 @@
 //!   tick runs; failures in a row past their bound ([`FAILURES_IN_A_ROW`] in the example file) raise a signal, until a
 //!   tick succeeds. Nothing stops the timer but the host's own stop. The signals are kept for `T-033-02` to export
 //!   ([`Timer::signals`], [`Timer::last`]) and written to the standard error once, when each is raised.
+//! - **A tick that hangs.** A tick's length is known only once it returns, so a tick stuck in a job would raise nothing
+//!   by that alone. The running tick's start is kept where another thread reads it ([`Timer::running`], a
+//!   [`RunningTick`]): the binary's watchdog ([`watch`]) raises the late signal for a tick still running past its bound,
+//!   once, and `T-033-02`'s exporter reads the same (the row reviewer's L1 on #385).
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -95,7 +101,10 @@ pub fn check(tick: &Tick, cadences: &Cadences) -> Result<(), TickRefused> {
 }
 
 /// What the jobs of `round` reported as why they stopped: a tick's errors. A holding account not read is no error of
-/// the tick's: the check raises it to the operator itself, and reads it again on its own cadence.
+/// the tick's: the check raises it to the operator itself, and reads it again on its own cadence. Nor is a job's
+/// outcome for one order or segment (a status question not put, a part the watch couldn't time, a stuck move's report
+/// not taken, an executed price unreported): each is that order's, which its own job records and tries again, and the
+/// job itself ran; a job that stopped is one that reports why it stopped as a whole.
 pub fn errors(round: &Round) -> Vec<String> {
     let mut errors = Vec::new();
     for late in &round.late {
@@ -152,15 +161,98 @@ pub struct Timer {
     failures: u32,
     last: Option<Ticked>,
     signals: Signals,
+    running: RunningTick,
+}
+
+/// The tick running now, if one is, read from any thread: what tells a tick that hangs (`T-033-02`'s exporter and the
+/// binary's watchdog read it). A clone reads the same timer.
+#[derive(Debug, Clone)]
+pub struct RunningTick {
+    /// The instant the timer counts from.
+    origin: Instant,
+    /// The running tick's start, in milliseconds after `origin` and one more, so that zero is no tick running.
+    started: Arc<AtomicU64>,
+    /// The start of the last tick the watchdog raised the late signal for, in the same count.
+    raised: Arc<AtomicU64>,
+    /// The bound a tick is late past.
+    bound: Duration,
+}
+
+impl RunningTick {
+    fn new(bound: Duration) -> Self {
+        Self {
+            origin: Instant::now(),
+            started: Arc::new(AtomicU64::new(0)),
+            raised: Arc::new(AtomicU64::new(0)),
+            bound,
+        }
+    }
+
+    fn begin(&self, at: Instant) {
+        let millis = u64::try_from(at.saturating_duration_since(self.origin).as_millis())
+            .unwrap_or(u64::MAX - 1);
+        self.started.store(millis + 1, Ordering::SeqCst);
+    }
+
+    fn end(&self) {
+        self.started.store(0, Ordering::SeqCst);
+    }
+
+    /// How long the tick running now has run at `now`, if one is running.
+    pub fn running_for(&self, now: Instant) -> Option<Duration> {
+        match self.started.load(Ordering::SeqCst) {
+            0 => None,
+            started => {
+                let at = self.origin + Duration::from_millis(started - 1);
+                Some(now.saturating_duration_since(at))
+            }
+        }
+    }
+
+    /// Whether the tick running now has run longer than its bound at `now`.
+    pub fn past_bound(&self, now: Instant) -> bool {
+        self.running_for(now).is_some_and(|ran| ran > self.bound)
+    }
+
+    /// Raises the late signal for the tick running now where it has run past its bound at `now`, once for that tick:
+    /// whether it raised it now.
+    pub fn signal_if_past_bound(&self, now: Instant) -> bool {
+        let started = self.started.load(Ordering::SeqCst);
+        if started == 0
+            || !self.past_bound(now)
+            || self.raised.swap(started, Ordering::SeqCst) == started
+        {
+            return false;
+        }
+        eprintln!(
+            "rutent-core-host: signal: the tick running now has run {:?}, past its bound of {:?}",
+            self.running_for(now).unwrap_or_default(),
+            self.bound
+        );
+        true
+    }
+}
+
+/// The binary's watchdog: every `every`, raises the late signal for a tick still running past its bound, once for
+/// each such tick. It runs as long as the process does.
+pub fn watch(running: RunningTick, every: Duration) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(every);
+            running.signal_if_past_bound(Instant::now());
+        }
+    })
 }
 
 impl Timer {
     /// The timer `tick` sets; its first tick is due at once.
     pub fn new(tick: &Tick) -> Self {
         let period = Duration::from_millis(tick.period_ms);
+        let late_after = period.saturating_mul(tick.late_after_periods);
         Self {
             period,
-            late_after: period.saturating_mul(tick.late_after_periods),
+            late_after,
+            running: RunningTick::new(late_after),
             failures_bound: tick.failures_in_a_row,
             next: None,
             ticks: 0,
@@ -188,7 +280,9 @@ impl Timer {
         let lag = self
             .next
             .map_or(Duration::ZERO, |due| started.saturating_duration_since(due));
+        self.running.begin(started);
         let round = body();
+        self.running.end();
         let ended = Instant::now();
         let length = ended.saturating_duration_since(started);
         self.next = Some((started + self.period).max(ended));
@@ -249,6 +343,16 @@ impl Timer {
     /// The signals raised now.
     pub fn signals(&self) -> &Signals {
         &self.signals
+    }
+
+    /// The tick running now, to read from another thread while this timer runs it.
+    pub fn running(&self) -> RunningTick {
+        self.running.clone()
+    }
+
+    /// Whether a tick running now has run longer than its bound at `now`.
+    pub fn running_past_bound(&self, now: Instant) -> bool {
+        self.running.past_bound(now)
     }
 }
 

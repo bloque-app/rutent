@@ -504,7 +504,14 @@ The core host is the one caller of Core's schedule in production (`src/timer.rs`
   ran (`T-020-63`), so that tick runs each job once, however long the host was down.
 - **A tick's errors** are what its jobs reported as why they stopped: a late answer not kept, the pairs' comparison,
   the notices or the checkpoints. Each is written to the standard error, and the next tick runs. A holding account not
-  read is no error of the tick's: the check raises it to the operator itself.
+  read is no error of the tick's: the check raises it to the operator itself. Nor is a job's outcome for one order or
+  segment: a status question not put (`StatusTried::asked`), a part the watch couldn't time (`Watched::found`), a stuck
+  move's report not taken (`Reported::taken`), an executed price unreported. Each is that order's, recorded and tried
+  again by its own job, and the job itself ran (the row reviewer's note on #385).
+- **A tick that hangs** (the row reviewer's L1 on #385). A tick's length is known only once it returns, so a tick
+  stuck in a job would raise nothing by that alone. The running tick's start is kept in an atomic another thread
+  reads (`Timer::running`, a `RunningTick`): the binary runs a watchdog thread (`timer::watch`, every period) that
+  raises the late signal once for a tick still running past its bound, and `T-033-02`'s exporter reads the same.
 - **Signals**, kept for `T-033-02` to export (`Timer::signals`, `Timer::last`: each tick's lag and length): a tick
   strictly longer than `late_after_periods` periods raises `late` until a tick runs within it; failures in a row more
   than `failures_in_a_row` raise `failing` until a tick succeeds. Each is written to the standard error once, when it
