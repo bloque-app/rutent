@@ -12,3 +12,8 @@ workspace = true
 # reaches the deployment through its transport alone, and controls its processes through `rutent-standalone`'s
 # command line. It links no crate of rutent's, the supervisor's included.
 [dependencies]
+serde_json = "1.0.154"
+# An agent's plain HTTPS call to the transport, on ring's primitives, as the transport's own tests make one.
+rustls = { version = "0.23.37", default-features = false, features = ["ring", "std", "tls12"] }
+# The release binaries' digests.
+ring = "0.17.14"
