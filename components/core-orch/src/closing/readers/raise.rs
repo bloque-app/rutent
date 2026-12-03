@@ -130,7 +130,10 @@ pub fn reason(why: &NotStarted) -> Option<ReaderNotStarted> {
                 ReaderNotStarted::Unreachable
             }
             Unreadable::NoAnswer => ReaderNotStarted::NoAnswer,
-            Unreadable::Malformed | Unreadable::Unstated => ReaderNotStarted::Malformed,
+            Unreadable::Malformed
+            | Unreadable::Unstated
+            | Unreadable::Ambiguous(_)
+            | Unreadable::NotCanonical => ReaderNotStarted::Malformed,
             Unreadable::NotSigned => ReaderNotStarted::NotSigned,
             Unreadable::Refused(_) => ReaderNotStarted::Refused,
             Unreadable::Reader(_) => ReaderNotStarted::ReaderUnreadable,

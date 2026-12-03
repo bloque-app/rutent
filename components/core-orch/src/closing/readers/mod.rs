@@ -56,14 +56,15 @@ use rutent_contracts::core_internal::{
 use rutent_contracts::module_interface::DigestAlgorithm;
 use rutent_contracts::provider_role::{Deployment, NoDetail, ProtocolVersions, Statement};
 use rutent_contracts::reader::{
-    Answered, Asked, Expected, Finality, ReaderAnswer, ReaderMismatch, ReaderQuestion, Reason,
-    ReorgRule, RequestId, Standing as Stood, check_pairing, check_reader_answer,
+    Answered, Asked, Expected, Finality, NetworkIdentity, ReaderAnswer, ReaderMismatch,
+    ReaderQuestion, Reason, ReorgRule, RequestId, Standing as Stood, check_pairing,
+    check_reader_answer,
 };
 use rutent_contracts::router_api::{Id, Timestamp};
 use rutent_evidence::{MovementId, NetworkRules, Status};
 use rutent_prov::catalogue::Catalogue;
 
-use super::{Moved, PublicRecords};
+use super::{Matching, Moved, PublicRecords};
 use crate::segments::RaiseDesk;
 use crate::snapshot::{Clock, Reading};
 
@@ -113,6 +114,14 @@ pub enum Unreadable {
     /// The answer, though signed and held to the question, doesn't read as Core reads it (a movement's figures the
     /// evidence checker can't hold).
     Unstated,
+    /// Several of the network's movements match the segment's `movement_of` equally, so the reader tied none
+    /// (`T-031-09`): the segment settles nothing on any of them and waits, and Core raises it once
+    /// (`AmbiguousMovement`). The candidates are the reader's, at most its contract's number.
+    Ambiguous(rutent_contracts::reader::Ambiguous),
+    /// The reader tied a movement whose id isn't its network's one canonical spelling (`T-031-09`; the review agent's
+    /// review of `T-031-03`, M1): another spelling of one movement would be a second movement to the log, so Core takes
+    /// no evidence from it, whatever the reader holds.
+    NotCanonical,
 }
 
 /// Why a listed network did not start.
@@ -547,6 +556,14 @@ impl Readers {
         }
     }
 
+    /// Whether `network`'s listing names it by a chain id: an EVM network, whose movement ids take one canonical
+    /// spelling ([`is_canonical_evm_movement`]).
+    pub fn listed_by_chain_id(&self, network: &str) -> bool {
+        self.listed
+            .get(network)
+            .is_some_and(|listing| matches!(listing.identity, NetworkIdentity::ChainId { .. }))
+    }
+
     /// The reader that reads `network`, as its listing names it, and its version: what an `evidence` entry names.
     pub fn reader_of(&self, network: &str) -> Option<MovementReader> {
         self.listed.get(network).map(|listing| MovementReader {
@@ -837,28 +854,61 @@ impl PublicRecords for Pass<'_> {
         }
     }
 
-    fn movement(&self, network: &str, transaction: &Id) -> Result<Option<Moved>, Unreadable> {
+    fn movement(&self, network: &str, matching: &Matching) -> Result<Option<Moved>, Unreadable> {
         let read_by = self
             .readers
             .reader_of(network)
             .ok_or(Unreadable::NotListed)?;
-        match self.answer(
-            network,
-            Asked::MovementOf {
-                transaction: transaction.clone(),
-            },
-        )? {
-            Answered::MovementOf { movement: None } => Ok(None),
+        // A question no reader can match by (no reported transaction and not both addresses) isn't asked: the segment
+        // has no public match (`T-031-09`).
+        let Some(asked) = matching.asked() else {
+            return Ok(None);
+        };
+        match self.answer(network, asked)? {
+            Answered::MovementOf {
+                movement: None,
+                ambiguous: None,
+            } => Ok(None),
+            Answered::MovementOf {
+                movement: None,
+                ambiguous: Some(candidates),
+            } => Err(Unreadable::Ambiguous(candidates)),
             Answered::MovementOf {
                 movement: Some(tied),
-            } => Ok(Some(Moved {
-                id: MovementId::new(tied.id.as_str()).ok_or(Unreadable::Unstated)?,
-                destination: tied.destination.as_str().to_owned(),
-                read_by,
-            })),
+                ambiguous: None,
+            } => {
+                if self.readers.listed_by_chain_id(network)
+                    && !is_canonical_evm_movement(tied.id.as_str())
+                {
+                    return Err(Unreadable::NotCanonical);
+                }
+                Ok(Some(Moved {
+                    id: MovementId::new(tied.id.as_str()).ok_or(Unreadable::Unstated)?,
+                    destination: tied.destination.as_str().to_owned(),
+                    read_by,
+                }))
+            }
             _ => Err(Unreadable::Malformed),
         }
     }
+}
+
+/// Whether `id` is an EVM movement's one canonical spelling (`T-031-03`, `T-031-09`): the transaction's hash as `0x`
+/// and 64 lower-case hexadecimal characters, `:`, then the transfer's position among its transaction's own logs in
+/// decimal with no leading zeros.
+pub fn is_canonical_evm_movement(id: &str) -> bool {
+    let Some((hash, index)) = id.split_once(':') else {
+        return false;
+    };
+    let Some(hex) = hash.strip_prefix("0x") else {
+        return false;
+    };
+    hex.len() == 64
+        && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && !index.is_empty()
+        && index.bytes().all(|b| b.is_ascii_digit())
+        && (index == "0" || !index.starts_with('0'))
+        && index.parse::<u64>().is_ok()
 }
 
 /// Every public network the log lists now, in the order first listed: each decided `list_public_network` carried out,
