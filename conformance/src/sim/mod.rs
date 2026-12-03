@@ -725,6 +725,16 @@ pub struct Behaviour {
     /// A reserve's or a ramp's tuple alone, whose two ends hold one asset: an exchange's sets a rate, whose slippage
     /// regime the stand-in doesn't state. Nothing on a real operation, a refusal or another question.
     pub terms: Option<rutent_contracts::provider_role::FeeFormula>,
+    /// Moves value on a public network and names no public transaction for it (`T-031-09`): a defect certification
+    /// catches, so the segment has no public match unless its question names both addresses. Written only when set, so
+    /// a journal of ordinary operations stays within the outside message (`REQ-MDL-11`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unreported: bool,
+    /// Names this public transaction's hash as its own (`T-031-09`): a provider reporting a transfer another segment
+    /// made, which the network's reader verifies and Core's rule that one movement evidences one segment stops. Written
+    /// only when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reports: Option<String>,
 }
 
 impl Behaviour {
@@ -1155,6 +1165,18 @@ impl Simulated {
         if behaviour.charge_misplaced {
             misplace_the_charge(&operation.statement, &body, &mut movements);
         }
+        let would = movements_made(
+            &operation.statement,
+            &body,
+            Some(&self.provider.advertisement().into_statement().statement),
+        );
+        name_the_public_transaction(
+            &operation.statement,
+            &mut body,
+            &would,
+            !movements.is_empty(),
+            (behaviour.unreported, behaviour.reports.as_deref()),
+        );
         let leaked = armed && !consumed;
         let entry = changed.then(|| Entry {
             operation: operation.clone(),
@@ -1568,14 +1590,67 @@ fn deliver(body: &mut Value, delivery: Delivery) {
     }
 }
 
+/// The simulated network's hash of the transaction an operation ran under (`T-031-09`): the on-chain transaction its
+/// provider names as its public transaction, in the canonical spelling.
+pub fn public_hash(transaction: &str) -> String {
+    crate::role::stand_in::transaction_hash(transaction)
+}
+
+/// The id of the `n`th movement, counted from zero, the operation run under `transaction` made on a public network: its
+/// transaction's hash and the movement's position among its logs, the canonical spelling an EVM network's reader gives
+/// (`T-031-03`, `T-031-09`).
+pub fn movement_id(transaction: &str, n: usize) -> String {
+    format!("{}:{n}", public_hash(transaction))
+}
+
 /// A public node's holding account's address on its network, as the simulated world registers it and its stand-ins
 /// deliver to it (`T-031-09`): the node's own name, which no other node's account holds.
 pub fn holding_address(node: &str) -> String {
     node.to_owned()
 }
 
+/// Names, in a succeeded result, the on-chain transaction its movements on a public network are in (`T-031-09`):
+/// [`public_hash`] of the operation's transaction, which the world's movements' ids are under, in place of what the
+/// stand-in named. A result that moved nothing on a public network names none, and one whose behaviour leaves it
+/// unreported (a provider's defect certification catches) names none either; one whose behaviour reports another's
+/// names that. A reversal names the one its value came back under.
+fn name_the_public_transaction(
+    operation: &Operation,
+    body: &mut Value,
+    would: &[Movement],
+    recorded: bool,
+    (unreported, reports): (bool, Option<&str>),
+) {
+    let Some(outcome) = body.get_mut("outcome").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if outcome.get("status").and_then(Value::as_str) != Some("succeeded") {
+        return;
+    }
+    let reversal = matches!(operation, Operation::Reversal(_));
+    let moved = reversal || recorded || !would.is_empty();
+    if let Some(hash) = reports {
+        outcome.insert(
+            "public_transaction".to_owned(),
+            serde_json::json!({ "hash": hash }),
+        );
+        return;
+    }
+    match transaction_of(operation) {
+        Some(transaction) if moved && !unreported => {
+            outcome.insert(
+                "public_transaction".to_owned(),
+                serde_json::json!({ "hash": public_hash(&transaction) }),
+            );
+        }
+        _ => {
+            outcome.remove("public_transaction");
+        }
+    }
+}
+
 /// The movements on public networks an operation made, from its result: none unless it succeeded. A result with
-/// several evidence pieces made as many movements, `{transaction}.{n}` each, which split what it moved. What the
+/// several evidence pieces made as many movements in one transaction, [`movement_id`] each, which split what it moved. What the
 /// network moved is what a public node saw: value entering a reserve from a public network is what entered, its
 /// charge included (`amount_in`); value leaving onto one is what arrives, a gross segment's `amount_out` less its
 /// charge. Without the advertisement's terms a tuple counts as net.
@@ -1621,21 +1696,22 @@ pub fn movements_made(
             format!("{}-ledger", text("provider")),
             w.asset.clone(),
         ),
+        // A deposit to a beneficiary delivers to it; one that leaves the value at a public node delivers it to the
+        // node's holding account (`T-031-09`).
         Operation::Deposit(d) => (
             d.destination.network.clone(),
             d.inputs
                 .get("beneficiary.bank_account")
                 .or_else(|| d.inputs.get("beneficiary.address"))
                 .cloned()
-                .unwrap_or_else(|| format!("{}-beneficiary", text("provider"))),
+                .unwrap_or_else(|| holding_address(&d.destination.network)),
             d.asset.clone(),
         ),
+        // A transfer leaves the value at a node, never at the route's end, which only a part's final deposit reaches
+        // (`DEC-13`): it delivers it to the node's holding account (`T-031-09`).
         Operation::Transfer(t) => (
             t.destination.clone(),
-            t.inputs
-                .get("beneficiary.address")
-                .cloned()
-                .unwrap_or_else(|| format!("{}-beneficiary", text("provider"))),
+            holding_address(&t.destination),
             t.asset.clone(),
         ),
         Operation::Conversion(c) => (
@@ -1655,11 +1731,7 @@ pub fn movements_made(
     (0..pieces)
         .map(|i| Movement {
             network: network.clone(),
-            id: if pieces == 1 {
-                transaction.clone()
-            } else {
-                format!("{transaction}.{}", i + 1)
-            },
+            id: movement_id(&transaction, i),
             destination: destination.clone(),
             asset: asset.clone(),
             amount: if i + 1 == pieces {

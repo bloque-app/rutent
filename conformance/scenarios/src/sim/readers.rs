@@ -495,6 +495,41 @@ impl Endpoints {
                         .and_then(|standing| serde_json::to_value(standing).ok())
                         .unwrap_or(Value::Null)
                 }
+                // The movements one transaction made on the network, in the order first delivered (`T-031-09`): each
+                // under the transaction's hash, its position after the `:`.
+                "rutent_movementsIn" => {
+                    let hash = param(0)?;
+                    let ids: Vec<String> = if lies {
+                        vec![format!("{hash}:lie-{}", label_of(host))]
+                    } else {
+                        let mut ids: Vec<String> = s
+                            .seen
+                            .get(&served.network)
+                            .map(|seen| {
+                                seen.iter()
+                                    .filter(|(id, ..)| {
+                                        id.as_str().split_once(':').is_some_and(|(h, _)| h == hash)
+                                    })
+                                    .map(|(id, ..)| id.as_str().to_owned())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        // And those recorded on the network by hand, which no provider delivered: each position the
+                        // network knows, from the first on.
+                        if let Some(net) = network {
+                            for n in 0.. {
+                                let id = format!("{hash}:{n}");
+                                match MovementId::new(id.clone()).map(|m| net.status(&m)) {
+                                    Some(Status::Unknown) | None => break,
+                                    Some(_) if !ids.contains(&id) => ids.push(id),
+                                    Some(_) => {}
+                                }
+                            }
+                        }
+                        ids
+                    };
+                    json!(ids)
+                }
                 "rutent_movementsTo" => {
                     let (to, amount) = (param(0)?, param(1)?);
                     let ids: Vec<String> = if lies {

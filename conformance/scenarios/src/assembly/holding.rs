@@ -654,9 +654,21 @@ impl Core {
             .reversals
             .asked_under(&kit::id(segment))
             .expect("Core asked the segment's provider to reverse it");
+        // The node's own wallet is reached at the holding account's address on the network (`T-031-09`); another holder
+        // named stays as named, a movement back somewhere else.
+        let own = self
+            .holdings
+            .borrow()
+            .account(network)
+            .is_some_and(|account| account.provider() == holder);
+        let destination = if own {
+            rutent_conformance::sim::holding_address(network)
+        } else {
+            holder.to_owned()
+        };
         if let Some(refused) =
             self.fleet
-                .return_on_network(network, under.as_str(), holder, asset, amount)
+                .return_on_network(network, under.as_str(), &destination, asset, amount)
         {
             panic!("{network} refused the movement back: {refused:?}");
         }

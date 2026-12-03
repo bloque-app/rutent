@@ -748,7 +748,8 @@ impl Fleet {
             .world
             .record_movement(&rutent_conformance::sim::Movement {
                 network: network.to_owned(),
-                id: segment.to_owned(),
+                // Under the reversal's own transaction, as the failed provider's result names it (`T-031-09`).
+                id: rutent_conformance::sim::movement_id(segment, 0),
                 destination: holder.to_owned(),
                 asset: asset.to_owned(),
                 amount: amount.to_owned(),

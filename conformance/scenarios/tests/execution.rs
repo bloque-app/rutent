@@ -425,3 +425,47 @@ fn shared_movement_keeps_each_orders_own_segment() {
         "{two:?}"
     );
 }
+
+/// One transfer backs one segment, whatever a provider reports (`T-031-09` (5), `REQ-ORD-38`). The first order's
+/// deposit closes on its own transfer. The reserve then answers the second order's deposit, of the same amount to the
+/// same account, by moving nothing and reporting the first order's transaction. The network's reader verifies that
+/// transaction and ties its transfer, the one movement it holds; but that movement already evidences the first order's
+/// segment, so it backs nothing for the second, whose final deposit, on that movement alone, doesn't close.
+// verifies: REQ-ORD-38
+#[test]
+fn one_reported_transaction_never_proves_two_segments() {
+    let (mut core, session) = core_with("AC-31", &[RESERVE]);
+    let (first, ran_first) = run(&mut core, within("req-1", &session, AMOUNT, RESERVE, OTHER));
+    assert_eq!(state(&mut core, &first), OrderState::Complete);
+    let one = accounted(&ran_first);
+    let closing: Vec<_> = evidence_of(&core, &first)
+        .into_iter()
+        .filter(|e| e.segment == one[1].segment)
+        .collect();
+    let movement = closing[0].movement.clone().expect("its movement");
+    let (hash, _) = movement
+        .id
+        .as_str()
+        .split_once(':')
+        .expect("a movement under its transaction's hash");
+
+    core.world().script_for(
+        RESERVE,
+        "deposit",
+        Behaviour {
+            unrecorded: true,
+            reports: Some(hash.to_owned()),
+            ..Behaviour::default()
+        },
+    );
+    let (second, _) = run(&mut core, within("req-2", &session, AMOUNT, RESERVE, OTHER));
+    let theirs = evidence_of(&core, &second);
+    assert!(!theirs.is_empty(), "its segments were graded");
+    assert!(
+        theirs
+            .iter()
+            .all(|e| e.movement.as_ref() != Some(&movement)),
+        "the first order's transfer backs nothing for the second: {theirs:?}"
+    );
+    assert_ne!(state(&mut core, &second), OrderState::Complete);
+}

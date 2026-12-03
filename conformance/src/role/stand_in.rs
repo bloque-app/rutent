@@ -301,10 +301,10 @@ fn lifting_refusal() -> Refused {
 }
 
 /// The on-chain transaction a stand-in names at a segment's public end (`T-031-09`), in its one canonical spelling:
-/// [`transaction_hash`] of its own reference for it, as its evidence names it.
-fn public_transaction(by: &str, transaction: &str) -> PublicTransaction {
+/// [`transaction_hash`] of the operation's transaction, as the simulated world names the movements it makes.
+fn public_transaction(_by: &str, transaction: &str) -> PublicTransaction {
     PublicTransaction {
-        hash: transaction_hash(&format!("{by}:{transaction}")),
+        hash: transaction_hash(transaction),
         log_position: None,
     }
 }
@@ -1617,7 +1617,8 @@ impl Exchange {
             rate,
             fee,
             evidence: evidence(self.grade(), self.by(), &c.transaction),
-            public_transaction: None,
+            // A conversion at a public node moves value on its network (`T-031-09`).
+            public_transaction: Some(public_transaction(self.by(), &c.transaction)),
         })
     }
 
