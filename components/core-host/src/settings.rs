@@ -34,6 +34,8 @@ pub struct Settings {
     pub evidence: Evidence,
     /// The checkpoint store and its copy, the publication point, and the schedule fixed in advance (`REQ-AUD-14`).
     pub checkpoints: Checkpoints,
+    /// The timer that runs Core's schedule (`T-030-04`).
+    pub tick: Tick,
     /// The module platform: its executables, its record, the credential proxy and the egress layer's roots, and
     /// the staging of upgrades.
     pub platform: Platform,
@@ -288,6 +290,21 @@ pub struct Notices {
     /// The outbox file each sealed notice is appended to, one per line, with its receiver, for the operator's
     /// delivery to take on (the transport to receivers is `T-030-03`'s and the operator's).
     pub outbox: PathBuf,
+}
+
+/// The timer that runs Core's schedule (`T-030-04`): how often it fires, and when a tick that runs long, or ticks that
+/// fail in a row, raise a signal. The example file holds the row's values: [`crate::timer::PERIOD`],
+/// [`crate::timer::LATE_AFTER_PERIODS`] and [`crate::timer::FAILURES_IN_A_ROW`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tick {
+    /// How often the timer fires, in milliseconds. Refused at start-up at zero, or longer than the shortest cadence above
+    /// zero of Core's jobs.
+    pub period_ms: u64,
+    /// How many periods a tick may run before it raises a signal; refused at zero.
+    pub late_after_periods: u32,
+    /// How many ticks may fail in a row: the next failure past them raises a signal.
+    pub failures_in_a_row: u32,
 }
 
 /// The router's bounds no operator setting names.

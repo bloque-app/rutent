@@ -5,12 +5,13 @@
 //! start runs the log's own checks over what was restored before Core takes a call.
 //!
 //! It starts every port, reopens Core from its log, starts the transport (`T-030-03`), and then answers its callers on
-//! the thread that holds Core, one call at a time. The timer that runs Core's schedule (`T-030-04`) is added on this
-//! binary.
+//! the thread that holds Core, one call at a time, between the ticks of the timer that runs Core's schedule
+//! (`T-030-04`, [`rutent_core_host::timer`]), the first as it begins.
 
 use std::process::ExitCode;
 
-use rutent_core_host::transport::{Served, Transport, TransportTls, serve};
+use rutent_core_host::timer::{Timer, serve};
+use rutent_core_host::transport::{Served, Transport, TransportTls};
 use rutent_core_host::{CoreHost, Settings};
 
 fn main() -> ExitCode {
@@ -74,9 +75,10 @@ fn main() -> ExitCode {
         }
     };
     eprintln!("the transport listens on {}", transport.address());
-    // Each call is answered on this thread, and the host is looked at after each: a host whose store failed a write or
-    // a sync exits here, for its supervisor to start it again on what the disk holds (R-FSYNC).
-    match serve(&mut host, &asked, || false) {
+    // Each call and each tick runs on this thread, and the host is looked at after each: a host whose store failed a
+    // write or a sync exits here, for its supervisor to start it again on what the disk holds (R-FSYNC).
+    let mut timer = Timer::new(&settings.tick);
+    match serve(&mut host, &asked, &mut timer, || false) {
         Served::Stopped(why) => {
             eprintln!("{why}");
             ExitCode::FAILURE

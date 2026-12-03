@@ -407,6 +407,8 @@ pub fn reopen(
         reversals: Some(&mut reversals),
         // The adapter took the confirmations before its start-up check (step 2), which refuses a light client's.
         readers: None,
+        // A cadence taken earlier is the operator's: the deployment's own start-up check holds its timer to it.
+        tick_period_ms: None,
     });
     segments.set_record_retry_seconds(schedule.cadences().of(super::Job::PublishersRecords));
     // 7. A lifecycle effect's missing result, and the erasures decided and done.

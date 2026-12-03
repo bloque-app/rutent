@@ -22,6 +22,9 @@
 //!    rebuilds every part from the log; the host holds what it answers, hands each filing that waits for its customer to
 //!    Core's sources again (`F-020`'s notes), and lets Core's run resume (`schedule::resume`). Only then does it feed the
 //!    state machine and answer.
+//! 8. **The timer's period** is held to the cadences Core reopened with: zero, or longer than the shortest cadence
+//!    above zero of Core's jobs, is refused (`T-030-04`, [`crate::timer::check`]). A live cadence shorter than the
+//!    period is refused when it is set, so no setting taken live refuses a restart.
 //!
 //! # A failed write or sync stops the host
 //!
@@ -32,8 +35,9 @@
 //!
 //! # What isn't here, and where it goes
 //!
-//! - The timer that calls [`CoreHost::tick`] (`T-030-04`). The transport that takes callers' commands
-//!   (`T-030-03`) calls [`CoreHost::answer`] ([`crate::transport`], [`crate::calls`]).
+//! - Nothing of the timer's: [`crate::timer`] calls [`CoreHost::tick`] at its period on the thread that holds Core,
+//!   between the calls the transport (`T-030-03`) hands it for [`CoreHost::answer`] ([`crate::transport`],
+//!   [`crate::calls`]).
 //! - Re-admitting the releases a restarted platform holds: the host admits no release in this row and keeps no store of
 //!   each accepted release's assertion and binaries, so it has none to admit again; the operator's admission and
 //!   confirmation are decided commands `T-030-03` carries. The store and the re-admission in accepted order are a fix
@@ -128,6 +132,9 @@ pub enum StartRefused {
     Reopen(rutent_core_orch::schedule::reopen::ReopenRefused),
     /// The transport's revocation list couldn't be read, or its change recorded.
     Revocations(AppendFailure),
+    /// The timer's settings: a period of zero, or longer than the shortest cadence above zero of Core's jobs, or a
+    /// bound of zero periods (`T-030-04`).
+    Tick(crate::timer::TickRefused),
 }
 
 impl std::fmt::Display for StartRefused {
@@ -227,6 +234,8 @@ pub struct CoreHost {
     pub(crate) feed_stalled: Option<String>,
     /// The checkpoints the store holds that the last tick didn't publish.
     pub(crate) checkpoints_pending: usize,
+    /// The timer's settings: a live cadence shorter than its period is refused (`T-030-04`).
+    pub(crate) tick: crate::settings::Tick,
     pub(crate) schedule: Schedule,
     pub(crate) checkpoints: Checkpointer<LogStore, LogsRead, LogStore>,
     /// The publication point the checkpoints and their openings are written to.
@@ -472,10 +481,14 @@ impl CoreHost {
             revocations: crate::calls::Revocations::default(),
             feed_stalled: None,
             checkpoints_pending: 0,
+            tick: settings.tick,
         };
         // 7. Core reopens from its log, before it takes a call.
         host.reopen_core()?;
-        // 8. The transport's revocation list: the one the log holds, and the file's, its change recorded before any
+        // 8. The timer's period, held to the cadences Core reopened with (`T-030-04`).
+        crate::timer::check(&settings.tick, host.schedule.cadences())
+            .map_err(StartRefused::Tick)?;
+        // 9. The transport's revocation list: the one the log holds, and the file's, its change recorded before any
         //    call is taken (`T-030-03`).
         host.revocations = crate::calls::Revocations::recorded(host.log.borrow().entries());
         host.revocations_in_force()

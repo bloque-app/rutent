@@ -405,6 +405,7 @@ impl CoreHost {
                 platform: Some(&mut self.platform),
                 reversals: Some(&mut self.reversals),
                 readers: Some(&mut self.readers),
+                tick_period_ms: Some(self.tick.period_ms),
             },
             &SettingAsked {
                 setting: &setting,
