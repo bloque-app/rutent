@@ -29,6 +29,11 @@ getrandom = "0.3.4"
 # The deployment's keys: Ed25519, zeroised when dropped, as the log's own.
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["zeroize"] }
 zeroize = "1.9.1"
+# The transport (`T-030-03`): HTTPS with client certificates on rustls over ring's primitives, the reader link's lines;
+# no aws-lc, no OpenSSL, no built-in root store (the operator's root is the one anchor). The web PKI's parser reads the
+# login a caller's certificate names.
+rustls = { version = "0.23.37", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-webpki = { version = "0.103.16", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 # Test-only certificates for the reader link's settings: a CA and Core's client certificate, generated in the test.

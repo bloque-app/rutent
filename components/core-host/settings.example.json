@@ -43,8 +43,17 @@
   "state_machine": {
     "served": { "program": "/usr/lib/rutent/rutent-stm-vos-serve", "args": ["/var/lib/rutent/stm", "3"] }
   },
+  "operator_ca": {
+    "root": "/etc/rutent/operator-root.pem",
+    "intermediates": ["0000000000000000000000000000000000000000000000000000000000000000"]
+  },
+  "transport": {
+    "listen": "0.0.0.0:8443",
+    "chain": "/etc/rutent/core-host-transport.pem",
+    "key": "/etc/rutent/secrets/core-host-transport.key.pem",
+    "revoked": "/etc/rutent/revoked-logins.json"
+  },
   "readers": {
-    "ca": "/etc/rutent/operator-ca.pem",
     "chain": "/etc/rutent/core-host.pem",
     "key": "/etc/rutent/core-host.key.pem",
     "hosts": { "reader-host": "10.0.0.20:7443" }

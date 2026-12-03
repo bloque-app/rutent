@@ -1,6 +1,7 @@
 //! A deployment for the core host's tests: a directory of its own holding the settings file, the stores on the host's
-//! volume (`host/`), their copies (`copies/`), the publication point (`publication/`), the platform's record, the reader
-//! link's certificates under a CA made for the test, and the proxy's settings; and a stand-in key store on loopback
+//! volume (`host/`), their copies (`copies/`), the publication point (`publication/`), the platform's record, the
+//! operator's CA made for the test (an offline root, the intermediate the settings accept and one they don't), the
+//! transport's and the reader link's certificates under it, and the proxy's settings; and a stand-in key store on loopback
 //! holding the deployment's four keys. Nothing in it is a stand-in for Core: the host started on it is the production
 //! assembly as shipped.
 
@@ -118,6 +119,85 @@ pub fn public_of_seed(seed: &str) -> String {
         .to_owned()
 }
 
+/// A certificate and its key.
+pub struct Issuer {
+    pub certificate: rcgen::Certificate,
+    pub key: rcgen::KeyPair,
+}
+
+impl Issuer {
+    /// A CA named `name`: the root where `under` is none, else an intermediate `under` signed.
+    fn ca(name: &str, under: Option<&Issuer>) -> Self {
+        let key = rcgen::KeyPair::generate().expect("a CA key");
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("CA params");
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, name);
+        let certificate = match under {
+            None => params.self_signed(&key),
+            Some(issuer) => params.signed_by(&key, &issuer.certificate, &issuer.key),
+        }
+        .expect("the CA's certificate");
+        Issuer { certificate, key }
+    }
+
+    /// A leaf it issues: `dns` names, and `uri` names.
+    fn leaf(&self, dns: &[&str], uris: &[String]) -> Issuer {
+        let key = rcgen::KeyPair::generate().expect("a leaf's key");
+        let mut params =
+            rcgen::CertificateParams::new(dns.iter().map(|d| (*d).to_owned()).collect::<Vec<_>>())
+                .expect("a leaf's params");
+        for uri in uris {
+            params.subject_alt_names.push(rcgen::SanType::URI(
+                rcgen::Ia5String::try_from(uri.as_str()).expect("a URI"),
+            ));
+        }
+        let certificate = params
+            .signed_by(&key, &self.certificate, &self.key)
+            .expect("the leaf's certificate");
+        Issuer { certificate, key }
+    }
+
+    /// The SHA-256 digest of its certificate, lower-case hexadecimal: how the settings name an intermediate.
+    pub fn fingerprint(&self) -> String {
+        rutent_prov::module::wire::sha256(self.certificate.der())
+    }
+}
+
+/// The operator's CA made for a test deployment (`m4-operator-ca`): the offline root, the intermediate the settings
+/// accept, one the root signed that they don't list (withdrawn), and a stranger's root and intermediate.
+pub struct OperatorCa {
+    pub root: Issuer,
+    pub accepted: Issuer,
+    pub withdrawn: Issuer,
+    pub stranger_root: Issuer,
+    pub stranger: Issuer,
+}
+
+/// Under which CA a caller's certificate is issued.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Under {
+    /// The accepted intermediate.
+    Accepted,
+    /// The intermediate the root signed that the settings don't list.
+    Withdrawn,
+    /// The root itself, with no intermediate.
+    Root,
+    /// Another CA's intermediate.
+    Stranger,
+}
+
+/// A caller's certificate chain and key, as files.
+#[derive(Debug, Clone)]
+pub struct Caller {
+    pub chain: PathBuf,
+    pub key: PathBuf,
+}
+
+/// The core host's name on the transport's certificate.
+pub const HOST_NAME: &str = "core-host";
+
 /// A test deployment's directory and key store, removed when dropped.
 pub struct Deployment {
     pub name: String,
@@ -126,6 +206,8 @@ pub struct Deployment {
     pub keys: KeyStore,
     /// Each key's seed, by its name in the store.
     pub seeds: BTreeMap<String, String>,
+    /// The operator's CA.
+    pub ca: OperatorCa,
 }
 
 fn owner_only(path: &Path) {
@@ -159,19 +241,33 @@ impl Deployment {
         }
         std::fs::write(dir.join("key-store.token"), format!("{TOKEN}\n")).expect("the token");
         owner_only(&dir.join("key-store.token"));
-        // The operator's CA for the reader link, and Core's client certificate under it.
-        let ca_key = rcgen::KeyPair::generate().expect("a CA key");
-        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("CA params");
-        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let ca = ca_params.self_signed(&ca_key).expect("the CA");
-        let core_key = rcgen::KeyPair::generate().expect("Core's key");
-        let core = rcgen::CertificateParams::new(vec!["core".to_owned()])
-            .expect("Core's params")
-            .signed_by(&core_key, &ca, &ca_key)
-            .expect("Core's certificate");
-        std::fs::write(dir.join("ca.pem"), ca.pem()).expect("the CA");
-        std::fs::write(dir.join("core.pem"), core.pem()).expect("Core's chain");
-        std::fs::write(dir.join("core.key.pem"), core_key.serialize_pem()).expect("Core's key");
+        // The operator's CA: the offline root, the intermediate the settings accept, one they don't, and a stranger's.
+        let root = Issuer::ca("operator root", None);
+        let accepted = Issuer::ca("operator intermediate 1", Some(&root));
+        let withdrawn = Issuer::ca("operator intermediate 0", Some(&root));
+        let stranger_root = Issuer::ca("stranger root", None);
+        let stranger = Issuer::ca("stranger intermediate", Some(&stranger_root));
+        std::fs::write(dir.join("ca.pem"), root.certificate.pem()).expect("the root");
+        // Core's client certificate for the reader link, and the transport's server certificate, each under the
+        // accepted intermediate, each chain the leaf then the intermediate.
+        let core = accepted.leaf(&["core"], &[]);
+        std::fs::write(
+            dir.join("core.pem"),
+            core.certificate.pem() + &accepted.certificate.pem(),
+        )
+        .expect("Core's chain");
+        std::fs::write(dir.join("core.key.pem"), core.key.serialize_pem()).expect("Core's key");
+        let host = accepted.leaf(&[HOST_NAME], &[]);
+        std::fs::write(
+            dir.join("transport.pem"),
+            host.certificate.pem() + &accepted.certificate.pem(),
+        )
+        .expect("the transport's chain");
+        std::fs::write(dir.join("transport.key.pem"), host.key.serialize_pem())
+            .expect("the transport's key");
+        owner_only(&dir.join("transport.key.pem"));
+        std::fs::write(dir.join("revoked.json"), "[]").expect("the revocation list");
+        std::fs::create_dir_all(dir.join("callers")).expect("the callers' directory");
         // The proxy's settings: this deployment, and no role or provider yet.
         let operator_key = public_of_seed(&seeds["operator"]);
         std::fs::write(
@@ -230,8 +326,17 @@ impl Deployment {
                 "egress_roots": at("ca.pem"),
             },
             "state_machine": { "purpose_built": { "dir": at("stm") } },
+            "operator_ca": {
+                "root": at("ca.pem"),
+                "intermediates": [accepted.fingerprint()],
+            },
+            "transport": {
+                "listen": "127.0.0.1:0",
+                "chain": at("transport.pem"),
+                "key": at("transport.key.pem"),
+                "revoked": at("revoked.json"),
+            },
             "readers": {
-                "ca": at("ca.pem"),
                 "chain": at("core.pem"),
                 "key": at("core.key.pem"),
                 "hosts": { "reader-host": "127.0.0.1:7443" },
@@ -253,6 +358,9 @@ impl Deployment {
                     { "acts": "core", "party": "core-party", "kind": "component", "roles": ["core"] },
                     { "acts": "operator", "party": "operator-party", "kind": "component", "roles": ["operator"] },
                     { "acts": "operator-login", "party": "operator-party", "kind": "person", "roles": ["operator"] },
+                    // The operator's staff and agent who hold no permission: policy decides their every action.
+                    { "acts": "staff-login", "party": "operator-party", "kind": "person", "roles": ["operator"] },
+                    { "acts": "operator-agent", "party": "operator-party", "kind": "agent", "roles": ["operator"] },
                 ],
                 "permissions": [
                     { "acts": "core", "permission": "carry_onward" },
@@ -272,7 +380,54 @@ impl Deployment {
             settings,
             keys,
             seeds,
+            ca: OperatorCa {
+                root,
+                accepted,
+                withdrawn,
+                stranger_root,
+                stranger,
+            },
         }
+    }
+
+    /// A certificate for `login`, issued `under` a CA, its chain the leaf then the intermediate that issued it (none
+    /// under the root), written beside the deployment.
+    pub fn caller(&self, login: &str, under: Under) -> Caller {
+        let uri = format!("{}{login}", rutent_core_host::transport::LOGIN_PREFIX);
+        let issuer = match under {
+            Under::Accepted => &self.ca.accepted,
+            Under::Withdrawn => &self.ca.withdrawn,
+            Under::Root => &self.ca.root,
+            Under::Stranger => &self.ca.stranger,
+        };
+        let leaf = issuer.leaf(&[], &[uri]);
+        let mut chain = leaf.certificate.pem();
+        if under != Under::Root {
+            chain += &issuer.certificate.pem();
+        }
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let at = self.dir.join("callers").join(format!("{login}-{n}"));
+        let caller = Caller {
+            chain: at.with_extension("pem"),
+            key: at.with_extension("key.pem"),
+        };
+        std::fs::write(&caller.chain, chain).expect("the caller's chain");
+        std::fs::write(&caller.key, leaf.key.serialize_pem()).expect("the caller's key");
+        caller
+    }
+
+    /// The operator's root, PEM.
+    pub fn root(&self) -> Vec<u8> {
+        std::fs::read(self.dir.join("ca.pem")).expect("the root")
+    }
+
+    /// Revokes `logins`: the transport's revocation list names them.
+    pub fn revoke(&self, logins: &[&str]) {
+        std::fs::write(
+            self.dir.join("revoked.json"),
+            serde_json::to_string(logins).expect("the list"),
+        )
+        .expect("the revocation list");
     }
 
     /// The public key of this deployment's key `name`.

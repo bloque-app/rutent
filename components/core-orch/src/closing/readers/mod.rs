@@ -69,7 +69,7 @@ use crate::segments::RaiseDesk;
 use crate::snapshot::{Clock, Reading};
 
 pub use raise::Raised;
-pub use tls::{ReaderTls, TlsRefusal};
+pub use tls::{Intermediates, ReaderTls, TlsRefusal, is_ca};
 
 /// How long, on Core's clock, Core waits for an answer: its deadline is the time it asked plus this. It also bounds the
 /// whole of one exchange on the operating system's clock, connection, handshake, question and answer together, so a

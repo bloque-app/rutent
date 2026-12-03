@@ -32,8 +32,8 @@
 //!
 //! # What isn't here, and where it goes
 //!
-//! - The transport that takes callers' commands (`T-030-03`) and the timer that calls [`CoreHost::tick`]
-//!   (`T-030-04`): both call this host, which is their seam.
+//! - The timer that calls [`CoreHost::tick`] (`T-030-04`). The transport that takes callers' commands
+//!   (`T-030-03`) calls [`CoreHost::answer`] ([`crate::transport`], [`crate::calls`]).
 //! - Re-admitting the releases a restarted platform holds: the host admits no release in this row and keeps no store of
 //!   each accepted release's assertion and binaries, so it has none to admit again; the operator's admission and
 //!   confirmation are decided commands `T-030-03` carries. The store and the re-admission in accepted order are a fix
@@ -239,6 +239,8 @@ pub struct CoreHost {
     pub(crate) stopped: Option<String>,
     /// The decision records Core signed, as the evidence store keeps them, held to the log's digests, by id.
     pub(crate) records: BTreeMap<String, Vec<u8>>,
+    /// The transport's revocation list: the logins that reach nothing (`T-030-03`).
+    pub(crate) revoked: std::path::PathBuf,
 }
 
 impl CoreHost {
@@ -354,10 +356,17 @@ impl CoreHost {
             std::fs::read(path)
                 .map_err(|e| StartRefused::Readers(format!("{}: {e}", path.display())))
         };
-        let tls = rutent_core_orch::closing::readers::ReaderTls::new(
-            &read(&settings.readers.ca)?,
+        // The reader host's certificate is held to the operator's root through an accepted intermediate, the list the
+        // transport holds its callers to (`T-030-03`, `DEC-28`).
+        let intermediates = rutent_core_orch::closing::readers::Intermediates::new(
+            &settings.operator_ca.intermediates,
+        )
+        .map_err(|e| StartRefused::Readers(format!("the accepted intermediates: {e:?}")))?;
+        let tls = rutent_core_orch::closing::readers::ReaderTls::through(
+            &read(&settings.operator_ca.root)?,
             &read(&settings.readers.chain)?,
             &read(&settings.readers.key)?,
+            &intermediates,
         )
         .map_err(|e| StartRefused::Readers(format!("Core's reader link: {e:?}")))?;
         let mut readers = Readers::new(
@@ -455,6 +464,7 @@ impl CoreHost {
             shelf,
             stopped: None,
             records: BTreeMap::new(),
+            revoked: settings.transport.revoked.clone(),
             feed_stalled: None,
             checkpoints_pending: 0,
         };
@@ -729,7 +739,7 @@ impl CoreHost {
     }
 
     /// Stops the host where a store set its mark.
-    fn watch_storage(&mut self) {
+    pub(crate) fn watch_storage(&mut self) {
         if self.stopped.is_none() && self.failed.iter().any(Failed::is_set) {
             let why = "a write or a sync of a store failed: the core host stops, and reopens from the disk (R-FSYNC)";
             eprintln!("rutent-core-host: {why}");

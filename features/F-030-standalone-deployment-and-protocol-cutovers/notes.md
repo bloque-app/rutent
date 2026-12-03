@@ -289,3 +289,143 @@ from the switched-off source. The script now touches each file it restores, and 
 and `rutent-core-audit` tests (16 test binaries, all passing); `rutent-boundary-check`; licence-check; `cargo doc` with
 `-D warnings`; plan-check and tag-check, strict, 0 findings; plan-names strict through wave 48, 0, and in report mode
 over every row, 0 (T-030-05's five names found).
+
+## T-030-03: Core's one contract over an authenticated transport
+
+Built by builder B (taken over from builder A, the engineer, 2026-12-03). The first of wave 51's three rows to edit
+`components/core-host/` in turn, as `PLAN.md` asks: `T-030-04` and `T-030-05` follow it there (`T-030-05` landed
+first, #381, while this row waited; the order changed nothing either edits).
+
+### What is built
+
+- **The transport** (`components/core-host/src/transport/`): `core-internal`'s commands and reads as JSON over HTTPS
+  with client certificates, on `rustls` with its `ring` provider as the reader link is, TLS 1.2 or 1.3, no session
+  resumption and no early data. Each connection runs on its own thread until its request. Core answers each call, one
+  at a time and in arrival order, on the thread that holds it (`transport::serve`). The binary serves this way, and
+  exits when the host stops (R-FSYNC).
+- **Authenticate first.** The caller's certificate is required. It must chain to the operator's root through one of
+  the accepted intermediates the settings list by fingerprint (`operator_ca.intermediates`, the SHA-256 of each
+  intermediate's DER). Presented intermediates the list doesn't name are dropped before the chain is built. A leaf the
+  root signed itself is refused, whatever is presented beside it. The certificate must name exactly one login, in a
+  URI subject alternative name `urn:rutent:login:<login>`. A connection that fails any of this fails its handshake,
+  and nothing is read from it, so no call of it reaches an entry point. An anonymous trail read appends nothing, and
+  can't grow the log.
+- **Before any entry point** (`components/core-host/src/calls.rs`):
+  1. A stopped host answers 503.
+  2. A login on the revocation list answers 403, and a list that can't be read answers 503 to every call.
+  3. The login is mapped to the one actor the deployment's register of actors lists under it (its party and kind).
+     The role is the one the body names, and the register must list it for that login, or the call is answered 403.
+  4. The `core` role is refused there too: Core's own parts act in-process, never over the transport.
+  
+  The body never names the caller. The transport authorises nothing; Core's entry point asks policy for every action.
+- **The calls**, each Core's own entry point. The table in `calls.rs` lists them:
+  - `set_setting` (`T-020-49` (1));
+  - `promote`, `roll_back` and `change_release` (accept, withdraw, revoke, declare exploited, mark stale, confirm:
+    `T-020-49` (2) and (5));
+  - `decide_stuck` and `move_stuck` (`T-020-61`);
+  - `erase_statement`;
+  - `grant_permission` and `revoke_permission` (`T-021-14`);
+  - `read_trail` (`T-020-55`), which answers `{"withheld": {}}` alike to every reader not handed the trail.
+
+  Each answer is 200: `{"done": ...}` where Core carried the call out, `{"not_done": why}` where it didn't. Status
+  403, 404 or 400 means the call was refused before any entry point.
+- **One contract for humans and agents** (`REQ-OPS-5`). An agent sends plain HTTPS. The staff's command line,
+  `rutent-core-call` (`src/bin/rutent-core-call.rs`), sends the same requests through `transport::client`.
+- **Core's reader link holds to the same list** (`DEC-28`). `ReaderTls::through` (`core-orch`'s
+  `closing/readers/tls.rs`) holds the reader host's certificate to the root through a listed intermediate, by the
+  same rule as the transport's. The core host builds its link that way. `ReaderTls::new` is unchanged for the
+  scenarios, whose CA issues directly.
+- **Settings.**
+  - `operator_ca { root, intermediates }` replaces `readers.ca`: one root for the transport and the reader link.
+  - `transport { listen, chain, key, revoked }`. The host's transport key is held to the secrets' mode check.
+
+### Readings (reversible)
+
+1. **"That login's session".** The session register (`T-021-02`) holds the account sessions policy opened
+   (`open_session`): one account, bounded in time. No login has a session there to map to. The reading: the
+   transport maps the login to the actor the deployment's register of actors lists, which policy's `acts_in` reads
+   too. An account's session stays what a call names, where it needs one (intake's, `T-030-15`).
+2. **"Revoked in the session register".** Nothing in the register revokes a login. A revoked read permission is
+   `T-021-14`'s, and is not a login. The reading:
+   - a revocation list, a JSON array of logins in a file the settings name, read again for every call, so a
+     revocation is in force from the next call with no restart;
+   - a list that can't be read refuses every call, failing closed.
+
+   The alternative is a decided `revoke_login` through policy, recorded in the log and rebuilt on reopen. It would be a
+   new `core-internal` action (a contract change) and a policy rule (`T-021`), so it is raised to the engineer, not
+   built here.
+3. **The login in the certificate** is a URI subject alternative name under `urn:rutent:login:`, exactly one, so a
+   certificate can't speak for two logins.
+4. **The role** is named in the body and held to the register, since one login may act in several roles
+   (`REQ-AUD-8` records each apart).
+5. **HTTP** is HTTP/1.1, one `POST /v1/<call>` per connection with its `Content-Length` (at most 1 MiB), and nothing
+   else of HTTP: no chunked body and no keep-alive. It is written here, with no new dependency.
+6. **Withdrawing an intermediate** is a change to `operator_ca.intermediates`, in force from the core host's next
+   start, as the row says. `T-033-01`'s runbook restarts it at once.
+
+### What isn't here, and where it goes
+
+- **The certificates' lifetime** waits on `m4-operator-ca` (QUEUE.md: this row is partial on it). Under that item,
+  the intermediate in the key store issues callers' certificates online, so they are short-lived. The lifetime, its
+  setting and its reason are written here once the item names it, and the transport then refuses a certificate whose
+  lifetime exceeds the setting. Until then, a certificate is refused only by its own validity, its chain, the list of
+  intermediates and the revocation list. **The row stays open for this.**
+- **Order intake on the transport:** `T-030-15`.
+- **The port reachable only from the networks the settings list, behind a TCP pass-through:** `T-030-12`.
+- **A release's admission over the transport.** The platform's `admit` is no `core-internal` command, and the host
+  keeps no release store yet (`T-030-01`'s notes: a fix row of `F-030`).
+- **The timer** (`T-030-04`) calls `CoreHost::tick` from the same serving loop.
+- **The regulator's grant runbook and its drill:** `T-033-07`, over these calls.
+
+### Tests and rule-offs
+
+The eight named tests are in `components/core-host/tests/transport.rs`. Each runs the core host as shipped, its
+transport on loopback under an operator's CA made for the test: an offline root, the accepted intermediate, one the
+root signed that the settings don't list, and a stranger's root and intermediate. Callers run on threads of their
+own.
+- `caller_without_a_certificate_from_the_operators_ca_reaches_no_entry_point` (no certificate; a stranger's alone and
+  beside the accepted intermediate; the root's own leaf alone and beside it);
+- `caller_whose_certificate_chains_to_the_root_through_the_intermediate_is_authenticated`;
+- `certificate_under_a_withdrawn_intermediate_reaches_no_entry_point` (accepted while listed; refused once off the
+  list and restarted, also beside the accepted intermediate);
+- `unauthenticated_trail_read_appends_nothing_to_the_log`;
+- `caller_the_transport_authenticates_is_still_refused_where_policy_denies`;
+- `operators_command_over_the_transport_takes_effect_only_on_a_permitted_decision` (a role the register doesn't list,
+  and Core's own login, reach nothing);
+- `staff_through_the_command_line_and_an_agent_through_the_api_reach_the_same_contract` (the `rutent-core-call`
+  binary beside plain HTTPS);
+- `certificate_of_a_revoked_login_reaches_nothing` (and an unreadable list refuses every call).
+
+Two more: `a_certificate_names_one_login_or_none` (`transport/tls.rs`) and
+`reader_hosts_certificate_chains_to_the_root_through_a_listed_intermediate_or_is_refused` (`core-orch`'s
+`closing/readers/tls.rs`).
+
+**Rule-offs.** Each rule was switched off alone, the tests run, and the rule restored, with the restored file
+touched so cargo rebuilds it. A last run on the restored tree was all green.
+
+| Rule switched off | Tests that went red |
+|---|---|
+| presented intermediates are filtered by the list | `certificate_under_a_withdrawn_intermediate_reaches_no_entry_point` |
+| a leaf the root signed itself is refused | `caller_without_a_certificate_from_the_operators_ca_reaches_no_entry_point` |
+| the chain verifies through a listed intermediate | the same, and `certificate_under_a_withdrawn_intermediate_reaches_no_entry_point` |
+| a certificate is required (the handshake's and the connection's, together) | `caller_without_a_certificate_from_the_operators_ca_reaches_no_entry_point`, `unauthenticated_trail_read_appends_nothing_to_the_log` |
+| one login per certificate | `a_certificate_names_one_login_or_none` |
+| a revoked login reaches nothing | `certificate_of_a_revoked_login_reaches_nothing` |
+| an unreadable revocation list refuses every call | the same |
+| the `core` role is refused over the transport | `operators_command_over_the_transport_takes_effect_only_on_a_permitted_decision` |
+| the role is one the register lists for the login | the same |
+| the actor's kind is the register's | `staff_through_the_command_line_and_an_agent_through_the_api_reach_the_same_contract` |
+| the actor is the certificate's login | `caller_whose_certificate_chains_to_the_root_through_the_intermediate_is_authenticated`, the permitted-decision test, the one-contract test |
+| policy decides for the caller, nothing substituted | `caller_the_transport_authenticates_is_still_refused_where_policy_denies`, the permitted-decision test |
+| the command line sends the same requests | the one-contract test |
+| the reader link holds to the list | `reader_hosts_certificate_chains_to_the_root_through_a_listed_intermediate_or_is_refused` |
+
+**Local checks** (on `m4` dfe21d7b):
+- fmt; clippy over the workspace's every target, `-D warnings`; `cargo doc` with `-D warnings` for both crates;
+- the `rutent-core-host` tests (24 integration tests and 1 unit test) and `core-orch`'s reader link TLS tests, all
+  passing;
+- `rutent-boundary-check` and `rutent-records`' tests; licence-check;
+- plan-check strict, 0 findings; tag-check, 0 findings; plan-names in report mode, 0 findings.
+
+No dependency is new to the lock: `core-host` now names `rustls` and `rustls-webpki` (both already locked and
+recorded), and `core-orch` names `rcgen` for its tests.
