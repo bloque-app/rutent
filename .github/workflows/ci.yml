@@ -13,6 +13,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The one `ci` job builds the whole workspace, its tests and the purpose-built store's in one debug target, and full
+  # debug info filled the runner's disk at the last step (T-031-03, PR 374). Line tables keep backtraces' file and line
+  # numbers at a fraction of the size.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   ci:
