@@ -287,7 +287,8 @@ fn core_host_refuses_one_key_for_two_purposes() {
 /// A public node's holding account names its address on its network in the canonical form, or the core host refuses to
 /// start (`T-031-09`; the milestone reviewer, 2026-12-03): Core names that address to the network's reader, which
 /// answers EVM addresses in lower case, so a register naming none, one with whitespace around it, or one in its
-/// checksum's mixed case stops the host before anything opens, and a holding account with no address doesn't read.
+/// checksum's mixed case stops the host before anything opens, as does one address named for two nodes, since an
+/// address is held once across the public list; and a holding account with no address doesn't read.
 // verifies: REQ-CAT-23
 #[test]
 fn a_holding_account_without_a_canonical_address_stops_the_core_host_at_start_up() {
@@ -316,6 +317,23 @@ fn a_holding_account_without_a_canonical_address_stops_the_core_host_at_start_up
             }
             other => panic!("{address:?}: not refused at start-up: {:?}", other.err()),
         }
+    }
+    // Two nodes naming one address: the second would get no holding account, so the register is refused.
+    let mut deployment = Deployment::new("holding-address-twice");
+    let mut second = account(Some("0x52908400098527886e0f7030069857d2e4169ee7"));
+    second["node"] = json!("base");
+    deployment.settings["registers"]["holding_accounts"] = json!([
+        account(Some("0x52908400098527886e0f7030069857d2e4169ee7")),
+        second
+    ]);
+    match CoreHost::start(&deployment.settings()) {
+        Err(StartRefused::Registers(refused)) => {
+            assert!(refused.0.contains("name one address"), "{refused:?}");
+        }
+        other => panic!(
+            "one address for two nodes not refused at start-up: {:?}",
+            other.err()
+        ),
     }
     // Without the field at all, the settings themselves don't read.
     let mut deployment = Deployment::new("holding-address-missing");

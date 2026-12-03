@@ -151,8 +151,8 @@ impl Registers {
     ///
     /// # Errors
     ///
-    /// Where a permission or a scope isn't one the register knows, or a node is named twice: refused whole, never
-    /// skipped.
+    /// Where a permission or a scope isn't one the register knows, a node is named twice, or a holding account's address
+    /// isn't canonical or is named for two nodes: refused whole, never skipped.
     pub fn from_settings(
         settings: &settings::Registers,
         operator_party: &str,
@@ -195,6 +195,19 @@ impl Registers {
                 return Err(RegistersRefused(format!(
                     "the holding account at {} names no address in its canonical form: {:?}",
                     account.node, account.address
+                )));
+            }
+            // An address is held once across the public list (`T-031-09`): a second node naming it would get no holding
+            // account in the catalogue, so the register is refused here, not left to fail there unseen (the row review
+            // of #379, round 2).
+            if let Some(taken) = registers
+                .holding_accounts
+                .values()
+                .find(|held| held.address == account.address && held.node != account.node)
+            {
+                return Err(RegistersRefused(format!(
+                    "the holding accounts at {} and {} name one address, {:?}",
+                    taken.node, account.node, account.address
                 )));
             }
             if registers
