@@ -700,6 +700,14 @@ In `deployment/bdd/tests/`, against the deployment:
 - `log_and_checkpoints_restored_on_the_deployment_from_their_copies_keep_every_receipt_and_the_publication_point` and
   `tampered_copy_of_the_log_restores_but_the_core_host_refuses_to_start_and_its_transport_never_listens`
   (`T-030-05`'s drill).
+- `core_host_refused_after_its_state_machine_started_leaves_nothing_running_and_the_next_start_comes_up_and_answers`
+  (`NFR-6`, `REQ-OPS-4`; the row reviewer's M1 on #389).
+
+In `components/core-host/tests/machine.rs`: `dropped_served_state_machine_stops_its_server_and_leaves_nothing_it_started`
+(`NFR-6`). A dropped served state machine closes its server's input, so the server stops its nodes before it ends,
+and is killed only past `SERVER_STOPS_WITHIN` (10 s); it was killed at once, which left the nodes holding their stores
+(run 47197287197: `vos: Store(Locked)` at the next start). The supervisor now also kills a process's whole group when
+it ends before it is ready, and what an ended leader left in its group before a start.
 
 In `components/stm/vos-program/client/tests/vos_node.rs`, on Linux in `stm-vos.yml`:
 `three_vos_nodes_reattached_to_their_directory_keep_every_record_and_a_restarted_replica_catches_up` (three replicas
