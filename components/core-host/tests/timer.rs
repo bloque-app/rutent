@@ -1,0 +1,412 @@
+//! `tick` on a timer (`T-030-04`): the core host started on its settings, Core's schedule run by the host's own timer
+//! in the serving loop the binary runs, with no outside caller.
+
+mod support;
+
+use std::cell::{Cell, RefCell};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use rutent_core_host::timer::{self, TickRefused, Timer};
+use rutent_core_host::transport::{Asked, Served};
+use rutent_core_host::{CoreHost, StartRefused};
+use rutent_core_orch::schedule::{Job, Round};
+use serde_json::{Value, json};
+use support::Deployment;
+
+/// A deployment whose timer fires every `period_ms`, a tick late past `late_after_periods` periods, and failures past
+/// `failures_in_a_row` in a row a signal.
+fn deployment(
+    name: &str,
+    period_ms: u64,
+    late_after_periods: u32,
+    failures_in_a_row: u32,
+) -> Deployment {
+    let mut deployment = Deployment::new(name);
+    deployment.settings["tick"] = json!({
+        "period_ms": period_ms,
+        "late_after_periods": late_after_periods,
+        "failures_in_a_row": failures_in_a_row,
+    });
+    // The checkpoints start ahead: the rig's first one is in the past, so every tick would issue and hand out each hour
+    // since, and take seconds, which is the checkpointer's to answer for, not the timer's.
+    deployment.settings["checkpoints"]["first"] = json!("2099-01-01T00:00:00Z");
+    deployment
+}
+
+/// The host started on `deployment`'s settings, and its timer.
+fn started(deployment: &Deployment) -> (CoreHost, Timer) {
+    let settings = deployment.settings();
+    let host = CoreHost::start(&settings).expect("the host starts");
+    (host, Timer::new(&settings.tick))
+}
+
+/// Runs the serving loop with no caller, each tick's body `tick`, until `until` says so. The sender is held so the loop
+/// waits for calls rather than ending.
+fn serve(
+    host: &mut CoreHost,
+    timer: &mut Timer,
+    until: impl Fn() -> bool,
+    tick: impl FnMut(&mut CoreHost) -> Round,
+) {
+    let (_calls, asked) = mpsc::channel::<Asked>();
+    let served = timer::serve_with(host, &asked, timer, until, tick);
+    assert_eq!(served, Served::Ended);
+}
+
+/// The host started on `deployment`'s settings, with its timer's first tick run. That tick, after the reopening, runs
+/// every job once, which on this rig takes seconds (it is the start-up's, which `ticks missed while the host was down
+/// run once after start up` holds); the tests of the period, the overrun and the late tick time the ticks after it.
+fn warmed(deployment: &Deployment) -> (CoreHost, Timer) {
+    let (mut host, mut timer) = started(deployment);
+    let ticks = Cell::new(0);
+    serve(
+        &mut host,
+        &mut timer,
+        || ticks.get() >= 1,
+        |host| {
+            ticks.set(ticks.get() + 1);
+            host.tick()
+        },
+    );
+    (host, timer)
+}
+
+/// Each tick's start and end, as the tick's body saw them.
+type Spans = RefCell<Vec<(Instant, Instant)>>;
+
+/// The host's own tick, its start and end kept in `spans`, held `extra` before it runs.
+fn timed<'a>(spans: &'a Spans, extra: Duration) -> impl FnMut(&mut CoreHost) -> Round + 'a {
+    move |host| {
+        let start = Instant::now();
+        std::thread::sleep(extra);
+        let round = host.tick();
+        spans.borrow_mut().push((start, Instant::now()));
+        round
+    }
+}
+
+/// The lengths of the ticks `spans` holds, for a failure's message.
+fn lengths(spans: &[(Instant, Instant)]) -> Vec<Duration> {
+    spans
+        .iter()
+        .map(|(start, end)| end.duration_since(*start))
+        .collect()
+}
+
+// verifies: REQ-AUD-14, REQ-AUD-15
+#[test]
+fn core_host_calls_tick_at_its_period_with_no_outside_caller() {
+    const PERIOD: Duration = Duration::from_millis(50);
+    let deployment = deployment("timer-period", 50, 10, 3);
+    let (mut host, mut timer) = warmed(&deployment);
+    let spans = Spans::default();
+    let began = Instant::now();
+    let run_for = Duration::from_millis(600);
+    serve(
+        &mut host,
+        &mut timer,
+        || began.elapsed() >= run_for,
+        timed(&spans, Duration::ZERO),
+    );
+    let spans = spans.into_inner();
+    // One each period, never sooner, and as many as the time allows, give or take a slow machine's scheduling.
+    for pair in spans.windows(2) {
+        assert!(
+            pair[1].0.duration_since(pair[0].0) >= PERIOD,
+            "{:?}",
+            lengths(&spans)
+        );
+    }
+    let most = (run_for.as_millis() / PERIOD.as_millis()) as usize + 1;
+    assert!(
+        (5..=most).contains(&spans.len()),
+        "{} ticks in {run_for:?}: {:?}",
+        spans.len(),
+        lengths(&spans)
+    );
+    assert_eq!(
+        timer.ticks(),
+        spans.len() as u64 + 1,
+        "and the warming tick"
+    );
+    assert!(timer.last().is_some_and(|last| last.errors.is_empty()));
+}
+
+// verifies: INV-8
+#[test]
+fn tick_that_overruns_its_period_delays_the_next_and_two_never_run_at_once() {
+    const LONG: Duration = Duration::from_millis(120);
+    let deployment = deployment("timer-overrun", 50, 10, 3);
+    let (mut host, mut timer) = warmed(&deployment);
+    let spans = Spans::default();
+    let running = Cell::new(false);
+    let began = Instant::now();
+    let run_for = Duration::from_millis(700);
+    let mut long = timed(&spans, LONG);
+    serve(
+        &mut host,
+        &mut timer,
+        || began.elapsed() >= run_for,
+        |host| {
+            assert!(!running.replace(true), "a tick began while another ran");
+            let round = long(host);
+            running.set(false);
+            round
+        },
+    );
+    drop(long);
+    let elapsed = began.elapsed();
+    let spans = spans.into_inner();
+    for pair in spans.windows(2) {
+        let (_, ended) = pair[0];
+        let (next, _) = pair[1];
+        // Never at once: the next starts only after the last ended, and then at once, not a period later.
+        assert!(next >= ended, "{:?}", lengths(&spans));
+        assert!(
+            next.duration_since(ended) < Duration::from_millis(25),
+            "{:?}",
+            lengths(&spans)
+        );
+    }
+    // No burst: one tick per tick's length, not one for each period the long ticks ran past.
+    let most = (elapsed.as_millis() / LONG.as_millis()) as usize + 1;
+    assert!(
+        spans.len() >= 2 && spans.len() <= most,
+        "{} ticks in {elapsed:?}: {:?}",
+        spans.len(),
+        lengths(&spans)
+    );
+}
+
+// verifies: REQ-AUD-14, NFR-6
+#[test]
+fn ticks_missed_while_the_host_was_down_run_once_after_start_up() {
+    let deployment = deployment("timer-missed", 50, 10, 3);
+    drop(warmed(&deployment));
+    // The host is down for a while, past many periods.
+    std::thread::sleep(Duration::from_millis(300));
+    let (mut host, mut timer) = started(&deployment);
+    let rounds = RefCell::new(Vec::new());
+    let began = Instant::now();
+    serve(
+        &mut host,
+        &mut timer,
+        || rounds.borrow().len() >= 2,
+        |host| {
+            let start = Instant::now();
+            let round = host.tick();
+            rounds.borrow_mut().push((start, round.clone()));
+            round
+        },
+    );
+    let rounds = rounds.into_inner();
+    let (first_at, first) = &rounds[0];
+    assert!(
+        first_at.duration_since(began) < Duration::from_millis(50),
+        "the first tick runs at once, after the reopening"
+    );
+    assert_eq!(
+        timer.ticks(),
+        2,
+        "one tick, then the next: none for the ticks missed"
+    );
+    // Each job overdue runs once on that tick: none twice, none for each tick missed.
+    for job in Job::ALL {
+        assert_eq!(
+            first.ran.iter().filter(|ran| **ran == job).count(),
+            1,
+            "{job:?}"
+        );
+    }
+    // And the next tick runs what its own cadence makes due, not the hourly checks again.
+    let (_, second) = &rounds[1];
+    assert!(second.did(Job::Run));
+    assert!(!second.did(Job::HoldingCheck) && !second.did(Job::PublishersRecords));
+}
+
+// verifies: AC-39
+#[test]
+fn period_longer_than_the_shortest_jobs_cadence_is_refused_at_start_up() {
+    // The shortest cadence above zero is the holding check's hour by default; most jobs run on every tick.
+    let refused = |period_ms: u64, late_after_periods: u32| {
+        let deployment = deployment("timer-refused", period_ms, late_after_periods, 3);
+        CoreHost::start(&deployment.settings()).map(|_| ())
+    };
+    match refused(3_600_001, 10) {
+        Err(StartRefused::Tick(TickRefused::LongerThanCadence {
+            period_ms: 3_600_001,
+            job: "holding_check",
+            cadence_seconds: 3600,
+        })) => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        refused(3_600_000, 10).is_ok(),
+        "a period as long as the cadence starts"
+    );
+    assert!(matches!(
+        refused(0, 10),
+        Err(StartRefused::Tick(TickRefused::ZeroPeriod))
+    ));
+    assert!(matches!(
+        refused(1000, 0),
+        Err(StartRefused::Tick(TickRefused::ZeroLateBound))
+    ));
+}
+
+// verifies: REQ-AUD-15
+#[test]
+fn tick_past_its_bound_raises_a_signal() {
+    // A bound of two periods of 100 ms: a tick held a second is past it.
+    let deployment = deployment("timer-late", 100, 2, 3);
+    let (mut host, mut timer) = warmed(&deployment);
+    // The running tick, read from another thread as the binary's watchdog and `T-033-02`'s exporter read it: a tick
+    // that hangs is seen while it runs, not only once it returns (the row reviewer's L1 on #385).
+    let running = timer.running();
+    assert_eq!(running.running_for(Instant::now()), None, "no tick runs");
+    let watcher = {
+        let running = running.clone();
+        std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < until {
+                if running.past_bound(Instant::now()) {
+                    let raised = running.signal_if_past_bound(Instant::now());
+                    let again = running.signal_if_past_bound(Instant::now());
+                    return Some((raised, again));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            None
+        })
+    };
+    let ticks = Cell::new(0);
+    let seen_while_running = Cell::new(false);
+    let mut tick = |host: &mut CoreHost| {
+        ticks.set(ticks.get() + 1);
+        if ticks.get() == 2 {
+            std::thread::sleep(Duration::from_secs(1));
+            seen_while_running.set(running.past_bound(Instant::now()));
+        }
+        host.tick()
+    };
+    serve(&mut host, &mut timer, || ticks.get() >= 1, &mut tick);
+    assert_eq!(
+        timer.signals().late,
+        None,
+        "a tick within its bound: {:?}",
+        timer.last()
+    );
+    serve(&mut host, &mut timer, || ticks.get() >= 2, &mut tick);
+    assert!(
+        seen_while_running.get(),
+        "the running tick read past its bound"
+    );
+    assert_eq!(
+        watcher.join().expect("the watcher"),
+        Some((true, false)),
+        "another thread raised the signal for the running tick, once"
+    );
+    assert!(!timer.running_past_bound(Instant::now()), "and it ended");
+    let late = timer
+        .signals()
+        .late
+        .expect("the long tick raised its signal");
+    assert!(late > Duration::from_millis(200), "{late:?}");
+    assert_eq!(timer.last().map(|last| last.length), Some(late));
+    // The timer runs on, and a tick within its bound clears the signal.
+    serve(&mut host, &mut timer, || ticks.get() >= 3, &mut tick);
+    assert_eq!(timer.signals().late, None);
+}
+
+// verifies: REQ-AUD-15
+#[test]
+fn ticks_failing_in_a_row_past_their_bound_raise_a_signal() {
+    // The host's own tick, its round given a job's error for the first four ticks: three in a row are within the bound,
+    // the fourth is past it.
+    let deployment = deployment("timer-failing", 20, 10, 3);
+    let (mut host, mut timer) = started(&deployment);
+    let ticks = Cell::new(0);
+    let mut tick = |host: &mut CoreHost| {
+        ticks.set(ticks.get() + 1);
+        let mut round = host.tick();
+        if ticks.get() <= 4 {
+            round.notified = Some(Err("the outbox refused the notice".to_owned()));
+        }
+        round
+    };
+    serve(&mut host, &mut timer, || ticks.get() >= 3, &mut tick);
+    assert_eq!(
+        timer.last().map(|last| last.errors.clone()),
+        Some(vec!["notify: the outbox refused the notice".to_owned()]),
+        "the error is the tick's, and the next tick ran"
+    );
+    assert_eq!(
+        timer.signals().failing,
+        None,
+        "three in a row are within the bound"
+    );
+    serve(&mut host, &mut timer, || ticks.get() >= 4, &mut tick);
+    assert_eq!(timer.signals().failing, Some(4));
+    // Nothing stops the timer but the host's own stop: it runs on, and a tick that succeeds clears the signal.
+    serve(&mut host, &mut timer, || ticks.get() >= 5, &mut tick);
+    assert_eq!(timer.signals().failing, None);
+    assert!(host.stopped().is_none());
+}
+
+/// The operator's `cadence` setting for `job`, as the operator's login sends it.
+fn cadence(job: &str, seconds: u64) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "role": "operator",
+        "setting": { "setting": "cadence", "job": job, "seconds": seconds },
+    }))
+    .expect("JSON")
+}
+
+fn answered(host: &mut CoreHost, body: &[u8]) -> Value {
+    let (status, body) = host.answer("operator-login", "set_setting", body);
+    assert_eq!(status, 200);
+    serde_json::from_slice(&body).expect("a JSON answer")
+}
+
+// verifies: AC-39, NFR-6
+#[test]
+fn a_live_cadence_shorter_than_the_running_period_is_refused_and_the_host_still_starts_after_a_restart()
+ {
+    // A period of ten seconds, and the operator's login permitted to set a cadence.
+    let mut deployment = deployment("timer-live-cadence", 10_000, 10, 3);
+    deployment.settings["registers"]["permissions"]
+        .as_array_mut()
+        .expect("the register's permissions")
+        .push(json!({ "acts": "operator-login", "permission": "setting:cadence" }));
+    let settings = deployment.settings();
+    {
+        let mut host = CoreHost::start(&settings).expect("the host starts");
+        let refused = answered(&mut host, &cadence("holding_check", 5));
+        let why = refused["not_done"].as_str().expect("refused");
+        assert!(
+            why.contains("NotTaken") && why.contains("shorter than the timer's period"),
+            "{why}"
+        );
+        // As long as the period, and every tick, are taken.
+        assert!(answered(&mut host, &cadence("holding_check", 10))["done"].is_object());
+        assert!(answered(&mut host, &cadence("notify", 0))["done"].is_object());
+    }
+    // The host starts again on the same settings: the log holds no cadence its period is longer than.
+    let host = CoreHost::start(&settings).expect("the host starts after a restart");
+    drop(host);
+    // And the start-up check reads the cadences the log holds: a period longer than the ten seconds taken is refused.
+    let mut longer = deployment.settings.clone();
+    longer["tick"]["period_ms"] = json!(10_001);
+    let path = deployment.dir.join("longer.json");
+    std::fs::write(&path, longer.to_string()).expect("the settings file");
+    let longer = rutent_core_host::Settings::read(&path).expect("the settings read");
+    match CoreHost::start(&longer) {
+        Err(StartRefused::Tick(TickRefused::LongerThanCadence {
+            job: "holding_check",
+            cadence_seconds: 10,
+            ..
+        })) => {}
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}

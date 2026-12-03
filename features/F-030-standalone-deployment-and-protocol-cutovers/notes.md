@@ -83,7 +83,9 @@ use other values (25 %, one hour, 20 operations), so they can tell the setting f
 The deployment's other settings, and their example values: an operation's deadline of 30 s (`platform.deadline_ms`);
 a checkpoint every hour (`checkpoints.every_seconds`, published by `T-030-05`); routing at policy version `policy-1`,
 at most 4 hops and 1 part; and the catalogue's check bound (10 checks a day, answered within 60 s). The deployment's
-identity is `deployment.name` (`T-030-09` defines what it must be).
+identity is `deployment.name` (`T-030-09` defines what it must be). The timer (`T-030-04`) fires every second
+(`tick.period_ms`, 1000), a tick past 10 periods raises a signal (`tick.late_after_periods`), and so do failures past
+3 in a row (`tick.failures_in_a_row`): the row's values, not measured ones.
 
 ### Start-up
 
@@ -473,3 +475,52 @@ tell from its absence; both were fixed and the rules run again.
 
 No dependency is new to the lock: `core-host` now names `rustls` and `rustls-webpki` (both already locked and
 recorded), and `core-orch` names `rcgen` for its tests.
+
+## T-030-04: `tick` on a timer
+
+The core host is the one caller of Core's schedule in production (`src/timer.rs`).
+
+- **Where it runs.** On the thread that holds Core, in the serving loop the binary runs (`timer::serve`): a call is
+  answered, or a tick runs, one at a time. The loop waits for a call no longer than until the next tick is due (and
+  never more than 50 ms, so it looks at the host's stop and its end as before). So two ticks never run at once, nor a
+  tick and a call, with no lock: `CoreHost` is one thread's (its handles are `Rc`s). A long call delays a tick as a
+  long tick delays a call; both are bounded by the transport's own answer bound and the tick's signal.
+- **Cadence.** The period is `tick.period_ms`. A tick runs what is due by Core's clock and records; each job keeps
+  its own cadence, the operator's. The period only bounds how late a due job starts.
+- **The start-up check** (after Core reopens, so the operator's cadences are the ones the log holds): a period of zero,
+  a late bound of zero periods, or a period longer than the shortest cadence above zero of Core's jobs is refused
+  (`StartRefused::Tick`). Most jobs' cadence is zero, every tick, which no period is longer than; by default the
+  shortest above zero is an hour (`holding_check`, `publishers_records`). The status job's per-provider cadences are
+  each segment's, not a job's, and the holding check's five-minute retry of an unread account is its own; neither is
+  held to the period. (The milestone reviewer confirmed both readings.)
+- **A live cadence** (the milestone reviewer's ruling, 2026-12-03): a live setting must never keep the next restart
+  from starting, so a job's cadence above zero and shorter than the running period is refused when it is set. Policy is
+  asked first and the effect is recorded, then refused before anything changes, as `T-031-02` part 8 refuses a live
+  `confirmations` (`SettingRefused::NotTaken`, the result `failed`). The host passes its period to the settings'
+  targets (`Targets::tick_period_ms`); a caller that leaves it out (a reopening, the scenarios) refuses nothing.
+- **No overlap, no burst.** The timer keeps one next time: a period after the last tick started, or at once if that
+  tick ran past it. A tick that overran is followed by one tick, at once, never by one for each period it missed.
+- **Missed ticks.** The first tick runs as the loop starts, after Core reopened. A restart forgets when each job last
+  ran (`T-020-63`), so that tick runs each job once, however long the host was down.
+- **A tick's errors** are what its jobs reported as why they stopped: a late answer not kept, the pairs' comparison,
+  the notices or the checkpoints. Each is written to the standard error, and the next tick runs. A holding account not
+  read is no error of the tick's: the check raises it to the operator itself. Nor is a job's outcome for one order or
+  segment: a status question not put (`StatusTried::asked`), a part the watch couldn't time (`Watched::found`), a stuck
+  move's report not taken (`Reported::taken`), an executed price unreported. Each is that order's, recorded and tried
+  again by its own job, and the job itself ran (the row reviewer's note on #385).
+- **A tick that hangs** (the row reviewer's L1 on #385). A tick's length is known only once it returns, so a tick
+  stuck in a job would raise nothing by that alone. The running tick's start is kept in an atomic another thread
+  reads (`Timer::running`, a `RunningTick`): the binary runs a watchdog thread (`timer::watch`, every period) that
+  raises the late signal once for a tick still running past its bound, and `T-033-02`'s exporter reads the same.
+- **Signals**, kept for `T-033-02` to export (`Timer::signals`, `Timer::last`: each tick's lag and length): a tick
+  strictly longer than `late_after_periods` periods raises `late` until a tick runs within it; failures in a row more
+  than `failures_in_a_row` raise `failing` until a tick succeeds. Each is written to the standard error once, when it
+  is raised. Nothing stops the timer but the host's own stop.
+- **Tests** (`components/core-host/tests/timer.rs`, against the core host started on its settings): the six named
+  tests and the ruling's. The overrun and late tests hold a tick long through `timer::serve_with`, the serving loop
+  the binary runs with another tick body; the failing test's body is the host's own tick, its round given an error.
+  The timer's tests start the checkpoints ahead (`checkpoints.first` in 2099): the rig's first checkpoint is at the
+  start of 2026, hourly, and the checkpointer catches up 64 checkpoints a tick (each tick about 2 s on this machine,
+  more under load), so with it every tick would be long. A deployment whose `checkpoints.first` is far behind its
+  start does the same until it has caught up; its ticks then raise the late signal, as they should.
+

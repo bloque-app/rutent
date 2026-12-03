@@ -142,6 +142,12 @@ pub struct Targets<'a> {
     /// `Targets::default()` leaves it, a live `confirmations` on a light client's network is not refused here, only at
     /// the next reopening's start-up check: a caller applying live settings passes it.
     pub readers: Option<&'a mut crate::closing::Readers>,
+    /// The period, in milliseconds, at which the deployment's timer runs Core's schedule (`T-030-04`): a live cadence of
+    /// a job above zero and shorter than it is refused, since the deployment refuses to start on such a cadence and a
+    /// live setting must never keep the next restart from starting (the milestone reviewer's ruling on `T-030-04`).
+    /// Left out, as `Targets::default()` leaves it, no cadence is refused here: a caller applying live settings passes
+    /// it.
+    pub tick_period_ms: Option<u64>,
 }
 
 /// What takes an older protocol version's cutover date: the module platform's admission of a release assertion.
@@ -758,6 +764,20 @@ fn apply_one(setting: &OperatorSetting, targets: &mut Targets<'_>) -> Result<(),
                     reversals.set_retry_seconds(seconds.get());
                 }
                 return Ok(());
+            }
+            // A job's cadence above zero and shorter than the timer's period is refused before anything changes: the
+            // deployment would refuse to start on it (`T-030-04`). Zero is every tick, which no period is longer than.
+            if provider.is_none()
+                && let Some(named) = Job::named(job.as_str())
+                && let Some(period_ms) = targets.tick_period_ms
+                && seconds.get() > 0
+                && u128::from(seconds.get()) * 1000 < u128::from(period_ms)
+            {
+                return Err(format!(
+                    "the {} cadence of {} s is shorter than the timer's period of {period_ms} ms: lower the period in the core host's settings first",
+                    named.name(),
+                    seconds.get()
+                ));
             }
             if let Some(cadences) = targets.cadences.as_deref_mut() {
                 match provider {
