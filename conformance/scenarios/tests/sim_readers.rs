@@ -736,3 +736,130 @@ fn kreivo_listing_that_sets_confirmations_is_refused_at_start_up() {
     );
     assert_eq!(core.readers().standing(&evm), Stands::Started);
 }
+
+/// An EVM network's `confirmations` are its reader's finality depth (`T-031-03` part 2): Core's start-up check holds the
+/// depth the reader declares in its `network_rules` to them. A reader that declares another doesn't start: it is held
+/// off every route and raised to the operator, citing its listing. The stand-in EVM readers declare a depth of 2. Here
+/// the other count is one the log holds already, decided before Core stopped and completed by its reopening; set live,
+/// it is refused (the next test).
+// verifies: REQ-ORD-39, DEC-28
+#[test]
+fn evm_reader_declaring_another_depth_than_its_nodes_confirmations_is_refused_at_start_up() {
+    use rutent_contracts::core_internal::{
+        Action, CatalogueChange, Count, OperatorSetting, ReaderNotStarted,
+    };
+    use rutent_contracts::provider_role::OuterNode;
+    use rutent_core_orch::closing::readers::{NotStarted, Standing as Stands};
+
+    let names = [RESERVE, EXCHANGE];
+    let (mut core, _) = core_with("AC-1", &names);
+    let listed = listed_as_routed(&core, &names);
+    let evm = listed
+        .iter()
+        .find(|n| rule_of(n.network.as_str()) == Rule::RpcPool)
+        .expect("an EVM network")
+        .network
+        .as_str()
+        .to_owned();
+    let confirmed = |count: u64| OperatorSetting::PublicNode {
+        node: OuterNode {
+            network: evm.clone(),
+        },
+        listed: true,
+        confirmations: Count::new(count),
+    };
+    // One the log holds already: decided, its effect appended, and Core stopped before its result.
+    core.effect_without_its_result(Action::ChangeCatalogue {
+        change: CatalogueChange::SetSetting,
+        provider: rutent_scenarios::kit::operator_login().party,
+        version: None,
+        tuple: None,
+        class: None,
+        advertising_keys: Vec::new(),
+        statement_key: None,
+        setting: Some(Box::new(confirmed(3))),
+        versions: Vec::new(),
+        public_network: None,
+    })
+    .expect("the setting's effect is in the log");
+    let core = rutent_scenarios::harness::Scenario::new("execution", "AC-1", given(&names)).reopen(
+        core,
+        1,
+        &mut rutent_scenarios::assembly::machine::Reference,
+    );
+    assert_eq!(
+        core.readers().standing(&evm),
+        Stands::NotStarted(NotStarted::OtherDepth)
+    );
+    assert!(
+        !core.catalogue().nodes().is_started_network(&evm),
+        "held off every route"
+    );
+    let raises = core.reader_raises();
+    assert!(
+        raises
+            .iter()
+            .any(|(network, why, _)| *network == evm
+                && *why == ReaderNotStarted::ListingBreaksItsRules),
+        "raised to the operator: {raises:?}"
+    );
+
+    // Not started, it takes the reader's depth live, and starts at the next check.
+    let mut core = core;
+    core.set_setting(&confirmed(2))
+        .expect("a network that hasn't started takes confirmations");
+    let core = rutent_scenarios::harness::Scenario::new("execution", "AC-1", given(&names)).reopen(
+        core,
+        1,
+        &mut rutent_scenarios::assembly::machine::Reference,
+    );
+    assert_eq!(core.readers().standing(&evm), Stands::Started);
+}
+
+/// A live `confirmations` on a started EVM network other than the depth its reader declared is refused before anything
+/// changes (`T-031-03` part 2, as `T-031-02` part 8 refuses one on a light client's network): taken, the reader would
+/// answer final at its own depth until Core's next start-up check, which would then hold the network off every route.
+/// The network runs on at its reader's depth, the reader's own depth is taken, and the reopened Core starts it and
+/// still refuses another.
+// verifies: REQ-ORD-39, DEC-28
+#[test]
+fn evm_network_refuses_a_live_confirmations_other_than_its_readers_depth() {
+    use rutent_contracts::core_internal::{Count, OperatorSetting};
+    use rutent_contracts::provider_role::OuterNode;
+    use rutent_core_orch::closing::readers::Standing as Stands;
+    use rutent_core_orch::settings::SettingRefused;
+
+    let names = [RESERVE, EXCHANGE];
+    let (mut core, _) = core_with("AC-1", &names);
+    let listed = listed_as_routed(&core, &names);
+    let evm = listed
+        .iter()
+        .find(|n| rule_of(n.network.as_str()) == Rule::RpcPool)
+        .expect("an EVM network")
+        .network
+        .as_str()
+        .to_owned();
+    let confirmed = |count: u64| OperatorSetting::PublicNode {
+        node: OuterNode {
+            network: evm.clone(),
+        },
+        listed: true,
+        confirmations: Count::new(count),
+    };
+    assert_eq!(core.readers().standing(&evm), Stands::Started);
+    assert!(matches!(
+        core.set_setting(&confirmed(12)),
+        Err(SettingRefused::NotTaken(_))
+    ));
+    assert_eq!(core.readers().standing(&evm), Stands::Started);
+    assert!(core.catalogue().nodes().is_started_network(&evm));
+    core.set_setting(&confirmed(2))
+        .expect("the reader's own depth is taken");
+    let mut core = rutent_scenarios::harness::Scenario::new("execution", "AC-1", given(&names))
+        .reopen(core, 1, &mut rutent_scenarios::assembly::machine::Reference);
+    assert_eq!(core.readers().standing(&evm), Stands::Started);
+    assert!(matches!(
+        core.set_setting(&confirmed(12)),
+        Err(SettingRefused::NotTaken(_))
+    ));
+}

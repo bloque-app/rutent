@@ -729,6 +729,18 @@ fn apply_one(setting: &OperatorSetting, targets: &mut Targets<'_>) -> Result<(),
                         node.network
                     ));
                 }
+                // A network read through an RPC pool is final at the depth its running reader declared, which the
+                // reader host's configuration sets: another count, taken live, would leave the reader answering final
+                // at its own depth until the next start-up check, which then holds the network off every route. Refused
+                // before anything changes (`T-031-03` part 2); the depth changes with the reader host's configuration.
+                if let Some(depth) = confirmations
+                    .and_then(|count| readers.runs_at_another_depth(&node.network, count.get()))
+                {
+                    return Err(format!(
+                        "{} is read through an RPC pool whose running reader is final at {depth} confirmations: change its depth in the reader host's configuration first",
+                        node.network
+                    ));
+                }
                 readers.set_confirmations(&node.network, confirmations.map(Count::get));
             }
             if let Some(catalogue) = targets.catalogue.as_deref_mut() {

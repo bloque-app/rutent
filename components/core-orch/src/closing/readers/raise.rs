@@ -115,10 +115,11 @@ impl Raised {
 /// Why `network` didn't start, as the raise names it: `None` for one not checked yet.
 pub fn reason(why: &NotStarted) -> Option<ReaderNotStarted> {
     Some(match why {
-        // A light client's network with `confirmations` set breaks its rules as its listing and settings stand.
-        NotStarted::ListingBreaksItsRules | NotStarted::ConfirmationsOnALightClient => {
-            ReaderNotStarted::ListingBreaksItsRules
-        }
+        // A light client's network with `confirmations` set, or a pool's reader declaring another depth than them,
+        // breaks its rules as its listing and settings stand.
+        NotStarted::ListingBreaksItsRules
+        | NotStarted::ConfirmationsOnALightClient
+        | NotStarted::OtherDepth => ReaderNotStarted::ListingBreaksItsRules,
         NotStarted::OtherIdentity => ReaderNotStarted::OtherIdentity,
         NotStarted::OtherTrust => ReaderNotStarted::OtherTrust,
         NotStarted::Unchecked => return None,
