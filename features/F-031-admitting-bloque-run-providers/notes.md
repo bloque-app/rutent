@@ -87,11 +87,14 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
   an address is held once across the public list: a reversible default, to loosen to (chain, address) once the catalogue
   records chain ids. A private node's account has no address. An EVM address, `0x` and 40 hexadecimal characters, is
   held in lower case, as a reader answers it, whatever casing its checksum gave it, so one address in two casings is
-  held once and Core's comparisons with a reader's answer hold; any other address is held as given, since Substrate's
-  base58 is case sensitive (the row review of #379, L1).
-  - **A seam.** The scenarios' assembly registers each public account with its address. The production core host
-    doesn't register public holding accounts in its catalogue yet. The row that does (`T-030-03`, or whichever wires
-    it) must pass each account's address from the deployment's register.
+  held once and Core's comparisons with a reader's answer hold (the row review of #379, L1). Any other address is held
+  as given for now: a Substrate address spells the same key differently under each network's SS58 prefix, so its one
+  spelling is network-aware, and `T-031-02` part 8 checks it by the SS58 prefix of the node's network (the milestone
+  reviewer, 2026-12-03). That is a gap until then, not a rule.
+  - **The core host.** The production core host (`T-030-01`, merged after this row was written) registers each public
+    account from the deployment's register of holding accounts, which now names its address. The host refuses to start
+    on a holding account whose address is missing or not in its canonical form: blank, with whitespace around it, or
+    an EVM address in anything but `0x` and 40 lower-case hexadecimal characters (the milestone reviewer, 2026-12-03).
 - **Ambiguity.** An `ambiguous` answer leaves only its own segment waiting, settling nothing and graded nothing down, as
   an unreadable one. Core raises `AmbiguousMovement` once per segment, citing the segment's result. A restart that lost
   Core's record finds the raise in the log and doesn't raise it again.
