@@ -3446,7 +3446,9 @@ pub enum What {
         removed: alloc::vec::Vec<Id>,
     },
     /// A call the core host's transport refused before any entry point, because the login its caller's certificate
-    /// names is on the revocation list in force (`T-030-03`).
+    /// names is on the revocation list in force (`T-030-03`): the login's first refusal under that list. Its later
+    /// refusals under the same list are counted and not recorded, so a revoked login can't grow the log; a change of
+    /// the list records the next one again (M1 of the review agent's report on #382).
     RevokedCall {
         /// The refusal's id, fresh from Core's source: two refusals of the same call are two entries.
         refusal: Id,

@@ -21,6 +21,11 @@
   entry as another, which the log would answer with the first one's receipt. A shape change inside this unreleased
   major, no new version: #379 (`T-031-09`) landed first and took 3.0.0, and this change of #382 joins it, so the two
   read as one milestone's change of the contract. The relation count is unmoved. (DEC-4, DEC-20, T-030-03)
+- `T-030-03`, the review agent's M1 on #382 (`agents/review-agent/reports/T-030-03.md`) and the engineer's ruling of
+  2026-12-03: `revoked_call` is a login's first refusal under each list in force, its later ones under the same list
+  counted by the core host and not recorded, so a revoked login whose certificate is still valid can't grow the log;
+  a list change records the next one again, and a restart doesn't. The shape is unchanged; the type's, schema's and
+  README's descriptions say so. (DEC-4, DEC-20, T-030-03)
 
 ## 2.0.0
 - `T-020-69`, what `M3`'s last checks routed to `M4` (`REQ-AUZ-1`, `REQ-OPS-1`, `THR-3`). Breaking: the log admits
