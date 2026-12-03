@@ -101,3 +101,40 @@ fn tampered_copy_of_the_log_restores_but_the_core_host_refuses_to_start_and_its_
     let permission = deployment.grant_the_trail();
     assert!(!deployment.read_the_trail(&permission).is_empty());
 }
+
+/// A core host refused after its state machine started (the checkpointer's refusal of a log whose first record was
+/// removed comes after the state machine opens) leaves nothing it started running: the next start, on the restored
+/// log, reattaches the state machine to its cluster, comes up, and answers (the row reviewer's M1 on #389: a node
+/// left holding its store made that start fail).
+// verifies: NFR-6, REQ-OPS-4
+#[test]
+fn core_host_refused_after_its_state_machine_started_leaves_nothing_running_and_the_next_start_comes_up_and_answers()
+ {
+    let deployment = Deployment::from_env();
+    deployment.up();
+    deployment.set_the_fee(700);
+    deployment.a_checkpoint_after(&deployment.checkpoints(), A_CHECKPOINT);
+    deployment.controlled("kill", &["core-host", "--signal", "KILL"]);
+
+    deployment.controlled("lose-volume", &[]);
+    deployment.controlled("tamper-copy", &["remove"]);
+    deployment.controlled("restore", &[]);
+    let refused = deployment.control("start", &["core-host"]);
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success(),
+        "the core host started on a tampered log"
+    );
+    assert!(
+        said.contains("Checkpoints("),
+        "refused by the checkpointer, after the state machine opened: {said}"
+    );
+    assert!(!deployment.transport_listens());
+    deployment.controlled("untamper-copy", &[]);
+
+    deployment.controlled("lose-volume", &[]);
+    deployment.controlled("restore", &[]);
+    deployment.controlled("start", &["core-host"]);
+    let permission = deployment.grant_the_trail();
+    assert!(!deployment.read_the_trail(&permission).is_empty());
+}
