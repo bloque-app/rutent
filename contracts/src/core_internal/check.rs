@@ -413,6 +413,13 @@ impl Raise {
         {
             broke("a charge marked as having no formula names a maximum of nothing")?;
         }
+        if let Difference::AmbiguousMovement { candidates, .. } = &self.difference
+            && candidates.check().is_err()
+        {
+            broke(
+                "an ambiguous movement names its candidates as a reader's ambiguous answer does: two or more, at most its number, each once",
+            )?;
+        }
         let same = match &self.difference {
             Difference::Reports { sent, received, .. } => sent == received,
             Difference::ReportsNotComparable { sent, received, .. } => sent.asset == received.asset,
@@ -428,7 +435,8 @@ impl Raise {
             Difference::Holding { .. }
             | Difference::PairNotBuilt { .. }
             | Difference::HoldingNotRead { .. }
-            | Difference::ReaderNotStarted { .. } => false,
+            | Difference::ReaderNotStarted { .. }
+            | Difference::AmbiguousMovement { .. } => false,
             Difference::PublicEnd {
                 found,
                 moved,

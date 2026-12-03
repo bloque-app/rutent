@@ -99,7 +99,7 @@ pub use standing::{holder_of_the_order, resting_node, state_machine_takes};
 pub use types::*;
 
 /// The contract's version: the first `## ` heading of `contracts/core-internal/CHANGELOG.md`.
-pub const VERSION: &str = "2.0.0";
+pub const VERSION: &str = "3.0.0";
 
 /// A rule of the contract that a value breaks.
 #[derive(Debug, Clone, PartialEq, Eq)]

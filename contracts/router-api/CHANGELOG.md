@@ -1,5 +1,11 @@
 # router-api changelog
 
+## 5.0.0
+- Breaking, forced by provider-role 5.0.0 / reader 2.0.0 (`T-031-09`; the contract guard's major rule; the milestone
+  reviewer, 2026-12-03): its schemas name provider-role's URNs and its Rust module uses `crate::provider_role`, so its
+  shapes changed with provider-role's major. No shape, type or rule of its own changed. `VERSION` is `5.0.0`. (DEC-4,
+  T-031-09)
+
 ## 4.0.0
 - The bounds name the protocol versions in force (`T-020-54`, finding 11 of `M3`'s milestone review): an optional
   `older_protocol_versions`, each older version with the cutover date from which a statement under it is void

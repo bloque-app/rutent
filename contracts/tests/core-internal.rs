@@ -374,7 +374,7 @@ type SchemaRule = (
     &'static str,
 );
 
-const SCHEMA_RULES: [SchemaRule; 162] = [
+const SCHEMA_RULES: [SchemaRule; 163] = [
     (
         "verified-entry-of-graded-evidence-whose-movement-names-no-reader",
         &[("/what/movement", "required")],
@@ -986,6 +986,11 @@ const SCHEMA_RULES: [SchemaRule; 162] = [
         "raise-of-a-pair-not-built-without-the-segment-it-misses",
         &[("/difference/why", "required")],
         "missing field `segment`",
+    ),
+    (
+        "raise-of-an-ambiguous-movement-with-one-candidate",
+        &[("/difference/candidates/candidates", "minItems")],
+        "an ambiguous movement names its candidates as a reader's ambiguous answer does",
     ),
     (
         "raise-of-a-pair-not-built-citing-one-receipt-twice",

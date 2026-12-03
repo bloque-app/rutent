@@ -1,5 +1,19 @@
 # core-internal changelog
 
+## 3.0.0
+- Breaking, forced by provider-role 5.0.0 / reader 2.0.0 (the contract guard's major rule; the milestone reviewer, 2026-12-03). This contract's schemas name
+  the reader's URNs and its Rust uses `crate::reader` and `crate::provider_role`, so its shapes change with their
+  majors. The unreleased 2.0.0 is not folded in, since the guard compares against `m4`, and a version number costs
+  nothing. (DEC-4, T-031-09)
+- A raise may name an `ambiguous_movement` difference: `Difference::AmbiguousMovement {order, segment, network,
+  candidates}`, whose candidates are the reader's `Ambiguous` (`T-031-09`).
+  - A segment's `movement_of` matched several of its network's movements equally, so none is tied to it. The segment
+    settles nothing on any of them and waits, and it moves nothing (ADR-0009).
+  - Core raises it once per segment, citing the segment's result.
+  - Its candidates follow the reader's rules: two or more, at most eight, each once (`Raise::check`).
+  - One valid fixture, and one invalid one with a single candidate.
+  (DEC-4, DEC-13, REQ-ORD-39, T-031-09)
+
 ## 2.0.0
 - `T-020-69`, what `M3`'s last checks routed to `M4` (`REQ-AUZ-1`, `REQ-OPS-1`, `THR-3`). Breaking: the log admits
   fewer histories than 1.0.0 did, and `VerifiedCiting` gains a field.
