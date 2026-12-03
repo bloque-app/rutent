@@ -500,21 +500,16 @@ fn certificate_of_a_revoked_login_reaches_nothing() {
         ],
         "the empty list at the start, then the revocation"
     );
+    // The login's first refusal under the list is recorded, citing it; the second is counted, not recorded.
     assert_eq!(
         revoked_calls(&host),
-        vec![
-            (
-                "operator-login".to_owned(),
-                "read_trail".to_owned(),
-                lists[1].0.clone()
-            ),
-            (
-                "operator-login".to_owned(),
-                "set_setting".to_owned(),
-                lists[1].0.clone()
-            ),
-        ]
+        vec![(
+            "operator-login".to_owned(),
+            "read_trail".to_owned(),
+            lists[1].0.clone()
+        )]
     );
+    assert_eq!(host.revoked_calls_unrecorded(), 1);
 }
 
 /// The `revocations` entries the log holds: each one's receipt, and the logins it adds and removes.
@@ -591,7 +586,11 @@ fn every_change_of_the_revocation_list_names_the_logins_it_adds_and_removes() {
     };
     let (refused, again) = answers;
     assert_eq!(refused.map(|(s, _)| s), Some(403));
-    assert_eq!(revoked_calls(&host).len(), 2, "each refusal recorded");
+    assert_eq!(
+        revoked_calls(&host).len(),
+        1,
+        "the first refusal under the list recorded, the second counted"
+    );
     assert_eq!(again.map(|(s, _)| s), Some(200), "reaches Core again");
     let named = |host: &CoreHost| {
         revocations(host)
@@ -704,4 +703,58 @@ fn peers_trickling_their_handshake_hold_no_slot_past_its_deadline() {
         "each trickling peer closed at its deadline"
     );
     assert_eq!(late.map(|(s, _)| s), Some(200), "the caller reaches Core");
+}
+
+/// A revoked login whose certificate is still valid can't grow the log (M1 of the review agent's report on `T-030-03`,
+/// the engineer's ruling of 2026-12-03): its first refused call under the list in force is recorded, and the rest are
+/// counted in memory. A change of the list re-arms it, once per change; a restart doesn't, since the pairs already
+/// recorded are rebuilt from the log.
+// verifies: REQ-AUZ-1, REQ-AUD-1
+#[test]
+fn revoked_login_is_recorded_once_per_list_however_often_it_calls() {
+    let deployment = Deployment::new("transport-revoked-once");
+    deployment.revoke(&["operator-login"]);
+    let settings = deployment.settings();
+    let operator = deployment.caller("operator-login", Under::Accepted);
+    let root = deployment.root();
+    let revoked = deployment.dir.join("revoked.json");
+    let body = json!({ "role": "operator", "permission": null });
+    let calls = |n: usize| {
+        let (operator, root, body) = (operator.clone(), root.clone(), body.clone());
+        move |at| {
+            (0..n)
+                .map(|_| https(at, &root, Some(&operator), "read_trail", &body).map(|(s, _)| s))
+                .collect::<Vec<_>>()
+        }
+    };
+    let (host, statuses, _) = answered(&settings, calls(20));
+    assert_eq!(statuses, vec![Some(403); 20]);
+    assert_eq!(
+        revoked_calls(&host).len(),
+        1,
+        "one entry for twenty refusals"
+    );
+    assert_eq!(host.revoked_calls_unrecorded(), 19);
+    drop(host);
+
+    // Started again on the same list: the refusal already recorded under it is not recorded again.
+    let (host, statuses, _) = answered(&settings, calls(5));
+    assert_eq!(statuses, vec![Some(403); 5]);
+    assert_eq!(revoked_calls(&host).len(), 1, "a restart re-arms nothing");
+    assert_eq!(host.revoked_calls_unrecorded(), 5);
+    drop(host);
+
+    // The list changes, the login still on it: its next refusal is recorded once, citing the new list.
+    std::fs::write(&revoked, r#"["operator-login", "staff-login"]"#).expect("changed");
+    let (host, statuses, _) = answered(&settings, calls(5));
+    assert_eq!(statuses, vec![Some(403); 5]);
+    let refused = revoked_calls(&host);
+    let lists = revocations(&host);
+    assert_eq!(refused.len(), 2, "a list change re-arms it once");
+    assert_eq!(
+        refused[1].2,
+        lists.last().expect("the new list").0,
+        "citing the new list"
+    );
+    assert_eq!(host.revoked_calls_unrecorded(), 4);
 }

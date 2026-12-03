@@ -357,9 +357,13 @@ first, #381, while this row waited; the order changed nothing either edits).
      the deployment's own reviewed path (`F-030`'s deploy), never by hand on a host.**
    - **The trace in the log.** When the host starts and whenever the file's digest changes, before the call that saw
      it is answered, Core records a `revocations` entry: the digest, the entry of the list it follows, and the logins
-     added and removed against that list, so an un-revoke reads from the log alone. Each call refused for a revoked
-     login is recorded as a `revoked_call` under a fresh id, naming the login and the call and citing the
-     `revocations` entry in force. Neither is ever the same entry as another: the log answers an identical entry with
+     added and removed against that list, so an un-revoke reads from the log alone. A revoked login's first refused call
+     under each list in force is recorded as a `revoked_call` under a fresh id, naming the login and the call and
+     citing that list's `revocations` entry; its later refusals under the same list are counted in memory
+     (`CoreHost::revoked_calls_unrecorded`, for `T-033-02`'s signals) and not recorded, so a revoked login whose
+     certificate is still valid can't grow the log (M1 of the review agent's report on #382, the engineer's ruling of
+     2026-12-03). A list change records the next refusal again; a restart doesn't, since the (login, list) pairs
+     already recorded are rebuilt from the log. Neither is ever the same entry as another: the log answers an identical entry with
      the first one's receipt and records nothing, which the first build hit (a list put back as it was at the first
      start, in the same second, recorded nothing); `follows` and the fresh id close it. Both are new
      verified entries of `core-internal`, a shape change inside its unreleased 3.0.0 with no new version (the
@@ -419,8 +423,10 @@ peers sending a byte every 300 ms, closed at the deadline, and an authenticated 
 runs and while it is down, and nothing new on an unchanged list), `a_certificate_names_one_login_or_none`
 (`transport/tls.rs`) and
 `reader_hosts_certificate_chains_to_the_root_through_a_listed_intermediate_or_is_refused` (`core-orch`'s
-`closing/readers/tls.rs`). The revoked-login test also checks the log: the revocation's `revocations` entry, and a
-`revoked_call` for each refused call citing it. `contracts/tests/core-internal.rs` holds the two entries' fixtures:
+`closing/readers/tls.rs`). The revoked-login test also checks the log: the revocation's `revocations` entry, and one
+`revoked_call` for the login under it, its second refusal counted. `revoked_login_is_recorded_once_per_list_however_often_it_calls`
+holds the bound: twenty refusals are one entry; a restart records none; a list change records one more, citing the new
+list. `contracts/tests/core-internal.rs` holds the two entries' fixtures:
 three valid, and two invalid (a login both added and removed, a Rust rule; a refused call citing no list, a schema
 rule). The core host's earlier tests now count the start's `revocations` entry in the log.
 
@@ -453,6 +459,9 @@ tell from its absence; both were fixed and the rules run again.
 | a removal is replayed in that rebuild | the same |
 | each change follows the list before it | the same |
 | each refusal is under a fresh id | the same |
+| a refusal already recorded under the list is counted, not recorded (the review agent's M1) | `revoked_login_is_recorded_once_per_list_however_often_it_calls`, the revoked-login and un-revoke tests |
+| the (login, list) pairs recorded are rebuilt from the log at start | `revoked_login_is_recorded_once_per_list_however_often_it_calls` |
+| a pair is a login and the list in force | the same |
 | a change names each login once, added or removed (`core-internal`'s Rust rule) | `contracts/tests/core-internal.rs`' fixture tests |
 
 **Local checks** (on `m4` dfe21d7b):

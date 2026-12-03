@@ -3250,7 +3250,7 @@
       }
     },
     "what_revoked_call": {
-      "description": "A call the core host's transport refused before any entry point, because the login its caller's certificate names is on the revocation list in force (T-030-03).",
+      "description": "A call the core host's transport refused before any entry point, because the login its caller's certificate names is on the revocation list in force (T-030-03): the login's first refusal under that list; its later ones under the same list are counted, not recorded.",
       "type": "object",
       "additionalProperties": false,
       "required": [

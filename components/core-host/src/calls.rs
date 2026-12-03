@@ -56,22 +56,42 @@ pub type Answered = (u16, Vec<u8>);
 /// The revocation list in force, as the log last recorded it (`T-030-03`, the milestone reviewer's ruling of
 /// 2026-12-03): the digest of the list's file, the logins it revokes, and the receipt of its `revocations` entry.
 /// Each change of the file's digest is recorded before a call is answered, naming the logins added and removed and the
-/// list it follows, and each call refused for a revoked login is recorded under a fresh id citing it, so every
-/// revocation, every un-revoke and every refusal leaves its own trace in the log: none is ever the same entry as
-/// another, which the log would answer with the first one's receipt. The file changes only through the deployment's reviewed path, never by hand on a host; who
+/// list it follows, so every revocation and every un-revoke leaves its own trace in the log. A revoked login's first
+/// refused call under each list in force is recorded too, under a fresh id citing that list; its later refusals under
+/// the same list are counted in memory and not recorded, so a revoked login whose certificate is still valid can't
+/// grow the log (M1 of the review agent's report on `T-030-03`, the engineer's ruling of 2026-12-03). The log grows
+/// only with the list's changes, which come through the deployment's reviewed path, and a restart re-arms nothing: the
+/// pairs already recorded are rebuilt from the log. The file changes only through the deployment's reviewed path, never by hand on a host; who
 /// revoked is not attributed (a decided `revoke_login` is a later row).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Revocations {
     digest: Option<String>,
     logins: BTreeSet<String>,
     receipt: Option<Receipt>,
+    /// Each (login, place of the list's `revocations` entry) a `revoked_call` was recorded for.
+    refused: BTreeSet<(String, u64)>,
+    /// The refusals counted and not recorded, since the host started: a revoked login's calls after its first under
+    /// the list in force (for `T-033-02`'s signals).
+    unrecorded: u64,
 }
 
 impl Revocations {
-    /// The list the log holds: its last `revocations` entry, and the logins its entries add and remove, in order.
+    /// The list the log holds: its last `revocations` entry, the logins its entries add and remove, in order, and each
+    /// (login, list) a refusal was recorded for.
     pub(crate) fn recorded(entries: &[(Receipt, Entry)]) -> Self {
         let mut held = Revocations::default();
         for (receipt, entry) in entries {
+            if let Entry::Verified(VerifiedEntry {
+                what:
+                    What::RevokedCall {
+                        login, revocations, ..
+                    },
+                ..
+            }) = entry
+            {
+                held.refused
+                    .insert((login.as_str().to_owned(), u64::from(revocations.index)));
+            }
             if let Entry::Verified(VerifiedEntry {
                 what:
                     What::Revocations {
@@ -282,24 +302,37 @@ impl CoreHost {
             removed,
         };
         let receipt = self.record(what)?;
-        self.revocations = Revocations {
-            digest: Some(digest),
-            logins: listed,
-            receipt: Some(receipt),
-        };
+        self.revocations.digest = Some(digest);
+        self.revocations.logins = listed;
+        self.revocations.receipt = Some(receipt);
         Ok(())
     }
 
-    /// Records the transport's refusal of `call` for the revoked `login`, citing the list in force.
+    /// Records the transport's refusal of `call` for the revoked `login`, citing the list in force: the login's first
+    /// under that list. A later one under the same list is counted and not recorded.
     fn record_revoked_call(&mut self, login: &str, call: &str) -> Result<(), AppendFailure> {
         let unrecordable = || AppendFailure::Unavailable;
+        let revocations = self.revocations.receipt.clone().ok_or_else(unrecordable)?;
+        let pair = (login.to_owned(), u64::from(revocations.index));
+        if self.revocations.refused.contains(&pair) {
+            self.revocations.unrecorded += 1;
+            return Ok(());
+        }
         let what = What::RevokedCall {
             refusal: rutent_core_orch::rounds::Fresh::id(&mut self.fresh),
             login: Id::new(login).ok_or_else(unrecordable)?,
             asked: Token::new(call).ok_or_else(unrecordable)?,
-            revocations: self.revocations.receipt.clone().ok_or_else(unrecordable)?,
+            revocations,
         };
-        self.record(what).map(|_| ())
+        self.record(what)?;
+        self.revocations.refused.insert(pair);
+        Ok(())
+    }
+
+    /// How many calls the transport refused for a revoked login and didn't record, since the host started: each login's
+    /// refusals after its first under the list in force (a signal for `T-033-02`).
+    pub fn revoked_calls_unrecorded(&self) -> u64 {
+        self.revocations.unrecorded
     }
 
     /// Appends one of the core host's own records, by Core, on Core's clock, observed.

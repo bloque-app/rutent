@@ -576,7 +576,9 @@ accepted, so a fixture breaking two rules can't pass on its first refusal (`T-02
   ruling of 2026-12-03): written by Core when the host starts and whenever the list's digest changes, naming the
   logins it adds and removes against the list it follows (`follows`, absent for the first), each once and none in
   both, so an un-revoke reads from the log alone. **A call refused for a revoked login** (`revoked_call {refusal, login, asked, revocations}`, under a fresh id): the transport's
-  refusal before any entry point, citing the receipt of the list in force. Neither carries who revoked: the list
+  refusal before any entry point, citing the receipt of the list in force: a login's first under each list, its later
+  refusals under the same list counted by the core host and not recorded, so a revoked login can't grow the log (M1
+  of the review agent's report on #382). Neither carries who revoked: the list
   changes only through the deployment's reviewed path, and a decided `revoke_login` is a later row. No relation reads
   either.
 - **A revocation** counts from its admitted `revoke_grant` effect until a `failed` result undoes it
