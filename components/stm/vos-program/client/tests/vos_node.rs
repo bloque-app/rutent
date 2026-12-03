@@ -471,3 +471,108 @@ fn halted_export_imported_onto_fresh_nodes_keeps_every_record_acknowledged_befor
     }
     prove_backend("STM_PROGRAM_ELF");
 }
+
+/// Node `n`'s own replica's record count, asked of that node alone and answered from what it has applied.
+fn own_records(host: &VosHost, n: usize) -> Option<u64> {
+    let client = vos_node::client::Client::new(
+        &host.cluster.target(n),
+        ed25519_dalek::SigningKey::from_bytes(&[3; 32]),
+    );
+    let not_after = vos_node::wall_clock() + 60_000;
+    host::answer::<rutent_stm_vos_program::Status>(client.query_with(
+        host.agent,
+        INSTANCE,
+        host.methods.status,
+        &[],
+        not_after,
+        vos_wire::ingress::Consistency::Applied { at: 0 },
+    ))
+    .ok()
+    .map(|status| status.records)
+}
+
+/// Submits each of `inputs`, each recorded.
+fn record_all(host: &mut VosHost, inputs: Vec<RecordedInput>, acknowledged: &mut Acknowledged) {
+    for input in inputs {
+        let delivered = Host::<Stm>::submit(host, input);
+        assert!(
+            matches!(delivered, Ok(Delivery::Recorded(_))),
+            "{delivered:?}"
+        );
+        acknowledge(acknowledged, &delivered);
+    }
+}
+
+// The host server's restart (`T-030-02`, the milestone reviewer's ruling of 2026-12-03): a cluster stopped whole is
+// reattached to its own directory, never wiped, and runs on; an import still needs an empty directory, and a harness
+// of other members is refused.
+// verifies: NFR-6, INV-7
+#[test]
+fn three_vos_nodes_reattached_to_their_directory_keep_every_record_and_a_restarted_replica_catches_up()
+ {
+    let base = Base::new("reattach");
+    let mut harness = VosHarness::<Stm>::new(config(3, "STM_PROGRAM_ELF"), base.0.clone(), "a");
+    assert!(!harness.attachable(), "nothing to reattach yet");
+    let store = harness.fresh_store().unwrap();
+    let mut host: VosHost = <VosHarness<Stm> as Harness<Stm>>::start(&mut harness, store).unwrap();
+    let mut acknowledged = Acknowledged::new();
+    record_all(
+        &mut host,
+        probe::order_inputs("ord-before", 0),
+        &mut acknowledged,
+    );
+
+    // The whole cluster stops, as its server does when the core host stops.
+    let stopped = <VosHarness<Stm> as Harness<Stm>>::kill(&mut harness, host).unwrap();
+
+    // A new server's harness on the same directory: an import is refused there, and other members are refused.
+    let mut again = VosHarness::<Stm>::new(config(3, "STM_PROGRAM_ELF"), base.0.clone(), "a");
+    assert!(again.attachable());
+    assert!(again.fresh().is_err(), "an import needs an empty directory");
+    let mut other = VosHarness::<Stm>::new(config(1, "STM_PROGRAM_ELF"), base.0.clone(), "a");
+    let refused = other.attach().err().map(|e| e.to_string());
+    assert!(
+        refused
+            .as_deref()
+            .is_some_and(|e| e.contains("other members")),
+        "a cluster of three attached as one: {refused:?}"
+    );
+    let store = again.attach().unwrap();
+    assert_eq!(store.dir, stopped.dir, "the same directory, reattached");
+    let mut host: VosHost = <VosHost as Host<Stm>>::open(store).unwrap();
+
+    // One replica stops while the cluster takes more, then starts again on its own data directory.
+    let leader = host.cluster.leader().expect("a leader");
+    let restarted = (1..=3).find(|n| *n != leader).unwrap();
+    host.cluster.kill(restarted);
+    host.client = host.cluster.client();
+    record_all(
+        &mut host,
+        probe::order_inputs("ord-after", 1_000),
+        &mut acknowledged,
+    );
+    host.cluster
+        .start(restarted)
+        .expect("the stopped replica starts again");
+
+    // Both writes are read back, each record once and in its place.
+    for (record_id, (order, seq)) in &acknowledged {
+        let journal = Host::<Stm>::journal(&host, order).unwrap();
+        let held: Vec<_> = journal
+            .iter()
+            .filter(|r| r.input.record_id.as_str() == record_id)
+            .collect();
+        assert_eq!(held.len(), 1, "{record_id} is held {} times", held.len());
+        assert_eq!(held[0].seq, *seq, "{record_id} moved");
+    }
+    // The restarted replica catches up: its own count of records reaches every record acknowledged.
+    let total = acknowledged.len() as u64;
+    let until = Instant::now() + Duration::from_secs(60);
+    let mut seen = own_records(&host, restarted);
+    while seen != Some(total) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(200));
+        seen = own_records(&host, restarted);
+    }
+    assert_eq!(seen, Some(total), "node {restarted} caught up");
+    prove_backend("STM_PROGRAM_ELF");
+}

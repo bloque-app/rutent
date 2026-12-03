@@ -3,7 +3,10 @@
 //!
 //! Usage: `rutent-stm-vos-serve DIR REPLICAS`, with `../test.sh`'s variables naming the node, the agent and the
 //! program (`VOS_BIN`, `VOS_AGENT_ELF`, `STM_PROGRAM_ELF`). The cluster lives under `DIR`, and its nodes stop when the
-//! server does. The first call opens a fresh host or imports one; each later one is a host call. The nodes run the
+//! server does. The first call opens the host or imports one; each later one is a host call. A cluster already under
+//! `DIR` is reattached, never wiped: an open starts its nodes again on their own data, its members must be the ones
+//! `REPLICAS` names or the server exits non-zero before anything starts, and an import is refused, since an import
+//! needs an empty directory (the milestone reviewer's ruling of 2026-12-03, `T-030-02`). The nodes run the
 //! JIT on a Linux x86_64 machine that gives it, and the server fails closed elsewhere; `VOS_DEV=1` runs the
 //! interpreter, a development run.
 
@@ -93,6 +96,18 @@ fn main() {
         .and_then(|n| n.parse().ok())
         .expect("usage: rutent-stm-vos-serve DIR REPLICAS");
     let mut harness = VosHarness::<Stm>::new(config(replicas), dir, "h");
+    // A cluster left by an earlier run is reattached, its members checked before any node starts.
+    let attached = if harness.attachable() {
+        match harness.attach() {
+            Ok(store) => Some(store),
+            Err(e) => {
+                eprintln!("rutent-stm-vos-serve: the cluster can't be reattached: {e}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     let mut lines = stdin.lock().lines();
@@ -105,7 +120,8 @@ fn main() {
         Some(Ok(line)) => serde_json::from_str(&line).expect("a request"),
         _ => return,
     };
-    let store = match harness.fresh() {
+    let reattached = attached.is_some();
+    let store = match attached.map_or_else(|| harness.fresh(), Ok) {
         Ok(store) => store,
         Err(e) => {
             send(&Answer::Failed {
@@ -119,6 +135,9 @@ fn main() {
     };
     let opened = match first {
         Request::Open => <VosHost as Host<Stm>>::open(store),
+        Request::Import { .. } if reattached => Err(HostError::Unavailable {
+            reason: "an import needs an empty directory, and a cluster is there".to_owned(),
+        }),
         Request::Import { entries } => {
             <VosHost as Host<Stm>>::import(store, Box::new(entries.into_iter().map(Ok)))
         }
