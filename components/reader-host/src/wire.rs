@@ -116,7 +116,9 @@ pub enum ToReader {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "rpc", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RpcResult {
-    /// At least the quorum of the endpoints named answered this body, and no other answer reached the quorum.
+    /// At least the quorum of the endpoints named agreed on this body, and no other answer reached the quorum: for a
+    /// call the host knows, the fields the reader reads, each in its canonical form, and nothing else of what the
+    /// endpoints said (`T-031-10`); for any other, the whole answer.
     Agreed {
         /// The body, as text.
         body: String,

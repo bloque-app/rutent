@@ -9,8 +9,11 @@
 //! trust rule (the pool and its quorum), and its one argument gives the network's finality depth, which the operator
 //! sets as the public node's `confirmations` and Core holds the reader's declared rules to at start-up. The host makes
 //! every call: it sends each JSON-RPC body to every endpoint of the pool and hands the reader a body only where at least
-//! the quorum gave the same one ([`rutent_reader_host::wire`]). So a question the pool doesn't agree on is unreadable,
-//! and the host refuses anything else the reader would answer to it.
+//! the quorum agree on the fields this reader reads, each in its canonical form, whatever else each node's client adds
+//! or leaves out (`T-031-10`). The body holds those fields alone: a chain id, block number or transaction count as a
+//! quantity; a receipt's status, block number and hash, and each log's address, topics and data in their order; and a
+//! log's address, topics, data, transaction hash and `removed` from `eth_getLogs` ([`rutent_reader_host::wire`]). So a
+//! question the pool doesn't agree on is unreadable, and the host refuses anything else the reader would answer to it.
 //!
 //! # Its start-up checks
 //!
