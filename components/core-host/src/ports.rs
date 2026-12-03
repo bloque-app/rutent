@@ -20,6 +20,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use crate::stores::LogStore;
 use rutent_contracts::core_internal::calls::{
     AppendFailure, Authorisations, Comparisons, KeptStatements, Measures, Operator, StuckOrders,
 };
@@ -30,7 +31,6 @@ use rutent_contracts::module_interface::Digest;
 use rutent_contracts::router_api::{Id, PolicyBounds};
 use rutent_core_audit::compare::Compare;
 use rutent_core_audit::log::General;
-use rutent_core_audit::log::store::FileStore;
 use rutent_core_audit::receipts::store::{BoundStore, LogsRead};
 use rutent_core_orch::arrival::Arrivals;
 use rutent_core_orch::closing::PriceDesk;
@@ -55,7 +55,7 @@ use crate::policy::{PolicyEngine, StatusReading};
 use crate::stores::CoreLog;
 
 /// The evidence store bound to the log, as an erasure settles in it.
-pub struct Erasing<'a>(pub &'a BoundStore<FileStore, LogsRead>);
+pub struct Erasing<'a>(pub &'a BoundStore<LogStore, LogsRead>);
 
 impl Statements for Erasing<'_> {
     fn erasable(&mut self, commitment: &Digest) -> Result<(), AppendFailure> {
@@ -329,16 +329,48 @@ impl Ports for Due<'_> {
             .collect()
     }
 
+    /// Stores a checkpoint for every tick due, then writes each the checkpointer hands out, with its opening, to the
+    /// publication point, in tick order (`T-030-05` (3)), and acknowledges them once all are there. Where one isn't
+    /// written, none is acknowledged: the checkpointer hands every one out again on the next tick, and those already
+    /// there are written again as no-ops (`REQ-AUD-14`, at least once).
     fn run_checkpoints(&mut self) -> Result<usize, String> {
-        let checkpointer = &mut self.0.checkpoints;
-        let ran = checkpointer.run_due();
-        // Publication to the deployment's publication point is `T-030-05`'s. Until then nothing is published, so
-        // nothing is acknowledged: the store keeps each checkpoint, and `run_due` hands every one out again on the next
-        // tick, so the first publication reaches them all (`REQ-AUD-14`, at least once).
-        self.0.checkpoints_pending = ran.published.len();
-        match ran.stopped {
-            Some(why) => Err(format!("{why:?}")),
-            None => Ok(0),
+        let host = &mut *self.0;
+        let ran = host.checkpoints.run_due();
+        let mut published = 0;
+        let mut failed = None;
+        for checkpoint in &ran.published {
+            let opening = serde_json::from_slice::<serde_json::Value>(checkpoint)
+                .ok()
+                .and_then(|c| c["tick"].as_str().map(str::to_owned))
+                .and_then(|tick| {
+                    host.checkpoints
+                        .kept()
+                        .iter()
+                        .find(|k| k.opening.tick.as_str() == tick)
+                        .map(|k| (tick, serde_json::to_vec(&k.opening)))
+                });
+            let written = match opening {
+                Some((tick, Ok(opening))) => host.publication.publish(&tick, checkpoint, &opening),
+                _ => Err("a checkpoint handed out has no opening in the store".to_owned()),
+            };
+            if let Err(why) = written {
+                failed = Some(why);
+                break;
+            }
+            published += 1;
+        }
+        if failed.is_none() && host.checkpoints.acknowledge(&ran).is_err() {
+            failed = Some("the checkpoint store didn't take the acknowledgement".to_owned());
+        }
+        host.checkpoints_pending = if failed.is_none() {
+            0
+        } else {
+            ran.published.len()
+        };
+        match (ran.stopped, failed) {
+            (Some(why), _) => Err(format!("{why:?}")),
+            (None, Some(why)) => Err(why),
+            (None, None) => Ok(published),
         }
     }
 

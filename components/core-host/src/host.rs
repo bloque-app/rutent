@@ -3,21 +3,32 @@
 //!
 //! # Start-up, in order
 //!
-//! 1. **The keys**, read from their files; any two the same is refused (a key of one purpose is never another's).
-//! 2. **The log's store**, opened and locked first: a second core host on the same log is refused here, before it
-//!    touches anything else (`INV-8`).
-//! 3. **The evidence store and the log**, the log read back and re-attributed as it opens (`T-022-08`).
+//! 1. **The keys**, resolved by name from the key store (`T-030-05`); any two the same is refused (a key of one
+//!    purpose is never another's).
+//! 2. **The log's store**, opened and locked first, with its copy: a second core host on the same log is refused here,
+//!    before it touches anything else (`INV-8`).
+//! 3. **The evidence store and the log**, each with its copy, the log read back and re-attributed as it opens
+//!    (`T-022-08`): the log's own checks, run before Core takes a call, on a restored log as on any other.
 //! 4. **Policy**: the engine over the log's one policy handle, Core's sources and the deployment's registers, its
 //!    register of sessions rebuilt from the log (`T-021-17`); then the evidence store's keeper, its reads checked by
 //!    policy, and the store bound to the log.
 //! 5. **The platform**, opened on its record (`T-013-10`); a record that didn't end cleanly holds every provider's
 //!    releases until the operator confirms them (`T-013-11`), which the host reports and never does itself. The
 //!    holding register's accounts are opened again from their node, provider and asset.
-//! 6. **The reader link**, the **state machine's host**, the **checkpointer** and the **notices' outbox**.
+//! 6. **The reader link**, the **state machine's host**, the **checkpointer** on its store and copy, which refuses a
+//!    log that fails the checkpoints it already holds, the **publication point**, the **receipts' issuer** and the
+//!    **notices' outbox**.
 //! 7. **Core reopens** through its own entry point ([`rutent_core_orch::schedule::reopen::reopen`], `T-020-46`), which
 //!    rebuilds every part from the log; the host holds what it answers, hands each filing that waits for its customer to
 //!    Core's sources again (`F-020`'s notes), and lets Core's run resume (`schedule::resume`). Only then does it feed the
 //!    state machine and answer.
+//!
+//! # A failed write or sync stops the host
+//!
+//! The log's, the checkpoints' and the evidence store's stores each set a mark when a write or a sync fails, and refuse
+//! everything after it (R-FSYNC). The host reads the marks after each call; once one is set it is
+//! [stopped](CoreHost::stopped) and answers nothing more, and the process that holds it exits for its supervisor to
+//! start it again, which reads every record back from the disk.
 //!
 //! # What isn't here, and where it goes
 //!
@@ -40,7 +51,8 @@ use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::{Deployment, ProtocolVersions, VERSION};
 use rutent_contracts::router_api::{Id, PolicyBounds};
 use rutent_core_audit::checkpoint::{Checkpointer, Schedule as CheckpointSchedule};
-use rutent_core_audit::log::store::FileStore;
+use rutent_core_audit::log::store::{Failed, Syncer};
+use rutent_core_audit::receipts::receipt::{Issued as ReceiptIssued, Issuer};
 use rutent_core_audit::receipts::store::{BoundStore, Keeper, LogsRead};
 use rutent_core_authz::engine::Engine;
 use rutent_core_orch::arrival::Arrivals;
@@ -69,7 +81,7 @@ use crate::policy::{
     CoreSources, Deployed, FixedRulesOnly, LogRead, PolicyHandle, PolicySide, Registers,
 };
 use crate::settings::Settings;
-use crate::stores::{self, CoreLog, StoreRefused};
+use crate::stores::{self, Behind, CoreLog, LogStore, Publication, ShelfWatch, StoreRefused};
 
 /// Orchestration's handle on the log: it appends general entries, and reads the log's history, as core-orch's
 /// `Journal` port asks; it takes no decision entry.
@@ -106,8 +118,10 @@ pub enum StartRefused {
     Readers(String),
     /// The state machine's host.
     StateMachine(rutent_contracts::state_machine::host::HostError),
-    /// The checkpointer refused the log or its store.
+    /// The checkpointer refused the log or its store: a log that fails the checkpoints the store holds among them.
     Checkpoints(AppendFailure),
+    /// The receipts' issuer refused its key.
+    Receipts(rutent_contracts::core_internal::Violation),
     /// The notices' outbox.
     Notices(std::io::Error),
     /// Core didn't reopen on its log.
@@ -168,7 +182,7 @@ pub struct CoreHost {
     pub(crate) deployment: Deployment,
     pub(crate) log: Rc<RefCell<CoreLog>>,
     pub(crate) general: GeneralHandle,
-    pub(crate) bound: BoundStore<FileStore, LogsRead>,
+    pub(crate) bound: BoundStore<LogStore, LogsRead>,
     pub(crate) keeper: Keeper,
     pub(crate) kept: LogsRead,
     pub(crate) policy: PolicySide,
@@ -209,10 +223,20 @@ pub struct CoreHost {
     pub(crate) feed: Feed,
     /// Why the state machine's host last refused an input, while it refuses it: the feed is stalled there.
     pub(crate) feed_stalled: Option<String>,
-    /// The checkpoints the store holds that no one has published yet (`T-030-05` publishes them).
+    /// The checkpoints the store holds that the last tick didn't publish.
     pub(crate) checkpoints_pending: usize,
     pub(crate) schedule: Schedule,
-    pub(crate) checkpoints: Checkpointer<FileStore, LogsRead, FileStore>,
+    pub(crate) checkpoints: Checkpointer<LogStore, LogsRead, LogStore>,
+    /// The publication point the checkpoints and their openings are written to.
+    pub(crate) publication: Publication,
+    /// The issuer of parties' receipts, on the log's own key.
+    pub(crate) receipts: Issuer<LogStore, LogsRead>,
+    /// The marks the stores set when a write or a sync fails: the log's, the checkpoints' and the evidence store's.
+    pub(crate) failed: [Failed; 3],
+    /// The evidence store's shelf: its copy's lag.
+    pub(crate) shelf: ShelfWatch,
+    /// Why the host stopped, once a store's write or sync failed: it answers nothing after.
+    pub(crate) stopped: Option<String>,
     /// The decision records Core signed, as the evidence store keeps them, held to the log's digests, by id.
     pub(crate) records: BTreeMap<String, Vec<u8>>,
 }
@@ -224,18 +248,29 @@ impl CoreHost {
     ///
     /// Where any port refuses, a second host on the same log among them, or Core doesn't reopen.
     pub fn start(settings: &Settings) -> Result<Self, StartRefused> {
+        Self::start_syncing(settings, rutent_core_audit::log::store::os_sync())
+    }
+
+    /// Starts the core host as [`CoreHost::start`] does, its log's and checkpoints' files synced to the disk by `sync`
+    /// rather than the operating system's `fsync`: a drill's, which fails where the drill says.
+    ///
+    /// # Errors
+    ///
+    /// As [`CoreHost::start`].
+    pub fn start_syncing(settings: &Settings, sync: Syncer) -> Result<Self, StartRefused> {
         // 1. The keys.
-        let operator_key = keys::read_key(&settings.keys.operator).map_err(StartRefused::Key)?;
-        let log_key = keys::read_key(&settings.keys.log).map_err(StartRefused::Key)?;
-        let notice_key = keys::read_key(&settings.keys.notices).map_err(StartRefused::Key)?;
-        let publics = [
-            keys::public_key(&operator_key),
-            keys::public_key(&log_key),
-            keys::public_key(&notice_key),
-        ];
-        if publics[0] == publics[1] || publics[0] == publics[2] || publics[1] == publics[2] {
+        let resolved =
+            keys::resolve(&settings.keys, &settings.deployment.name).map_err(StartRefused::Key)?;
+        if resolved.any_shared() {
             return Err(StartRefused::KeyAcrossPurposes);
         }
+        let publics = resolved.publics();
+        let keys::Resolved {
+            operator: operator_key,
+            receipts: receipts_key,
+            checkpoints: checkpoints_key,
+            notices: notice_key,
+        } = resolved;
         let deployment = Deployment {
             name: settings.deployment.name.clone(),
             operator_key: publics[0].clone(),
@@ -254,14 +289,16 @@ impl CoreHost {
         };
 
         // 2. The log's store, locked first; 3. the evidence store and the log.
-        let store = stores::log_store(&settings.log.store).map_err(StartRefused::Store)?;
+        let (store, log_failed) =
+            stores::log_store(&settings.log, sync.clone()).map_err(StartRefused::Store)?;
         let log_settings = rutent_core_audit::log::Settings::new(
             id(&settings.log.name)?,
             deployment.clone(),
             operator.acts.clone(),
             operator.party.clone(),
         );
-        let (evidence, log) = stores::open_log(log_settings, store, &settings.evidence.dir)
+        let shelf = ShelfWatch::default();
+        let (evidence, log) = stores::open_log(log_settings, store, &settings.evidence, &shelf)
             .map_err(StartRefused::Store)?;
 
         // 4. Policy.
@@ -340,13 +377,15 @@ impl CoreHost {
             settings.checkpoints.every_seconds,
         )
         .map_err(|v| StartRefused::Checkpoints(AppendFailure::Refused(v)))?;
-        let checkpoints = Checkpointer::new(
-            Rc::clone(&log),
-            stores::checkpoint_store(&settings.checkpoints.store).map_err(StartRefused::Store)?,
-            log_key,
-            schedule,
-        )
-        .map_err(StartRefused::Checkpoints)?;
+        let (checkpoint_store, checkpoints_failed) =
+            stores::checkpoint_store(&settings.checkpoints, sync).map_err(StartRefused::Store)?;
+        let checkpoints =
+            Checkpointer::new(Rc::clone(&log), checkpoint_store, checkpoints_key, schedule)
+                .map_err(StartRefused::Checkpoints)?;
+        let publication =
+            Publication::open(&settings.checkpoints.publication).map_err(StartRefused::Store)?;
+        let receipts = Issuer::new(Rc::clone(&log), Box::new(policy.clone()), receipts_key)
+            .map_err(StartRefused::Receipts)?;
         let outbox = Outbox::open(&settings.notices.outbox).map_err(StartRefused::Notices)?;
 
         let base_bounds: PolicyBounds = serde_json::from_value(serde_json::json!({
@@ -410,6 +449,11 @@ impl CoreHost {
             feed,
             schedule: Schedule::new(),
             checkpoints,
+            publication,
+            receipts,
+            failed: [log_failed, checkpoints_failed, shelf.failed()],
+            shelf,
+            stopped: None,
             records: BTreeMap::new(),
             feed_stalled: None,
             checkpoints_pending: 0,
@@ -626,16 +670,85 @@ impl CoreHost {
         self.feed_stalled.as_deref()
     }
 
-    /// How many checkpoints the store holds that no one has published yet. The checkpointer hands each out again on
-    /// every tick until it is published and acknowledged; publication is `T-030-05`'s, so until then none is
-    /// acknowledged and none is lost (`REQ-AUD-14`).
+    /// How many checkpoints the store holds that the last tick didn't publish. The checkpointer hands each out again on
+    /// every tick until it is published and acknowledged, so none is lost (`REQ-AUD-14`, at least once).
     pub fn checkpoints_pending(&self) -> usize {
         self.checkpoints_pending
     }
 
+    /// The publication point, to read.
+    pub fn publication(&self) -> &Publication {
+        &self.publication
+    }
+
+    /// The checkpointer's key, which signs every checkpoint.
+    pub fn checkpoints_key(&self) -> &rutent_contracts::provider_role::PublicKey {
+        self.checkpoints.key()
+    }
+
+    /// The log's own key, which signs every party's receipt.
+    pub fn receipts_key(&self) -> &rutent_contracts::provider_role::PublicKey {
+        self.receipts.key()
+    }
+
+    /// Issues `check.reader` a receipt of the entry at `index` of the log, where policy allows the read and it covers
+    /// that entry (`Issuer::issue`). A seam for `T-030-03`, whose transport answers a party's read with it; reached by
+    /// tests alone in this row.
+    ///
+    /// # Errors
+    ///
+    /// As the issuer refuses it, or where the host has stopped.
+    pub fn issue_receipt(
+        &mut self,
+        check: &rutent_contracts::core_internal::ReadCheck,
+        index: usize,
+    ) -> Result<ReceiptIssued, AppendFailure> {
+        self.refuse_if_stopped()?;
+        let issued = self.receipts.issue(check, index);
+        self.watch_storage();
+        issued
+    }
+
+    /// How far each store's copy is behind it (`T-033-02` makes it a signal).
+    pub fn copies_behind(&self) -> Behind {
+        let log = self.log.borrow();
+        Behind {
+            log: log.store().behind(),
+            evidence: self.shelf.behind(),
+            checkpoints: self.checkpoints.store().behind(),
+        }
+    }
+
+    /// Why the host stopped, where it has: a store's write or sync failed, so nothing it answers after is trusted
+    /// (R-FSYNC). The process holding it exits, and its supervisor starts it again, reading the disk back.
+    pub fn stopped(&self) -> Option<&str> {
+        self.stopped.as_deref()
+    }
+
+    /// Stops the host where a store set its mark.
+    fn watch_storage(&mut self) {
+        if self.stopped.is_none() && self.failed.iter().any(Failed::is_set) {
+            let why = "a write or a sync of a store failed: the core host stops, and reopens from the disk (R-FSYNC)";
+            eprintln!("rutent-core-host: {why}");
+            self.stopped = Some(why.to_owned());
+        }
+    }
+
+    fn refuse_if_stopped(&self) -> Result<(), AppendFailure> {
+        match self.stopped {
+            Some(_) => Err(AppendFailure::Unavailable),
+            None => Ok(()),
+        }
+    }
+
     /// One tick of Core's schedule: each job due on Core's clock, Core's own body of it over the host's ports. The
-    /// timer that calls it is `T-030-04`'s; nothing else in production calls Core's schedule.
+    /// timer that calls it is `T-030-04`'s; nothing else in production calls Core's schedule. A stopped host runs
+    /// nothing.
     pub fn tick(&mut self) -> rutent_core_orch::schedule::Round {
+        self.watch_storage();
+        if self.stopped.is_some() {
+            return rutent_core_orch::schedule::Round::default();
+        }
         let now = rutent_core_orch::snapshot::Clock::now(&self.clock)
             .floor()
             .0;
@@ -646,6 +759,7 @@ impl CoreHost {
         );
         self.schedule = schedule;
         self.fed();
+        self.watch_storage();
         round
     }
 
@@ -714,7 +828,10 @@ impl CoreHost {
     /// As the evidence store refuses it.
     pub fn keep_statement(&mut self, statement: &[u8]) -> Result<Digest, AppendFailure> {
         use rutent_contracts::core_internal::calls::Evidence as _;
-        Ok(self.keeper.keep(statement)?.commitment)
+        self.refuse_if_stopped()?;
+        let kept = self.keeper.keep(statement);
+        self.watch_storage();
+        Ok(kept?.commitment)
     }
 
     /// Appends the stated entry of `statement`, a maker's signed statement in the contracts' envelope kept under
@@ -748,6 +865,9 @@ impl CoreHost {
             "commitment": commitment,
         }))
         .map_err(|_| AppendFailure::Unavailable)?;
-        self.general.append(&entry)
+        self.refuse_if_stopped()?;
+        let appended = self.general.append(&entry);
+        self.watch_storage();
+        appended
     }
 }

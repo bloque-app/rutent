@@ -8,8 +8,10 @@
 //!
 //! | Port | What the core host gives | Module |
 //! |---|---|---|
-//! | the log, the checkpoint store | files, the log's locked while the host runs | [`stores`] |
-//! | the evidence store | a directory, bound to the log | [`stores`] |
+//! | the log, the checkpoint store | files, the log's locked while the host runs, each copied as it is written; a failed write or sync stops the host | [`stores`] |
+//! | the evidence store | a directory, bound to the log, copied as it is written | [`stores`] |
+//! | the checkpoints' publication | a directory, each checkpoint and its opening apart, at least once | [`stores::Publication`] |
+//! | parties' receipts | the log's issuer, on the log's own key | [`host`] |
 //! | the platform | opened on its file record, the production credential proxy and egress layer, the settings' staging | [`platform`] |
 //! | the proxy's records of use | drained by Core into the log with each segment's operation and stuck order's move | [`platform::ProxyUses`] |
 //! | the state machine's host | the served VOS host or the purpose-built store, fed every input the log takes | [`machine`] |
@@ -19,7 +21,7 @@
 //! | policy | `CMP-CORE-AUTHZ`'s engine over Core's sources and the deployment's registers | [`policy`] |
 //! | the registers | the settings' registers; filings forwarded to Core's sources; the holding register with each asset | [`policy`], [`holding`] |
 //! | fresh identifiers | 128 bits from the operating system | [`fresh`] |
-//! | the keys | files, one per purpose | [`keys`] |
+//! | the keys | four, resolved by name from the key store, none another | [`keys`] |
 //! | settings | one file, no unknown field | [`settings`] |
 //!
 //! Nothing test-only reaches this crate, and nothing of ours depends on it (`tools/boundary-check`).

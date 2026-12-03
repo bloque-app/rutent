@@ -231,21 +231,22 @@ fn core_host_answers_source_kept_from_the_logs_stated_entries_and_a_digest_it_la
     assert_eq!(kept(&lacking), Reply::Given(Said::No), "neither");
 }
 
-/// A secret's file, a key's or a vault token's, is refused where its group or others may read or write it, and read
-/// where only its owner may.
+/// A secret's file, the key store's token or a role's vault token, is refused where its group or others may read or
+/// write it, and read where only its owner may; a host whose key store token others may read doesn't start. The keys
+/// themselves are in the key store, never in a file (`T-030-05`).
 // verifies: REQ-OPS-4
 #[test]
 fn core_host_refuses_a_key_or_token_file_others_can_read() {
     use std::os::unix::fs::PermissionsExt as _;
     let deployment = Deployment::new("secrets");
-    let key = deployment.dir.join("operator.key");
-    rutent_core_host::keys::read_key(&key).expect("the owner's alone");
+    let store_token = deployment.dir.join("key-store.token");
+    rutent_core_host::keys::read_secret(&store_token).expect("the owner's alone");
     let token = deployment.dir.join("role.token");
     std::fs::write(&token, "a-token\n").expect("a token file");
     std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).expect("its mode");
     rutent_core_host::keys::read_secret(&token).expect("the owner's alone");
     for mode in [0o640, 0o604, 0o620] {
-        for path in [&key, &token] {
+        for path in [&store_token, &token] {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("a mode");
             assert!(
                 rutent_core_host::keys::read_secret(path).is_err(),
@@ -254,21 +255,32 @@ fn core_host_refuses_a_key_or_token_file_others_can_read() {
             );
         }
         assert!(
-            rutent_core_host::keys::read_key(&key).is_err(),
-            "the key at {mode:o}"
+            matches!(
+                CoreHost::start(&deployment.settings()),
+                Err(StartRefused::Key(_))
+            ),
+            "the key store's token at {mode:o}"
         );
     }
 }
 
-/// The core host's settings name a key per purpose, and one key named for two is refused at start-up.
+/// The core host's settings name a key per purpose, and one key for two is refused at start-up: one name given for
+/// two purposes, or two names the key store holds the same key under.
 // verifies: REQ-AUD-9
 #[test]
 fn core_host_refuses_one_key_for_two_purposes() {
     let mut deployment = Deployment::new("keys");
-    deployment.settings["keys"]["log"] = deployment.settings["keys"]["operator"].clone();
+    deployment.settings["keys"]["receipts"] = deployment.settings["keys"]["operator"].clone();
     match CoreHost::start(&deployment.settings()) {
         Err(StartRefused::KeyAcrossPurposes) => {}
         other => panic!("not refused as one key for two purposes: {:?}", other.err()),
+    }
+    deployment.settings["keys"]["receipts"] = json!("receipts");
+    let receipts = deployment.seeds["receipts"].clone();
+    deployment.keys.set("keys", "checkpoints", &receipts);
+    match CoreHost::start(&deployment.settings()) {
+        Err(StartRefused::KeyAcrossPurposes) => {}
+        other => panic!("not refused as one key under two names: {:?}", other.err()),
     }
 }
 
@@ -286,9 +298,8 @@ fn recent_checkpoints(deployment: &mut Deployment) {
 }
 
 /// The core host is the caller of Core's schedule (`T-020-48`): a tick runs every job due over the host's ports, the
-/// checkpointer's among them, which stores each due checkpoint in the checkpoint store the settings name. Nothing
-/// publishes them yet (`T-030-05`), so none is acknowledged: each stays pending, handed out again on the next tick, and
-/// none is lost. The timer that calls it is `T-030-04`'s.
+/// checkpointer's among them, which stores each due checkpoint in the checkpoint store the settings name and publishes
+/// it (`T-030-05`); once published, none is pending. The timer that calls it is `T-030-04`'s.
 // verifies: REQ-AUD-14
 #[test]
 fn core_host_runs_cores_schedule_over_its_ports() {
@@ -301,19 +312,23 @@ fn core_host_runs_cores_schedule_over_its_ports() {
         "Core's run: {:?}",
         round.ran
     );
-    assert_eq!(
-        round.checkpoints,
-        Some(Ok(0)),
-        "none published: no publication point yet"
+    let Some(Ok(published)) = round.checkpoints else {
+        panic!("the checkpoints ran: {:?}", round.checkpoints);
+    };
+    assert!(
+        published >= 2,
+        "the checkpoints due are published: {published}"
     );
-    let pending = host.checkpoints_pending();
-    assert!(pending >= 2, "the checkpoints due are pending: {pending}");
+    assert_eq!(host.checkpoints_pending(), 0);
     let kept =
-        std::fs::read_to_string(deployment.dir.join("checkpoints.jsonl")).expect("the store");
-    assert!(kept.lines().count() >= pending, "{kept}");
-    // The next tick hands them out again: none was acknowledged.
+        std::fs::read_to_string(deployment.dir.join("host/checkpoints.jsonl")).expect("the store");
+    assert!(
+        kept.lines().count() > published,
+        "each, and the acknowledgement: {kept}"
+    );
+    // The next tick hands none out again: each was acknowledged.
     let _ = host.tick();
-    assert!(host.checkpoints_pending() >= pending, "none dropped");
+    assert_eq!(host.checkpoints_pending(), 0, "none pending");
     assert_eq!(host.feed_stalled(), None, "the state machine's feed runs");
 }
 
@@ -342,13 +357,12 @@ fn core_host_started_again_reopens_core_from_its_log() {
     };
     let mut host = CoreHost::start(&settings).expect("the host starts again");
     assert_eq!(host.log().entries().len(), 1);
-    // The checkpoints the first host stored and never published are handed out again after the restart.
+    // The checkpoints the first host published are acknowledged in the store: none is handed out again.
+    let published = host.publication().checkpoints().len();
+    assert!(published >= 2, "{published}");
     let _ = host.tick();
-    assert!(
-        host.checkpoints_pending() >= 2,
-        "{}",
-        host.checkpoints_pending()
-    );
+    assert_eq!(host.checkpoints_pending(), 0);
+    assert!(host.publication().checkpoints().len() >= published);
     assert_eq!(host.inputs_fed(), 0, "the log holds no input to feed");
     let mut sources = host.sources();
     assert_eq!(
