@@ -28,12 +28,13 @@ impl CoreHost {
     /// `first.by`; names each one the log holds otherwise, and leaves it to the log.
     pub(crate) fn set_first_settings(&mut self, first: &FirstStart) -> Result<(), StartRefused> {
         let mut asked = Vec::new();
+        // The operator's slippage limits alone, as the log's decided changes set them: overlaid on a base that names
+        // none, so a limit the deployment's own bounds might name is never read as the log's.
+        let mut bare = self.base_bounds.clone();
+        bare.slippage_limits.clear();
+        let logged = self.settings.bounds(&bare).slippage_limits;
         for limit in &first.slippage_limits {
-            let held = self
-                .bounds
-                .slippage_limits
-                .iter()
-                .find(|l| l.tuple == limit.tuple);
+            let held = logged.iter().find(|l| l.tuple == limit.tuple);
             match held {
                 None => asked.push(OperatorSetting::SlippageLimit {
                     limit: limit.clone(),
