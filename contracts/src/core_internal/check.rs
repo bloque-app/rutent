@@ -319,10 +319,11 @@ impl HoldingReading {
 }
 
 impl OrderInputs {
-    /// Checks that the inputs name at least one input, as the schema does: an order with none states none.
+    /// Checks that the statement names at least one input or need, as the schema does: an order with neither states
+    /// nothing (`T-030-15`).
     pub fn check(&self) -> Result<(), Violation> {
-        if self.inputs.is_empty() {
-            broke("an order's inputs name at least one input")?;
+        if self.inputs.is_empty() && self.needs.is_empty() {
+            broke("an order's inputs name at least one input or need")?;
         }
         Ok(())
     }

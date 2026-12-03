@@ -3960,8 +3960,18 @@ pub const ORDER_INPUTS_SHAPE: &str = "urn:rutent:core-internal:order-inputs";
 pub struct OrderInputs {
     /// The order.
     pub order: Id,
-    /// Each input, by name: never empty, since an order with no input states none.
+    /// Each input, by name; absent where the order carries none, never present and empty.
+    #[serde(
+        default,
+        skip_serializing_if = "alloc::collections::BTreeMap::is_empty"
+    )]
     pub inputs: alloc::collections::BTreeMap<String, String>,
+    /// The judgements the route's tuples need of a person, as the order's request named them; absent where it names
+    /// none (`T-030-15`, the milestone reviewer's ruling of 2026-12-03). The kept statement fixes them with the inputs,
+    /// so a Core that reopens holds a repeated request to them and quotes the order again with them. An order with
+    /// neither an input nor a need states nothing.
+    #[serde(default, skip_serializing_if = "alloc::vec::Vec::is_empty")]
+    pub needs: alloc::vec::Vec<FilingNeed>,
 }
 
 /// The shape of the operator's statement of a filing's inputs and objective.

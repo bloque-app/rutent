@@ -93,3 +93,8 @@ directory (see `README.md`).
   rules switched off and `without_rule`, built only with the `rule-switches` feature, so no contract names another to reach
   it; `core_internal::without_rule` stays as a re-export. Before it, router-api's checks named core-internal for it, which
   `DEC-2` forbids. (DEC-2, DEC-4, DEC-20, T-020-54)
+- The eighth contract, `intake` (`T-030-15`; the milestone reviewer's rulings of 2026-12-03 on the row and on its
+  contract): Core's order intake on the core host's transport, the surface an integrator's SDK pins to, at 1.0.0 under
+  the same rules and versioned on its own. Shared files: `CONTRACTS` gains its line (`contracts/intake`,
+  `contracts/src/intake`), `src/lib.rs` exposes the `intake` module, and `README.md` lists eight contracts. No
+  dependency changed. (DEC-4, DEC-20, T-030-15)
