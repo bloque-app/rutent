@@ -373,6 +373,8 @@ impl Deployment {
                 "holding_accounts": [],
                 "publisher_accounts": [],
             },
+            // None to set: a test that starts with the operator's settings writes them.
+            "first_start": { "by": "operator-login", "slippage_limits": [], "public_nodes": [] },
         });
         Deployment {
             name: name.to_owned(),

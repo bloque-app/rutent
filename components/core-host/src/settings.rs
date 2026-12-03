@@ -13,7 +13,9 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use rutent_contracts::core_internal::{ActorKind, Role};
+use rutent_contracts::core_internal::{ActorKind, Count, Role};
+use rutent_contracts::provider_role::OuterNode;
+use rutent_contracts::router_api::SlippageLimit;
 use rutent_prov::keys::KeyStoreSettings;
 use serde::Deserialize;
 
@@ -54,6 +56,9 @@ pub struct Settings {
     pub catalogue: Catalogue,
     /// The deployment's registers, which policy reads for what is the deployment's alone (`T-020-55`).
     pub registers: Registers,
+    /// The operator's settings the deployment starts with (`T-030-14`): each set through the operator's decided
+    /// command at the first start that finds the log holding none for its tuple or node, and the log's after that.
+    pub first_start: FirstStart,
 }
 
 /// Why the settings can't be read.
@@ -405,4 +410,35 @@ pub struct Registers {
     pub holding_accounts: Vec<HoldingAccount>,
     /// The register's private nodes' accounts.
     pub publisher_accounts: Vec<PublisherAccount>,
+}
+
+/// The operator's settings the deployment starts with (`T-030-14`), which the scenario assembly held for the scenarios
+/// (`F-024`'s notes). The host sets each through the operator's decided command (`T-020-49`), by `by`, over the
+/// transport's own entry point (`T-030-03`), so policy decides it and the log holds it like any other setting. Each is
+/// set at the first start that finds the log holding no setting for its tuple or node; after that the log's stands, and
+/// a later change is the operator's `set_setting` over the transport. A value here that the log's no longer matches is
+/// named on the standard error at start-up, and left to the log.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FirstStart {
+    /// The login that sets them: one the register lists in the operator's role, holding `setting:slippage_limit` and
+    /// `setting:public_node` where the lists below aren't empty. A refusal stops the start.
+    pub by: String,
+    /// The slippage limit of each exchange tuple (`REQ-QTE-9`).
+    pub slippage_limits: Vec<SlippageLimit>,
+    /// Each public node's settings (`REQ-CAT-23`, `DEC-13`).
+    pub public_nodes: Vec<PublicNode>,
+}
+
+/// A public node's settings, as the deployment starts with them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicNode {
+    /// The node.
+    pub node: OuterNode,
+    /// Whether the operator lists it public.
+    pub listed: bool,
+    /// The confirmations a movement at it waits for before Core takes it as final; left out where the operator sets
+    /// none, as the contract's setting leaves it out.
+    pub confirmations: Option<Count>,
 }
