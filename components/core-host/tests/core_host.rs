@@ -284,6 +284,50 @@ fn core_host_refuses_one_key_for_two_purposes() {
     }
 }
 
+/// A public node's holding account names its address on its network in the canonical form, or the core host refuses to
+/// start (`T-031-09`; the milestone reviewer, 2026-12-03): Core names that address to the network's reader, which
+/// answers EVM addresses in lower case, so a register naming none, one with whitespace around it, or one in its
+/// checksum's mixed case stops the host before anything opens, and a holding account with no address doesn't read.
+// verifies: REQ-CAT-23
+#[test]
+fn a_holding_account_without_a_canonical_address_stops_the_core_host_at_start_up() {
+    let account = |address: Option<&str>| {
+        let mut account = json!({ "node": "polygon", "provider": "operator-wallet", "asset": "USDC", "decimals": 6 });
+        if let Some(address) = address {
+            account["address"] = json!(address);
+        }
+        account
+    };
+    for address in [
+        Some(""),
+        Some(" 0x52908400098527886e0f7030069857d2e4169ee7"),
+        Some("0x52908400098527886E0F7030069857D2E4169EE7"),
+        Some("0X52908400098527886e0f7030069857d2e4169ee7"),
+        Some("0x5290840009852788"),
+    ] {
+        let mut deployment = Deployment::new("holding-address");
+        deployment.settings["registers"]["holding_accounts"] = json!([account(address)]);
+        match CoreHost::start(&deployment.settings()) {
+            Err(StartRefused::Registers(refused)) => {
+                assert!(
+                    refused.0.contains("canonical form"),
+                    "{address:?}: {refused:?}"
+                );
+            }
+            other => panic!("{address:?}: not refused at start-up: {:?}", other.err()),
+        }
+    }
+    // Without the field at all, the settings themselves don't read.
+    let mut deployment = Deployment::new("holding-address-missing");
+    deployment.settings["registers"]["holding_accounts"] = json!([account(None)]);
+    let path = deployment.dir.join("settings.json");
+    std::fs::write(&path, deployment.settings.to_string()).expect("the settings file");
+    assert!(
+        Settings::read(&path).is_err(),
+        "a holding account without its address"
+    );
+}
+
 /// The settings' checkpoint schedule, starting two hours before now, so a tick has a few ticks of it due.
 fn recent_checkpoints(deployment: &mut Deployment) {
     let secs = std::time::SystemTime::now()

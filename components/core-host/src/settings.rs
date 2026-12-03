@@ -322,8 +322,8 @@ pub struct Scoped {
     pub scope: String,
 }
 
-/// One public node's holding account (`REQ-CAT-23`): the provider whose wallet holds it, its asset and the asset's
-/// decimals.
+/// One public node's holding account (`REQ-CAT-23`): the provider whose wallet holds it, its address on the node's
+/// network, its asset and the asset's decimals.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HoldingAccount {
@@ -331,6 +331,10 @@ pub struct HoldingAccount {
     pub node: String,
     /// The provider whose wallet holds the account.
     pub provider: String,
+    /// The account's address on the node's network (`T-031-09`): what Core names to the network's reader as the
+    /// address a segment's movement reaches or leaves. The catalogue refuses an account without one, or with one another
+    /// public node's account holds.
+    pub address: String,
     /// The asset it holds.
     pub asset: String,
     /// The asset's decimals.

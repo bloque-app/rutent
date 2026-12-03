@@ -58,7 +58,7 @@ pub use declaration::{
     RecordOutcome,
 };
 pub use grant::{Endpoint, Grant, GrantError, GrantTerms, Instant, Standing, TupleKey, tuples_of};
-pub use nodes::{HoldingAccount, HoldingSource, NodeBook, NodeError};
+pub use nodes::{HoldingAccount, HoldingSource, NodeBook, NodeError, canonical_address};
 pub use publisher::{Publisher, PublisherError, PublisherIndex};
 pub use reversal::{
     Bond, Observation, Owed, OwedError, OwedReversals, ReversalCapacity, ReversalError,

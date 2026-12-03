@@ -548,7 +548,8 @@ impl CoreHost {
                 }
                 let _ = catalogue.publish_operator_module(&account.provider);
                 let _ = catalogue.add_public_node(node);
-                let _ = catalogue.register_public_holding(node, &account.provider);
+                let _ =
+                    catalogue.register_public_holding(node, &account.provider, &account.address);
             }
             for account in registers.publisher_accounts.values() {
                 let _ = catalogue.register_private_holding(

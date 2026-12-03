@@ -191,6 +191,12 @@ impl Registers {
             ));
         }
         for account in &settings.holding_accounts {
+            if !is_canonical_address(&account.address) {
+                return Err(RegistersRefused(format!(
+                    "the holding account at {} names no address in its canonical form: {:?}",
+                    account.node, account.address
+                )));
+            }
             if registers
                 .holding_accounts
                 .insert(account.node.clone(), account.clone())
@@ -283,6 +289,25 @@ impl Registers {
 }
 
 /// A catalogue change by its name in the contract (`grant`, `accept_module`, ...).
+/// Whether a holding account's `address` is present and in its network's canonical form (`T-031-09`; the milestone
+/// reviewer, 2026-12-03): not blank, with no surrounding whitespace, and an EVM address, one starting `0x`, as `0x` and
+/// 40 lower-case hexadecimal characters, the one spelling the catalogue holds and a reader answers. A non-`0x` address is
+/// taken here as given: its canonical form depends on its network (a Substrate address's SS58 prefix), which
+/// `T-031-02` part 8 checks, network-aware.
+fn is_canonical_address(address: &str) -> bool {
+    if address.is_empty() || address.trim() != address {
+        return false;
+    }
+    match address.get(..2) {
+        Some("0x" | "0X") => {
+            rutent_prov::catalogue::canonical_address(address) == address
+                && address.len() == 42
+                && address.starts_with("0x")
+        }
+        _ => true,
+    }
+}
+
 fn catalogue_change(name: &str) -> Result<CatalogueChange, RegistersRefused> {
     serde_json::from_value(serde_json::Value::String(name.to_owned()))
         .map_err(|_| RegistersRefused(format!("`{name}` is no catalogue change")))
