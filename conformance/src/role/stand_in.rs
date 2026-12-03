@@ -18,13 +18,14 @@ use rutent_contracts::provider_role::{
     HoldOutcome, HoldResult, HoldingBalanceOutcome, HoldingBalanceResult, InnerSegmentsOutcome,
     InnerSegmentsQueryResult, Inputs, JUDGEMENT_SHAPE, Judged, Judgement, JudgementAnswer,
     JudgementOutcome, JudgementResult, KeyPurpose, LiftsAt, MovementSettlement, NoDetail, NodeRef,
-    Offers, Operation, OuterNode, PublicKey, RESULT_SHAPE, REVERSAL_CONFIRMATION_SHAPE, RampOffer,
-    RampTuple, Refusal, Refused, Reporting, ReserveDeclaration, ReserveDryRunAnswer,
-    ReserveMovementOutcome, ReserveMovementResult, ReserveOffer, ReserveTuple, ResultBody,
-    Reversal, ReversalConfirmation, ReversalConfirmationOutcome, ReversalConfirmationResult,
-    ReversalOutcome, ReversalResult, ReversalSettlement, SafeInteger, Signature, SignatureScheme,
-    SigningKey, Slippage, Statement, StatusOutcome, StatusQueryResult, Terms, Tracking,
-    TransferOutcome, TransferQuote, TransferResult, Unbounded, Unknown, VerifierOffer, VoidedBy,
+    Offers, Operation, OuterNode, PublicKey, PublicTransaction, RESULT_SHAPE,
+    REVERSAL_CONFIRMATION_SHAPE, RampOffer, RampTuple, Refusal, Refused, Reporting,
+    ReserveDeclaration, ReserveDryRunAnswer, ReserveMovementOutcome, ReserveMovementResult,
+    ReserveOffer, ReserveTuple, ResultBody, Reversal, ReversalConfirmation,
+    ReversalConfirmationOutcome, ReversalConfirmationResult, ReversalOutcome, ReversalResult,
+    ReversalSettlement, SafeInteger, Signature, SignatureScheme, SigningKey, Slippage, Statement,
+    StatusOutcome, StatusQueryResult, Terms, Tracking, TransferOutcome, TransferQuote,
+    TransferResult, Unbounded, Unknown, VerifierOffer, VoidedBy,
 };
 
 use super::{
@@ -163,6 +164,8 @@ enum Fault {
     AnswersInAnySession,
     RestatesACreditWithAnotherAmount,
     GivesEachNoticeANewReference,
+    OmitsItsPublicTransaction,
+    SpellsItsPublicTransactionInUpperCase,
 }
 
 /// Signs statements as one maker, with placeholder signatures: its advertisements with its advertising key, and
@@ -295,6 +298,31 @@ fn lifting_refusal() -> Refused {
             lifts_at: VALID_UNTIL.to_owned(),
         }),
     }
+}
+
+/// The on-chain transaction a stand-in names at a segment's public end (`T-031-09`), in its one canonical spelling:
+/// [`transaction_hash`] of its own reference for it, as its evidence names it.
+fn public_transaction(by: &str, transaction: &str) -> PublicTransaction {
+    PublicTransaction {
+        hash: transaction_hash(&format!("{by}:{transaction}")),
+        log_position: None,
+    }
+}
+
+/// A stand-in network's hash of `text`, in the canonical spelling a public transaction's hash takes (`T-031-09`): `0x`
+/// and 64 lower-case hexadecimal characters, the same for the same text. Four FNV-1a passes, each seeded apart: a
+/// simulation's name for a transaction, not a cryptographic digest.
+pub fn transaction_hash(text: &str) -> String {
+    let mut out = String::from("0x");
+    for seed in 0..4u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        for b in text.bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        out.push_str(&format!("{h:016x}"));
+    }
+    out
 }
 
 fn evidence(grade: EvidenceGrade, by: &str, transaction: &str) -> Vec<EvidencePiece> {
@@ -734,6 +762,21 @@ impl Reserve {
         self
     }
 
+    /// Breaks `T-031-09`'s rule (provider-role 5.0.0): the reserve's deposit, which delivers value onto a public
+    /// network, doesn't name its public transaction, so no reader can single out its movement.
+    pub fn omitting_its_public_transaction(mut self) -> Self {
+        self.faults.insert(Fault::OmitsItsPublicTransaction);
+        self
+    }
+
+    /// Breaks `T-031-09`'s rule (provider-role 5.0.0): the reserve names its deposit's public transaction in upper
+    /// case, another spelling of the same transaction.
+    pub fn spelling_its_public_transaction_in_upper_case(mut self) -> Self {
+        self.faults
+            .insert(Fault::SpellsItsPublicTransactionInUpperCase);
+        self
+    }
+
     /// Breaks `REQ-CAT-9`: the reserve executes transfers, moving value outside its role.
     pub fn moving_value_outside_its_role(mut self) -> Self {
         self.faults.insert(Fault::MovesValueOutsideItsRole);
@@ -962,6 +1005,16 @@ impl Reserve {
             NodeRef::Inner(_) => *balance += value,
         }
         self.movements.push(transaction.to_owned());
+        // A deposit delivers value onto its destination's network, and a withdrawal takes it in from the customer's: each
+        // names the transaction there (`T-031-09`).
+        let public_transaction = (!self.breaks(Fault::OmitsItsPublicTransaction))
+            .then(|| public_transaction(&self.name, transaction))
+            .map(|mut named| {
+                if self.breaks(Fault::SpellsItsPublicTransactionInUpperCase) {
+                    named.hash = format!("0x{}", named.hash[2..].to_uppercase());
+                }
+                named
+            });
         let settled = ReserveMovementOutcome::Succeeded(MovementSettlement {
             amount_in: stated.to_owned(),
             amount_out: out_of(taken),
@@ -971,6 +1024,7 @@ impl Reserve {
                 &self.name,
                 transaction,
             ),
+            public_transaction,
         });
         if std::mem::take(&mut self.unknown_next) {
             // The movement happened, but the reserve can't tell yet; its status query tells later.
@@ -1095,6 +1149,7 @@ impl Typed for Reserve {
                             &self.name,
                             &t.transaction,
                         ),
+                        public_transaction: Some(public_transaction(&self.name, &t.transaction)),
                     }),
                 })
             }
@@ -1562,6 +1617,7 @@ impl Exchange {
             rate,
             fee,
             evidence: evidence(self.grade(), self.by(), &c.transaction),
+            public_transaction: None,
         })
     }
 
@@ -1588,6 +1644,8 @@ impl Exchange {
                         "polygon",
                         &reversal.transaction,
                     ),
+                    // The value back at its origin node reaches that node's account on its network (`T-031-09`).
+                    public_transaction: Some(public_transaction("polygon", &reversal.transaction)),
                 })
             }
             _ => ReversalOutcome::Refused(self.refusal()),
@@ -1788,6 +1846,13 @@ impl Ramp {
     /// Breaks `REQ-ORD-1`: the ramp's status query keeps answering outcome unknown.
     pub fn leaving_its_status_unknown(mut self) -> Self {
         self.faults.insert(Fault::LeavesItsStatusUnknown);
+        self
+    }
+
+    /// Breaks `T-031-09`'s rule (provider-role 5.0.0): the ramp's reversal, which brings the value back to its origin
+    /// node, doesn't name the transaction that did, so no reader can single out the value back.
+    pub fn omitting_its_public_transaction_on_reversals(mut self) -> Self {
+        self.faults.insert(Fault::OmitsItsPublicTransaction);
         self
     }
 
@@ -2026,6 +2091,7 @@ impl Ramp {
             amount_out: given_out,
             fee,
             evidence: evidence(self.grade(), &t.destination, &t.transaction),
+            public_transaction: Some(public_transaction(&t.destination, &t.transaction)),
         });
         if std::mem::take(&mut self.unknown_next) {
             let settled = match settled {
@@ -2062,6 +2128,9 @@ impl Ramp {
                     asset: reversal.asset.clone(),
                     amount: reversal.amount.clone(),
                     evidence: evidence(self.grade(), &reversal.node, &reversal.transaction),
+                    // The value back at its origin node reaches that node's account on its network (`T-031-09`).
+                    public_transaction: (!self.breaks(Fault::OmitsItsPublicTransaction))
+                        .then(|| public_transaction(&reversal.node, &reversal.transaction)),
                 })
             }
             _ => ReversalOutcome::Refused(final_refusal()),
