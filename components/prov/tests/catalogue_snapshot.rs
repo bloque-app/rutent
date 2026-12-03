@@ -416,6 +416,38 @@ fn holding_account_registered_at_a_public_node_without_its_address_is_refused() 
         catalogue.nodes().holding("acme-ledger").unwrap().address,
         None
     );
+
+    // An EVM address is held in lower case, as a reader answers it, whatever casing its checksum gave it: so the same
+    // address in another casing is the one already held (the row review of #379, L1).
+    catalogue.add_public_node("base").unwrap();
+    catalogue.publish_operator_module("wallet-b").unwrap();
+    catalogue
+        .register_public_holding(
+            "base",
+            "wallet-b",
+            "0x52908400098527886E0F7030069857D2E4169EE7",
+        )
+        .unwrap();
+    assert_eq!(
+        catalogue
+            .nodes()
+            .holding("base")
+            .unwrap()
+            .address
+            .as_deref(),
+        Some("0x52908400098527886e0f7030069857d2e4169ee7")
+    );
+    assert_eq!(
+        catalogue.register_public_holding(
+            "arbitrum",
+            "wallet-a",
+            "0x52908400098527886e0f7030069857d2e4169ee7"
+        ),
+        Err(NodeError::AddressTaken {
+            address: "0x52908400098527886e0f7030069857d2e4169ee7".into(),
+            node: "base".into(),
+        })
+    );
 }
 
 // verifies: REQ-CAT-23

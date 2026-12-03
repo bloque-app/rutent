@@ -66,7 +66,9 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
 - **What Core names.** At the segment's public end:
   - a part's final deposit: `to` is the route's destination;
   - a segment that leaves value at a public node: `to` is the holding account's registered address;
-  - a segment that takes value from a public node: `from` is the holding account's address;
+  - a segment that takes value from a public node: `from` is the holding account's address. Only an inner node has
+    a holding account: value from an outside node, though it may share its network's name with a public node, leaves
+    a customer's account, and Core names no address for it (the row review of #379, M1);
   - always: the asset, the amount it holds the movement to, and the provider's reported transaction.
   Core names every address it knows. A question with no reported transaction and not both addresses isn't asked, and
   the segment has no public match.
@@ -83,7 +85,10 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
 - **The catalogue.** A public holding account names its address on its node's network. One without it is refused, and
   so is one naming an address another public node's account holds. The catalogue doesn't record a network's chain, so
   an address is held once across the public list: a reversible default, to loosen to (chain, address) once the catalogue
-  records chain ids. A private node's account has no address.
+  records chain ids. A private node's account has no address. An EVM address, `0x` and 40 hexadecimal characters, is
+  held in lower case, as a reader answers it, whatever casing its checksum gave it, so one address in two casings is
+  held once and Core's comparisons with a reader's answer hold; any other address is held as given, since Substrate's
+  base58 is case sensitive (the row review of #379, L1).
   - **A seam.** The scenarios' assembly registers each public account with its address. The production core host
     doesn't register public holding accounts in its catalogue yet. The row that does (`T-030-03`, or whichever wires
     it) must pass each account's address from the deployment's register.

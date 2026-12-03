@@ -62,6 +62,22 @@ pub struct HoldingAccount {
     pub address: Option<String>,
 }
 
+/// An address in the one spelling the catalogue holds it in (the row review of #379, L1): an EVM address, `0x` and 40
+/// hexadecimal characters, in lower case, as a reader answers it, whatever casing (its checksum's) it was given in;
+/// any other address as given, since a network that spells its addresses otherwise (Substrate's base58) is case
+/// sensitive. So one address, in two casings, is held once, and Core's comparisons with a reader's answer hold.
+pub fn canonical_address(address: &str) -> String {
+    match address
+        .strip_prefix("0x")
+        .or_else(|| address.strip_prefix("0X"))
+    {
+        Some(hex) if hex.len() == 40 && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            format!("0x{}", hex.to_ascii_lowercase())
+        }
+        _ => address.to_owned(),
+    }
+}
+
 /// The operator's public nodes and the holding account of every node.
 #[derive(Debug, Clone, Default)]
 pub struct NodeBook {
@@ -97,6 +113,8 @@ impl NodeBook {
         if address.trim().is_empty() {
             return Err(NodeError::NoAddress(node.to_owned()));
         }
+        let address = canonical_address(address);
+        let address = address.as_str();
         if let Some((holder, _)) = self
             .holdings
             .iter()
