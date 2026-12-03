@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use rutent_contracts::core_internal::{ActorKind, Entry, Role, What};
-use rutent_core_host::transport::{Served, Transport, TransportTls, serve};
+use rutent_contracts::core_internal::{ActorKind, Entry, Receipt, Role, What};
+use rutent_core_host::transport::{Limits, Served, Transport, TransportTls, serve};
 use rutent_core_host::{CoreHost, Settings};
 use serde_json::{Value, json};
 use support::{Caller, Deployment, HOST_NAME, Under};
@@ -23,11 +23,20 @@ fn answered<T: Send + 'static>(
     settings: &Settings,
     calls: impl FnOnce(SocketAddr) -> T + Send + 'static,
 ) -> (CoreHost, T, usize) {
+    answered_with(settings, Limits::default(), calls)
+}
+
+/// [`answered`], the transport under `limits`.
+fn answered_with<T: Send + 'static>(
+    settings: &Settings,
+    limits: Limits,
+    calls: impl FnOnce(SocketAddr) -> T + Send + 'static,
+) -> (CoreHost, T, usize) {
     let mut host = CoreHost::start(settings).expect("the host starts");
     let started = host.log().entries().len();
     let tls = TransportTls::from_settings(settings).expect("the transport's TLS");
-    let (transport, asked) =
-        Transport::start(settings.transport.listen, tls).expect("the transport listens");
+    let (transport, asked) = Transport::start_with(settings.transport.listen, tls, limits)
+        .expect("the transport listens");
     let address = transport.address();
     let caller = std::thread::spawn(move || calls(address));
     let served = serve(&mut host, &asked, || caller.is_finished());
@@ -478,4 +487,221 @@ fn certificate_of_a_revoked_login_reaches_nothing() {
         "only the read before the revocation"
     );
     assert_eq!(effects(&host), 0);
+    // The revocation and both refusals are in the log, each refusal citing the list in force.
+    let lists = revocations(&host);
+    assert_eq!(
+        lists
+            .iter()
+            .map(|(_, added, removed)| (added.clone(), removed.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (vec![], vec![]),
+            (vec!["operator-login".to_owned()], vec![]),
+        ],
+        "the empty list at the start, then the revocation"
+    );
+    assert_eq!(
+        revoked_calls(&host),
+        vec![
+            (
+                "operator-login".to_owned(),
+                "read_trail".to_owned(),
+                lists[1].0.clone()
+            ),
+            (
+                "operator-login".to_owned(),
+                "set_setting".to_owned(),
+                lists[1].0.clone()
+            ),
+        ]
+    );
+}
+
+/// The `revocations` entries the log holds: each one's receipt, and the logins it adds and removes.
+fn revocations(host: &CoreHost) -> Vec<(Receipt, Vec<String>, Vec<String>)> {
+    let names = |ids: &[rutent_contracts::router_api::Id]| {
+        ids.iter()
+            .map(|i| i.as_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    host.log()
+        .entries()
+        .iter()
+        .filter_map(|(receipt, entry)| match entry {
+            Entry::Verified(v) => match &v.what {
+                What::Revocations { added, removed, .. } => {
+                    Some((receipt.clone(), names(added), names(removed)))
+                }
+                _ => None,
+            },
+            Entry::Stated(_) => None,
+        })
+        .collect()
+}
+
+/// The `revoked_call` entries the log holds: each one's login, the call it asked for, and the list it cites.
+fn revoked_calls(host: &CoreHost) -> Vec<(String, String, Receipt)> {
+    host.log()
+        .entries()
+        .iter()
+        .filter_map(|(_, entry)| match entry {
+            Entry::Verified(v) => match &v.what {
+                What::RevokedCall {
+                    login,
+                    asked,
+                    revocations,
+                    ..
+                } => Some((
+                    login.as_str().to_owned(),
+                    asked.as_str().to_owned(),
+                    revocations.clone(),
+                )),
+                _ => None,
+            },
+            Entry::Stated(_) => None,
+        })
+        .collect()
+}
+
+/// An un-revoke reads from the log alone (the milestone reviewer's ruling of 2026-12-03): each change of the list's
+/// digest names the logins it adds and removes, whether it changed while the host ran or while it was down, and a
+/// login taken off the list reaches Core again. A host started again on an unchanged list records nothing new.
+// verifies: REQ-AUZ-1, REQ-AUD-1
+#[test]
+fn every_change_of_the_revocation_list_names_the_logins_it_adds_and_removes() {
+    let deployment = Deployment::new("transport-unrevoked");
+    deployment.revoke(&["staff-login"]);
+    let settings = deployment.settings();
+    let operator = deployment.caller("operator-login", Under::Accepted);
+    let root = deployment.root();
+    let revoked = deployment.dir.join("revoked.json");
+    let (host, answers, _) = {
+        let (operator, root) = (operator.clone(), root.clone());
+        answered(&settings, move |at| {
+            let body = json!({ "role": "operator", "permission": null });
+            // The staff's login stays revoked, the operator's joins it.
+            std::fs::write(&revoked, r#"["staff-login", "operator-login"]"#).expect("revoked");
+            let refused = https(at, &root, Some(&operator), "read_trail", &body);
+            // The same call again, at once: a refusal of its own.
+            let _ = https(at, &root, Some(&operator), "read_trail", &body);
+            std::fs::write(&revoked, "[]").expect("un-revoked");
+            let again = https(at, &root, Some(&operator), "read_trail", &body);
+            (refused, again)
+        })
+    };
+    let (refused, again) = answers;
+    assert_eq!(refused.map(|(s, _)| s), Some(403));
+    assert_eq!(revoked_calls(&host).len(), 2, "each refusal recorded");
+    assert_eq!(again.map(|(s, _)| s), Some(200), "reaches Core again");
+    let named = |host: &CoreHost| {
+        revocations(host)
+            .into_iter()
+            .map(|(_, added, removed)| (added, removed))
+            .collect::<Vec<_>>()
+    };
+    let s = |l: &str| vec![l.to_owned()];
+    assert_eq!(
+        named(&host),
+        vec![
+            (s("staff-login"), vec![]),
+            (s("operator-login"), vec![]),
+            (
+                vec![],
+                vec!["operator-login".to_owned(), "staff-login".to_owned()]
+            ),
+        ],
+        "each change, by the logins it adds and removes"
+    );
+    drop(host);
+
+    // Started again on the same list: nothing new. Changed while the host was down: the change, at the start.
+    let host = CoreHost::start(&settings).expect("the host starts");
+    assert_eq!(named(&host).len(), 3, "the same list, nothing new");
+    drop(host);
+    deployment.revoke(&["staff-login"]);
+    let host = CoreHost::start(&settings).expect("the host starts");
+    assert_eq!(
+        named(&host).last(),
+        Some(&(s("staff-login"), vec![])),
+        "revoked while the host was down"
+    );
+    // The list put back as it was at the first start is a change of its own, and each change follows the one before.
+    assert_eq!(named(&host).len(), 4);
+    let entries = host.log().entries().to_vec();
+    let mut before = None;
+    for (receipt, entry) in &entries {
+        if let Entry::Verified(v) = entry
+            && let What::Revocations { follows, .. } = &v.what
+        {
+            assert_eq!(follows, &before, "each change follows the one before");
+            before = Some(receipt.clone());
+        }
+    }
+}
+
+/// Peers that never finish a handshake, each trickling a byte now and then and presenting no certificate, hold their
+/// slots no longer than the connection's deadline (M1 of #382's review): once it passes they are closed, and a caller
+/// the transport authenticates reaches Core though they filled every slot.
+// verifies: AC-25, REQ-OPS-5
+#[test]
+fn peers_trickling_their_handshake_hold_no_slot_past_its_deadline() {
+    let deployment = Deployment::new("transport-trickle");
+    let settings = deployment.settings();
+    let caller = deployment.caller("operator-login", Under::Accepted);
+    let root = deployment.root();
+    let limits = Limits {
+        connections: 4,
+        handshake: std::time::Duration::from_millis(1_500),
+        ..Limits::default()
+    };
+    let (_, answers, _) = answered_with(&settings, limits, move |at| {
+        // Every slot taken: a TLS record's header announcing 512 bytes, then a byte every 300 ms.
+        let mut peers: Vec<std::net::TcpStream> = (0..4)
+            .map(|_| {
+                let mut peer = std::net::TcpStream::connect(at).expect("a slot");
+                peer.write_all(&[0x16, 0x03, 0x01, 0x02, 0x00])
+                    .expect("a header");
+                peer
+            })
+            .collect();
+        let body = json!({ "role": "operator", "permission": null });
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_millis(2_400) {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            for peer in &mut peers {
+                let _ = peer.write_all(&[0x01]);
+            }
+        }
+        // Past the deadline: each peer is closed, unread.
+        let closed = peers
+            .iter_mut()
+            .map(|peer| {
+                // A socket the transport closed may refuse even its timeout (macOS answers `EINVAL`).
+                if peer
+                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .is_err()
+                {
+                    return true;
+                }
+                let mut byte = [0u8; 1];
+                match peer.read(&mut byte) {
+                    Ok(0) => true,
+                    Ok(_) => false,
+                    Err(e) => !matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ),
+                }
+            })
+            .collect::<Vec<_>>();
+        let late = https(at, &root, Some(&caller), "read_trail", &body);
+        (closed, late)
+    });
+    let (closed, late) = answers;
+    assert_eq!(
+        closed,
+        vec![true; 4],
+        "each trickling peer closed at its deadline"
+    );
+    assert_eq!(late.map(|(s, _)| s), Some(200), "the caller reaches Core");
 }

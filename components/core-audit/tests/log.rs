@@ -636,6 +636,9 @@ fn kind(entry: &Entry) -> &'static str {
         What::PartEvidence { .. } => "part_evidence",
         What::WaitEnded { .. } => "wait_ended",
         What::OrderOpened { .. } => "order_opened",
+        // `T-030-03`'s, the core host's revocation list: no world holds one.
+        What::Revocations { .. } => "revocations",
+        What::RevokedCall { .. } => "revoked_call",
     }
 }
 

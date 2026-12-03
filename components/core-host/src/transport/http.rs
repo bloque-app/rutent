@@ -62,7 +62,13 @@ pub fn read_request(stream: &mut impl Read) -> Result<Request, Unread> {
     }
     let call = path
         .strip_prefix("/v1/")
-        .filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+        // A call's name is a token: a lower-case letter, then lower-case letters, digits and `_`, up to 64.
+        .filter(|c| {
+            c.len() <= 64
+                && c.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+                && c.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        })
         .ok_or(Unread(404, "no such call"))?
         .to_owned();
     let mut length = None;

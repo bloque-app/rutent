@@ -141,16 +141,17 @@ fn core_host_stops_on_a_failed_fsync_and_reopens_from_the_disk() {
             "a stopped host takes nothing, even once the disk syncs again"
         );
         assert!(host.tick().ran.is_empty(), "nor runs Core's schedule");
+        // The revocation list recorded at the start, and the first statement (`T-030-03`).
         assert_eq!(
             lines(&deployment.dir.join("copies/log.jsonl")).len(),
-            1,
+            2,
             "the record whose sync failed never reached the copy"
         );
     }
     // Started again on the same disk: the log is what the disk holds, the record whose sync failed included, since its
     // write reached the file; nothing the stopped host answered stands in for it.
     let on_disk = lines(&deployment.dir.join("host/log.jsonl"));
-    assert_eq!(on_disk.len(), 2);
+    assert_eq!(on_disk.len(), 3);
     let host = CoreHost::start(&settings).expect("the host starts again");
     assert_eq!(host.stopped(), None);
     let records: Vec<Vec<u8>> = host
@@ -401,8 +402,9 @@ fn ran(deployment: &Deployment, settings: &Settings) -> (Vec<Vec<u8>>, Vec<Diges
         stores::Behind::default(),
         "every copy caught up"
     );
+    // The revocation list recorded at the start (`T-030-03`), and the two statements.
     let records = lines(&deployment.dir.join("host/log.jsonl"));
-    assert_eq!(records.len(), 2);
+    assert_eq!(records.len(), 3);
     (records, stated)
 }
 
@@ -622,5 +624,6 @@ fn core_host_stops_when_the_evidence_stores_write_fails() {
     std::fs::remove_file(&kept).expect("the file");
     std::fs::rename(deployment.dir.join("host/evidence/kept-away"), &kept).expect("moved back");
     let host = CoreHost::start(&settings).expect("the host starts again");
-    assert_eq!(host.log().entries().len(), 1);
+    // The revocation list recorded at the first start (`T-030-03`), and the first statement.
+    assert_eq!(host.log().entries().len(), 2);
 }

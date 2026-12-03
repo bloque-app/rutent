@@ -18,12 +18,13 @@ pub mod client;
 pub mod http;
 pub mod tls;
 
+use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::{ServerConnection, StreamOwned};
 
@@ -35,11 +36,74 @@ use http::{Request, Unread, read_request, write_answer};
 /// The most connections the transport serves at once; one more is closed unread.
 pub const MAX_CONNECTIONS: usize = 64;
 
-/// How long a handshake and its request may take, before the transport closes the connection.
+/// How long a handshake and its request may take, together, from the connection's accept: a deadline, not a bound on
+/// each read, so a peer that trickles its bytes holds its slot no longer than this. Writing the answer has as long
+/// again.
 pub const HANDSHAKE: Duration = Duration::from_secs(10);
 
-/// How long a caller waits for Core's answer before it is told Core is unavailable.
+/// How long a caller waits for Core's answer before it is told Core is unavailable. Such a 503 says nothing either
+/// way: the call is still in Core's queue and may be carried out, so a caller reads the trail before it sends it again.
 pub const ANSWER: Duration = Duration::from_secs(60);
+
+/// The transport's bounds on its connections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// [`MAX_CONNECTIONS`] by default.
+    pub connections: usize,
+    /// [`HANDSHAKE`] by default.
+    pub handshake: Duration,
+    /// [`ANSWER`] by default.
+    pub answer: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            connections: MAX_CONNECTIONS,
+            handshake: HANDSHAKE,
+            answer: ANSWER,
+        }
+    }
+}
+
+/// A connection's socket held to one deadline: before each read and write its timeout is set to what is left, and
+/// once the deadline has passed every read and write fails, however slowly the peer sends.
+struct Deadlined {
+    tcp: TcpStream,
+    deadline: Instant,
+}
+
+impl Deadlined {
+    fn left(&self) -> io::Result<Duration> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "past the connection's deadline",
+            ))
+        } else {
+            Ok(left)
+        }
+    }
+}
+
+impl Read for Deadlined {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.tcp.set_read_timeout(Some(self.left()?))?;
+        self.tcp.read(buf)
+    }
+}
+
+impl Write for Deadlined {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.tcp.set_write_timeout(Some(self.left()?))?;
+        self.tcp.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush()
+    }
+}
 
 /// A call the transport authenticated, for Core to answer.
 #[derive(Debug)]
@@ -76,12 +140,25 @@ impl Transport {
         listen: SocketAddr,
         tls: TransportTls,
     ) -> std::io::Result<(Transport, Receiver<Asked>)> {
+        Self::start_with(listen, tls, Limits::default())
+    }
+
+    /// [`Transport::start`], with `limits` in place of the defaults.
+    ///
+    /// # Errors
+    ///
+    /// Where it can't listen there.
+    pub fn start_with(
+        listen: SocketAddr,
+        tls: TransportTls,
+        limits: Limits,
+    ) -> std::io::Result<(Transport, Receiver<Asked>)> {
         let listener = TcpListener::bind(listen)?;
         let address = listener.local_addr()?;
         let stopping = Arc::new(AtomicBool::new(false));
         let (asks, asked) = mpsc::channel();
         let stop = Arc::clone(&stopping);
-        let accepting = std::thread::spawn(move || accept(&listener, &tls, &asks, &stop));
+        let accepting = std::thread::spawn(move || accept(&listener, &tls, &asks, &stop, limits));
         Ok((
             Transport {
                 address,
@@ -109,29 +186,44 @@ impl Drop for Transport {
     }
 }
 
-fn accept(listener: &TcpListener, tls: &TransportTls, asks: &Sender<Asked>, stopping: &AtomicBool) {
+fn accept(
+    listener: &TcpListener,
+    tls: &TransportTls,
+    asks: &Sender<Asked>,
+    stopping: &AtomicBool,
+    limits: Limits,
+) {
     let open = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         if stopping.load(Ordering::SeqCst) {
             return;
         }
         let Ok(stream) = stream else { continue };
-        if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+        if open.fetch_add(1, Ordering::SeqCst) >= limits.connections {
             open.fetch_sub(1, Ordering::SeqCst);
             continue;
         }
         let (config, asks, open) = (Arc::clone(&tls.config), asks.clone(), Arc::clone(&open));
         std::thread::spawn(move || {
-            connection(stream, config, &asks);
+            connection(stream, config, &asks, limits);
             open.fetch_sub(1, Ordering::SeqCst);
         });
     }
 }
 
-/// One connection: its handshake, which authenticates the caller, then its one request, handed to Core.
-fn connection(mut tcp: TcpStream, config: Arc<rustls::ServerConfig>, asks: &Sender<Asked>) {
-    let _ = tcp.set_read_timeout(Some(HANDSHAKE));
-    let _ = tcp.set_write_timeout(Some(HANDSHAKE));
+/// One connection: its handshake, which authenticates the caller, then its one request, handed to Core. The handshake
+/// and the request share one deadline from the accept (M1 of #382's review): a peer that trickles its bytes is closed
+/// when it passes, and its slot freed.
+fn connection(
+    tcp: TcpStream,
+    config: Arc<rustls::ServerConfig>,
+    asks: &Sender<Asked>,
+    limits: Limits,
+) {
+    let mut tcp = Deadlined {
+        tcp,
+        deadline: Instant::now() + limits.handshake,
+    };
     let Ok(mut conn) = ServerConnection::new(config) else {
         return;
     };
@@ -163,14 +255,16 @@ fn connection(mut tcp: TcpStream, config: Arc<rustls::ServerConfig>, asks: &Send
                 (503, refusal("core is not taking calls"))
             } else {
                 answer
-                    .recv_timeout(ANSWER)
+                    .recv_timeout(limits.answer)
                     .unwrap_or_else(|_| (503, refusal("core did not answer in time")))
             }
         }
     };
+    // Writing the answer has a deadline of its own, as long as the handshake's.
+    stream.sock.deadline = Instant::now() + limits.handshake;
     let _ = write_answer(&mut stream, status, &body);
     stream.conn.send_close_notify();
-    let _ = std::io::Write::flush(&mut stream);
+    let _ = Write::flush(&mut stream);
 }
 
 /// A refusal's body: `{"refused": why}`.

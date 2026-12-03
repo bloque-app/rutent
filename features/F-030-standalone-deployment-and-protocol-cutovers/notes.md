@@ -300,7 +300,10 @@ first, #381, while this row waited; the order changed nothing either edits).
 
 - **The transport** (`components/core-host/src/transport/`): `core-internal`'s commands and reads as JSON over HTTPS
   with client certificates, on `rustls` with its `ring` provider as the reader link is, TLS 1.2 or 1.3, no session
-  resumption and no early data. Each connection runs on its own thread until its request. Core answers each call, one
+  resumption and no early data. Each connection runs on its own thread until its request. Its handshake and request
+  share one deadline from the accept (`transport::HANDSHAKE`, 10 s), the socket's timeouts set to what is left before
+  each read and write, so a peer that trickles its bytes holds its slot no longer than that (M1 of #382's review: a
+  per-read timeout let 64 such peers lock every caller out). At most 64 connections at once. Core answers each call, one
   at a time and in arrival order, on the thread that holds it (`transport::serve`). The binary serves this way, and
   exits when the host stops (R-FSYNC).
 - **Authenticate first.** The caller's certificate is required. It must chain to the operator's root through one of
@@ -345,15 +348,26 @@ first, #381, while this row waited; the order changed nothing either edits).
    (`open_session`): one account, bounded in time. No login has a session there to map to. The reading: the
    transport maps the login to the actor the deployment's register of actors lists, which policy's `acts_in` reads
    too. An account's session stays what a call names, where it needs one (intake's, `T-030-15`).
-2. **"Revoked in the session register".** Nothing in the register revokes a login. A revoked read permission is
-   `T-021-14`'s, and is not a login. The reading:
-   - a revocation list, a JSON array of logins in a file the settings name, read again for every call, so a
-     revocation is in force from the next call with no restart;
-   - a list that can't be read refuses every call, failing closed.
-
-   The alternative is a decided `revoke_login` through policy, recorded in the log and rebuilt on reopen. It would be a
-   new `core-internal` action (a contract change) and a policy rule (`T-021`), so it is raised to the engineer, not
-   built here.
+2. **"Revoked in the session register".** Nothing in the register revokes a login (a revoked read permission is
+   `T-021-14`'s, not a login's). The engineer's default, accepted with additions by the milestone reviewer's ruling
+   of 2026-12-03 (`agents/builder-b/RULING-T-030-03-revocation.md`):
+   - **The list.** A revocation list, a JSON array of logins in a file the settings name (`transport.revoked`), read
+     again for every call, so a revocation is in force from the next call with no restart. A list that can't be read,
+     or names a login that isn't an identifier, refuses every call, failing closed. **The file changes only through
+     the deployment's own reviewed path (`F-030`'s deploy), never by hand on a host.**
+   - **The trace in the log.** When the host starts and whenever the file's digest changes, before the call that saw
+     it is answered, Core records a `revocations` entry: the digest, the entry of the list it follows, and the logins
+     added and removed against that list, so an un-revoke reads from the log alone. Each call refused for a revoked
+     login is recorded as a `revoked_call` under a fresh id, naming the login and the call and citing the
+     `revocations` entry in force. Neither is ever the same entry as another: the log answers an identical entry with
+     the first one's receipt and records nothing, which the first build hit (a list put back as it was at the first
+     start, in the same second, recorded nothing); `follows` and the fresh id close it. Both are new
+     verified entries of `core-internal`, a shape change inside its unreleased 3.0.0 with no new version (the
+     engineer's and the milestone reviewer's acceptance, 2026-12-03; #379, `T-031-09`, landed first and took 3.0.0,
+     and this change joins it). A host started again rebuilds the list in force from the
+     log, so an unchanged file records nothing new and a file changed while the host was down is recorded at start.
+   - **The residual:** who revoked is not attributed in the log; closes with a decided revoke_login (core-internal +
+     T-021 rule), queued after release. `PLAN.md` carries it to `M5` (§3's `M5` and the carry-over table).
 3. **The login in the certificate** is a URI subject alternative name under `urn:rutent:login:`, exactly one, so a
    certificate can't speak for two logins.
 4. **The role** is named in the body and held to the register, since one login may act in several roles
@@ -375,6 +389,9 @@ first, #381, while this row waited; the order changed nothing either edits).
 - **A release's admission over the transport.** The platform's `admit` is no `core-internal` command, and the host
   keeps no release store yet (`T-030-01`'s notes: a fix row of `F-030`).
 - **The timer** (`T-030-04`) calls `CoreHost::tick` from the same serving loop.
+- **A 503 after `transport::ANSWER` (60 s)** says nothing either way: the call is still in Core's queue and may be
+  carried out. Decided commands carry their own ids, and policy and the log refuse a replay where it matters; the
+  command line tells the staff to read the trail before sending the call again.
 - **The regulator's grant runbook and its drill:** `T-033-07`, over these calls.
 
 ### Tests and rule-offs
@@ -396,12 +413,21 @@ own.
   binary beside plain HTTPS);
 - `certificate_of_a_revoked_login_reaches_nothing` (and an unreadable list refuses every call).
 
-Two more: `a_certificate_names_one_login_or_none` (`transport/tls.rs`) and
+Four more: `peers_trickling_their_handshake_hold_no_slot_past_its_deadline` (the review's case: every slot taken by
+peers sending a byte every 300 ms, closed at the deadline, and an authenticated caller then answered),
+`every_change_of_the_revocation_list_names_the_logins_it_adds_and_removes` (the un-revoke, while the host
+runs and while it is down, and nothing new on an unchanged list), `a_certificate_names_one_login_or_none`
+(`transport/tls.rs`) and
 `reader_hosts_certificate_chains_to_the_root_through_a_listed_intermediate_or_is_refused` (`core-orch`'s
-`closing/readers/tls.rs`).
+`closing/readers/tls.rs`). The revoked-login test also checks the log: the revocation's `revocations` entry, and a
+`revoked_call` for each refused call citing it. `contracts/tests/core-internal.rs` holds the two entries' fixtures:
+three valid, and two invalid (a login both added and removed, a Rust rule; a refused call citing no list, a schema
+rule). The core host's earlier tests now count the start's `revocations` entry in the log.
 
 **Rule-offs.** Each rule was switched off alone, the tests run, and the rule restored, with the restored file
-touched so cargo rebuilds it. A last run on the restored tree was all green.
+touched so cargo rebuilds it. A last run on the restored tree was all green. The second run, over the revocation
+trace, found the first build's merged entries (the clean run red, one time in three) and one rule its test couldn't
+tell from its absence; both were fixed and the rules run again.
 
 | Rule switched off | Tests that went red |
 |---|---|
@@ -419,6 +445,15 @@ touched so cargo rebuilds it. A last run on the restored tree was all green.
 | policy decides for the caller, nothing substituted | `caller_the_transport_authenticates_is_still_refused_where_policy_denies`, the permitted-decision test |
 | the command line sends the same requests | the one-contract test |
 | the reader link holds to the list | `reader_hosts_certificate_chains_to_the_root_through_a_listed_intermediate_or_is_refused` |
+| a connection's handshake and request share one deadline (moved out of reach) | `peers_trickling_their_handshake_hold_no_slot_past_its_deadline` |
+| each change of the list's digest is recorded and taken | `certificate_of_a_revoked_login_reaches_nothing`, `every_change_of_the_revocation_list_names_the_logins_it_adds_and_removes` |
+| added and removed are counted against the list before | `every_change_of_the_revocation_list_names_the_logins_it_adds_and_removes` (which keeps a login on the list across a change for it) |
+| a refused call is recorded | `certificate_of_a_revoked_login_reaches_nothing`, the same |
+| the list in force is rebuilt from the log at start | the same |
+| a removal is replayed in that rebuild | the same |
+| each change follows the list before it | the same |
+| each refusal is under a fresh id | the same |
+| a change names each login once, added or removed (`core-internal`'s Rust rule) | `contracts/tests/core-internal.rs`' fixture tests |
 
 **Local checks** (on `m4` dfe21d7b):
 - fmt; clippy over the workspace's every target, `-D warnings`; `cargo doc` with `-D warnings` for both crates;

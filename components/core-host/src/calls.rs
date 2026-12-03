@@ -22,11 +22,14 @@
 //! | `grant_permission`, `revoke_permission` | `permission`, `grantee`, `scope` | policy's `grant_permission`, `revoke_permission` (`T-021-14`) |
 //! | `read_trail` | `permission`, where the read rests on one | `trail::hand_trail` (`T-020-55`) |
 
-use rutent_contracts::core_internal::calls::{AppendFailure, Reads as _};
+use std::collections::BTreeSet;
+
+use rutent_contracts::core_internal::calls::{AppendFailure, GeneralEntry, Log as _, Reads as _};
 use rutent_contracts::core_internal::{
-    Actor, Decided, OperatorSetting, PermissionChange, Reads, Resolution, Role, Token,
+    Actor, Decided, Entry, OperatorSetting, Outcome, PermissionChange, Reads, Receipt, Resolution,
+    Role, TimeSource, Token, VerifiedEntry, VerifiedKind, What, When,
 };
-use rutent_contracts::module_interface::Digest;
+use rutent_contracts::module_interface::{Digest, DigestAlgorithm, DigestValue};
 use rutent_contracts::provider_role::PublicKey;
 use rutent_contracts::router_api::{Id, Timestamp};
 use rutent_core_audit::measures::trail::{Handed, TrailRequest, hand_trail};
@@ -49,6 +52,50 @@ use crate::transport::refusal;
 
 /// An answer: its status and JSON body.
 pub type Answered = (u16, Vec<u8>);
+
+/// The revocation list in force, as the log last recorded it (`T-030-03`, the milestone reviewer's ruling of
+/// 2026-12-03): the digest of the list's file, the logins it revokes, and the receipt of its `revocations` entry.
+/// Each change of the file's digest is recorded before a call is answered, naming the logins added and removed and the
+/// list it follows, and each call refused for a revoked login is recorded under a fresh id citing it, so every
+/// revocation, every un-revoke and every refusal leaves its own trace in the log: none is ever the same entry as
+/// another, which the log would answer with the first one's receipt. The file changes only through the deployment's reviewed path, never by hand on a host; who
+/// revoked is not attributed (a decided `revoke_login` is a later row).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Revocations {
+    digest: Option<String>,
+    logins: BTreeSet<String>,
+    receipt: Option<Receipt>,
+}
+
+impl Revocations {
+    /// The list the log holds: its last `revocations` entry, and the logins its entries add and remove, in order.
+    pub(crate) fn recorded(entries: &[(Receipt, Entry)]) -> Self {
+        let mut held = Revocations::default();
+        for (receipt, entry) in entries {
+            if let Entry::Verified(VerifiedEntry {
+                what:
+                    What::Revocations {
+                        digest,
+                        added,
+                        removed,
+                        ..
+                    },
+                ..
+            }) = entry
+            {
+                for login in added {
+                    held.logins.insert(login.as_str().to_owned());
+                }
+                for login in removed {
+                    held.logins.remove(login.as_str());
+                }
+                held.digest = Some(digest.value.as_str().to_owned());
+                held.receipt = Some(receipt.clone());
+            }
+        }
+        held
+    }
+}
 
 fn done(value: &impl serde::Serialize) -> Answered {
     (
@@ -162,10 +209,20 @@ impl CoreHost {
         if self.stopped.is_some() {
             return (503, refusal("the core host stopped"));
         }
-        match self.revoked(login) {
-            Err(()) => return (503, refusal("the revocation list can't be read")),
-            Ok(true) => return (403, refusal("the login is revoked")),
-            Ok(false) => {}
+        if self.revocations_in_force().is_err() {
+            self.watch_storage();
+            return (
+                503,
+                refusal("the revocation list can't be read or recorded"),
+            );
+        }
+        if self.revocations.logins.contains(login) {
+            let recorded = self.record_revoked_call(login, call);
+            self.watch_storage();
+            return match recorded {
+                Ok(()) => (403, refusal("the login is revoked")),
+                Err(_) => (503, refusal("the refusal can't be recorded")),
+            };
         }
         let Ok(Value::Object(mut body)) = serde_json::from_slice::<Value>(body) else {
             return malformed("the body is not a JSON object");
@@ -196,11 +253,75 @@ impl CoreHost {
         answered.unwrap_or_else(|refused| refused)
     }
 
-    /// Whether the revocation list names `login`; `Err` where the list can't be read.
-    fn revoked(&self, login: &str) -> Result<bool, ()> {
-        let text = std::fs::read(&self.revoked).map_err(|_| ())?;
-        let revoked: Vec<String> = serde_json::from_slice(&text).map_err(|_| ())?;
-        Ok(revoked.iter().any(|r| r == login))
+    /// Reads the revocation list, and where its digest isn't the one the log holds, records the change: the list's
+    /// digest and the logins it adds and removes. `Err` where the list can't be read, names a login that isn't an
+    /// identifier, or the change can't be recorded: every call is then refused.
+    pub(crate) fn revocations_in_force(&mut self) -> Result<(), AppendFailure> {
+        let unreadable = || AppendFailure::Unavailable;
+        let bytes = std::fs::read(&self.revoked).map_err(|_| unreadable())?;
+        let digest = rutent_prov::module::wire::sha256(&bytes);
+        if self.revocations.digest.as_deref() == Some(digest.as_str()) {
+            return Ok(());
+        }
+        let listed: Vec<String> = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
+        let listed: BTreeSet<String> = listed.into_iter().collect();
+        let ids = |logins: &mut dyn Iterator<Item = &String>| {
+            logins
+                .map(|l| Id::new(l.as_str()).ok_or_else(unreadable))
+                .collect::<Result<Vec<Id>, _>>()
+        };
+        let added = ids(&mut listed.difference(&self.revocations.logins))?;
+        let removed = ids(&mut self.revocations.logins.difference(&listed))?;
+        let what = What::Revocations {
+            digest: Digest {
+                algorithm: DigestAlgorithm::Sha256,
+                value: DigestValue::new(digest.clone()).ok_or_else(unreadable)?,
+            },
+            follows: self.revocations.receipt.clone(),
+            added,
+            removed,
+        };
+        let receipt = self.record(what)?;
+        self.revocations = Revocations {
+            digest: Some(digest),
+            logins: listed,
+            receipt: Some(receipt),
+        };
+        Ok(())
+    }
+
+    /// Records the transport's refusal of `call` for the revoked `login`, citing the list in force.
+    fn record_revoked_call(&mut self, login: &str, call: &str) -> Result<(), AppendFailure> {
+        let unrecordable = || AppendFailure::Unavailable;
+        let what = What::RevokedCall {
+            refusal: rutent_core_orch::rounds::Fresh::id(&mut self.fresh),
+            login: Id::new(login).ok_or_else(unrecordable)?,
+            asked: Token::new(call).ok_or_else(unrecordable)?,
+            revocations: self.revocations.receipt.clone().ok_or_else(unrecordable)?,
+        };
+        self.record(what).map(|_| ())
+    }
+
+    /// Appends one of the core host's own records, by Core, on Core's clock, observed.
+    fn record(&mut self, what: What) -> Result<Receipt, AppendFailure> {
+        let at = self
+            .clock
+            .now()
+            .timestamp()
+            .ok_or(AppendFailure::Unavailable)?;
+        let entry = Entry::Verified(VerifiedEntry {
+            kind: VerifiedKind::Verified,
+            who: self.core.clone(),
+            what,
+            when: When {
+                at,
+                source: TimeSource::CoreClock,
+            },
+            outcome: Outcome::Observed {},
+        });
+        entry.check().map_err(AppendFailure::Refused)?;
+        let entry = GeneralEntry::try_from(entry).map_err(AppendFailure::Refused)?;
+        self.general.append(&entry)
     }
 
     /// The actor the register of actors lists under `login`, acting in `role`.

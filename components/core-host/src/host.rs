@@ -126,6 +126,8 @@ pub enum StartRefused {
     Notices(std::io::Error),
     /// Core didn't reopen on its log.
     Reopen(rutent_core_orch::schedule::reopen::ReopenRefused),
+    /// The transport's revocation list couldn't be read, or its change recorded.
+    Revocations(AppendFailure),
 }
 
 impl std::fmt::Display for StartRefused {
@@ -241,6 +243,8 @@ pub struct CoreHost {
     pub(crate) records: BTreeMap<String, Vec<u8>>,
     /// The transport's revocation list: the logins that reach nothing (`T-030-03`).
     pub(crate) revoked: std::path::PathBuf,
+    /// The revocation list in force, as the log last recorded it.
+    pub(crate) revocations: crate::calls::Revocations,
 }
 
 impl CoreHost {
@@ -465,11 +469,17 @@ impl CoreHost {
             stopped: None,
             records: BTreeMap::new(),
             revoked: settings.transport.revoked.clone(),
+            revocations: crate::calls::Revocations::default(),
             feed_stalled: None,
             checkpoints_pending: 0,
         };
         // 7. Core reopens from its log, before it takes a call.
         host.reopen_core()?;
+        // 8. The transport's revocation list: the one the log holds, and the file's, its change recorded before any
+        //    call is taken (`T-030-03`).
+        host.revocations = crate::calls::Revocations::recorded(host.log.borrow().entries());
+        host.revocations_in_force()
+            .map_err(StartRefused::Revocations)?;
         Ok(host)
     }
 

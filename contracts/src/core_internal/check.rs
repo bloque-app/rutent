@@ -507,7 +507,9 @@ impl What {
             | What::PublicMismatch { .. }
             | What::PartEvidence { .. }
             | What::WaitEnded { .. }
-            | What::OrderOpened { .. } => matches!(outcome, Outcome::Observed {}),
+            | What::OrderOpened { .. }
+            | What::Revocations { .. }
+            | What::RevokedCall { .. } => matches!(outcome, Outcome::Observed {}),
         }
     }
 
@@ -720,7 +722,20 @@ impl What {
             | What::HoldingWithdrawal { .. }
             | What::InputNotTaken { .. }
             | What::WaitEnded { .. }
-            | What::OrderOpened { .. } => Ok(()),
+            | What::OrderOpened { .. }
+            | What::RevokedCall { .. } => Ok(()),
+            What::Revocations { added, removed, .. } => {
+                let mut seen = alloc::collections::BTreeSet::new();
+                if added
+                    .iter()
+                    .chain(removed)
+                    .all(|login| seen.insert(login.as_str()))
+                {
+                    Ok(())
+                } else {
+                    broke("a revocation list's change names each login once, added or removed")
+                }
+            }
             What::ReversalCarrier {
                 carrier,
                 showing,

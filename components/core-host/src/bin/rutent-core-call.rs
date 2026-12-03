@@ -81,6 +81,12 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             } else {
                 eprintln!("the transport answered {status}");
+                if status == 503 {
+                    // Core may still carry the call out: it is in Core's queue (`transport::ANSWER`).
+                    eprintln!(
+                        "the call may still be carried out: read the trail before sending it again"
+                    );
+                }
                 ExitCode::FAILURE
             }
         }

@@ -86,7 +86,11 @@ const REFERRED: [&str; 5] = [
 
 /// Invalid fixtures the schemas accept and the Rust types refuse, each with the refusal it must give. Every other
 /// invalid fixture is listed in `SCHEMA_RULES`.
-const RUST_RULES: [(&str, &str); 69] = [
+const RUST_RULES: [(&str, &str); 70] = [
+    (
+        "verified-entry-of-revocations-adding-and-removing-one-login",
+        "a revocation list's change names each login once, added or removed",
+    ),
     (
         "decision-request-to-list-a-public-network-from-an-rpc-pool-naming-one-host-twice",
         "an rpc pool names each host once",
@@ -374,7 +378,12 @@ type SchemaRule = (
     &'static str,
 );
 
-const SCHEMA_RULES: [SchemaRule; 163] = [
+const SCHEMA_RULES: [SchemaRule; 164] = [
+    (
+        "verified-entry-of-a-revoked-call-naming-no-list",
+        &[("/what", "required")],
+        "missing field `revocations`",
+    ),
     (
         "verified-entry-of-graded-evidence-whose-movement-names-no-reader",
         &[("/what/movement", "required")],
