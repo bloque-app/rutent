@@ -32,7 +32,9 @@
 //!   log's index among its own transaction's logs (not the block-wide `logIndex`, which changes when a reorg re-includes
 //!   the transaction in another block), in decimal. Its destination is the transfer's recipient, its asset the token's contract,
 //!   both as lowercase `0x` addresses, and its amount the transferred value in the token's base unit, in decimal.
-//!   Anything else is unknown to this reader. A movement it saw in this run and the pool then no longer has is reorged
+//!   Its id has one spelling, the hash in lowercase hex, and any other spelling of it is unknown to this reader, never
+//!   read as the movement it spells (the review agent's review of `T-031-03`, M1). Anything else is unknown to this
+//!   reader. A movement it saw in this run and the pool then no longer has is reorged
 //!   out; one it never saw is unknown.
 //! - **Matching** a movement to a segment's transaction is by the holding account's address on the network (part 3).
 //!   The question carries Core's transaction id alone, and the catalogue doesn't register a holding account's address
@@ -274,10 +276,18 @@ impl Reader {
         }
     }
 
+    /// `answer`, where the question's own spelling settles it and nothing on the network is read for it: the host takes a
+    /// movement's answer only on a call the pool agreed on in the question, so the reader asks the pool its chain id,
+    /// the network the answer is about, and answers on that.
+    fn on_its_network<T>(&mut self, answer: T) -> Result<T, Unread> {
+        self.rpc("eth_chainId", json!([]))?;
+        Ok(answer)
+    }
+
     /// Where `movement` stands, by this network's rules.
     fn standing(&mut self, movement: &Id) -> Result<Standing, Unread> {
         let Some((hash, index)) = movement_id(movement.as_str()) else {
-            return Ok(Standing::Unknown(NoDetail {}));
+            return self.on_its_network(Standing::Unknown(NoDetail {}));
         };
         let receipt = self.rpc("eth_getTransactionReceipt", json!([hash]))?;
         let Some(read) = transfer_in(&receipt, index) else {
@@ -353,11 +363,14 @@ fn transfer_in(receipt: &Value, index: u64) -> Option<Read> {
     })
 }
 
-/// A movement's id, `0x<64 hex>:<log index>`: the transaction hash, lowercase, and the index.
+/// A movement's id in its one canonical spelling, `0x<64 lowercase hex>:<log index>`, with no leading zeros in the
+/// index: the transaction hash and the index. Any other spelling is no movement of this reader's, so it answers it
+/// unknown rather than reading it as the movement it spells: Core keys a movement by its id, and two spellings of one
+/// transfer would prove two segments (the review agent's review of `T-031-03`, M1).
 fn movement_id(text: &str) -> Option<(String, u64)> {
     let (hash, index) = text.split_once(':')?;
     let hex = hash.strip_prefix("0x")?;
-    if hex.len() != 64 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+    if hex.len() != 64 || !hex.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
     }
     if index.is_empty()
@@ -366,10 +379,7 @@ fn movement_id(text: &str) -> Option<(String, u64)> {
     {
         return None;
     }
-    Some((
-        format!("0x{}", hex.to_ascii_lowercase()),
-        index.parse().ok()?,
-    ))
+    Some((hash.to_owned(), index.parse().ok()?))
 }
 
 /// A JSON-RPC quantity, `0x` and hex digits, as a number.
@@ -447,11 +457,12 @@ mod tests {
     // verifies: DEC-13
     #[test]
     fn reads_a_movement_id() {
-        let hash = format!("0x{}", "Ab".repeat(32));
-        assert_eq!(
-            movement_id(&format!("{hash}:7")),
-            Some((hash.to_ascii_lowercase(), 7))
-        );
+        let hash = format!("0x{}", "ab".repeat(32));
+        assert_eq!(movement_id(&format!("{hash}:7")), Some((hash.clone(), 7)));
+        // Only its canonical spelling: upper-case hex, an upper-case prefix or a leading zero is no movement.
+        assert_eq!(movement_id(&format!("0x{}:7", "AB".repeat(32))), None);
+        assert_eq!(movement_id(&format!("0x{}:7", "Ab".repeat(32))), None);
+        assert_eq!(movement_id(&format!("0X{}:7", "ab".repeat(32))), None);
         assert_eq!(movement_id(&format!("{hash}:07")), None);
         assert_eq!(movement_id(&format!("{hash}:")), None);
         assert_eq!(movement_id("0x12:1"), None);

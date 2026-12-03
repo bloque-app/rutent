@@ -234,6 +234,12 @@ fn evm_reader_answers_only_when_two_rpcs_of_its_pool_agree() {
         &reader,
         Asked::MovementOf {
             transaction: id("tx-1"),
+            asset: id(TOKEN),
+            amount: rutent_contracts::router_api::Amount::new("1000000".to_owned())
+                .expect("an amount"),
+            to: Some(id(DEST)),
+            from: Some(id(OTHER)),
+            reported: None,
         },
     );
     assert_eq!(unreadable(&tied), Some("holding_address_unknown"));
@@ -398,4 +404,31 @@ fn evm_reader_with_a_movement_moved_while_it_reads_is_unreadable() {
         matches!(standing(&answer), Some(Standing::Pending(_))),
         "{answer:?}"
     );
+}
+
+/// A movement's id has one spelling, the transaction hash in lowercase hex and the transaction's own log index with no
+/// leading zeros, and any other spelling of the same transfer is unknown to the reader (the review agent's review of
+/// `T-031-03`, M1): Core keys a movement by its id, so an upper-case spelling answered final would let one transfer
+/// prove two segments. The canonical spelling is final; the same transfer spelled otherwise is unknown.
+// verifies: REQ-ORD-38
+#[test]
+fn evm_reader_answers_a_non_canonical_movement_id_unknown() {
+    let reader = evm_reader("evm-canonical", &POOL, 1);
+    let connector = pool([Some(chain(20, DEST)), Some(chain(20, DEST)), None]);
+    let rig = Rig::start(vec![reader.clone()], connector, &[]);
+    assert!(rig.host.wait_ready(&reader.name, READY));
+    assert!(is_final_to(&status(&rig, &reader), DEST));
+    let hex = TX.trim_start_matches("0x");
+    for spelling in [
+        format!("0x{}:0", hex.to_uppercase()),
+        format!("0X{hex}:0"),
+        format!("0x{}{}{}:0", &hex[..1], hex[1..2].to_uppercase(), &hex[2..]),
+        format!("{TX}:00"),
+    ] {
+        let answer = ask(&rig.host, &reader, status_of(&spelling));
+        assert!(
+            matches!(standing(&answer), Some(Standing::Unknown(_))),
+            "{spelling}: {answer:?}"
+        );
+    }
 }
