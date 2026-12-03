@@ -845,19 +845,25 @@ impl Evidenced<'_> {
     /// What the segment's movement at its public end `side` is matched by (`T-031-09`): the asset and the amount Core
     /// holds it to, the addresses there it knows, and the transaction its provider reported. Value leaving onto the
     /// public node (`leaves`) reaches the route's destination at a part's final deposit (`to_destination`), or the
-    /// node's holding account; value taken from one leaves its holding account.
+    /// node's holding account; value taken from one leaves its holding account. Only an inner node has one: value from
+    /// an outside node leaves a customer's account, and Core names no address for it.
     fn matching(
         &self,
         settled: &ToGrade<'_>,
         settlement: &Settlement,
         (side, leaves, to_destination): (&rutent_contracts::router_api::Endpoint, bool, bool),
     ) -> Result<Matching, Short> {
-        let holding = || {
-            self.catalogue
+        // A holding account is an inner node's, the operator's (`REQ-CAT-23`): an outside node, though it may share its
+        // network's name with a public node, is a customer's account, whose address Core doesn't know (the row review
+        // of #379, M1).
+        let holding = || match &side.node {
+            NodeRef::Inner(node) => self
+                .catalogue
                 .nodes()
-                .holding(node_name(&side.node))
+                .holding(node)
                 .and_then(|account| account.address.as_deref())
-                .and_then(Id::new)
+                .and_then(Id::new),
+            NodeRef::Outer(_) => None,
         };
         let (asset, amount) = if to_destination {
             (settled.end.to_asset.id.as_str(), settled.arrives)

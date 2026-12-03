@@ -4010,3 +4010,81 @@ fn ambiguous_match_leaves_only_its_own_segment_waiting_and_raised() {
 fn route_fixture() -> Vec<Operation> {
     route(None)
 }
+
+/// A customer's withdrawal from an outside network leaves the customer's own account, never the holding account of the
+/// operator's public node of the same name (the row review of #379, M1): Core names no address it leaves, so the
+/// question rests on the transaction the reserve reported, and the reader keeps the customer's transfer in it.
+// verifies: REQ-ORD-39, DEC-13
+#[test]
+fn customers_withdrawal_from_an_outside_network_is_asked_without_the_holding_address() {
+    let usdc = json!({ "id": "USDC", "decimals": 6 });
+    let at = |node: Value| json!({ "node": node, "asset": usdc });
+    let op = |kind: &str, provider: &str, from: Value, to: Value| {
+        json!({ "kind": kind, "provider": provider, "from": at(from), "to": at(to), "amount_in": "1000",
+                "fee": { "asset": "USDC", "amount": "0" }, "amount_out": "1000", "figures": ["f-1"] })
+    };
+    let route = route(Some(json!([
+        op(
+            "withdrawal",
+            "reserve-bank-co",
+            json!({ "network": "polygon" }),
+            json!("ledger-in")
+        ),
+        op(
+            "deposit",
+            "reserve-wallet",
+            json!("ledger-in"),
+            json!({ "network": "base" })
+        ),
+    ])));
+    // The operator's public node `polygon` holds value at its own address, and shares its name with the outside
+    // network the customer withdraws from.
+    let (_, catalogue) = through_a_public_node();
+    let nets = Networks::default();
+    let books = Kept::default();
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("base", "acct-9", ("USDC", 6), "1000"),
+        &log,
+    );
+    let mut closing = Closing::new();
+    let bytes = naming_its_public_transaction(
+        "reserve-bank-co",
+        &result(
+            "withdrawal",
+            "reserve-bank-co",
+            "tx-0",
+            ("1000", "1000"),
+            ("USDC", "0"),
+            json!([piece(3, "book", "reserve-bank-co")]),
+        ),
+        HASH,
+    );
+    let _ = part.try_grade(
+        &mut grading(&catalogue, &nets, &books, &mut closing),
+        0,
+        "reserve-bank-co",
+        "tx-0",
+        &bytes,
+        "1000",
+    );
+    let asked = nets.asked.borrow();
+    let (network, matching) = asked
+        .iter()
+        .find(|(_, m)| m.transaction.as_str() == "tx-0")
+        .cloned()
+        .expect("the withdrawal asked");
+    assert_eq!(network, "polygon");
+    assert_eq!(
+        (matching.to.as_ref(), matching.from.as_ref()),
+        (None, None),
+        "the customer's account, not the holding account, sends a withdrawal"
+    );
+    assert!(matching.reported.is_some());
+    assert!(
+        matching.asked().is_some(),
+        "asked on the reported transaction alone"
+    );
+}
