@@ -243,7 +243,7 @@ pub fn catalogue(reserves: &[(&str, &str)], expires_at: u64) -> Catalogue {
     catalogue.add_public_node("polygon").unwrap();
     catalogue.publish_operator_module("wallet-module").unwrap();
     catalogue
-        .register_public_holding("polygon", "wallet-module")
+        .register_public_holding("polygon", "wallet-module", "polygon-holding")
         .unwrap();
     for (i, (provider, publisher)) in reserves.iter().enumerate() {
         let ad = reserve(provider, publisher);

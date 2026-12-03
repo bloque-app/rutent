@@ -448,6 +448,7 @@ impl Core {
                 node,
                 &wallet.provider,
                 asset,
+                &rutent_conformance::sim::holding_address(node),
             )
             .map_err(|e| AssemblyError::Listing(format!("the wallet's registration: {e:?}")))?;
         // The deployment's register of holding accounts names the wallet as the node's holder (`T-020-55`): policy reads
@@ -615,7 +616,11 @@ impl Core {
         let listing = |e| AssemblyError::Listing(format!("the node's holding account: {e:?}"));
         let _ = self.catalogue.publish_operator_module(provider);
         self.catalogue
-            .register_public_holding(node, provider)
+            .register_public_holding(
+                node,
+                provider,
+                &rutent_conformance::sim::holding_address(node),
+            )
             .map_err(listing)
     }
 

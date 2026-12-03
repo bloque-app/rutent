@@ -19,6 +19,18 @@ pub enum NodeError {
     /// A public network is taken onto the public list only from a decided listing naming its reader service
     /// (`DEC-28`, `T-020-60`), and this names none.
     NoListing(String),
+    /// A public node's holding account names its address on the node's network, so the network's reader can tell a
+    /// transfer to it or from it (`T-031-09`), and this names none.
+    NoAddress(String),
+    /// Another public node's holding account already holds this address (`T-031-09`). The catalogue doesn't record a
+    /// network's chain, so an address is held once across the public list: a reversible default, to loosen to
+    /// (chain, address) once the catalogue records chain ids (the milestone reviewer, 2026-12-03).
+    AddressTaken {
+        /// The address.
+        address: String,
+        /// The node whose account holds it.
+        node: String,
+    },
     /// A private node's holding account comes from its publisher, and this isn't the one on record.
     NotItsPublisher {
         /// The node.
@@ -44,6 +56,10 @@ pub struct HoldingAccount {
     pub reference: String,
     /// Who gave it.
     pub source: HoldingSource,
+    /// The account's address on its node's network, for a public node's (`T-031-09`): what Core names to the network's
+    /// reader as the address a segment's movement reaches or leaves. A private node's has none: its value is its
+    /// publisher's word, read by no reader.
+    pub address: Option<String>,
 }
 
 /// The operator's public nodes and the holding account of every node.
@@ -72,10 +88,24 @@ impl NodeBook {
         &mut self,
         node: &str,
         reference: &str,
+        address: &str,
         operators: bool,
     ) -> Result<(), NodeError> {
         if reference.trim().is_empty() {
             return Err(NodeError::Blank);
+        }
+        if address.trim().is_empty() {
+            return Err(NodeError::NoAddress(node.to_owned()));
+        }
+        if let Some((holder, _)) = self
+            .holdings
+            .iter()
+            .find(|(other, account)| *other != node && account.address.as_deref() == Some(address))
+        {
+            return Err(NodeError::AddressTaken {
+                address: address.to_owned(),
+                node: holder.clone(),
+            });
         }
         if !self.public.contains(node) {
             return Err(NodeError::NotPublic(node.to_owned()));
@@ -88,6 +118,7 @@ impl NodeBook {
             HoldingAccount {
                 reference: reference.to_owned(),
                 source: HoldingSource::Operator,
+                address: Some(address.to_owned()),
             },
         );
         Ok(())
@@ -117,6 +148,7 @@ impl NodeBook {
             HoldingAccount {
                 reference: reference.to_owned(),
                 source: HoldingSource::Publisher(publisher.to_owned()),
+                address: None,
             },
         );
         Ok(())

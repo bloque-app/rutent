@@ -1568,6 +1568,12 @@ fn deliver(body: &mut Value, delivery: Delivery) {
     }
 }
 
+/// A public node's holding account's address on its network, as the simulated world registers it and its stand-ins
+/// deliver to it (`T-031-09`): the node's own name, which no other node's account holds.
+pub fn holding_address(node: &str) -> String {
+    node.to_owned()
+}
+
 /// The movements on public networks an operation made, from its result: none unless it succeeded. A result with
 /// several evidence pieces made as many movements, `{transaction}.{n}` each, which split what it moved. What the
 /// network moved is what a public node saw: value entering a reserve from a public network is what entered, its

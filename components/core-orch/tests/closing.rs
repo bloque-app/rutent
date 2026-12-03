@@ -2472,7 +2472,7 @@ fn exchange_and_ramp_operations_are_held_to_their_own_tuples_floors() {
     catalogue.add_public_node("polygon").unwrap();
     catalogue.publish_operator_module("wallet-module").unwrap();
     catalogue
-        .register_public_holding("polygon", "wallet-module")
+        .register_public_holding("polygon", "wallet-module", "polygon-holding")
         .unwrap();
     join_fixture(
         &mut catalogue,

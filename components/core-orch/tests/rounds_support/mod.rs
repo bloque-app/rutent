@@ -816,7 +816,7 @@ pub fn ramp_catalogue() -> Catalogue {
     for node in ["polygon", "mid", "base"] {
         catalogue.add_public_node(node).unwrap();
         catalogue
-            .register_public_holding(node, "wallet-module")
+            .register_public_holding(node, "wallet-module", &format!("{}-holding", node))
             .unwrap();
     }
     let mut base = reserve(BASE_RESERVE, "acme");
