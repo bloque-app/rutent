@@ -98,6 +98,48 @@ fn node(chain: Shared) -> Answerer {
                 }
                 read
             }
+            Some("eth_blockNumber") => json!(format!("{:#x}", chain.head)),
+            // The logs of the token's contract and the topics asked, in the blocks asked, as a node filters them.
+            Some("eth_getLogs") => {
+                let filter = &request["params"][0];
+                let number = |key: &str| {
+                    filter[key]
+                        .as_str()
+                        .and_then(|h| u64::from_str_radix(h.trim_start_matches("0x"), 16).ok())
+                };
+                let (low, high) = (
+                    number("fromBlock").unwrap_or(0),
+                    number("toBlock").unwrap_or(u64::MAX),
+                );
+                let wanted = filter["topics"].as_array().cloned().unwrap_or_default();
+                let mut logs = Vec::new();
+                for (hash, receipt) in &chain.receipts {
+                    for log in receipt["logs"].as_array().into_iter().flatten() {
+                        let block = log["blockNumber"]
+                            .as_str()
+                            .and_then(|h| u64::from_str_radix(h.trim_start_matches("0x"), 16).ok())
+                            .unwrap_or(0);
+                        let address = log["address"].as_str().unwrap_or_default();
+                        let topics = log["topics"].as_array().cloned().unwrap_or_default();
+                        let matches = (low..=high).contains(&block)
+                            && filter["address"]
+                                .as_str()
+                                .is_none_or(|a| a.eq_ignore_ascii_case(address))
+                            && wanted.iter().enumerate().all(|(i, t)| {
+                                t.is_null()
+                                    || topics.get(i).and_then(Value::as_str).is_some_and(|got| {
+                                        t.as_str().is_some_and(|t| t.eq_ignore_ascii_case(got))
+                                    })
+                            });
+                        if matches {
+                            let mut log = log.clone();
+                            log["transactionHash"] = json!(hash);
+                            logs.push(log);
+                        }
+                    }
+                }
+                json!(logs)
+            }
             Some("eth_getBlockTransactionCountByNumber") => {
                 let height = request["params"][0]
                     .as_str()
@@ -227,22 +269,6 @@ fn evm_reader_answers_only_when_two_rpcs_of_its_pool_agree() {
         matches!(standing(&unknown), Some(Standing::Unknown(_))),
         "{unknown:?}"
     );
-
-    // Matching a segment's transaction needs the holding account's address, which the question doesn't carry.
-    let tied = ask(
-        &rig.host,
-        &reader,
-        Asked::MovementOf {
-            transaction: id("tx-1"),
-            asset: id(TOKEN),
-            amount: rutent_contracts::router_api::Amount::new("1000000".to_owned())
-                .expect("an amount"),
-            to: Some(id(DEST)),
-            from: Some(id(OTHER)),
-            reported: None,
-        },
-    );
-    assert_eq!(unreadable(&tied), Some("holding_address_unknown"));
 }
 
 // verifies: DEC-28
@@ -431,4 +457,340 @@ fn evm_reader_answers_a_non_canonical_movement_id_unknown() {
             "{spelling}: {answer:?}"
         );
     }
+}
+
+/// The holding account's address on the network, a wallet every order resting there shares.
+const HOLDING: &str = "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
+
+/// The segment's provider's sending address.
+const SENDER: &str = "0x4444444444444444444444444444444444444444";
+
+/// Someone else's address, sending dust or a stand-in transfer to the holding account.
+const STRANGER: &str = "0x5555555555555555555555555555555555555555";
+
+/// A transfer log of `amount` of `TOKEN` from `from` to `to`, in block `block`.
+fn transfer(from: &str, to: &str, amount: u64, block: u64) -> Value {
+    json!({
+        "address": TOKEN,
+        "blockNumber": format!("{block:#x}"),
+        "logIndex": "0x7",
+        "removed": false,
+        "topics": [
+            "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+            format!("0x{:0>64}", from.trim_start_matches("0x")),
+            format!("0x{:0>64}", to.trim_start_matches("0x")),
+        ],
+        "data": format!("0x{amount:064x}"),
+    })
+}
+
+/// A successful transaction `hash` in block `block` whose own logs are `logs`.
+fn transaction(hash: &str, block: u64, logs: Vec<Value>) -> Value {
+    json!({
+        "transactionHash": hash,
+        "blockHash": format!("0x{block:064x}"),
+        "blockNumber": format!("{block:#x}"),
+        "status": "0x1",
+        "logs": logs,
+    })
+}
+
+/// A transaction hash, `n` repeated, in the canonical spelling.
+fn hash(n: char) -> String {
+    format!("0x{}", n.to_string().repeat(64))
+}
+
+/// A node at block 20 holding `receipts`, each by its hash.
+fn holding(receipts: &[(String, Value)]) -> Shared {
+    let mut chain = Chain {
+        head: 20,
+        ..Chain::default()
+    };
+    for (hash, receipt) in receipts {
+        chain.receipts.insert(hash.clone(), receipt.clone());
+    }
+    Arc::new(Mutex::new(chain))
+}
+
+/// A segment's question: `amount` of `TOKEN` reaching `to` from `from`, where named, in the transaction `reported`,
+/// at its log position where given.
+fn of(
+    reported: Option<(&str, Option<u32>)>,
+    to: Option<&str>,
+    from: Option<&str>,
+    amount: &str,
+) -> Asked {
+    Asked::MovementOf {
+        transaction: id("tx-seg"),
+        asset: id(TOKEN),
+        amount: rutent_contracts::router_api::Amount::new(amount.to_owned()).expect("an amount"),
+        to: to.map(id),
+        from: from.map(id),
+        reported: reported.map(|(hash, log_position)| {
+            rutent_contracts::provider_role::PublicTransaction {
+                hash: hash.to_owned(),
+                log_position,
+            }
+        }),
+    }
+}
+
+/// The movement an answer ties, by its id and destination; `None` for none.
+fn tied(answer: &ReaderAnswer) -> Option<(String, String)> {
+    match &answer.answer {
+        Answered::MovementOf {
+            movement,
+            ambiguous: None,
+        } => movement
+            .as_ref()
+            .map(|t| (t.id.as_str().to_owned(), t.destination.as_str().to_owned())),
+        other => panic!("not a movement tied or none: {other:?}"),
+    }
+}
+
+/// The candidates an ambiguous answer names, and whether it says there are more.
+fn candidates(answer: &ReaderAnswer) -> (Vec<String>, bool) {
+    match &answer.answer {
+        Answered::MovementOf {
+            movement: None,
+            ambiguous: Some(ambiguous),
+        } => (
+            ambiguous
+                .candidates
+                .iter()
+                .map(|c| c.as_str().to_owned())
+                .collect(),
+            ambiguous.more,
+        ),
+        other => panic!("not ambiguous: {other:?}"),
+    }
+}
+
+/// A rig over three agreeing nodes holding `receipts`.
+fn rig_holding(name: &str, receipts: &[(String, Value)]) -> (Rig, ReaderConfig) {
+    let reader = evm_reader(name, &POOL, 1);
+    let nodes = [holding(receipts), holding(receipts), holding(receipts)];
+    let rig = Rig::start(vec![reader.clone()], pool(nodes.map(Some)), &[]);
+    assert!(rig.host.wait_ready(&reader.name, READY));
+    (rig, reader)
+}
+
+/// The reader verifies the transaction the segment's provider reported itself (`T-031-09` (5)): the transfer in it of
+/// the asset to the holding address, of at least the amount, is the segment's movement, named by its transaction's own
+/// log index. A transfer in it to another address isn't, nor is one of less than the amount; a reported transaction
+/// holding no such transfer ties none.
+// verifies: REQ-ORD-39, DEC-13
+#[test]
+fn evm_reader_ties_the_reported_transactions_transfer_to_the_holding_address() {
+    let paid = hash('a');
+    let elsewhere = hash('b');
+    let (rig, reader) = rig_holding(
+        "evm-reported",
+        &[
+            (
+                paid.clone(),
+                transaction(
+                    &paid,
+                    10,
+                    vec![
+                        transfer(SENDER, OTHER, 5, 10),
+                        transfer(SENDER, HOLDING, 1_000_000, 10),
+                    ],
+                ),
+            ),
+            (
+                elsewhere.clone(),
+                transaction(&elsewhere, 11, vec![transfer(SENDER, OTHER, 1_000_000, 11)]),
+            ),
+        ],
+    );
+    let ask_of = |asked| ask(&rig.host, &reader, asked);
+    assert_eq!(
+        tied(&ask_of(of(
+            Some((&paid, None)),
+            Some(HOLDING),
+            None,
+            "1000000"
+        ))),
+        Some((format!("{paid}:1"), HOLDING.to_owned()))
+    );
+    // At least the amount: a segment of less is tied to the same transfer.
+    assert_eq!(
+        tied(&ask_of(of(
+            Some((&paid, None)),
+            Some(HOLDING),
+            None,
+            "999999"
+        ))),
+        Some((format!("{paid}:1"), HOLDING.to_owned()))
+    );
+    // More than the transfer carried, another recipient, or a transaction with no transfer to it: none.
+    assert_eq!(
+        tied(&ask_of(of(
+            Some((&paid, None)),
+            Some(HOLDING),
+            None,
+            "1000001"
+        ))),
+        None
+    );
+    assert_eq!(
+        tied(&ask_of(of(
+            Some((&elsewhere, None)),
+            Some(HOLDING),
+            None,
+            "1000000"
+        ))),
+        None
+    );
+    // A withdrawal from a customer's account names neither address: the reported transaction alone, its one transfer
+    // of the asset of at least the amount.
+    assert_eq!(
+        tied(&ask_of(of(Some((&elsewhere, None)), None, None, "1000000"))),
+        Some((format!("{elsewhere}:0"), OTHER.to_owned()))
+    );
+    // A reported hash in another spelling is no transaction of the reader's.
+    let upper = format!("0x{}", "A".repeat(64));
+    assert_eq!(
+        tied(&ask_of(of(
+            Some((&upper, None)),
+            Some(HOLDING),
+            None,
+            "1000000"
+        ))),
+        None
+    );
+}
+
+/// Anyone can send the shared holding wallet a dust transfer of the same token, which with the address alone would
+/// match every segment there (the review of plan PR #375, H1). Matched by its reported transaction, a segment's answer
+/// never sees another transaction's transfer, so dust changes nothing; and a segment that reported the dust's hash has
+/// no movement of its amount there.
+// verifies: DEC-13
+#[test]
+fn dust_transfer_to_the_shared_holding_wallet_never_matches_another_segments_reported_transaction()
+{
+    let paid = hash('c');
+    let dust = hash('d');
+    let (rig, reader) = rig_holding(
+        "evm-dust",
+        &[
+            (
+                paid.clone(),
+                transaction(&paid, 10, vec![transfer(SENDER, HOLDING, 1_000_000, 10)]),
+            ),
+            (
+                dust.clone(),
+                transaction(&dust, 12, vec![transfer(STRANGER, HOLDING, 1, 12)]),
+            ),
+        ],
+    );
+    let ask_of = |asked| ask(&rig.host, &reader, asked);
+    assert_eq!(
+        tied(&ask_of(of(
+            Some((&paid, None)),
+            Some(HOLDING),
+            None,
+            "1000000"
+        ))),
+        Some((format!("{paid}:0"), HOLDING.to_owned()))
+    );
+    assert_eq!(
+        tied(&ask_of(of(
+            Some((&dust, None)),
+            Some(HOLDING),
+            None,
+            "1000000"
+        ))),
+        None
+    );
+}
+
+/// With no transaction reported, the reader ties a transfer only by the fallback (`T-031-09` (6)): the transfer of the
+/// asset from the sender to the holding address of exactly the amount, the one alone in its window. A stranger's
+/// transfer of the same amount isn't the sender's, nor is the sender's transfer of another amount; a second equal
+/// transfer makes the answer ambiguous, naming both, for this segment alone.
+// verifies: DEC-13
+#[test]
+fn evm_reader_without_a_reported_transaction_ties_only_a_unique_match_by_sender_and_exact_amount() {
+    let paid = hash('e');
+    let stranger = hash('f');
+    let more = hash('9');
+    let mut receipts = vec![
+        (
+            paid.clone(),
+            transaction(&paid, 10, vec![transfer(SENDER, HOLDING, 1_000_000, 10)]),
+        ),
+        (
+            stranger.clone(),
+            transaction(
+                &stranger,
+                11,
+                vec![transfer(STRANGER, HOLDING, 1_000_000, 11)],
+            ),
+        ),
+        (
+            more.clone(),
+            transaction(&more, 12, vec![transfer(SENDER, HOLDING, 1_000_001, 12)]),
+        ),
+    ];
+    let (rig, reader) = rig_holding("evm-fallback", &receipts);
+    let asked = of(None, Some(HOLDING), Some(SENDER), "1000000");
+    assert_eq!(
+        tied(&ask(&rig.host, &reader, asked.clone())),
+        Some((format!("{paid}:0"), HOLDING.to_owned()))
+    );
+    drop(rig);
+
+    let twin = hash('8');
+    receipts.push((
+        twin.clone(),
+        transaction(&twin, 13, vec![transfer(SENDER, HOLDING, 1_000_000, 13)]),
+    ));
+    let (rig, reader) = rig_holding("evm-fallback-twin", &receipts);
+    let (named, more) = candidates(&ask(&rig.host, &reader, asked));
+    assert_eq!(
+        named.into_iter().collect::<std::collections::BTreeSet<_>>(),
+        [format!("{paid}:0"), format!("{twin}:0")]
+            .into_iter()
+            .collect()
+    );
+    assert!(!more);
+}
+
+/// Several transfers in one reported transaction that match equally, with no log position reported, leave the segment's
+/// answer ambiguous, naming each; with its log position, the one at it is tied (`T-031-09` (5), (7)).
+// verifies: REQ-ORD-39, DEC-13
+#[test]
+fn evm_reader_names_the_candidates_of_an_ambiguous_reported_transaction() {
+    let batch = hash('7');
+    let (rig, reader) = rig_holding(
+        "evm-batch",
+        &[(
+            batch.clone(),
+            transaction(
+                &batch,
+                10,
+                vec![
+                    transfer(SENDER, HOLDING, 1_000_000, 10),
+                    transfer(SENDER, HOLDING, 1_000_000, 10),
+                ],
+            ),
+        )],
+    );
+    let (named, more) = candidates(&ask(
+        &rig.host,
+        &reader,
+        of(Some((&batch, None)), Some(HOLDING), None, "1000000"),
+    ));
+    assert_eq!(named, [format!("{batch}:0"), format!("{batch}:1")]);
+    assert!(!more);
+    assert_eq!(
+        tied(&ask(
+            &rig.host,
+            &reader,
+            of(Some((&batch, Some(1))), Some(HOLDING), None, "1000000")
+        )),
+        Some((format!("{batch}:1"), HOLDING.to_owned()))
+    );
 }

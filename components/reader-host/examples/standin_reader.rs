@@ -355,15 +355,19 @@ impl Reader {
                 ),
                 Err(why) => unreadable(&why),
             },
-            Asked::MovementOf { transaction } => {
+            Asked::MovementOf { transaction, .. } => {
                 match self.read("movement_of", transaction.as_str()) {
-                    Ok(Value::Null) => Answered::MovementOf { movement: None },
+                    Ok(Value::Null) => Answered::MovementOf {
+                        movement: None,
+                        ambiguous: None,
+                    },
                     Ok(value) => match (
                         value["id"].as_str().and_then(Id::new),
                         value["destination"].as_str().and_then(Id::new),
                     ) {
                         (Some(id), Some(destination)) => Answered::MovementOf {
                             movement: Some(Tied { id, destination }),
+                            ambiguous: None,
                         },
                         _ => unreadable("answer_malformed"),
                     },

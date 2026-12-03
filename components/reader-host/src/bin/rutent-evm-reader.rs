@@ -36,18 +36,28 @@
 //!   read as the movement it spells (the review agent's review of `T-031-03`, M1). Anything else is unknown to this
 //!   reader. A movement it saw in this run and the pool then no longer has is reorged
 //!   out; one it never saw is unknown.
-//! - **Matching** a movement to a segment's transaction is by the holding account's address on the network (part 3).
-//!   The question carries Core's transaction id alone, and the catalogue doesn't register a holding account's address
-//!   yet (`F-016`'s gap), so `movement_of` is unreadable until the question carries it.
+//! - **Matching** a movement to a segment (`T-031-09`). A holding account at a public node is one wallet every order
+//!   resting there shares, and anyone can send to it, so its address alone never singles out a segment's transfer.
+//!   - By the transaction the segment's provider reported, where `movement_of` names one: the reader reads that
+//!     transaction's receipt (`eth_getTransactionReceipt`) and takes, among its own logs, the transfers of the asset to
+//!     the address the question says the movement reaches and from the one it leaves, where it names them, of at least
+//!     the amount; only the one at the reported log position, where there is one. A dust or stand-in transfer can't
+//!     match a hash it isn't.
+//!   - Otherwise, the fallback, where the question names both addresses: the transfers of the asset from the sender
+//!     to the recipient of exactly the amount in the last [`FALLBACK_WINDOW`] blocks (`eth_getLogs`, filtered by the
+//!     token's contract and the two addresses' topics), each named by its transaction's own log index.
+//!   - One is the movement; none is `movement: None`; several are the segment's alone to wait on: the answer is
+//!     `ambiguous`, naming at most `MOST_CANDIDATES` of them and whether there are more. Depth stays `movement_status`'s.
 
 use std::collections::BTreeSet;
 use std::io::{Stdin, Stdout};
 use std::process::ExitCode;
 
-use rutent_contracts::provider_role::NoDetail;
+use rutent_contracts::provider_role::{NoDetail, PublicTransaction};
 use rutent_contracts::reader::{
-    Answered, Asked, ChainId, Depth, Finality, Movement, NetworkIdentity, NetworkRules,
-    ReaderAnswer, ReaderQuestion, Reason, ReorgRule, Standing, TrustRule,
+    Ambiguous, Answered, Asked, ChainId, Depth, Finality, MOST_CANDIDATES, Movement,
+    NetworkIdentity, NetworkRules, ReaderAnswer, ReaderQuestion, Reason, ReorgRule, Standing, Tied,
+    TrustRule,
 };
 use rutent_contracts::router_api::{Amount, Id, Version};
 use rutent_reader_host::wire::{FromReader, RpcResult, ToReader, read_frame, write_frame};
@@ -55,6 +65,10 @@ use serde_json::{Value, json};
 
 /// The topic of an ERC-20 `Transfer(address,address,uint256)` log: the Keccak-256 of that signature.
 const TRANSFER: &str = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+
+/// How many blocks back from the head the fallback looks for a segment's transfer (`T-031-09` (6)): a bounded window,
+/// so a question with no reported transaction asks the pool a bounded range of logs.
+const FALLBACK_WINDOW: u64 = 10_000;
 
 /// The longest frame the reader takes from the host: an agreed receipt or block, with room.
 const MAX_FRAME: usize = 1 << 24;
@@ -271,9 +285,140 @@ impl Reader {
                 Ok(standing) => Answered::MovementStatus { standing },
                 Err(why) => unreadable(why),
             },
-            // Matching needs the holding account's address, which the question doesn't carry (part 3).
-            Asked::MovementOf { .. } => unreadable(unread("holding_address_unknown")),
+            Asked::MovementOf {
+                asset,
+                amount,
+                to,
+                from,
+                reported,
+                ..
+            } => match self.movement_of(
+                asset,
+                amount,
+                (to.as_ref(), from.as_ref()),
+                reported.as_ref(),
+            ) {
+                Ok(Found::Tied(movement)) => Answered::MovementOf {
+                    movement,
+                    ambiguous: None,
+                },
+                Ok(Found::Ambiguous(ambiguous)) => Answered::MovementOf {
+                    movement: None,
+                    ambiguous: Some(ambiguous),
+                },
+                Err(why) => unreadable(why),
+            },
         }
+    }
+
+    /// The movement a segment's question ties (`T-031-09`): by the transaction its provider reported, or, with none,
+    /// by the fallback. One is tied, none is none, several are named.
+    fn movement_of(
+        &mut self,
+        asset: &Id,
+        amount: &Amount,
+        (to, from): (Option<&Id>, Option<&Id>),
+        reported: Option<&PublicTransaction>,
+    ) -> Result<Found, Unread> {
+        let addressed = |id: Option<&Id>| id.map(|id| address(id.as_str()));
+        let (Some(asset), to, from) = (address(asset.as_str()), addressed(to), addressed(from))
+        else {
+            return self.on_its_network(Found::Tied(None));
+        };
+        // An address that isn't one is matched by nothing.
+        if to.as_ref().is_some_and(Option::is_none) || from.as_ref().is_some_and(Option::is_none) {
+            return self.on_its_network(Found::Tied(None));
+        }
+        let (to, from) = (to.flatten(), from.flatten());
+        let mut found: Vec<(String, Transfer)> = Vec::new();
+        match reported {
+            Some(reported) => {
+                if movement_id(&format!("{}:0", reported.hash)).is_none() {
+                    return self.on_its_network(Found::Tied(None));
+                }
+                let receipt = self.rpc("eth_getTransactionReceipt", json!([reported.hash]))?;
+                for (index, transfer) in transfers_in(&receipt) {
+                    if reported.log_position.is_some_and(|p| u64::from(p) != index) {
+                        continue;
+                    }
+                    if transfer.asset == asset
+                        && to.as_ref().is_none_or(|to| *to == transfer.to)
+                        && from.as_ref().is_none_or(|from| *from == transfer.from)
+                        && at_least(&transfer.amount, amount.as_str())
+                    {
+                        found.push((format!("{}:{index}", reported.hash), transfer));
+                    }
+                }
+            }
+            None => {
+                let (Some(to), Some(from)) = (to, from) else {
+                    return self.on_its_network(Found::Tied(None));
+                };
+                let head = self.rpc("eth_blockNumber", json!([]))?;
+                let head = head
+                    .as_str()
+                    .and_then(quantity)
+                    .ok_or_else(|| unread("rpc_answer_malformed"))?;
+                let logs = self.rpc(
+                    "eth_getLogs",
+                    json!([{
+                        "address": asset,
+                        "topics": [TRANSFER, topic_of(&from), topic_of(&to)],
+                        "fromBlock": format!("{:#x}", head.saturating_sub(FALLBACK_WINDOW)),
+                        "toBlock": format!("{head:#x}"),
+                    }]),
+                )?;
+                let mut hashes: Vec<String> = Vec::new();
+                for log in logs.as_array().into_iter().flatten() {
+                    if log["removed"].as_bool() == Some(true)
+                        || log["data"].as_str().and_then(decimal).as_deref()
+                            != Some(amount.as_str())
+                    {
+                        continue;
+                    }
+                    if let Some(hash) = log["transactionHash"].as_str()
+                        && !hashes.iter().any(|h| h == hash)
+                    {
+                        hashes.push(hash.to_owned());
+                    }
+                }
+                // Each transfer named by its transaction's own log index, read from its receipt.
+                for hash in hashes {
+                    let Some((hash, _)) = movement_id(&format!("{hash}:0")) else {
+                        continue;
+                    };
+                    let receipt = self.rpc("eth_getTransactionReceipt", json!([hash]))?;
+                    for (index, transfer) in transfers_in(&receipt) {
+                        if transfer.asset == asset
+                            && transfer.to == to
+                            && transfer.from == from
+                            && transfer.amount == amount.as_str()
+                        {
+                            found.push((format!("{hash}:{index}"), transfer));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(match found.len() {
+            0 => Found::Tied(None),
+            1 => {
+                let (id, transfer) = found.remove(0);
+                Found::Tied(Some(Tied {
+                    id: Id::new(id).ok_or_else(|| unread("rpc_answer_malformed"))?,
+                    destination: Id::new(transfer.to)
+                        .ok_or_else(|| unread("rpc_answer_malformed"))?,
+                }))
+            }
+            n => Found::Ambiguous(Ambiguous {
+                candidates: found
+                    .into_iter()
+                    .take(MOST_CANDIDATES)
+                    .map(|(id, _)| Id::new(id).ok_or_else(|| unread("rpc_answer_malformed")))
+                    .collect::<Result<_, _>>()?,
+                more: n > MOST_CANDIDATES,
+            }),
+        })
     }
 
     /// `answer`, where the question's own spelling settles it and nothing on the network is read for it: the host takes a
@@ -323,6 +468,68 @@ impl Reader {
     }
 }
 
+/// What a `movement_of` question finds: a movement or none, or several equal candidates.
+enum Found {
+    Tied(Option<Tied>),
+    Ambiguous(Ambiguous),
+}
+
+/// One ERC-20 transfer, as a log of a receipt states it: its sender, recipient and token as lowercase `0x` addresses,
+/// and its amount in decimal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Transfer {
+    from: String,
+    to: String,
+    asset: String,
+    amount: String,
+}
+
+/// The ERC-20 transfers among a successful transaction's own logs, each with its index among them: none for no receipt
+/// or a failed transaction, and a log removed by a reorg, or one that isn't a transfer with exactly three topics, is
+/// none of them.
+fn transfers_in(receipt: &Value) -> Vec<(u64, Transfer)> {
+    if receipt.is_null() || receipt["status"].as_str() != Some("0x1") {
+        return Vec::new();
+    }
+    receipt["logs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(index, log)| Some((u64::try_from(index).ok()?, transfer_of(log)?)))
+        .collect()
+}
+
+/// The ERC-20 transfer `log` states, or `None`.
+fn transfer_of(log: &Value) -> Option<Transfer> {
+    if log["removed"].as_bool() == Some(true) {
+        return None;
+    }
+    let topics = log["topics"].as_array()?;
+    let [topic, from, to] = topics.as_slice() else {
+        return None;
+    };
+    if !topic.as_str()?.eq_ignore_ascii_case(TRANSFER) {
+        return None;
+    }
+    Some(Transfer {
+        from: address_of_topic(from.as_str()?)?,
+        to: address_of_topic(to.as_str()?)?,
+        asset: address(log["address"].as_str()?)?,
+        amount: decimal(log["data"].as_str()?)?,
+    })
+}
+
+/// Whether the decimal `amount` is at least `least`, both with no leading zeros.
+fn at_least(amount: &str, least: &str) -> bool {
+    (amount.len(), amount) >= (least.len(), least)
+}
+
+/// An address as a 32-byte topic: twelve zero bytes, then the address.
+fn topic_of(address: &str) -> String {
+    format!("0x{:0>64}", address.trim_start_matches("0x"))
+}
+
 /// A transfer read from a receipt: the movement, and the block it is in.
 #[derive(Debug, PartialEq, Eq)]
 struct Read {
@@ -340,24 +547,12 @@ fn transfer_in(receipt: &Value, index: u64) -> Option<Read> {
     let log = receipt["logs"]
         .as_array()?
         .get(usize::try_from(index).ok()?)?;
-    if log["removed"].as_bool() == Some(true) {
-        return None;
-    }
-    let topics = log["topics"].as_array()?;
-    let [topic, _from, to] = topics.as_slice() else {
-        return None;
-    };
-    if !topic.as_str()?.eq_ignore_ascii_case(TRANSFER) {
-        return None;
-    }
-    let destination = address_of_topic(to.as_str()?)?;
-    let asset = address(log["address"].as_str()?)?;
-    let amount = decimal(log["data"].as_str()?)?;
+    let transfer = transfer_of(log)?;
     Some(Read {
         movement: Movement {
-            destination: Id::new(destination)?,
-            asset: Id::new(asset)?,
-            amount: Amount::new(amount)?,
+            destination: Id::new(transfer.to)?,
+            asset: Id::new(transfer.asset)?,
+            amount: Amount::new(transfer.amount)?,
         },
         block,
     })
