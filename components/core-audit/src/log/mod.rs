@@ -389,6 +389,7 @@ impl<S: Store, K: KeptStatements> AuditLog<S, K> {
         let records = self.store.records().map_err(|e| match e {
             StoreError::Unavailable(_) => AppendFailure::Unavailable,
             StoreError::Corrupt(_) => AppendFailure::Refused(Violation(NOT_A_RECORD_OF_THE_LOG)),
+            StoreError::Diverged(_) => AppendFailure::Refused(Violation(store::COPY_DIVERGED)),
         })?;
         let mut state = State::default();
         // Verified entries whose statement isn't kept: erased, or gone. Which, the whole history says, since an
@@ -579,6 +580,11 @@ impl<S: Store, K: KeptStatements> AuditLog<S, K> {
     /// The settings the log was opened with.
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// The store the log keeps its records in, to read what it reports of itself (a copy's lag, `T-030-05`).
+    pub fn store(&self) -> &S {
+        &self.store
     }
 
     /// The advertisement of `provider` the log's key register accepted last, the one in force (`T-020-55`): only one

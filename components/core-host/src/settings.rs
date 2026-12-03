@@ -4,14 +4,17 @@
 //!
 //! Nothing here has a default value. Every setting the core host runs on is written in the file, the staging that
 //! replaces `Lifecycle::default()` among them (`F-030`'s notes name each value of the example file and the reason for
-//! it). What a setting names but doesn't hold (a key, a certificate, the proxy's own settings, a role's token) is a path,
-//! read when the host starts.
+//! it); the one exception is the key store's own settings, `rutent_prov::keys::KeyStoreSettings`, whose CA file and
+//! namespace may be left out (an HTTPS store is refused without its CA file). What a setting names but doesn't hold (a
+//! certificate, the proxy's own settings, a token) is a path, read when the host starts; a key is a name in the key
+//! store (`T-030-05`).
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use rutent_contracts::core_internal::{ActorKind, Role};
+use rutent_prov::keys::KeyStoreSettings;
 use serde::Deserialize;
 
 /// The settings file, whole.
@@ -23,13 +26,13 @@ pub struct Settings {
     pub deployment: Identity,
     /// Who Core acts as, and the operator in whose name Core signs.
     pub actors: Actors,
-    /// The files holding the deployment's private keys.
+    /// The deployment's private keys, by name in the key store.
     pub keys: Keys,
-    /// The log: its name and the file of its store.
+    /// The log: its name, the file of its store and of its copy.
     pub log: Log,
-    /// The evidence store's directory.
+    /// The evidence store's directory, and its copy's.
     pub evidence: Evidence,
-    /// The checkpoint store and the schedule fixed in advance (`REQ-AUD-14`).
+    /// The checkpoint store and its copy, the publication point, and the schedule fixed in advance (`REQ-AUD-14`).
     pub checkpoints: Checkpoints,
     /// The module platform: its executables, its record, the credential proxy and the egress layer's roots, and
     /// the staging of upgrades.
@@ -116,17 +119,23 @@ pub struct Actors {
     pub operator: Party,
 }
 
-/// The files of the deployment's private keys, each an Ed25519 seed of 32 bytes, readable by its owner alone. Each key
-/// is of one purpose; none may be another (`T-030-05` resolves them by name from the key store).
+/// The deployment's private keys (`T-030-05` (2)): each an Ed25519 seed, resolved by its name from the key store under
+/// the deployment's name. Each key is of one purpose; none may be another.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Keys {
+    /// The key store: a KV version 2 store over OpenBao or Vault, and the path holding the keys.
+    pub store: KeyStoreSettings,
+    /// The file of the key store's token, readable by its owner alone: the deployment's secret delivery.
+    pub token: PathBuf,
     /// The operator's key, which signs what Core states (`OperatorKey`).
-    pub operator: PathBuf,
-    /// The log's own key, which signs its checkpoints (`REQ-AUD-14`), never the operator's.
-    pub log: PathBuf,
+    pub operator: String,
+    /// The log's own key, which signs parties' receipts, never the operator's.
+    pub receipts: String,
+    /// The checkpointer's key, which signs the checkpoints (`REQ-AUD-14`), never the receipts' or the operator's.
+    pub checkpoints: String,
     /// The key the notices are signed with.
-    pub notices: PathBuf,
+    pub notices: String,
 }
 
 /// The log.
@@ -135,24 +144,32 @@ pub struct Keys {
 pub struct Log {
     /// Its name, which every receipt names.
     pub name: String,
-    /// Its store's file, held under an exclusive lock while the host runs.
+    /// Its store's file, on a volume of its own, held under an exclusive lock while the host runs.
     pub store: PathBuf,
+    /// Its copy's file, off the core host's host (`T-030-12` puts it there), each record appended as it is written.
+    pub copy: PathBuf,
 }
 
 /// The evidence store.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Evidence {
-    /// Its directory.
+    /// Its directory, on a volume of its own.
     pub dir: PathBuf,
+    /// Its copy's directory, off the core host's host, each statement and erasure made as it is written.
+    pub copy: PathBuf,
 }
 
 /// The checkpoints.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Checkpoints {
-    /// The checkpoint store's file, apart from the log's (ADR-0005).
+    /// The checkpoint store's file, apart from the log's (ADR-0005), on a volume of its own.
     pub store: PathBuf,
+    /// Its copy's file, off the core host's host.
+    pub copy: PathBuf,
+    /// The publication point: the directory each checkpoint and its opening are written to (`T-030-12` hosts it).
+    pub publication: PathBuf,
     /// The schedule's tick 0, an RFC 3339 UTC time.
     pub first: String,
     /// Seconds between two ticks.

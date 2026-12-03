@@ -5,14 +5,29 @@
     "operator": { "party": "rutent-operator", "acts": "rutent-operator-signer" }
   },
   "keys": {
-    "operator": "/etc/rutent/keys/operator.key",
-    "log": "/etc/rutent/keys/log.key",
-    "notices": "/etc/rutent/keys/notices.key"
+    "store": {
+      "server": "vault",
+      "store": { "scheme": "https", "host": "vault.internal", "port": 8200 },
+      "ca_file": "/etc/rutent/vault-ca.pem",
+      "mount": "secret",
+      "keys": "rutent/core/keys"
+    },
+    "token": "/etc/rutent/secrets/key-store.token",
+    "operator": "operator",
+    "receipts": "receipts",
+    "checkpoints": "checkpoints",
+    "notices": "notices"
   },
-  "log": { "name": "rutent-example-log", "store": "/var/lib/rutent/log/log.jsonl" },
-  "evidence": { "dir": "/var/lib/rutent/evidence" },
+  "log": {
+    "name": "rutent-example-log",
+    "store": "/var/lib/rutent/log/log.jsonl",
+    "copy": "/mnt/rutent-copies/log/log.jsonl"
+  },
+  "evidence": { "dir": "/var/lib/rutent/evidence", "copy": "/mnt/rutent-copies/evidence" },
   "checkpoints": {
     "store": "/var/lib/rutent/checkpoints/checkpoints.jsonl",
+    "copy": "/mnt/rutent-copies/checkpoints/checkpoints.jsonl",
+    "publication": "/mnt/rutent-publication",
     "first": "2027-01-01T00:00:00Z",
     "every_seconds": 3600
   },

@@ -44,6 +44,7 @@ reversible; the owner's form overrules any of them.
   `T-030-05`'s (the publication point). Until then the host acknowledges none: `run_due` hands every stored,
   unacknowledged checkpoint out again on each tick, so `T-030-05`'s first publication reaches every one made before it
   (`REQ-AUD-14`, at least once). The tick reports 0 published, and `CoreHost::checkpoints_pending` says how many wait.
+  Now published to the publication point by `T-030-05` (below).
 - **Seams for `T-030-03`.** `CoreHost::keep_statement` and `CoreHost::state_kept` take a statement in two halves, and
   `CoreHost::fresh_id` draws an identifier from Core's source. Only tests reach them in this row. `state_kept` shapes
   the stated entry as the log's general handle takes one; `T-030-03` replaces it with the path Core's commands take a
@@ -64,7 +65,7 @@ test reads it). Every struct refuses a field it doesn't read, at any depth. No s
 one out is refused, the staging among them. Keys are one file per purpose (operator, log, notices), each refused if
 another purpose's key is the same or if the file is readable or writable by group or others. Each role's vault token
 file is held to the same mode check (`keys::read_secret`). `T-030-05` moves them to the key store,
-resolved by name.
+resolved by name (done: four keys, below; the key store's token file takes the mode check).
 
 **The staging that replaces `Lifecycle::default()`** (`platform.staging`). The setting is required, so every deployment
 states its choice; it may also be `"at_once"`, which puts an accepted upgrade in force once it starts. The example file's values,
@@ -176,3 +177,115 @@ Tests: `production_assembly_depends_on_no_test_only_crate_or_feature` (the fixtu
   for a digest kept but never stated and for one the log lacks; an unreachable source would have passed the old
   check. L4: token files get the key files' mode check. L5: the proxy's drain is described as it is (above). M1, the
   two tests, waits on the engineer's ruling.
+
+## T-030-05: the log, the checkpoints and the evidence store on the deployment's storage
+
+### What is built
+
+- **(1) Storage, and the stop on a failed sync (R-FSYNC).** Each store's path is the settings' (`log.store`,
+  `evidence.dir`, `checkpoints.store`); that each is a volume of its own, encrypted at rest, is `T-030-12`'s. In
+  `core-audit`'s `log/store.rs` (a `DEC-20` path), a `FileStore` whose write or sync fails sets its `Failed` mark and
+  refuses every later call, a read back included: after a failed `fsync` a later one may succeed with the data gone,
+  so nothing that store answers afterwards is trusted. The evidence store's shelf does the same in the host
+  (`stores::CopiedShelf`). The host reads the marks after each call. Once one is set, `CoreHost::stopped` says why, the
+  host answers nothing more, and the binary exits for its supervisor to start it again, which reads every record back
+  from the disk. `FileStore` now syncs data and metadata (`sync_all`) on each append, where it synced data alone.
+- **(2) Keys.** Four keys, each resolved by name from the key store under the deployment's name, through `T-014-01`'s
+  resolver over a vault bucket's keys (`rutent_prov::keys::StatementKeys`), as the reader host resolves a reader's.
+  They are the operator's, the log's (which signs parties' receipts), the checkpointer's (a key of its own, as R-KEY
+  allows a deployment to give it) and the notices'. A key's value is its Ed25519 seed in unpadded base64url, and only
+  the canonical text is taken. Any two the same, by name or by value, refuses the start (`KEY_ACROSS_PURPOSES`). The key
+  store's token file takes the owner-only mode check. The receipts' issuer (`Issuer`) is now wired on the log's key;
+  `CoreHost::issue_receipt` is a seam for `T-030-03`.
+- **(3) Publication.** A tick stores each due checkpoint, then writes each one the checkpointer hands out to the
+  publication point (`checkpoints.publication`), in tick order: the opening to `openings/<tick>.json` first, then the
+  checkpoint to `checkpoints/<tick>.json`, each whole, synced and renamed into place. All of them are acknowledged once
+  all are there. Where one isn't written, none is acknowledged, and every one is handed out again on the next tick
+  (at least once). A file already at a tick's place with the same bytes is a no-op; one with other bytes is refused,
+  never overwritten.
+- **(4) Copies and the restore.** The log and the checkpoint store are `Copied` stores (`core-audit`): each record goes
+  to the store, then to its copy (`log.copy`, `checkpoints.copy`). The evidence store's shelf sends each statement and
+  each erasure to its copy (`evidence.copy`), so the copy never keeps what the store erased (`REQ-AUD-13`). A copy that
+  can't take a write never stops the store: it falls behind and catches up in order. A log copy whose write failed is
+  read back first, since its `Err` says nothing either way. `CoreHost::copies_behind` is the lag, which `T-033-02`
+  makes a signal. `rutent-core-host restore SETTINGS` (`stores::restore`) writes the three stores back from their
+  copies onto a volume that lost them, and refuses a store that holds anything. The host is then started as on any
+  other day: the log's own checks run as it opens, then the checkpointer's over the log, before Core reopens or takes a
+  call.
+
+### Readings (reversible)
+
+- **The openings sit apart from the checkpoints at the publication point.** The row says the checkpoints and their
+  openings are written there. `F-022`'s notes keep the salt unpublished (`THR-130`: with a salt, anyone holding a root
+  can test a checkpoint against it and learn whether the log moved). So the openings go in a directory of their own,
+  and `T-030-12` gives the appointed checker alone the reach to it.
+- **A copy must open when the host starts.** A host that can't open a copy refuses to start, since the operator is
+  watching then. Once it runs, a copy that fails only falls behind.
+- **A copy holding what its store doesn't refuses the start** (`StoreError::Diverged`, `COPY_DIVERGED`). Either the
+  copy isn't the store's, or the store lost what it answered. Nothing chooses between them: the operator restores or
+  discards. An empty volume beside a full copy is refused, not started empty.
+- **Keys are resolved once, when the host starts.** A key rotated in the store is used from the next start. The
+  reader host resolves at each answer, but the checkpointer and the issuer hold their keys for their life.
+- **The key store's own settings** (`KeyStoreSettings`) may leave out their CA file and namespace, the one exception
+  to "no setting has a default". An HTTPS store is refused without its CA file.
+- **`CoreHost::start_syncing`** takes the log's and the checkpoints' sync: the operating system's in production
+  (`start`), a failing one in the drill's test. It is a public constructor, not a test-only feature, so the boundary
+  rule holds.
+
+### What isn't here, and where it goes
+
+- **The drill against the deployment.** The row's done-when asks for it, but the deployment is `T-030-02`, which waits
+  on this row. Raised to the engineer (`ALERTS.md`), with the default that `T-030-02` runs the drill against the
+  deployment and records its run id here, and this row stays open (partial) until then. Its tests pass in CI against
+  the core host.
+- **The publication point hosted in the production account, the copies kept off the core host's host, and every
+  volume encrypted at rest:** `T-030-12`'s (`m4-deploy-account`).
+- **The copies' lag as a signal:** `T-033-02`.
+- **A record whose sync failed.** Its append was never answered, but its write may have reached the file. The
+  restarted host reads back what the disk holds, so it may hold that record (the fsync test shows that it does). That
+  is the store's existing contract (an `Err` says nothing either way), not a new gap.
+- **The binary exits on a stop only between calls.** Until `T-030-03`'s transport and `T-030-04`'s timer call the
+  host, nothing does; each checks `CoreHost::stopped` after its call.
+
+### Tests and rule-offs
+
+The five named tests are in `components/core-host/tests/storage.rs`:
+- `core_host_stops_on_a_failed_fsync_and_reopens_from_the_disk`;
+- `checkpoints_and_receipts_are_signed_with_different_keys`;
+- `every_checkpoint_and_its_opening_reach_the_publication_point_on_the_schedule`;
+- `log_evidence_store_and_checkpoints_restored_from_their_copies_reopen_core_with_every_entry_the_copies_held`;
+- `restored_log_that_fails_its_own_checks_is_refused_before_core_takes_a_call`.
+
+Two more tests in that file hold the evidence store's copy and its stop:
+`evidence_stores_copy_takes_every_statement_and_erasure_and_never_keeps_what_was_erased` and
+`core_host_stops_when_the_evidence_stores_write_fails`. `components/core-audit/tests/store.rs` holds the store's own
+rules (3 tests). The core host's earlier tests now use a stand-in key store on loopback, and the schedule test checks
+publication.
+
+**Rule-offs.** Each rule was switched off alone, the tests named in the table run, and the rule restored. The first
+run's results were wrong from the sixth rule on: the restored file kept its old modification time, so cargo built
+from the switched-off source. The script now touches each file it restores, and the table is from the rerun.
+
+| Rule switched off | Tests that went red |
+|---|---|
+| a failed write or sync sets the store's mark | `a_failed_sync_refuses_everything_after_and_a_new_store_reads_the_disk_back`, `core_host_stops_on_a_failed_fsync_and_reopens_from_the_disk` |
+| a failed store refuses every later call | `a_failed_sync_refuses_everything_after_and_a_new_store_reads_the_disk_back` |
+| a log copy is read back after a failed write to it | `a_copy_holds_what_its_store_answered_in_order_and_catches_up` |
+| a copy holding what its store doesn't is refused | `a_copy_holding_what_its_store_does_not_is_refused`, the restore drill |
+| every record is sent to the copy | the copy's order, the fsync test, the restore drill, the refused restore |
+| the host stops on a store's mark | `core_host_stops_on_a_failed_fsync_and_reopens_from_the_disk`, `core_host_stops_when_the_evidence_stores_write_fails` |
+| four keys, none another | `core_host_refuses_one_key_for_two_purposes` |
+| the checkpointer signs with its own key | `checkpoints_and_receipts_are_signed_with_different_keys` |
+| acknowledged only once all are published | `every_checkpoint_and_its_opening_reach_the_publication_point_on_the_schedule` |
+| an opening written before its checkpoint | the same |
+| another word at a tick's place never overwritten | the same |
+| a restore never writes over a store's file | the restore drill |
+| a restore never writes over an evidence store | the restore drill |
+| an erasure reaches the evidence store's copy | `evidence_stores_copy_takes_every_statement_and_erasure_and_never_keeps_what_was_erased` |
+| an evidence copy keeping what the store doesn't is refused | the same |
+| a failed write to the evidence shelf sets the mark | `core_host_stops_when_the_evidence_stores_write_fails` |
+
+**Local checks** (on `m4` 6ce831aa): fmt; clippy over the workspace's every target, `-D warnings`; `rutent-core-host`
+and `rutent-core-audit` tests (16 test binaries, all passing); `rutent-boundary-check`; licence-check; `cargo doc` with
+`-D warnings`; plan-check and tag-check, strict, 0 findings; plan-names strict through wave 48, 0, and in report mode
+over every row, 0 (T-030-05's five names found).

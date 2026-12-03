@@ -265,6 +265,11 @@ impl<S: Store, K: KeptStatements, C: Store> Checkpointer<S, K, C> {
         &self.public
     }
 
+    /// The checkpoint store, to read what it reports of itself (a copy's lag, `T-030-05`).
+    pub fn store(&self) -> &C {
+        &self.store
+    }
+
     /// Every checkpoint issued, with its opening, in tick order.
     pub fn kept(&self) -> &[Kept] {
         &self.kept
@@ -276,6 +281,9 @@ impl<S: Store, K: KeptStatements, C: Store> Checkpointer<S, K, C> {
         let records = self.store.records().map_err(|e| match e {
             StoreError::Unavailable(_) => AppendFailure::Unavailable,
             StoreError::Corrupt(_) => refused(),
+            StoreError::Diverged(_) => {
+                AppendFailure::Refused(Violation(crate::log::store::COPY_DIVERGED))
+            }
         })?;
         let log = self.log.borrow().settings().log.clone();
         let checker = Checker::new(self.public.clone(), log.clone(), self.schedule);
