@@ -1,1 +1,316 @@
-//! The standalone deployment's supervisor (`T-030-02`, `REQ-OPS-4`).
+//! The standalone deployment's supervisor (`T-030-02`, `REQ-OPS-4`): the release binaries as separate processes on
+//! one host, under a CA made for the run, with nothing that integrates with rutent present.
+//!
+//! A run is a directory ([`run`]). `make` writes it: the CA and every certificate, the core host's settings, the
+//! reader host's configuration, the deployment's keys and the harness's file ([`make`]). `up` starts the key store,
+//! the core host and the reader host, each ready before the next ([`up`]). The harness then kills and restarts any of
+//! them through this crate's command line, loses the core host's volume, restores it from its copies, and stops the
+//! run (`down`).
+//!
+//! The state machine's cluster directory (`RUN/stm`) is never cleared: a core host started again reattaches its
+//! served state machine to the cluster there (the milestone reviewer's ruling of 2026-12-03).
+
+pub mod ca;
+pub mod keystore;
+pub mod make;
+pub mod process;
+pub mod run;
+pub mod util;
+
+use std::ffi::OsString;
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::process::{Managed, Ready};
+use crate::run::{CORE_HOST, CORE_NAME, KEY_STORE, Plan, READER_HOST, Run, StateMachine};
+use crate::util::{Failed, failed, sha256};
+
+/// How long the core host may take to start: on VOS, its first start creates three replicas and the program.
+const CORE_HOST_WITHIN: Duration = Duration::from_secs(300);
+
+/// The core host as the supervisor starts it: `rutent-core-host RUN/settings.json`, ready once its transport listens.
+/// On VOS its served state machine finds the node, the agent and the program through its environment.
+fn core_host(run: &Run, plan: &Plan) -> Managed {
+    let env = match &plan.state_machine {
+        StateMachine::Vos {
+            vos_bin,
+            agent_elf,
+            program_elf,
+            ..
+        } => vec![
+            ("VOS_BIN", vos_bin.into()),
+            ("VOS_AGENT_ELF", agent_elf.into()),
+            ("STM_PROGRAM_ELF", program_elf.into()),
+        ],
+        StateMachine::PurposeBuilt => Vec::new(),
+    };
+    Managed {
+        name: CORE_HOST,
+        program: plan.bin.join("rutent-core-host"),
+        args: vec![run.path("settings.json").into()],
+        env,
+        ready: Ready::Says("the transport listens on"),
+        within: CORE_HOST_WITHIN,
+    }
+}
+
+/// The reader host as the supervisor starts it, ready once its link listens. Its key store's token is delivered in
+/// its environment, as the binary takes it.
+fn reader_host(run: &Run, plan: &Plan) -> Result<Managed, Failed> {
+    let token_path = run.path("secrets/key-store.token");
+    let token = std::fs::read_to_string(&token_path)
+        .map_err(|e| failed(token_path.display(), e))?
+        .trim()
+        .to_owned();
+    let flag = |name: &str, value: OsString| [OsString::from(name), value];
+    let mut args = vec![run.path("reader-host.json").into_os_string()];
+    for pair in [
+        flag("--listen", run.reader(plan).to_string().into()),
+        flag("--operator-ca", run.path("ca/root.pem").into()),
+        flag("--cert", run.path("certs/reader-host.pem").into()),
+        flag("--key", run.path("secrets/reader-host.key.pem").into()),
+        flag("--core-name", CORE_NAME.into()),
+        flag("--rpc-roots", run.path("ca/root.pem").into()),
+        flag("--key-store", run.path("reader-key-store.json").into()),
+    ] {
+        args.extend(pair);
+    }
+    Ok(Managed {
+        name: READER_HOST,
+        program: plan.bin.join("rutent-reader-host"),
+        args,
+        env: vec![("RUTENT_READER_KEY_STORE_TOKEN", token.into())],
+        ready: Ready::Listens(run.reader(plan)),
+        within: Duration::from_secs(60),
+    })
+}
+
+/// Starts process `name`, and waits until it is ready.
+pub fn start(run: &Run, name: &str) -> Result<(), Failed> {
+    let plan = run.plan()?;
+    match name {
+        KEY_STORE => keystore::start(run, &plan),
+        CORE_HOST => process::start(run, &core_host(run, &plan)).map(drop),
+        READER_HOST => process::start(run, &reader_host(run, &plan)?).map(drop),
+        other => Err(format!("no process {other}")),
+    }
+}
+
+/// Whether process `name` runs.
+pub fn runs(run: &Run, name: &str) -> Result<bool, Failed> {
+    Ok(match name {
+        KEY_STORE => keystore::running(&run.plan()?),
+        CORE_HOST | READER_HOST => process::running(run, name).is_some(),
+        other => return Err(format!("no process {other}")),
+    })
+}
+
+/// Starts every process not running, in order: the key store, the core host, the reader host.
+pub fn up(run: &Run) -> Result<(), Failed> {
+    for name in run::PROCESSES {
+        if !runs(run, name)? {
+            start(run, name)?;
+        }
+    }
+    Ok(())
+}
+
+/// Sends `signal` to process `name`; a signal that ends it is waited out. The key store's container is stopped,
+/// whatever the signal.
+pub fn kill(run: &Run, name: &str, signal: libc::c_int) -> Result<(), Failed> {
+    match name {
+        KEY_STORE => keystore::stop(&run.plan()?),
+        CORE_HOST | READER_HOST => process::kill(run, name, signal),
+        other => Err(format!("no process {other}")),
+    }
+}
+
+/// Stops process `name` where it runs, then starts it again.
+pub fn restart(run: &Run, name: &str) -> Result<(), Failed> {
+    if runs(run, name)? {
+        kill(run, name, libc::SIGTERM)?;
+    }
+    start(run, name)
+}
+
+/// Stops every process, the key store last.
+pub fn down(run: &Run) -> Result<(), Failed> {
+    let mut failures = Vec::new();
+    for name in [READER_HOST, CORE_HOST, KEY_STORE] {
+        if runs(run, name).unwrap_or(true)
+            && let Err(e) = kill(run, name, libc::SIGTERM)
+        {
+            failures.push(e);
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("; "))
+    }
+}
+
+/// Each process by name, and its pid, or null where it isn't running (the key store's container has none here).
+pub fn status(run: &Run) -> Result<Value, Failed> {
+    let mut out = serde_json::Map::new();
+    for name in run::PROCESSES {
+        let value = match name {
+            KEY_STORE => json!(keystore::running(&run.plan()?)),
+            _ => json!(process::running(run, name)),
+        };
+        out.insert(name.to_owned(), value);
+    }
+    Ok(Value::Object(out))
+}
+
+/// Every live process of each process group the supervisor started, by its group's name: the release binaries and
+/// what they started themselves.
+pub fn processes(run: &Run) -> Value {
+    let mut out = Vec::new();
+    for name in [CORE_HOST, READER_HOST] {
+        if let Some(pid) = process::running(run, name) {
+            for member in process::members(pid) {
+                out.push(json!({ "name": name, "pid": member, "leads": member == pid }));
+            }
+        }
+    }
+    Value::Array(out)
+}
+
+/// The core host must not run for a host action on its volume.
+fn stopped(run: &Run) -> Result<(), Failed> {
+    if process::running(run, CORE_HOST).is_some() {
+        Err("the core host runs: kill it first".to_owned())
+    } else {
+        Ok(())
+    }
+}
+
+/// Loses the core host's volume, as a lost disk does: `RUN/host` (the log's store, the evidence store, the checkpoint
+/// store) is moved aside, kept under `RUN/lost` for the logs, and an empty volume put in its place. The copies, the
+/// publication point and the state machine's cluster are not on it.
+pub fn lose_volume(run: &Run) -> Result<(), Failed> {
+    stopped(run)?;
+    let lost = run.path(&format!(
+        "lost/host-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::rename(run.path("host"), &lost).map_err(|e| failed("the host's volume", e))?;
+    std::fs::create_dir_all(run.path("host")).map_err(|e| failed("a new, empty volume", e))
+}
+
+/// Runs the release `rutent-core-host restore RUN/settings.json`: the three stores written back from their copies.
+/// Its exit status; what it said is in `logs/restore.log`.
+pub fn restore(run: &Run) -> Result<std::process::ExitStatus, Failed> {
+    stopped(run)?;
+    let plan = run.plan()?;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(run.path("logs/restore.log"))
+        .map_err(|e| failed("the restore's log", e))?;
+    std::process::Command::new(plan.bin.join("rutent-core-host"))
+        .arg("restore")
+        .arg(run.path("settings.json"))
+        .stdout(
+            log.try_clone()
+                .map_err(|e| failed("the restore's log", e))?,
+        )
+        .stderr(log)
+        .status()
+        .map_err(|e| failed("rutent-core-host restore", e))
+}
+
+/// How a copy of the log is tampered with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tamper {
+    /// Its second record is replaced by one that is no entry.
+    Alter,
+    /// Its first record is removed.
+    Remove,
+}
+
+/// Tampers with the log's copy, as one who reached the copies' host would, after keeping it as it was in
+/// `RUN/lost/copy-before-tamper.jsonl`. Refused while the core host runs, or while a kept copy waits to be put back.
+pub fn tamper_copy(run: &Run, how: Tamper) -> Result<(), Failed> {
+    stopped(run)?;
+    let (copy, kept) = (
+        run.path("copies/log.jsonl"),
+        run.path("lost/copy-before-tamper.jsonl"),
+    );
+    if kept.exists() {
+        return Err("a tampered copy waits to be put back: untamper-copy first".to_owned());
+    }
+    let bytes = std::fs::read(&copy).map_err(|e| failed(copy.display(), e))?;
+    let mut records: Vec<&[u8]> = bytes
+        .split(|b| *b == b'\n')
+        .filter(|l| !l.is_empty())
+        .collect();
+    if records.len() < 2 {
+        return Err("the log's copy holds fewer than two records".to_owned());
+    }
+    std::fs::copy(&copy, &kept).map_err(|e| failed(kept.display(), e))?;
+    match how {
+        Tamper::Alter => records[1] = b"{\"kind\":\"not an entry\"}",
+        Tamper::Remove => {
+            records.remove(0);
+        }
+    }
+    let mut text = records.join(&b'\n');
+    text.push(b'\n');
+    util::write(&copy, text)
+}
+
+/// Puts back the log's copy [`tamper_copy`] kept.
+pub fn untamper_copy(run: &Run) -> Result<(), Failed> {
+    stopped(run)?;
+    let kept = run.path("lost/copy-before-tamper.jsonl");
+    std::fs::rename(&kept, run.path("copies/log.jsonl")).map_err(|e| failed(kept.display(), e))
+}
+
+/// The SHA-256 digest of each of the log's store and copy, and of the evidence store and its copy (each file's
+/// path and bytes, in order), or null where there is none.
+pub fn digest(run: &Run) -> Result<Value, Failed> {
+    let file = |p: &str| std::fs::read(run.path(p)).ok().map(|b| sha256(&b));
+    let dir = |p: &str| -> Result<Option<String>, Failed> {
+        let root = run.path(p);
+        if !root.exists() {
+            return Ok(None);
+        }
+        let mut files = Vec::new();
+        walk(&root, &mut files)?;
+        files.sort();
+        let mut all = Vec::new();
+        for f in files {
+            let relative = f.strip_prefix(&root).unwrap_or(&f);
+            all.extend_from_slice(relative.to_string_lossy().as_bytes());
+            all.push(0);
+            all.extend_from_slice(&std::fs::read(&f).map_err(|e| failed(f.display(), e))?);
+            all.push(0);
+        }
+        Ok(Some(sha256(&all)))
+    };
+    Ok(json!({
+        "host/log.jsonl": file("host/log.jsonl"),
+        "copies/log.jsonl": file("copies/log.jsonl"),
+        "host/evidence": dir("host/evidence")?,
+        "copies/evidence": dir("copies/evidence")?,
+    }))
+}
+
+fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), Failed> {
+    for entry in std::fs::read_dir(dir).map_err(|e| failed(dir.display(), e))? {
+        let path = entry.map_err(|e| failed(dir.display(), e))?.path();
+        if path.is_dir() {
+            walk(&path, out)?;
+        } else {
+            out.push(path);
+        }
+    }
+    Ok(())
+}

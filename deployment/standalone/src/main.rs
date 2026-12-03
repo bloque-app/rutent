@@ -1,3 +1,155 @@
-//! `rutent-standalone`: the standalone deployment's supervisor (`T-030-02`).
+//! `rutent-standalone`: the standalone deployment's supervisor (`T-030-02`). See `deployment/standalone/README.md`.
+//!
+//! ```text
+//! rutent-standalone make RUN --bin DIR --key-store-image IMAGE [--name NAME] [--ports BASE]
+//!     [--state-machine vos --stm-serve PATH --vos-bin PATH --vos-agent-elf PATH --stm-program-elf PATH
+//!      | --state-machine purpose-built]
+//! rutent-standalone up RUN
+//! rutent-standalone down RUN
+//! rutent-standalone status RUN
+//! rutent-standalone processes RUN
+//! rutent-standalone start RUN PROCESS
+//! rutent-standalone kill RUN PROCESS [--signal TERM|KILL|INT|HUP|STOP|CONT]
+//! rutent-standalone restart RUN PROCESS
+//! rutent-standalone lose-volume RUN
+//! rutent-standalone restore RUN
+//! rutent-standalone tamper-copy RUN alter|remove
+//! rutent-standalone untamper-copy RUN
+//! rutent-standalone digest RUN
+//! ```
+//!
+//! It exits 0 once done, 1 where what it was asked failed (and says why on its standard error), and 2 on a usage
+//! error. `status`, `processes` and `digest` print JSON.
 
-fn main() {}
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use rutent_standalone::run::{Plan, Ports, Run, StateMachine};
+use rutent_standalone::{Tamper, process, util::Failed};
+
+const USAGE: &str = "usage: rutent-standalone VERB RUN [...]: see deployment/standalone/README.md";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (Some(verb), Some(dir)) = (args.first(), args.get(1)) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let run = match Run::at(std::path::Path::new(dir)) {
+        Ok(run) => run,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let rest = &args[2..];
+    let done = match (verb.as_str(), rest) {
+        ("make", flags) => {
+            plan(&run, flags).and_then(|plan| rutent_standalone::make::make(&run, &plan))
+        }
+        ("up", []) => rutent_standalone::up(&run),
+        ("down", []) => rutent_standalone::down(&run),
+        ("status", []) => rutent_standalone::status(&run).map(|v| println!("{v}")),
+        ("processes", []) => {
+            println!("{}", rutent_standalone::processes(&run));
+            Ok(())
+        }
+        ("start", [name]) => rutent_standalone::start(&run, name),
+        ("kill", [name]) => rutent_standalone::kill(&run, name, libc_term()),
+        ("kill", [name, flag, signal]) if flag == "--signal" => {
+            process::signal(signal).and_then(|s| rutent_standalone::kill(&run, name, s))
+        }
+        ("restart", [name]) => rutent_standalone::restart(&run, name),
+        ("lose-volume", []) => rutent_standalone::lose_volume(&run),
+        ("restore", []) => rutent_standalone::restore(&run).and_then(|status| {
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("the restore ended {status}: see logs/restore.log"))
+            }
+        }),
+        ("tamper-copy", [how]) => match how.as_str() {
+            "alter" => rutent_standalone::tamper_copy(&run, Tamper::Alter),
+            "remove" => rutent_standalone::tamper_copy(&run, Tamper::Remove),
+            _ => return usage(),
+        },
+        ("untamper-copy", []) => rutent_standalone::untamper_copy(&run),
+        ("digest", []) => rutent_standalone::digest(&run).map(|v| println!("{v}")),
+        _ => return usage(),
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("rutent-standalone {verb}: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn usage() -> ExitCode {
+    eprintln!("{USAGE}");
+    ExitCode::from(2)
+}
+
+fn libc_term() -> i32 {
+    process::signal("TERM").unwrap_or(15)
+}
+
+/// The run's plan from `make`'s flags.
+fn plan(run: &Run, flags: &[String]) -> Result<Plan, Failed> {
+    let mut values = std::collections::BTreeMap::new();
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        let value = flags
+            .next()
+            .ok_or_else(|| format!("{flag} needs a value"))?;
+        if values.insert(flag.as_str(), value.clone()).is_some() {
+            return Err(format!("{flag} given twice"));
+        }
+    }
+    let mut take = |flag: &str| values.remove(flag);
+    let need =
+        |value: Option<String>, flag: &str| value.ok_or_else(|| format!("{flag} is required"));
+    let absolute = |value: String| -> Result<PathBuf, Failed> {
+        let path = PathBuf::from(value);
+        std::fs::canonicalize(&path).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let bin = absolute(need(take("--bin"), "--bin")?)?;
+    let image = need(take("--key-store-image"), "--key-store-image")?;
+    let name = take("--name").unwrap_or_else(|| "rutent-standalone".to_owned());
+    let base: u16 = match take("--ports") {
+        Some(base) => base
+            .parse()
+            .map_err(|_| "--ports takes a port".to_owned())?,
+        None => 18_440,
+    };
+    let state_machine = match take("--state-machine").as_deref() {
+        None | Some("vos") => StateMachine::Vos {
+            serve: absolute(need(take("--stm-serve"), "--stm-serve")?)?,
+            vos_bin: absolute(need(take("--vos-bin"), "--vos-bin")?)?,
+            agent_elf: absolute(need(take("--vos-agent-elf"), "--vos-agent-elf")?)?,
+            program_elf: absolute(need(take("--stm-program-elf"), "--stm-program-elf")?)?,
+        },
+        Some("purpose-built") => StateMachine::PurposeBuilt,
+        Some(other) => return Err(format!("no state machine {other}: vos or purpose-built")),
+    };
+    if let Some(flag) = values.keys().next() {
+        return Err(format!("unknown flag {flag}"));
+    }
+    let container = format!(
+        "rutent-standalone-key-store-{}",
+        &rutent_standalone::util::sha256(run.dir.to_string_lossy().as_bytes())[..12]
+    );
+    Ok(Plan {
+        name,
+        bin,
+        state_machine,
+        ports: Ports {
+            transport: base,
+            reader: base + 1,
+            key_store: base + 2,
+        },
+        key_store_image: image,
+        key_store_container: container,
+    })
+}

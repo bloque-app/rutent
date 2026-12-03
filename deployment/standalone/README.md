@@ -1,0 +1,77 @@
+# The standalone deployment
+
+`T-030-02`, `REQ-OPS-4`. `rutent-standalone` starts rutent's release binaries as separate processes on one Linux host:
+the core host, with the state machine on three VOS replicas served as its child; the reader host; and a key store.
+A directory stands for the checkpoints' publication point, and another for the copies kept off the core host's host.
+A CA made for the run issues every certificate. Nothing that integrates with rutent is present: no higher-order
+platform and no integrator.
+
+The harness in `deployment/bdd/` runs tests against it from outside, through Core's transport alone, and controls its
+processes through this command line.
+
+## What runs
+
+| Process | Binary | Ready when |
+|---|---|---|
+| `key-store` | the development key-store container `.github/workflows/ci.yml` pins by digest, through `docker`, on loopback, plain HTTP | it answers its health check; the deployment's four keys are then written to it |
+| `core-host` | `rutent-core-host RUN/settings.json`, its state machine `rutent-stm-vos-serve RUN/stm 3` | its transport listens |
+| `reader-host` | `rutent-reader-host`, with no reader | its link listens |
+
+Each runs in a process group of its own, its pid in `RUN/logs/NAME.pid` and its output in `RUN/logs/NAME.log`. The
+platform's provider processes start with a release the platform admits; it admits none yet, so none runs. The reader
+host runs no reader yet: readers come with `T-031-02`.
+
+The state machine's cluster directory, `RUN/stm`, is never cleared. A core host started again starts its server
+again, which reattaches to the cluster there and starts its nodes on their own data; the core host then feeds it
+the whole log again, each input it already holds answered with its first record.
+
+## Use
+
+```sh
+# The release binaries, and the VOS node, agent and program from components/stm/vos-program/build.sh.
+cargo build --release --locked -p rutent-core-host -p rutent-reader-host -p rutent-prov --bins
+cargo build --release --locked --manifest-path deployment/Cargo.toml
+
+deployment/target/release/rutent-standalone make RUN --bin target/release \
+    --key-store-image IMAGE \
+    --stm-serve BUILD/client-target/release/rutent-stm-vos-serve \
+    --vos-bin BUILD/bin/vos --vos-agent-elf BUILD/elf/vos-agent.elf --stm-program-elf BUILD/elf/stm.elf
+deployment/target/release/rutent-standalone up RUN
+RUTENT_STANDALONE=RUN RUTENT_RELEASE_MANIFEST=MANIFEST \
+    cargo test --manifest-path deployment/Cargo.toml -- --test-threads=1
+deployment/target/release/rutent-standalone down RUN
+```
+
+`IMAGE` is the key-store container's reference as `ci.yml`'s live resolver step pins it (`name:tag@sha256:...`): the
+one it publishes on port 8200.
+
+`MANIFEST` lists the release binaries' SHA-256 digests, one `digest  path` line each, as `sha256sum` writes them:
+the deployment's workflow writes it once the binaries are built.
+
+`RUN` must be empty or absent. `--ports BASE` moves the loopback ports from 18440 (the transport), 18441 (the reader
+host) and 18442 (the key store). `--name` sets the deployment's name (`rutent-standalone`).
+
+## The verbs
+
+| Verb | What it does |
+|---|---|
+| `make RUN ...` | writes the run: its CA, the settings, the keys' seeds, `harness.json`; starts nothing |
+| `up RUN` | starts each process not running, in order, each ready before the next |
+| `down RUN` | stops every process, the key store last |
+| `status RUN` | each process's pid, or null (the key store: whether its container runs) |
+| `processes RUN` | every live process of each group the supervisor started, the children included |
+| `start`, `restart RUN PROCESS` | starts a process, or stops and starts it, and waits until it is ready; non-zero if it ended first |
+| `kill RUN PROCESS [--signal SIG]` | signals the process's group (`TERM` by default); for a signal that ends it, waits until the group is gone |
+| `lose-volume RUN` | the core host's volume (`RUN/host`) is lost, as a lost disk is: kept under `RUN/lost`, an empty one in its place |
+| `restore RUN` | runs the release `rutent-core-host restore RUN/settings.json` |
+| `tamper-copy RUN alter\|remove`, `untamper-copy RUN` | tampers with the log's copy, keeping it as it was, and puts it back |
+| `digest RUN` | the SHA-256 of the log's store and copy, and of the evidence store and its copy |
+
+The host actions (`lose-volume`, `restore`, the copy's tampering) are refused while the core host runs.
+
+## On a Mac: the purpose-built store, for local runs only
+
+VOS's nodes need Linux (a kernel of 6.7 or later, with userfaultfd write-protect). On another host, `make` takes
+`--state-machine purpose-built`, which puts the state machine in the core host's purpose-built store under `RUN/stm`
+(ADR-0002's fallback) and starts no VOS node. It is a development run: the deployment's CI job runs VOS. The test that
+reads each process's executable through `/proc` runs on Linux alone.

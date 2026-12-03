@@ -11,3 +11,12 @@ workspace = true
 # The standalone deployment's supervisor (`T-030-02`): it makes a run's directory, its CA, its settings and its keys,
 # and starts, kills, restarts and stops the release binaries as separate processes. It links no crate of rutent's.
 [dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+# The run's CA: a root, the intermediate the settings accept, and every leaf under it. ring, not aws-lc, as the
+# core host's tests make theirs.
+rcgen = { version = "=0.13.2", default-features = false, features = ["ring", "pem"] }
+# The deployment's keys' public halves (Ed25519), random seeds and tokens, and the stores' digests.
+ring = "0.17.14"
+# Signals to a process group.
+libc = "0.2.191"

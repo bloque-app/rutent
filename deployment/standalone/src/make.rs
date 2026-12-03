@@ -1,0 +1,308 @@
+//! `make`: a run's directory, its CA, the core host's settings, the reader host's configuration, the deployment's keys
+//! and the harness's file. Nothing starts.
+
+use serde_json::{Value, json};
+
+use crate::ca;
+use crate::run::{CORE_NAME, HOST_NAME, Plan, Run, StateMachine};
+use crate::util::{
+    Failed, base64url, failed, now, private_dir, random, rfc3339, write, write_secret,
+};
+
+/// The key store's KV version 2 mount, and the paths under it of the core host's keys and of the readers'.
+pub const MOUNT: &str = "secret";
+/// The path under [`MOUNT`] of the core host's keys, each under the deployment's name.
+pub const CORE_KEYS: &str = "rutent/core/keys";
+/// The path under [`MOUNT`] of the readers' keys.
+pub const READER_KEYS: &str = "rutent/readers/keys";
+/// The core host's four keys, by their names in the key store (`T-030-05` (2)).
+pub const KEYS: [&str; 4] = ["operator", "receipts", "checkpoints", "notices"];
+/// Seconds between two checkpoints: short, so a test sees one published within seconds.
+pub const CHECKPOINT_EVERY_SECONDS: u64 = 5;
+/// The protocol version the reader host's answers name: the provider role's, which each envelope carries.
+pub const PROTOCOL_VERSION: &str = "5.0.0";
+
+/// The callers the run issues a certificate for: the name the harness knows each by, its login, its party and its
+/// role. The operator's login holds the permissions to grant a read of the trail and to set the operator's fee; the
+/// regulator's examiner reads the trail by a permission granted to it.
+pub const CALLERS: [(&str, &str, &str, &str); 2] = [
+    ("operator", "operator-login", "operator-party", "operator"),
+    (
+        "regulator",
+        "examiner-login",
+        "regulator-party",
+        "regulator",
+    ),
+];
+
+/// Makes the run at `run` from `plan`. Refused where the directory holds anything.
+pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
+    if run.dir.exists()
+        && std::fs::read_dir(&run.dir)
+            .map_err(|e| failed(run.dir.display(), e))?
+            .next()
+            .is_some()
+    {
+        return Err(format!("{} is not empty", run.dir.display()));
+    }
+    for dir in [
+        "ca",
+        "certs",
+        "callers",
+        "host",
+        "copies",
+        "publication",
+        "stm",
+        "logs",
+        "lost",
+        "notices",
+    ] {
+        std::fs::create_dir_all(run.path(dir)).map_err(|e| failed(dir, e))?;
+    }
+    private_dir(&run.path("secrets"))?;
+    let at = |p: &str| run.path(p).to_string_lossy().into_owned();
+
+    // The CA made for the run.
+    let root = ca::authority("standalone root", None)?;
+    let intermediate = ca::authority("standalone intermediate", Some(&root))?;
+    write(&run.path("ca/root.pem"), root.certificate.pem())?;
+    write(
+        &run.path("ca/intermediate.pem"),
+        intermediate.certificate.pem(),
+    )?;
+    let leaves = [
+        ("transport", vec![HOST_NAME]),
+        ("core", vec![CORE_NAME]),
+        ("reader-host", vec!["reader-host", "localhost"]),
+    ];
+    for (name, dns) in leaves {
+        let leaf = ca::leaf(&intermediate, &dns, &[])?;
+        write(
+            &run.path(&format!("certs/{name}.pem")),
+            ca::chain(&leaf, &intermediate),
+        )?;
+        write_secret(
+            &run.path(&format!("secrets/{name}.key.pem")),
+            leaf.key_pem().as_bytes(),
+        )?;
+    }
+    let mut callers = serde_json::Map::new();
+    for (known_as, login, _, _) in CALLERS {
+        let leaf = ca::caller(&intermediate, login)?;
+        let (chain, key) = (
+            run.path(&format!("callers/{login}.pem")),
+            run.path(&format!("callers/{login}.key.pem")),
+        );
+        write(&chain, ca::chain(&leaf, &intermediate))?;
+        write_secret(&key, leaf.key_pem().as_bytes())?;
+        callers.insert(
+            known_as.to_owned(),
+            json!({ "login": login, "chain": chain, "key": key }),
+        );
+    }
+
+    // The deployment's keys, each a fresh Ed25519 seed the key store will hold, and the key store's token.
+    let mut seeds = serde_json::Map::new();
+    for key in KEYS {
+        seeds.insert(key.to_owned(), Value::String(base64url(&random::<32>()?)));
+    }
+    let operator_key = public_key(seeds["operator"].as_str().unwrap_or_default())?;
+    write_secret(
+        &run.path("secrets/seeds.json"),
+        Value::Object(seeds).to_string().as_bytes(),
+    )?;
+    write_secret(
+        &run.path("secrets/key-store.token"),
+        format!("{}\n", base64url(&random::<24>()?)).as_bytes(),
+    )?;
+    write(&run.path("revoked.json"), "[]")?;
+    let key_store = json!({
+        "server": "vault",
+        "store": { "scheme": "http", "host": "127.0.0.1", "port": plan.ports.key_store },
+        "mount": MOUNT,
+        "keys": CORE_KEYS,
+    });
+    let mut reader_key_store = key_store.clone();
+    reader_key_store["keys"] = json!(READER_KEYS);
+    write(
+        &run.path("reader-key-store.json"),
+        reader_key_store.to_string(),
+    )?;
+
+    // The proxy's settings: this deployment, and no role or provider: the platform admits no release yet.
+    write(
+        &run.path("proxy.json"),
+        json!({
+            "deployment": { "name": plan.name, "operator_key": operator_key },
+            "roles": {},
+            "providers": {},
+        })
+        .to_string(),
+    )?;
+    // The reader host, with no reader: a reader comes with `T-031-02`'s readers.
+    write(
+        &run.path("reader-host.json"),
+        json!({
+            "deployment": { "name": plan.name, "operator_key": operator_key },
+            "protocol_version": PROTOCOL_VERSION,
+            "readers": [],
+        })
+        .to_string(),
+    )?;
+
+    let state_machine = match &plan.state_machine {
+        StateMachine::Vos { serve, .. } => {
+            json!({ "served": { "program": serve, "args": [at("stm"), "3"] } })
+        }
+        StateMachine::PurposeBuilt => json!({ "purpose_built": { "dir": at("stm") } }),
+    };
+    let settings = json!({
+        "deployment": { "name": plan.name },
+        "actors": {
+            "core": { "party": "core-party", "acts": "core" },
+            "operator": { "party": "operator-party", "acts": "operator" },
+        },
+        "keys": {
+            "store": key_store,
+            "token": at("secrets/key-store.token"),
+            "operator": "operator",
+            "receipts": "receipts",
+            "checkpoints": "checkpoints",
+            "notices": "notices",
+        },
+        "log": {
+            "name": format!("{}-log", plan.name),
+            "store": at("host/log.jsonl"),
+            "copy": at("copies/log.jsonl"),
+        },
+        "evidence": { "dir": at("host/evidence"), "copy": at("copies/evidence") },
+        "checkpoints": {
+            "store": at("host/checkpoints.jsonl"),
+            "copy": at("copies/checkpoints.jsonl"),
+            "publication": at("publication"),
+            // The run's start: a schedule begun far before it would be caught up 64 checkpoints a tick, each tick
+            // long (`F-030`'s notes, `T-030-04`).
+            "first": rfc3339(now()),
+            "every_seconds": CHECKPOINT_EVERY_SECONDS,
+        },
+        "tick": { "period_ms": 1000, "late_after_periods": 10, "failures_in_a_row": 3 },
+        "platform": {
+            "executables": plan.bin,
+            "record": at("platform.record"),
+            "deadline_ms": 5000,
+            "staging": { "staged": {
+                "share_percent": 25, "window_seconds": 3600, "minimum_operations": 20,
+            } },
+            "proxy": at("proxy.json"),
+            "tokens": {},
+            "egress_roots": at("ca/root.pem"),
+        },
+        "state_machine": state_machine,
+        "operator_ca": {
+            "root": at("ca/root.pem"),
+            "intermediates": [intermediate.fingerprint()],
+        },
+        "transport": {
+            "listen": run.transport(plan).to_string(),
+            "chain": at("certs/transport.pem"),
+            "key": at("secrets/transport.key.pem"),
+            "revoked": at("revoked.json"),
+        },
+        "readers": {
+            "chain": at("certs/core.pem"),
+            "key": at("secrets/core.key.pem"),
+            "hosts": { "reader-host": run.reader(plan).to_string() },
+        },
+        "notices": { "outbox": at("notices/outbox.jsonl") },
+        "routing": {
+            "policy_version": "policy-1",
+            "max_hops": 4,
+            "max_parts": 1,
+            "excluded_providers": [],
+        },
+        "catalogue": {
+            "checks_per_window": 10,
+            "window_seconds": 86400,
+            "check_answered_within_seconds": 60,
+        },
+        "registers": {
+            "actors": [
+                { "acts": "core", "party": "core-party", "kind": "component", "roles": ["core"] },
+                { "acts": "operator", "party": "operator-party", "kind": "component", "roles": ["operator"] },
+                { "acts": CALLERS[0].1, "party": CALLERS[0].2, "kind": "person", "roles": [CALLERS[0].3] },
+                { "acts": CALLERS[1].1, "party": CALLERS[1].2, "kind": "person", "roles": [CALLERS[1].3] },
+            ],
+            "permissions": [
+                { "acts": "core", "permission": "carry_onward" },
+                { "acts": "core", "permission": "read_node_record" },
+                { "acts": "core", "permission": "read_holding_balance" },
+                { "acts": "core", "permission": "repeat_operation" },
+                { "acts": CALLERS[0].1, "permission": "grant_read" },
+                { "acts": CALLERS[0].1, "permission": "setting:operator_fee" },
+            ],
+            "scopes": [],
+            "accounts": {},
+            "holding_accounts": [],
+            "publisher_accounts": [],
+        },
+    });
+    write(&run.path("settings.json"), pretty(&settings)?)?;
+
+    // What the harness is handed: the transport, the callers, process control, and the publication point, a public
+    // artefact. Nothing else of the run.
+    let harness = json!({
+        "transport": {
+            "address": run.transport(plan).to_string(),
+            "host_name": HOST_NAME,
+            "root": at("ca/root.pem"),
+            "call": plan.bin.join("rutent-core-call"),
+        },
+        "callers": callers,
+        "control": {
+            "program": std::env::current_exe().map_err(|e| failed("the supervisor's path", e))?,
+            "run": run.dir,
+            "processes": crate::run::PROCESSES,
+        },
+        "publication": at("publication"),
+    });
+    write(&run.path("harness.json"), pretty(&harness)?)?;
+    write(
+        &run.path("run.json"),
+        pretty(&serde_json::to_value(plan).map_err(|e| failed("run.json", e))?)?,
+    )
+}
+
+/// `value` as indented JSON.
+fn pretty(value: &Value) -> Result<String, Failed> {
+    serde_json::to_string_pretty(value).map_err(|e| failed("JSON", e))
+}
+
+/// The public half of the Ed25519 seed `seed` (unpadded base64url), as the contracts write a key.
+pub fn public_key(seed: &str) -> Result<String, Failed> {
+    let bytes = from_base64url(seed).ok_or("a seed that is not base64url")?;
+    let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(&bytes)
+        .map_err(|_| "a seed that is not 32 bytes".to_owned())?;
+    use ring::signature::KeyPair as _;
+    Ok(base64url(pair.public_key().as_ref()))
+}
+
+fn from_base64url(text: &str) -> Option<Vec<u8>> {
+    let value = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'-' => Some(62),
+        b'_' => Some(63),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    for chunk in text.as_bytes().chunks(4) {
+        let n = chunk.iter().enumerate().try_fold(0u32, |n, (i, c)| {
+            Some(n | u32::from(value(*c)?) << (18 - 6 * i))
+        })?;
+        for i in 0..chunk.len().saturating_sub(1) {
+            out.push((n >> (16 - 8 * i)) as u8);
+        }
+    }
+    Some(out)
+}
