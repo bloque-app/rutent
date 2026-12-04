@@ -97,6 +97,17 @@ jobs:
       - name: Allow unprivileged user namespaces on this runner
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
+      # cargo's git database, restored from an earlier run (the engineer, 2026-12-04): VOS's build fetches git sources from
+      # codeberg.org (CipherClerk, s4), which answered 504 often enough to fail runs. The key is the list of sources,
+      # which pins VOS's commit and so its lockfile, and the program's lockfiles: each git source is locked to a commit,
+      # so a restored database changes nothing built, and cargo fetches only what it lacks. A miss behaves as before.
+      - name: cargo's git database, from an earlier run
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.cargo/git/db
+          key: cargo-git-${{ runner.os }}-${{ hashFiles('components/stm/vos-program/sources', 'components/stm/vos-program/**/Cargo.lock') }}
+          restore-keys: cargo-git-${{ runner.os }}-
+
       - name: VOS at its pinned commit
         run: $PROGRAM/fetch-vos.sh "$VOS_DIR"
 
