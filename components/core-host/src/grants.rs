@@ -19,10 +19,13 @@
 //!   would come back ungranted, failing closed.
 
 use base64::Engine as _;
-use rutent_contracts::core_internal::{Actor, GRANT_TERMS_SHAPE, GrantTerms};
-use rutent_contracts::provider_role::{
-    Advertisement, Signature, SignatureScheme, Statement, signing_input,
+use rutent_contracts::core_internal::{
+    Actor, GRANT_TERMS_SHAPE, GrantTerms, Receipt, ReversalCapacityTerms,
 };
+use rutent_contracts::provider_role::{
+    Advertisement, Category, Signature, SignatureScheme, Statement, signing_input,
+};
+use rutent_contracts::router_api::{Id, Timestamp};
 use rutent_core_orch::rounds::OperatorKey as _;
 use rutent_core_orch::settings::grant::{GrantAsked, Granted, grant};
 use rutent_core_orch::settings::listing::{Advertised, Advertising, advertise};
@@ -41,7 +44,34 @@ use crate::transport::refusal;
 #[serde(deny_unknown_fields)]
 struct GrantCall {
     advertisement: String,
-    terms: GrantTerms,
+    terms: AskedTerms,
+}
+
+/// A grant's terms as the operator asks for them: `core-internal`'s `grant-terms` but the grant's effects, which are
+/// Core's, named once the grant is made.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AskedTerms {
+    provider: Id,
+    party: Id,
+    expires_at: Timestamp,
+    categories: Vec<Category>,
+    reversal_capacity: ReversalCapacityTerms,
+}
+
+impl AskedTerms {
+    /// The terms, for `effects`, held to what the operator states of a grant before it is made (`check_terms`).
+    fn for_effects(self, effects: Vec<Receipt>) -> Option<GrantTerms> {
+        let terms = GrantTerms {
+            provider: self.provider,
+            party: self.party,
+            expires_at: self.expires_at,
+            categories: self.categories,
+            reversal_capacity: self.reversal_capacity,
+            effects,
+        };
+        terms.check_terms().ok().map(|()| terms)
+    }
 }
 
 /// The body of `advertise`, beside its `role`: the provider's signed advertisement, as for `grant`.
@@ -136,6 +166,10 @@ impl CoreHost {
         else {
             return (400, refusal("the body is not the call's"));
         };
+        // Held to the rules on what the operator states before anything is granted; the effects are named after.
+        let Some(mut terms) = terms.for_effects(Vec::new()) else {
+            return (400, refusal("the body is not the call's"));
+        };
         let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(advertisement) else {
             return (400, refusal("the advertisement is standard base64"));
         };
@@ -205,12 +239,15 @@ impl CoreHost {
             Ok(_) => return not_done("nothing was granted"),
             Err(e) => return not_done(&format!("{e:?}")),
         };
+        // The terms name the grant they are for, its effects, so a Core that reopens hands them to this grant alone
+        // (the review of part 2, M1).
+        terms.effects = effects.clone();
         // The terms, kept as the operator's statement only once policy permitted the grant and its effects are in the
         // log (the row review of #395, H1): a caller policy refused signs and keeps nothing, and a Core that reopens
-        // ties these terms to the grant they follow (`CoreHost::reopen_core`).
+        // hands these terms to the grant whose effects they name, and to no other (`CoreHost::reopen_core`).
         let Some(statement) = self.operator_statement(GRANT_TERMS_SHAPE, &terms) else {
             return not_done(
-                "granted, but the terms can't be signed: after a restart the grant takes its provider's next kept terms, and none until a grant keeps some",
+                "granted, but the terms can't be signed: after a restart the grant reopens ungranted, until the operator grants it again",
             );
         };
         let operator = self.operator.clone();
@@ -220,7 +257,7 @@ impl CoreHost {
         {
             Ok(stated) => done(json!({ "terms": stated, "effects": effects })),
             Err(e) => not_done(&format!(
-                "granted, but the terms can't be kept ({e:?}): after a restart the grant takes its provider's next kept terms, and none until a grant keeps some"
+                "granted, but the terms can't be kept ({e:?}): after a restart the grant reopens ungranted, until the operator grants it again"
             )),
         }
     }

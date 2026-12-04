@@ -614,13 +614,16 @@ impl CoreHost {
                 .accepted_advertisement(maker)
                 .map(|a| a.commitment)
         };
-        // Each grant's terms (`T-030-16`; the row review of #395, H1 and M1): a `grant-terms` statement the log verified
-        // as the operator's, read back from the evidence store and held to the log's commitment, is the terms of every
-        // `done` grant of its provider since that provider's last terms. The core host keeps the terms only once policy
-        // permitted the grant, so they follow its effects: each grant reopens on its own terms, keyed by its provider
-        // and its effect's time (the `at` the rebuild hands over). Terms of no grant, a caller's policy refused among
-        // them, never reach the rebuild; terms missing or altered hand it nothing, and it skips the grant: the provider
-        // comes back ungranted, failing closed (the evidence store and the log refuse such terms before this).
+        // Each grant's terms (`T-030-16`; the row review of #395, H1, and the review of part 2, M1): a `grant-terms`
+        // statement the log verified as the operator's, read back from the evidence store and held to the log's
+        // commitment, is the terms of the grant whose effects it names, and of no other. Each such effect that is a
+        // `done` grant of the statement's provider reopens on those terms, keyed by its provider and its effect's time
+        // (the `at` the rebuild hands over). A grant with no terms of its own (lost to a crash between its effects and
+        // its terms, or never kept) gets none, even after a later grant of its provider: the rebuild skips it, and it
+        // comes back ungranted, failing closed, until the operator grants it again. Two grants of a provider whose
+        // effects share a second, under different terms, get none either: the rebuild can't tell them apart. Terms of
+        // no grant, a caller's policy refused among them, never reach the rebuild; terms missing or altered are refused
+        // by the evidence store and the log before this.
         let done: Vec<&Receipt> = history
             .iter()
             .filter_map(|(_, e)| match e {
@@ -636,9 +639,12 @@ impl CoreHost {
             })
             .collect();
         let operator_acts = self.operator.acts.clone();
-        let mut granted_since: BTreeMap<String, Vec<u64>> = BTreeMap::new();
-        let mut kept_terms: BTreeMap<(String, u64), rutent_contracts::core_internal::GrantTerms> =
-            BTreeMap::new();
+        // Each done grant effect, by its receipt: its provider and its time.
+        let mut grant_effects: BTreeMap<u64, (&Receipt, String, u64)> = BTreeMap::new();
+        let mut kept_terms: BTreeMap<
+            (String, u64),
+            Option<rutent_contracts::core_internal::GrantTerms>,
+        > = BTreeMap::new();
         for (receipt, entry) in &history {
             match entry {
                 Entry::Verified(v) => {
@@ -653,10 +659,14 @@ impl CoreHost {
                     } = &v.what
                         && done.contains(&receipt)
                     {
-                        granted_since
-                            .entry(provider.as_str().to_owned())
-                            .or_default()
-                            .push(crate::grants::instant(&v.when.at).0);
+                        grant_effects.insert(
+                            u64::from(receipt.index),
+                            (
+                                receipt,
+                                provider.as_str().to_owned(),
+                                crate::grants::instant(&v.when.at).0,
+                            ),
+                        );
                     }
                 }
                 Entry::Stated(stated) => {
@@ -678,9 +688,25 @@ impl CoreHost {
                         && statement.shape == rutent_contracts::core_internal::GRANT_TERMS_SHAPE
                         && statement.maker == operator_acts.as_str()
                     {
-                        let provider = statement.statement.provider.as_str().to_owned();
-                        for at in granted_since.remove(&provider).unwrap_or_default() {
-                            kept_terms.insert((provider.clone(), at), statement.statement.clone());
+                        let terms = statement.statement;
+                        for named in &terms.effects {
+                            // The effect named, as the log holds it: a done grant of the terms' own provider.
+                            let Some((effect, provider, at)) =
+                                grant_effects.get(&u64::from(named.index))
+                            else {
+                                continue;
+                            };
+                            if *effect != named || provider != terms.provider.as_str() {
+                                continue;
+                            }
+                            kept_terms
+                                .entry((provider.clone(), *at))
+                                .and_modify(|held| {
+                                    if held.as_ref() != Some(&terms) {
+                                        *held = None;
+                                    }
+                                })
+                                .or_insert_with(|| Some(terms.clone()));
                         }
                     }
                 }
@@ -689,6 +715,7 @@ impl CoreHost {
         let terms = move |provider: &str, decider: &str, at: rutent_prov::catalogue::Instant| {
             kept_terms
                 .get(&(provider.to_owned(), at.0))
+                .and_then(Option::as_ref)
                 .and_then(|terms| crate::grants::platform_terms(terms, decider, at))
         };
         let mut joined = |_: &mut Catalogue, _: &[u8]| {};
