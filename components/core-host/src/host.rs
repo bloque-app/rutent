@@ -277,6 +277,8 @@ pub struct CoreHost {
     pub(crate) release_store: crate::releases::ReleaseStore,
     /// The releases held at start, each its provider and version: each needs a new permitted admission.
     pub(crate) releases_held: Vec<(Id, Id)>,
+    /// The cutover runner's daily reports, watched for one missed (`T-030-08`).
+    pub(crate) report_watch: crate::cutover::ReportWatch,
 }
 
 impl CoreHost {
@@ -530,7 +532,9 @@ impl CoreHost {
                 let period = std::time::Duration::from_millis(settings.cold_sweep.period_ms.max(1));
                 (period, std::time::Instant::now() + period)
             },
+            report_watch: crate::cutover::ReportWatch::default(),
         };
+        host.report_watch = crate::cutover::ReportWatch::opened(host.log.borrow().entries());
         // 7. Core reopens from its log, before it takes a call.
         host.reopen_core()?;
         // 8. The timer's period, held to the cadences Core reopened with (`T-030-04`).
@@ -1085,7 +1089,31 @@ impl CoreHost {
         self.schedule = schedule;
         self.fed();
         self.watch_storage();
+        self.watch_reports();
         round
+    }
+
+    /// Raises a signal for each cutover report the runner owes and hasn't made (`T-030-08`, [`crate::cutover`]),
+    /// written to the standard error once, when raised.
+    fn watch_reports(&mut self) {
+        let Some(now) = rutent_core_orch::snapshot::Clock::now(&self.clock).timestamp() else {
+            return;
+        };
+        let older = self.catalogue.older_versions();
+        for missed in self.report_watch.check(&older, now.unix_nanos()) {
+            eprintln!(
+                "rutent-core-host: signal: cutover report missed: protocol version {} is in force until {}, and no \
+                 report of the advertised versions came within a day of {} s past the epoch",
+                missed.version,
+                missed.cutover,
+                missed.since / 1_000_000_000
+            );
+        }
+    }
+
+    /// The cutover runner's reports the core host waits for and hasn't had, for `T-033-02` to export (`T-030-08`).
+    pub fn cutover_reports_missed(&self) -> Vec<crate::cutover::Missed> {
+        self.report_watch.missed()
     }
 
     /// The deployment the host serves: its name and the operator's key.
