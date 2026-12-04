@@ -586,6 +586,16 @@ impl Fleet {
             DEPLOYMENT_KEY,
             &serde_json::to_string(&self.context.deployment).expect("a deployment is JSON"),
         );
+        // The holder's register names its session, the suite's: the world names sessions, so a reserve answers in no
+        // other, as the role suite's probe of another session expects (`T-030-16`, the engineer's ruling item 11: only
+        // where the world names none does a reserve take a withdrawal's own session).
+        if spec.role == rutent_conformance::sim::Role::Reserve {
+            self.platform.world.seed_state(
+                &spec.provider,
+                rutent_conformance::sim::SESSIONS_KEY,
+                &serde_json::to_string(&[&self.context.session]).expect("sessions are JSON"),
+            );
+        }
         // A holdout fleet's providers sign under the version it speaks, and take the versions it names as older.
         if self.context.protocol_version != rutent_contracts::provider_role::VERSION {
             self.platform.world.seed_state(
