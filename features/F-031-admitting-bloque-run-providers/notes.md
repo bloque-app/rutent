@@ -227,3 +227,18 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
     reader's depth by Core's start-up check (`OtherDepth`). As with part 8, the live refusal runs only where the caller
     passes the readers in `Targets`.
 
+## T-031-07, the EVM deposit wallets: what the module offers, and a residual
+
+The module lives outside this repository (`DEC-23`). What this repository records of it is its shape and what it leaves out.
+
+- **Offers, in the contract's terms.** At each EVM network, one reserve tuple of the contract's `Withdrawal` kind: the
+  network (its outer node) into the public node of that network, which sweeps a customer's deposit into the node.
+  It has no tuple of the contract's `Deposit` kind, the movement from an inner node out to the network, and it never
+  pays out of the holding account. "Deposit" in the plan's plain words (a customer depositing) is the contract's
+  `Withdrawal`; take the contract's word when reading the module's advertisement.
+- **Arrival notices.** One per credit, under a stable reference. Each names the customer's destination
+  (`DepositDestination`) where a record was set for that holder and asset, and none otherwise, so the deposit goes to
+  its holder. Where the records live is `T-031-01`'s design; until then the module keeps its own per holder and asset.
+- **Residual: no payout path from the deposit wallets in v0.** Value cannot leave a public network through this
+  provider. A payout at a public end goes through another provider's path. Closing it needs a provider that signs
+  and sends transfers out of a holding account, which is a later row, not `M4`'s.
