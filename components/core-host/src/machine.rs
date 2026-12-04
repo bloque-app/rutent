@@ -60,8 +60,18 @@ pub trait Machine {
     ///
     /// # Errors
     ///
-    /// As the host refuses to halt, export or resume. A failed resume is the error even when the export was taken.
-    fn back_up(&mut self) -> Result<Vec<SnapshotEntry>, HostError>;
+    /// As the host refuses to halt, export or resume: [`BackUpFailed::StillHalted`] where the resume failed, even
+    /// when the export was taken, since the host may be left halted.
+    fn back_up(&mut self) -> Result<Vec<SnapshotEntry>, BackUpFailed>;
+}
+
+/// Why a halted export failed (`T-030-06`).
+#[derive(Debug)]
+pub enum BackUpFailed {
+    /// The host refused to halt, or to export: it isn't left halted.
+    Taken(HostError),
+    /// The host's resume failed: it may be left halted, taking no submit.
+    StillHalted(HostError),
 }
 
 /// The directory the machine `settings` name keeps its store under: the served host's first argument, or the
@@ -168,14 +178,14 @@ impl<H: Host<Stm>> Machine for Hosted<H> {
         self.0.state(order)
     }
 
-    fn back_up(&mut self) -> Result<Vec<SnapshotEntry>, HostError> {
-        self.0.halt()?;
+    fn back_up(&mut self) -> Result<Vec<SnapshotEntry>, BackUpFailed> {
+        self.0.halt().map_err(BackUpFailed::Taken)?;
         let exported = self
             .0
             .export()
             .and_then(|stream| stream.collect::<Result<Vec<_>, _>>());
-        self.0.resume()?;
-        exported
+        self.0.resume().map_err(BackUpFailed::StillHalted)?;
+        exported.map_err(BackUpFailed::Taken)
     }
 }
 
@@ -349,19 +359,32 @@ impl Machine for Served {
         }
     }
 
-    fn back_up(&mut self) -> Result<Vec<SnapshotEntry>, HostError> {
-        match self.call(&Request::Halt)? {
+    fn back_up(&mut self) -> Result<Vec<SnapshotEntry>, BackUpFailed> {
+        // A halt asked and not answered may have taken: the host is then treated as left halted.
+        match self
+            .call(&Request::Halt)
+            .map_err(BackUpFailed::StillHalted)?
+        {
             Answer::Done => {}
-            other => return Err(unavailable(format!("not a halt's answer: {other:?}"))),
+            other => {
+                return Err(BackUpFailed::Taken(unavailable(format!(
+                    "not a halt's answer: {other:?}"
+                ))));
+            }
         }
         let exported = match self.call(&Request::Export) {
             Ok(Answer::Entries { entries }) => Ok(entries),
             Ok(other) => Err(unavailable(format!("not an export's answer: {other:?}"))),
             Err(e) => Err(e),
         };
-        match self.call(&Request::Resume)? {
-            Answer::Done => exported,
-            other => Err(unavailable(format!("not a resume's answer: {other:?}"))),
+        match self
+            .call(&Request::Resume)
+            .map_err(BackUpFailed::StillHalted)?
+        {
+            Answer::Done => exported.map_err(BackUpFailed::Taken),
+            other => Err(BackUpFailed::StillHalted(unavailable(format!(
+                "not a resume's answer: {other:?}"
+            )))),
         }
     }
 }

@@ -59,17 +59,24 @@ fn check_refuses_settings_missing_a_required_section_and_writes_nothing() {
     );
     assert_eq!(before, after, "check wrote nothing");
 
-    let mut missing = deployment.settings.clone();
-    missing
-        .as_object_mut()
-        .expect("an object")
-        .remove("releases")
-        .expect("the releases section");
-    let (out, before, after) = checked(&deployment, &missing);
-    assert_eq!(out.status.code(), Some(1));
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("missing field `releases`"), "{said}");
-    assert_eq!(before, after, "check wrote nothing");
+    // `backup` too, since a deployment without backups would lose every order to a restore and raise no signal
+    // (`T-030-06`, the row review of #405, M2).
+    for section in ["releases", "backup"] {
+        let mut missing = deployment.settings.clone();
+        missing
+            .as_object_mut()
+            .expect("an object")
+            .remove(section)
+            .expect("the section");
+        let (out, before, after) = checked(&deployment, &missing);
+        assert_eq!(out.status.code(), Some(1));
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains(&format!("missing field `{section}`")),
+            "{said}"
+        );
+        assert_eq!(before, after, "check wrote nothing");
+    }
 
     let mut unknown = deployment.settings.clone();
     unknown["registers"]["permissions"]

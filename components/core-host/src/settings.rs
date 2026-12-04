@@ -43,10 +43,9 @@ pub struct Settings {
     pub platform: Platform,
     /// Where the state machine's host runs.
     pub state_machine: StateMachine,
-    /// The state machine's backups (`T-030-06`): where, and how often. A host without them takes none: a development
-    /// run's; the deployment's settings name them.
-    #[serde(default)]
-    pub backup: Option<Backup>,
+    /// The state machine's backups (`T-030-06`): where, and how often. Required: a deployment that takes none would lose
+    /// every order since its start to a restore, and raise no signal (the row review of #405, M2).
+    pub backup: Backup,
     /// The operator's CA: its offline root and the intermediates accepted under it (`m4-operator-ca`), which the
     /// transport holds its callers to and Core's reader link holds each reader host to.
     pub operator_ca: OperatorCa,

@@ -13,9 +13,15 @@
 //!   ([`BackupClock`]); a backup that completes ends it. A thread of its own watches the clock ([`watch`]), so a
 //!   backup that hangs still raises it.
 //! - **The restore** ([`restore`], `rutent-core-host restore-stm SETTINGS [EXPORT]`): with the core host down, the
-//!   state machine's directory is moved aside, never removed; the export (the latest by default) is imported onto an
-//!   empty one and the host resumed; and the marker [`IMPORTED`] is written there, synced. The core host's next start
-//!   finds it, and holds for the operator each order the log has and the restored store lacks before it feeds anything.
+//!   restore's marker is written beside the state machine's directory first, saying it is importing; the directory is
+//!   moved aside, never removed; the export (the latest by default) is imported onto an empty one and the host
+//!   resumed; and only then does the marker say it imported. Each write of the marker is synced, its directory too.
+//!   The core host refuses to start on a marker that says importing, so a restore cut off anywhere is run again, and a
+//!   start never runs on a half-made store nor loses the holds (the row review of #405, L2). The next start after one
+//!   that finished holds for the operator each order the log has and the restored store lacks before it feeds
+//!   anything, and clears the marker once every hold is recorded.
+//! - **A host left halted.** A backup whose resume fails may leave the state machine halted, taking no submit: the
+//!   core host stops, and its process exits for its supervisor to start it again (the row review of #405, L3).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,9 +37,34 @@ use crate::settings;
 /// The most acknowledged work a restore may lose (`m4-backup-window`, the owner's answer of 2026-12-01): 15 minutes.
 pub const WINDOW: Duration = Duration::from_secs(15 * 60);
 
-/// The marker a restore leaves in the state machine's directory, until the core host's start has held every order the
-/// restored store lacks.
-pub const IMPORTED: &str = "imported";
+/// The suffix of the restore's marker, a file beside the state machine's directory (`stm` has `stm.restore`): it says
+/// the restore is importing, then that it imported, until the core host's start has held every order the restored
+/// store lacks.
+pub const MARKER: &str = ".restore";
+
+/// What the restore's marker says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Marker {
+    /// A restore from this backup began and hasn't finished: the store may be half made.
+    Importing(String),
+    /// A restore from this backup finished, and its holds aren't all recorded yet.
+    Imported(String),
+}
+
+/// Why a backup failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupFailed {
+    /// What failed.
+    pub why: String,
+    /// Whether the state machine may be left halted: its resume failed.
+    pub halted: bool,
+}
+
+impl std::fmt::Display for BackupFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
 
 /// The file a backup is written to, under the backups' directory.
 const PREFIX: &str = "stm-";
@@ -214,14 +245,21 @@ impl Backups {
     /// # Errors
     ///
     /// Where the host refuses the export, or the file can't be written.
-    pub fn take(&mut self, machine: &mut dyn Machine) -> Result<Taken, String> {
+    pub fn take(&mut self, machine: &mut dyn Machine) -> Result<Taken, BackupFailed> {
         let started = Instant::now();
         self.next = started + self.period;
-        let entries = machine
-            .back_up()
-            .map_err(|e| format!("the state machine's export: {e:?}"))?;
+        let entries = machine.back_up().map_err(|e| match e {
+            machine::BackUpFailed::Taken(e) => BackupFailed {
+                why: format!("the state machine's export: {e:?}"),
+                halted: false,
+            },
+            machine::BackUpFailed::StillHalted(e) => BackupFailed {
+                why: format!("the state machine's resume after its export: {e:?}"),
+                halted: true,
+            },
+        })?;
         let halted = started.elapsed();
-        let file = write(&self.dir, &entries)?;
+        let file = write(&self.dir, &entries).map_err(|why| BackupFailed { why, halted: false })?;
         self.clock.completed(Instant::now());
         let taken = Taken {
             file,
@@ -320,21 +358,19 @@ pub struct Restored {
 }
 
 /// Restores the state machine `settings` name from the backup `from`, or the latest under the backups' directory: the
-/// machine's directory moved aside, the backup imported onto an empty one and the host resumed, and [`IMPORTED`]
-/// written there, synced, naming the backup. Run with the core host down.
+/// marker written beside the machine's directory saying it is importing, the directory moved aside, the backup imported
+/// onto an empty one and the host resumed, and the marker then saying it imported, each write synced. Run with the
+/// core host down; one cut off anywhere is run again.
 ///
 /// # Errors
 ///
-/// Where there is no backup, it can't be read, the directory can't be moved, or the host refuses the import.
+/// Where there is no backup, it can't be read, the directory can't be moved, the marker can't be written, or the host
+/// refuses the import.
 pub fn restore(settings: &crate::Settings, from: Option<&Path>) -> Result<Restored, String> {
     let from = match from {
         Some(file) => file.to_path_buf(),
         None => {
-            let dir = &settings
-                .backup
-                .as_ref()
-                .ok_or("the settings name no backups, so the restore needs a file")?
-                .dir;
+            let dir = &settings.backup.dir;
             backups(dir)
                 .pop()
                 .ok_or_else(|| format!("{} holds no backup", dir.display()))?
@@ -345,6 +381,8 @@ pub fn restore(settings: &crate::Settings, from: Option<&Path>) -> Result<Restor
     let dir = machine::directory(&settings.state_machine)
         .map_err(|e| format!("{e:?}"))?
         .to_path_buf();
+    let marker = marker_of(&dir);
+    write_marker(&marker, &Marker::Importing(from.display().to_string()))?;
     let moved = if dir.exists() {
         let millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -360,12 +398,8 @@ pub fn restore(settings: &crate::Settings, from: Option<&Path>) -> Result<Restor
     };
     machine::import(&settings.state_machine, entries)
         .map_err(|e| format!("the import of {}: {e:?}", from.display()))?;
-    let marker = dir.join(IMPORTED);
-    std::fs::write(&marker, format!("{}\n", from.display())).map_err(|e| failed(&marker, e))?;
-    std::fs::File::open(&marker)
-        .and_then(|f| f.sync_all())
-        .map_err(|e| failed(&marker, e))?;
     sync_dir(&dir)?;
+    write_marker(&marker, &Marker::Imported(from.display().to_string()))?;
     Ok(Restored {
         from,
         entries: count,
@@ -373,24 +407,65 @@ pub fn restore(settings: &crate::Settings, from: Option<&Path>) -> Result<Restor
     })
 }
 
-/// The backup a restore imported, where the machine's directory still holds [`IMPORTED`].
-pub fn imported(settings: &settings::StateMachine) -> Option<String> {
-    let dir = machine::directory(settings).ok()?;
-    std::fs::read_to_string(dir.join(IMPORTED))
-        .ok()
-        .map(|text| text.trim().to_owned())
+/// The restore's marker beside `dir`, the state machine's directory.
+fn marker_of(dir: &Path) -> PathBuf {
+    let name = dir
+        .file_name()
+        .map_or_else(|| "stm".into(), |n| n.to_string_lossy().into_owned());
+    dir.with_file_name(format!("{name}{MARKER}"))
 }
 
-/// Removes [`IMPORTED`], once every hold it called for is recorded, the directory synced.
+/// Writes `said` to the marker at `path`: to a file beside it, synced, renamed into place, its directory synced.
+fn write_marker(path: &Path, said: &Marker) -> Result<(), String> {
+    let text = match said {
+        Marker::Importing(from) => format!("importing {from}\n"),
+        Marker::Imported(from) => format!("imported {from}\n"),
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| failed(parent, e))?;
+    }
+    let partial = path.with_extension("restore-partial");
+    std::fs::write(&partial, text).map_err(|e| failed(&partial, e))?;
+    std::fs::File::open(&partial)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| failed(&partial, e))?;
+    std::fs::rename(&partial, path).map_err(|e| failed(path, e))?;
+    path.parent().map_or(Ok(()), sync_dir)
+}
+
+/// What the restore's marker beside the machine `settings` name says, if there is one.
+pub fn marker(settings: &settings::StateMachine) -> Option<Marker> {
+    let dir = machine::directory(settings).ok()?;
+    let text = std::fs::read_to_string(marker_of(dir)).ok()?;
+    let text = text.trim();
+    if let Some(from) = text.strip_prefix("imported ") {
+        Some(Marker::Imported(from.to_owned()))
+    } else {
+        // A marker that says anything else is a restore not known to have finished.
+        Some(Marker::Importing(
+            text.strip_prefix("importing ").unwrap_or(text).to_owned(),
+        ))
+    }
+}
+
+/// The backup a finished restore imported, while the marker says so.
+pub fn imported(settings: &settings::StateMachine) -> Option<String> {
+    match marker(settings)? {
+        Marker::Imported(from) => Some(from),
+        Marker::Importing(_) => None,
+    }
+}
+
+/// Removes the restore's marker, once every hold it called for is recorded, its directory synced.
 ///
 /// # Errors
 ///
 /// Where it can't be removed.
 pub fn clear_imported(settings: &settings::StateMachine) -> Result<(), String> {
     let dir = machine::directory(settings).map_err(|e| format!("{e:?}"))?;
-    let marker = dir.join(IMPORTED);
+    let marker = marker_of(dir);
     match std::fs::remove_file(&marker) {
-        Ok(()) => sync_dir(dir),
+        Ok(()) => marker.parent().map_or(Ok(()), sync_dir),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(failed(&marker, e)),
     }

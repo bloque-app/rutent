@@ -389,12 +389,11 @@ pub fn serve_with(
         }
         // The state machine's backup, on this thread, between calls (`T-030-06`).
         if host.backup_due(now) {
-            host.back_up();
+            // A failure is written by the host; one that stopped it ends the loop below, as a store's does.
+            let _ = host.back_up();
             continue;
         }
-        let wait = host
-            .backup_wait(now)
-            .map_or(timer.wait(now), |backup| backup.min(timer.wait(now)));
+        let wait = host.backup_wait(now).min(timer.wait(now));
         match asked.recv_timeout(wait.min(LISTEN)) {
             Ok(call) => {
                 let (status, body) =

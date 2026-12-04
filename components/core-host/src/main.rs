@@ -108,9 +108,8 @@ fn main() -> ExitCode {
     // A tick that hangs raises the late signal while it runs, from a thread of its own (`T-030-04`).
     let _watchdog = rutent_core_host::timer::watch(timer.running(), timer.period());
     // A backup that hangs, or that never completes, raises the late signal from a thread of its own (`T-030-06`).
-    let _backups = host
-        .backup_clock()
-        .map(|clock| rutent_core_host::backup::watch(clock, std::time::Duration::from_secs(1)));
+    let _backups =
+        rutent_core_host::backup::watch(host.backup_clock(), std::time::Duration::from_secs(1));
     match serve(&mut host, &asked, &mut timer, || false) {
         Served::Stopped(why) => {
             eprintln!("{why}");

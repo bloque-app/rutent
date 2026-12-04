@@ -248,7 +248,7 @@ pub struct CoreHost {
     /// The timer's settings: a live cadence shorter than its period is refused (`T-030-04`).
     pub(crate) tick: crate::settings::Tick,
     /// The state machine's backups, where the settings name them (`T-030-06`).
-    pub(crate) backups: Option<crate::backup::Backups>,
+    pub(crate) backups: crate::backup::Backups,
     /// Where the state machine's host runs, whose directory a restore leaves its marker in (`T-030-06`).
     pub(crate) state_machine: crate::settings::StateMachine,
     /// Orders released from their hold since the state machine's restore whose inputs aren't all fed yet (`T-030-06`).
@@ -412,8 +412,14 @@ impl CoreHost {
         for (setting, address) in &settings.readers.hosts {
             readers = readers.with_host(setting, *address);
         }
-        if let Some(backup) = &settings.backup {
-            crate::backup::check(backup).map_err(StartRefused::Backup)?;
+        crate::backup::check(&settings.backup).map_err(StartRefused::Backup)?;
+        // A restore cut off before it finished leaves a store that may be half made: it is run again first.
+        if let Some(crate::backup::Marker::Importing(from)) =
+            crate::backup::marker(&settings.state_machine)
+        {
+            return Err(StartRefused::Restore(format!(
+                "the state machine's restore from {from} didn't finish: run restore-stm again"
+            )));
         }
         let feed =
             Feed::new(machine::open(&settings.state_machine).map_err(StartRefused::StateMachine)?);
@@ -512,9 +518,10 @@ impl CoreHost {
             feed_stalled: None,
             checkpoints_pending: 0,
             tick: settings.tick,
-            backups: settings.backup.as_ref().map(|backup| {
-                crate::backup::Backups::new(backup, crate::backup::BackupClock::new())
-            }),
+            backups: crate::backup::Backups::new(
+                &settings.backup,
+                crate::backup::BackupClock::new(),
+            ),
             state_machine: settings.state_machine.clone(),
             released_unfed: BTreeSet::new(),
         };
@@ -962,32 +969,42 @@ impl CoreHost {
         }
     }
 
-    /// Whether a backup of the state machine is due at `now` (`T-030-06`): never for a host whose settings name none,
-    /// nor for a stopped one.
+    /// Whether a backup of the state machine is due at `now` (`T-030-06`): never for a stopped host.
     pub fn backup_due(&self, now: std::time::Instant) -> bool {
-        self.stopped.is_none() && self.backups.as_ref().is_some_and(|b| b.due(now))
+        self.stopped.is_none() && self.backups.due(now)
     }
 
-    /// How long until the next backup is due, at `now`, where the settings name backups.
-    pub fn backup_wait(&self, now: std::time::Instant) -> Option<std::time::Duration> {
-        self.backups.as_ref().map(|b| b.wait(now))
+    /// How long until the next backup is due, at `now`.
+    pub fn backup_wait(&self, now: std::time::Instant) -> std::time::Duration {
+        self.backups.wait(now)
     }
 
     /// The clock the backups' late signal reads, for a thread of its own to watch ([`crate::backup::watch`]).
-    pub fn backup_clock(&self) -> Option<crate::backup::BackupClock> {
-        self.backups.as_ref().map(|b| b.clock().clone())
+    pub fn backup_clock(&self) -> crate::backup::BackupClock {
+        self.backups.clock().clone()
     }
 
-    /// Takes a backup of the state machine now, where the settings name backups (`T-030-06`). It runs on the thread
-    /// that holds Core, so nothing is fed while the host is halted; a backup that fails is written to the standard
-    /// error, and the late signal comes once the window passes with none taken.
-    pub fn back_up(&mut self) -> Option<Result<crate::backup::Taken, String>> {
-        let backups = self.backups.as_mut()?;
-        let taken = backups.take(self.feed.machine());
-        if let Err(why) = &taken {
-            eprintln!("rutent-core-host: the state machine's backup failed: {why}");
+    /// Takes a backup of the state machine now (`T-030-06`). It runs on the thread that holds Core, so nothing is fed
+    /// while the host is halted; a backup that fails is written to the standard error, and the late signal comes once
+    /// the window passes with none taken. One whose resume failed may leave the state machine halted, taking no
+    /// submit: the host stops, and its process exits for its supervisor to start it again (the row review of #405,
+    /// L3).
+    ///
+    /// # Errors
+    ///
+    /// As the backup fails.
+    pub fn back_up(&mut self) -> Result<crate::backup::Taken, crate::backup::BackupFailed> {
+        let taken = self.backups.take(self.feed.machine());
+        if let Err(failed) = &taken {
+            eprintln!("rutent-core-host: the state machine's backup failed: {failed}");
+            if failed.halted && self.stopped.is_none() {
+                self.stopped = Some(format!(
+                    "the state machine may be left halted after a backup: {}",
+                    failed.why
+                ));
+            }
         }
-        Some(taken)
+        taken
     }
 
     /// One tick of Core's schedule: each job due on Core's clock, Core's own body of it over the host's ports. The

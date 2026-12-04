@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use rutent_contracts::state_machine::host::{Delivery, HostError, SnapshotEntry};
 use rutent_contracts::state_machine::{Id, Order, RecordedInput};
-use rutent_core_host::backup::{self, BackupClock, BackupRefused, Backups, IMPORTED, WINDOW};
-use rutent_core_host::machine::{self, Feed, Machine};
+use rutent_core_host::backup::{self, BackupClock, BackupRefused, Backups, Marker, WINDOW};
+use rutent_core_host::machine::{self, BackUpFailed, Feed, Machine};
 use rutent_core_host::settings::Backup;
 use rutent_core_host::{CoreHost, host::StartRefused};
 use serde_json::json;
@@ -46,8 +46,31 @@ impl Machine for Submitted {
         Ok(None)
     }
 
-    fn back_up(&mut self) -> Result<Vec<SnapshotEntry>, HostError> {
+    fn back_up(&mut self) -> Result<Vec<SnapshotEntry>, BackUpFailed> {
         Ok(Vec::new())
+    }
+}
+
+/// A host whose resume after an export fails, so it may be left halted.
+struct StaysHalted;
+
+impl Machine for StaysHalted {
+    fn submit(&mut self, _: RecordedInput) -> Result<Delivery, HostError> {
+        Err(HostError::Halted)
+    }
+
+    fn orders(&mut self) -> Result<Vec<Id>, HostError> {
+        Ok(Vec::new())
+    }
+
+    fn state(&mut self, _order: &Id) -> Result<Option<Order>, HostError> {
+        Ok(None)
+    }
+
+    fn back_up(&mut self) -> Result<Vec<SnapshotEntry>, BackUpFailed> {
+        Err(BackUpFailed::StillHalted(HostError::Unavailable {
+            reason: "the resume failed".to_owned(),
+        }))
     }
 }
 
@@ -107,14 +130,14 @@ fn backup_runs_at_least_every_fifteen_minutes_and_a_late_one_raises_a_signal() {
     );
     std::thread::sleep(Duration::from_millis(150));
     assert!(host.backup_due(Instant::now()));
-    let taken = host.back_up().expect("backups are named").expect("taken");
+    let taken = host.back_up().expect("taken");
     assert!(taken.file.exists(), "{taken:?}");
     assert!(
         !host.backup_due(Instant::now()),
         "the next is a period away"
     );
     std::thread::sleep(Duration::from_millis(150));
-    let second = host.back_up().expect("named").expect("taken");
+    let second = host.back_up().expect("taken");
     assert_eq!(backup::backups(&backups), vec![taken.file, second.file]);
 
     // The late signal, on a window of 100 ms: raised once while none completes, ended when one does.
@@ -150,13 +173,10 @@ fn state_machine_restored_from_a_backup_holds_what_the_backup_held_and_the_next_
     let backups = deployment.dir.join("backups");
     deployment.settings["backup"] = json!({ "dir": backups, "period_ms": 60_000 });
     let settings = deployment.settings();
-    let stm = machine::directory(&settings.state_machine)
-        .expect("a directory")
-        .to_path_buf();
     {
         let mut host = machine::open(&settings.state_machine).expect("the store");
         host.submit(input("ord-1", "rec-1")).expect("recorded");
-        let mut taken = Backups::new(settings.backup.as_ref().unwrap(), BackupClock::new());
+        let mut taken = Backups::new(&settings.backup, BackupClock::new());
         taken.take(&mut *host).expect("the backup");
         host.submit(input("ord-2", "rec-2"))
             .expect("recorded after it");
@@ -171,7 +191,11 @@ fn state_machine_restored_from_a_backup_holds_what_the_backup_held_and_the_next_
     let restored = backup::restore(&settings, None).expect("restored");
     let moved = restored.moved.expect("the directory it replaced");
     assert!(moved.exists(), "moved aside, never removed");
-    assert!(stm.join(IMPORTED).exists(), "the marker");
+    assert_eq!(
+        backup::marker(&settings.state_machine),
+        Some(Marker::Imported(restored.from.display().to_string())),
+        "the marker, beside the directory"
+    );
     assert_eq!(
         backup::imported(&settings.state_machine).as_deref(),
         Some(restored.from.to_string_lossy().as_ref())
@@ -226,4 +250,71 @@ fn feed_passes_over_a_held_orders_inputs_and_feeds_them_from_the_first_once_it_i
         *submitted.borrow(),
         ["rec-a1", "rec-a2", "rec-h1", "rec-h2"]
     );
+}
+
+/// A backup whose resume fails says the state machine may be left halted, which stops the core host for its supervisor
+/// to start again (`T-030-06`, the row review of #405, L3); one whose export alone fails leaves it running.
+// verifies: NFR-6
+#[test]
+fn backup_whose_resume_fails_says_the_state_machine_may_be_left_halted() {
+    let deployment = Deployment::new("backup-halted");
+    let settings = deployment.settings();
+    let mut backups = Backups::new(&settings.backup, BackupClock::new());
+    let failed = backups.take(&mut StaysHalted).expect_err("no backup");
+    assert!(failed.halted, "{failed}");
+    let taken = backups
+        .take(&mut Submitted(Rc::new(RefCell::new(Vec::new()))))
+        .expect("a backup of a host that resumes");
+    assert_eq!(taken.entries, 0);
+}
+
+/// A restore cut off before it finished leaves the marker saying it is importing: the core host refuses to start on
+/// the store it may have half made, and the restore run again finishes, after which the host starts and clears the
+/// marker (`T-030-06`, the row review of #405, L2).
+// verifies: NFR-6, INV-8
+#[test]
+fn restore_cut_off_before_it_finished_refuses_the_start_until_it_is_run_again() {
+    let mut deployment = Deployment::new("restore-cut-off");
+    let backups = deployment.dir.join("backups");
+    deployment.settings["backup"] = json!({ "dir": backups, "period_ms": 60_000 });
+    let settings = deployment.settings();
+    {
+        let mut host = machine::open(&settings.state_machine).expect("the store");
+        host.submit(input("ord-1", "rec-1")).expect("recorded");
+        let mut taken = Backups::new(&settings.backup, BackupClock::new());
+        taken.take(&mut *host).expect("the backup");
+    }
+    // Cut off after the marker said it was importing: the directory moved aside, nothing imported.
+    let stm = machine::directory(&settings.state_machine)
+        .expect("a directory")
+        .to_path_buf();
+    let name = stm
+        .file_name()
+        .expect("a name")
+        .to_string_lossy()
+        .into_owned();
+    std::fs::write(
+        stm.with_file_name(format!("{name}{}", backup::MARKER)),
+        "importing a backup\n",
+    )
+    .expect("the marker");
+    std::fs::rename(&stm, stm.with_file_name(format!("{name}.before-restore-0")))
+        .expect("moved aside");
+    assert_eq!(
+        backup::marker(&settings.state_machine),
+        Some(Marker::Importing("a backup".to_owned()))
+    );
+    assert_eq!(backup::imported(&settings.state_machine), None);
+    assert!(matches!(
+        CoreHost::start(&settings),
+        Err(StartRefused::Restore(why)) if why.contains("run restore-stm again")
+    ));
+
+    backup::restore(&settings, None).expect("run again, it finishes");
+    assert!(matches!(
+        backup::marker(&settings.state_machine),
+        Some(Marker::Imported(_))
+    ));
+    CoreHost::start(&settings).expect("the host starts on the restored store");
+    assert_eq!(backup::marker(&settings.state_machine), None, "cleared");
 }
