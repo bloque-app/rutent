@@ -393,6 +393,10 @@ pub fn serve_with(
             let _ = host.back_up();
             continue;
         }
+        if host.cold_sweep_due(now) {
+            host.sweep_cold();
+            continue;
+        }
         let wait = host.backup_wait(now).min(timer.wait(now));
         match asked.recv_timeout(wait.min(LISTEN)) {
             Ok(call) => {

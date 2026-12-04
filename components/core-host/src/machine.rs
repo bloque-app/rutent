@@ -63,6 +63,15 @@ pub trait Machine {
     /// As the host refuses to halt, export or resume: [`BackUpFailed::StillHalted`] where the resume failed, even
     /// when the export was taken, since the host may be left halted.
     fn back_up(&mut self) -> Result<Vec<SnapshotEntry>, BackUpFailed>;
+    /// Moves the archive rows of ended orders to the state machine's cold store, off the replicas (`T-030-06` (5)):
+    /// how many. A host with no cold store, the purpose-built one, moves none.
+    ///
+    /// # Errors
+    ///
+    /// As the host fails: the rows before the one that failed are moved, and that one is still held.
+    fn sweep_cold(&mut self) -> Result<u64, HostError> {
+        Ok(0)
+    }
 }
 
 /// Why a halted export failed (`T-030-06`).
@@ -201,6 +210,7 @@ enum Request<'a> {
     Halt,
     Resume,
     Export,
+    SweepCold,
 }
 
 /// One answer on the wire (`rutent-stm-vos-wire`'s `Answer`).
@@ -213,6 +223,7 @@ enum Answer {
     Orders { orders: Vec<Id> },
     State { state: Option<Order> },
     Entries { entries: Vec<SnapshotEntry> },
+    Swept { dropped: u64 },
     Failed { error: WireError },
 }
 
@@ -385,6 +396,13 @@ impl Machine for Served {
             other => Err(BackUpFailed::StillHalted(unavailable(format!(
                 "not a resume's answer: {other:?}"
             )))),
+        }
+    }
+
+    fn sweep_cold(&mut self) -> Result<u64, HostError> {
+        match self.call(&Request::SweepCold)? {
+            Answer::Swept { dropped, .. } => Ok(dropped),
+            other => Err(unavailable(format!("not a sweep's answer: {other:?}"))),
         }
     }
 }

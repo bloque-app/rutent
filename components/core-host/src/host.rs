@@ -253,6 +253,8 @@ pub struct CoreHost {
     pub(crate) state_machine: crate::settings::StateMachine,
     /// Orders released from their hold since the state machine's restore whose inputs aren't all fed yet (`T-030-06`).
     pub(crate) released_unfed: BTreeSet<String>,
+    /// The cold store's sweep: its period, and when it is next due (`T-030-06` (5)).
+    pub(crate) cold_sweep: Option<(std::time::Duration, std::time::Instant)>,
     pub(crate) schedule: Schedule,
     pub(crate) checkpoints: Checkpointer<LogStore, LogsRead, LogStore>,
     /// The publication point the checkpoints and their openings are written to.
@@ -524,6 +526,10 @@ impl CoreHost {
             ),
             state_machine: settings.state_machine.clone(),
             released_unfed: BTreeSet::new(),
+            cold_sweep: settings.cold_sweep.as_ref().map(|sweep| {
+                let period = std::time::Duration::from_millis(sweep.period_ms.max(1));
+                (period, std::time::Instant::now() + period)
+            }),
         };
         // 7. Core reopens from its log, before it takes a call.
         host.reopen_core()?;
@@ -977,6 +983,31 @@ impl CoreHost {
     /// How long until the next backup is due, at `now`.
     pub fn backup_wait(&self, now: std::time::Instant) -> std::time::Duration {
         self.backups.wait(now)
+    }
+
+    /// Whether the cold store's sweep is due at `now` (`T-030-06` (5)).
+    pub fn cold_sweep_due(&self, now: std::time::Instant) -> bool {
+        self.stopped.is_none() && self.cold_sweep.is_some_and(|(_, next)| now >= next)
+    }
+
+    /// Moves the archive rows of ended orders to the state machine's cold store now, on the thread that holds Core:
+    /// how many. A sweep that fails is written to the standard error, and the next is due a period on.
+    pub fn sweep_cold(&mut self) -> Option<Result<u64, String>> {
+        let (period, next) = self.cold_sweep.as_mut()?;
+        *next = std::time::Instant::now() + *period;
+        let swept = self
+            .feed
+            .machine()
+            .sweep_cold()
+            .map_err(|e| format!("{e:?}"));
+        match &swept {
+            Ok(0) => {}
+            Ok(dropped) => {
+                eprintln!("rutent-core-host: {dropped} archive rows moved to the cold store");
+            }
+            Err(why) => eprintln!("rutent-core-host: the cold store's sweep stopped: {why}"),
+        }
+        Some(swept)
     }
 
     /// The clock the backups' late signal reads, for a thread of its own to watch ([`crate::backup::watch`]).
