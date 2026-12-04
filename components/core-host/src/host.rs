@@ -45,7 +45,7 @@
 //!   row of `F-030`, which `T-033-01`'s drill checks (`F-030`'s notes).
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use rutent_contracts::core_internal::calls::{AppendFailure, GeneralEntry, KeptStatements, Log};
@@ -143,6 +143,9 @@ pub enum StartRefused {
     FirstStart(String),
     /// The backups' settings: a period of zero, or longer than the 15-minute window (`T-030-06`).
     Backup(crate::backup::BackupRefused),
+    /// The first start on a restored state machine couldn't hold what the restore lost, or clear the restore's marker
+    /// once it had (`T-030-06`).
+    Restore(String),
 }
 
 impl std::fmt::Display for StartRefused {
@@ -246,6 +249,10 @@ pub struct CoreHost {
     pub(crate) tick: crate::settings::Tick,
     /// The state machine's backups, where the settings name them (`T-030-06`).
     pub(crate) backups: Option<crate::backup::Backups>,
+    /// Where the state machine's host runs, whose directory a restore leaves its marker in (`T-030-06`).
+    pub(crate) state_machine: crate::settings::StateMachine,
+    /// Orders released from their hold since the state machine's restore whose inputs aren't all fed yet (`T-030-06`).
+    pub(crate) released_unfed: BTreeSet<String>,
     pub(crate) schedule: Schedule,
     pub(crate) checkpoints: Checkpointer<LogStore, LogsRead, LogStore>,
     /// The publication point the checkpoints and their openings are written to.
@@ -508,6 +515,8 @@ impl CoreHost {
             backups: settings.backup.as_ref().map(|backup| {
                 crate::backup::Backups::new(backup, crate::backup::BackupClock::new())
             }),
+            state_machine: settings.state_machine.clone(),
+            released_unfed: BTreeSet::new(),
         };
         // 7. Core reopens from its log, before it takes a call.
         host.reopen_core()?;
@@ -780,10 +789,64 @@ impl CoreHost {
                 );
             }
         }
+        // The state machine restored from a backup (`T-030-06`): what the restore lost is held for the operator before
+        // anything is run or fed.
+        self.hold_what_the_restore_lost()?;
         // What each started order runs on, rebuilt by Core's own resume from the parts, all rebuilt now (`T-020-61`).
         rutent_core_orch::schedule::resume(&mut crate::ports::Due(self));
         self.fed();
         Ok(())
+    }
+
+    /// On the first start after the state machine's restore, where its directory holds the restore's marker
+    /// (`T-030-06`, the milestone reviewer's ruling of 2026-12-04): each order whose inputs the log holds and the restored
+    /// store has no record of is held for the operator, an `order_held` entry each, under one fresh restore id; an order
+    /// the log holds a hold of already isn't held twice. The marker is cleared only once every hold is recorded, so a
+    /// start that stops between the two compares again. Orders the store has are fed from the log as on any start,
+    /// inputs newer than the backup included.
+    fn hold_what_the_restore_lost(&mut self) -> Result<(), StartRefused> {
+        let Some(from) = crate::backup::imported(&self.state_machine) else {
+            return Ok(());
+        };
+        let stored: BTreeSet<String> = self
+            .feed
+            .machine()
+            .orders()
+            .map_err(StartRefused::StateMachine)?
+            .iter()
+            .map(|order| order.as_str().to_owned())
+            .collect();
+        let logged: BTreeSet<String> = machine::inputs_of(self.log.borrow().entries())
+            .iter()
+            .map(|input| input.subject.order.as_str().to_owned())
+            .collect();
+        let restore = rutent_core_orch::rounds::Fresh::id(&mut self.fresh);
+        for order in logged.difference(&stored) {
+            if self.intake.restored_holds().contains_key(order) {
+                continue;
+            }
+            let id = id(order)?;
+            let hold = rutent_core_orch::restored::hold(
+                &mut self.general,
+                &self.core,
+                &self.clock,
+                &id,
+                &restore,
+            )
+            .map_err(|e| StartRefused::Restore(format!("holding {order}: {e:?}")))?;
+            self.intake.hold_restored(&id, hold);
+            eprintln!(
+                "rutent-core-host: order {order} is held for the operator: the state machine restored from {from} has no record of it"
+            );
+        }
+        crate::backup::clear_imported(&self.state_machine).map_err(StartRefused::Restore)
+    }
+
+    /// Feeds an order released from its hold since the state machine's restore its inputs, from the first
+    /// (`T-030-06`); one the host fails is fed again on the next call.
+    pub(crate) fn feed_released(&mut self, order: &str) {
+        self.released_unfed.insert(order.to_owned());
+        self.fed();
     }
 
     /// Feeds the state machine every input the log took that it wasn't fed. A host that fails leaves what follows for the
@@ -792,7 +855,24 @@ impl CoreHost {
     /// starts, so the replicas falling behind the log is seen (`T-033-02` makes it a signal).
     pub(crate) fn fed(&mut self) {
         let inputs = machine::inputs_of(self.log.borrow().entries());
-        match self.feed.feed(&inputs) {
+        let mut released = Ok(());
+        for order in std::mem::take(&mut self.released_unfed) {
+            match self.feed.feed_order(&inputs, &order) {
+                Ok(()) => {}
+                Err(why) => {
+                    released = Err(format!("the inputs of {order}, released: {why:?}"));
+                    self.released_unfed.insert(order);
+                }
+            }
+        }
+        if let Err(why) = released {
+            eprintln!("rutent-core-host: the state machine's host refused {why}");
+        }
+        let held = self.intake.restored_holds().clone();
+        match self
+            .feed
+            .feed(&inputs, &|order: &str| held.contains_key(order))
+        {
             Ok(()) => self.feed_stalled = None,
             Err(why) => {
                 let why = format!("input {} of the log: {why:?}", self.feed.fed());
