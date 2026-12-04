@@ -1,7 +1,8 @@
 //! The VOS host server (`T-024-02`): one host of the host contract, `Stm` on a cluster of VOS nodes, served over
 //! the wire (`rutent-stm-vos-wire`) on standard input and output, for a caller that can't link VOS.
 //!
-//! Usage: `rutent-stm-vos-serve DIR REPLICAS [--spares N] [--host-check PROGRAM [ARG...]]`, with `../test.sh`'s variables naming the node, the agent and the
+//! Usage: `rutent-stm-vos-serve DIR REPLICAS [--spares N] [--cold DIR [--cold-share PERCENT]] [--host-check PROGRAM
+//! [ARG...]]`, with `../test.sh`'s variables naming the node, the agent and the
 //! program (`VOS_BIN`, `VOS_AGENT_ELF`, `STM_PROGRAM_ELF`). The cluster lives under `DIR`, and its nodes stop when the
 //! server does. The first call opens the host or imports one; each later one is a host call. A cluster already under
 //! `DIR` is reattached, never wiped: an open starts its nodes again on their own data, its members must be the ones
@@ -15,6 +16,11 @@
 //! before the node starts. A reattach starts the replicas whose hosts pass, if they are a majority, and for each
 //! one that doesn't, says which and why on standard error as the replica-health signal (`T-033-02` exports it), so a
 //! degraded cluster is never silent. A `Replace` that leaves a replica not running says so the same way.
+//!
+//! The cold store (`T-030-06` (5)): `--cold` names its directory, off the replicas, where `SweepCold` moves ended
+//! orders' archive rows, each dropped from the actor only once it is held there, and from where every read of one
+//! comes back checked. It deletes nothing (`vos-storage-bound`); once its volume is more than `--cold-share` percent in
+//! use (80 by default, `T-033-01`'s runbook) a sweep writes the volume signal to its standard error.
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -33,10 +39,18 @@ fn var(name: &str) -> PathBuf {
     )
 }
 
-const USAGE: &str =
-    "usage: rutent-stm-vos-serve DIR REPLICAS [--spares N] [--host-check PROGRAM [ARG...]]";
+const USAGE: &str = "usage: rutent-stm-vos-serve DIR REPLICAS [--spares N] [--cold DIR [--cold-share PERCENT]] [--host-check PROGRAM [ARG...]]";
 
-fn config(replicas: usize, spares: usize, host_check: Option<HostCheck>) -> ClusterConfig {
+/// The share of the cold store's volume in use past which a sweep raises the volume signal, by default (`T-030-06`,
+/// the milestone reviewer's ruling of 2026-12-04).
+const COLD_SHARE: u8 = 80;
+
+fn config(
+    replicas: usize,
+    spares: usize,
+    host_check: Option<HostCheck>,
+    cold: Option<PathBuf>,
+) -> ClusterConfig {
     let facts = Facts::read();
     let backend = if std::env::var("VOS_DEV").is_ok_and(|v| v == "1") {
         Backend::Interpreter
@@ -65,6 +79,34 @@ fn config(replicas: usize, spares: usize, host_check: Option<HostCheck>) -> Clus
         wait: Duration::from_secs(60),
         strace: None,
         host_check,
+        cold,
+    }
+}
+
+/// Moves what the cold store takes, and raises the volume signal past `share` percent.
+fn sweep(host: &mut VosHost, share: u8) -> Answer {
+    let Some(cold) = host.cold.clone() else {
+        return Answer::Failed {
+            error: HostError::Unavailable {
+                reason: "this server names no cold store".to_owned(),
+            }
+            .into(),
+        };
+    };
+    let swept = host.sweep_cold(&cold);
+    let used = cold.share_used().map_or(0, |u| (u * 100.0).round() as u8);
+    if used > share {
+        eprintln!(
+            "rutent-stm-vos-serve: signal: cold store volume: {used}% in use, past its {share}% ({})",
+            cold.dir.display()
+        );
+    }
+    match swept {
+        Ok(swept) => Answer::Swept {
+            dropped: swept.dropped,
+            used_percent: used,
+        },
+        Err(e) => Answer::Failed { error: e.into() },
     }
 }
 
@@ -103,7 +145,7 @@ fn replica_health(host: &VosHost) {
     }
 }
 
-fn answer(host: &mut VosHost, request: Request) -> Answer {
+fn answer(host: &mut VosHost, request: Request, share: u8) -> Answer {
     let failed = |e: HostError| Answer::Failed { error: e.into() };
     match request {
         Request::Open | Request::Import { .. } => failed(HostError::Unavailable {
@@ -156,6 +198,7 @@ fn answer(host: &mut VosHost, request: Request) -> Answer {
             }
             Err(reason) => failed(HostError::Unavailable { reason }),
         },
+        Request::SweepCold => sweep(host, share),
         Request::Stop => Answer::Done,
     }
 }
@@ -166,9 +209,19 @@ fn main() {
     let replicas: usize = args.next().and_then(|n| n.parse().ok()).expect(USAGE);
     let mut spares = 0;
     let mut host_check = None;
+    let mut cold = None;
+    let mut share = COLD_SHARE;
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--spares" => spares = args.next().and_then(|n| n.parse().ok()).expect(USAGE),
+            "--cold" => cold = Some(PathBuf::from(args.next().expect(USAGE))),
+            "--cold-share" => {
+                share = args
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .filter(|n| *n <= 100)
+                    .expect(USAGE);
+            }
             "--host-check" => {
                 host_check = Some(HostCheck {
                     program: PathBuf::from(args.next().expect(USAGE)),
@@ -178,7 +231,7 @@ fn main() {
             _ => panic!("{USAGE}"),
         }
     }
-    let mut harness = VosHarness::<Stm>::new(config(replicas, spares, host_check), dir, "h");
+    let mut harness = VosHarness::<Stm>::new(config(replicas, spares, host_check, cold), dir, "h");
     // A cluster left by an earlier run is reattached, its members checked before any node starts.
     let attached = if harness.attachable() {
         match harness.attach() {
@@ -253,7 +306,7 @@ fn main() {
         let Ok(line) = line else { break };
         let request: Request = serde_json::from_str(&line).expect("a request");
         let stop = request == Request::Stop;
-        send(&answer(&mut host, request));
+        send(&answer(&mut host, request, share));
         if stop {
             break;
         }
