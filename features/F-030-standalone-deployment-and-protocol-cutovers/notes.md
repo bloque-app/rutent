@@ -1308,6 +1308,46 @@ stays partial until that control is an admitted release. **Follow-up: the contro
   `core_host_refuses_a_proxy_set_up_for_another_deployment`,
   `release_assertion_made_for_another_deployment_is_refused_for_its_context`.
 
+### Parts 2 and 4: the link and the certificate's rotation (the engineer's (b′), 2026-12-04)
+
+Core opens its link to the reader host only for a listed network, and the standalone deployment listed none. A
+loopback RPC stand-in can't be reached: the reader host's egress refuses every special-purpose address after
+resolution (`SPECIAL_PURPOSE`: loopback, private and every documentation range), and loosening that rule is out. So
+a CI run lists `T-031-03`'s EVM reader at a pool under RFC 2606's `.invalid`, which never resolves. The reader never
+starts, and the reader host answers Core with the reader's signed refusal, so Core's link is exercised end to end.
+
+- **The transport lists and delists a public network** (`list_public_network`, `delist_public_network`): Core's own
+  `change_public_network`, under the permissions it already checks, with no new action, permission or shape (the
+  engineer's ruling). Tests in `core-host`'s `tests/networks.rs`: an operator lists and delists; a caller without the
+  permission is refused; a listing survives a restart.
+- **`make --listed-reader invalid-evm-pool`**, passed by `deployment.yml` alone. It writes:
+  - the reader in `reader-host.json`;
+  - its statement key's seed, which the key store holds at `secret/data/rutent/readers/keys/<reader>/<public key>`;
+  - the listing in `harness.json`.
+  A run made without it names no `.invalid` endpoint (`make_without_the_ci_switch_writes_no_invalid_endpoint`, the
+  engineer's condition). `rutent-evm-reader` joins the release manifest. The reader host's certificate also names
+  `reader-host.rutent.internal`, since a listing's subject name has two labels. `T-031-03`'s reader configuration is
+  written here; its code is unchanged.
+- **The reader host records each link from Core**, and the address it came from (`F-015`'s `link.rs`).
+- **The supervisor:**
+  - `reader-host-cert RUN first|next|other-ca`: the leaves issued at `make`, since nothing is issued once a run is
+    made;
+  - `reader-link-handshake RUN none|stranger|operator|core`: a TLS handshake from outside Core, with Core's own
+    certificate as the control.
+
+Checked locally against a reader host on a run:
+- the handshake is refused for none, stranger and operator, and accepted for core;
+- with the next leaf it is accepted, with the other-CA leaf refused, and with the first put back accepted again.
+
+Tests in `deployment/bdd/tests/reader_host.rs`:
+- `reader_hosts_port_answers_cores_network_and_refuses_any_other`
+- `reader_host_sees_cores_own_address_through_the_deployments_path`
+- `reader_hosts_certificate_rotates_with_no_listing_change`
+
+The network rule in front of the port and the TCP pass-through are `T-030-12`'s by name.
+
+Part 3, the memory check, is still to build; the milestone reviewer was asked, 2026-12-04.
+
 ## T-030-08: running REQ-PRT-2's and REQ-PRT-4's cutovers in production (partial)
 
 Built by builder C. The milestone reviewer's rulings of 2026-12-04 are in `agents/builder-c/T-030-08-RULING.md`.
