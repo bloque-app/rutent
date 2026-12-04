@@ -9,7 +9,9 @@ as `T-030-02`'s row does, and the live EVM run waits on `act-evm-test-endpoints`
 ### What runs on the deployment now
 
 The tests are in `deployment/bdd/tests/`, run by the deployment's workflow against the standalone deployment
-through its transport alone (`rutent-core-call`), its processes controlled through `rutent-standalone`.
+through its transport alone (`rutent-core-call`), its processes controlled through `rutent-standalone`. They passed in
+the deployment's run 47323464599, on this branch's push at `795961a2` (the state machine on VOS), every test of the
+deployment's workspace with them.
 
 - `authenticated_caller_on_the_deployment_is_still_refused_where_policy_denies` (`AC-25`, `REQ-AUZ-1`), in
   `policy.rs`: the regulator's examiner setting the operator's fee in the regulator's role, and the operator's login
@@ -120,5 +122,6 @@ later parts and `T-030-02`'s end-to-end order land; the internal ones stay in-pr
 - **The operator couldn't revoke a regulator's read.** The deployment's registers gave the operator's login
   `grant_read` but not `revoke_read`; `rutent-standalone make` now gives it both (its own commit; the engineer accepted
   it on 2026-12-04: revoking only narrows access).
-- **The deployment didn't start on `m4` from #392's merge**: `make` didn't write `T-030-16`'s `releases` section. #396
-  fixed it, and #398's `deployment-settings` job checks what `make` writes on every change.
+- **The deployment didn't start on `m4` from #392's merge**: `make` didn't write `T-030-16`'s `releases` section. #399
+  fixed it (`m4`'s run 47322771962 passed), and #400's `deployment-settings` job checks what `make` writes on every
+  change.
