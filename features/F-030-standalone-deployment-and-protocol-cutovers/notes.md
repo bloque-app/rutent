@@ -823,3 +823,41 @@ The contracts' fixtures: a decision request to admit a release, a result `failed
 | an admission skipped by Core's catalogue rebuild | `log_holding_a_done_admission_relists` |
 | a withdrawal, revocation or exploit with no result ending the release | `release_ended_by_an_effect_with_no_result_is_not_admitted_again` |
 | each release settled on its last admission | `release_settles_on_its_last_admission` |
+
+### A reserve's withdrawal priced at the quote (#393)
+
+Built by builder B under the engineer's rulings of 2026-12-04, items 7 and 8 (`agents/builder-b/RULING-T-030-16.md`),
+apart from the row's four parts since it doesn't wait on them. The core host's price refresh (part 3) asks only the dry
+runs that take no session: a deposit, a transfer, a conversion. A withdrawal's dry run carries the holder's session
+(`REQ-CAT-3`, `REQ-CAT-4`; provider-role's README), so a reserve's withdrawal tuple holds no standing price. The router
+cuts an operation with no price as `no_price` in every round, whatever answers there are (`router/src/search.rs`;
+router-api 3.0.0, `REQ-AUD-4`), so no route starting with a reserve withdrawal was ever shortlisted, and its dry run in
+the order's session was never asked.
+
+- **Priced before the shortlist** (`components/core-orch/src/rounds/mod.rs`, `Run::price_withdrawals`; `T-020-06`'s
+  module, edited here under item 8, which the PLAN hunk names). For a holder's own order, once it has opened, Core forms a
+  snapshot and asks its origin reserve the dry run of each withdrawal tuple the request starts from (from the request's
+  `from`, not excluded, with no standing price), at the request's amount and in the order's session. The questions are
+  charged first as fanned-out work, and each is asked as every withdrawal is: a fresh transaction, a balance check the
+  catalogue lets out, signed and logged about the order and its transaction before it is sent. A sufficient answer (the
+  catalogue's yes) that its maker's key binds (`bind_statement`), made by the tuple's own provider and still valid,
+  prices the tuple for this routing alone. Its fee formula is the one its signed terms state, else its fee at the amount
+  asked, flat; there is no rate. A refused or insufficient answer leaves the tuple unpriced, and the router cuts it as
+  before. Nothing becomes a standing price, and no answer serves another order or holder. A routing with no user present
+  (a part recalculated) asks nothing here.
+- **A reading, from router-api's rule.** The pre-shortlist answer prices the step but doesn't confirm it: a choice round
+  counts only statements made from its shortlist's snapshot on (`is_usable`, `refines.taken_at`). So the shortlisted
+  withdrawal is asked again after the shortlist, as every shortlisted tuple is, and that answer confirms the route and
+  is the reserve's yes. A routing asks its origin reserve's withdrawal twice, each a balance check of its own, counted
+  against the catalogue's check bound.
+
+**Tests** (`components/core-orch/tests/intake_withdrawal_price.rs`, through intake's quote, on a deployment whose
+standing prices hold none for the withdrawal):
+- `route_starting_with_a_reserve_withdrawal_survives_and_is_quoted` (asked twice in the order's session, under two
+  transactions);
+- `insufficient_withdrawal_answer_drops_the_route`;
+- `second_order_in_another_session_asks_again_and_reuses_nothing` (four asks, sessions in order, four transactions, no
+  standing price added).
+
+**Rule-off.** With the pricing pass switched off, all three went red; the restored tree was green, and so was the rest of
+`core-orch`'s suite, whose deployments hold a standing price for the withdrawal and so ask nothing more.
