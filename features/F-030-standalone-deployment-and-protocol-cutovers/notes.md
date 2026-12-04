@@ -875,7 +875,9 @@ went red. With the pricing pass switched off, all three others went red; the res
   permitted it and its effects are in the log are the terms kept, as the operator's statement of `core-internal`'s new
   shape `grant-terms` (the ruling's item 6), appended as a stated entry about nothing: a caller policy refuses signs and
   keeps nothing (the row review of #395, H1). Terms that can't be kept after a permitted grant are answered as such,
-  and that grant reopens on none, failing closed. The commands add no new action (item 5).
+  and on a restart that grant, like one a crash left before its terms were kept, takes the next terms its provider's
+  grants keep (it waits among the provider's grants since its last terms), and is skipped, failing closed, until some
+  are kept (the row review of #395, Low). The commands add no new action (item 5).
 - **`advertise`**: a provider's signed advertisement, handed to Core's own entry point (`settings::listing::advertise`),
   kept, stated as its maker's claim, and listed where the log's key register accepts it. It is the provider's word,
   attributed by its signature whoever relays it, and no decision.
