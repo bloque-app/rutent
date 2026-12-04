@@ -144,8 +144,11 @@ jobs:
           set -o pipefail
           aa-exec -p rutent-core-host -- "$(cat "$RUNNER_TEMP/jail-layers-exe")" --test-threads=1 --nocapture \
             under_its_profile 2>&1 | tee "$RUNNER_TEMP/under-profile.txt"
-          grep -qx 'test jail_probes_pass_on_the_production_host_image_under_its_profile ... ok' "$RUNNER_TEMP/under-profile.txt"
-          grep -qx 'test core_host_itself_cannot_create_a_user_namespace_under_its_profile ... ok' "$RUNNER_TEMP/under-profile.txt"
+          # --nocapture puts a probe's own lines between "test NAME ..." and its "ok", so a test is told by its name
+          # starting and the run's summary, which says two passed and none failed.
+          grep -q '^test jail_probes_pass_on_the_production_host_image_under_its_profile \.\.\.' "$RUNNER_TEMP/under-profile.txt"
+          grep -q '^test core_host_itself_cannot_create_a_user_namespace_under_its_profile \.\.\.' "$RUNNER_TEMP/under-profile.txt"
+          grep -q '^test result: ok\. 2 passed; 0 failed' "$RUNNER_TEMP/under-profile.txt"
       - name: The results, with the run id
         if: always()
         shell: bash

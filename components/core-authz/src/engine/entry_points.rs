@@ -165,6 +165,11 @@ pub(super) const CARRIES_OUT_NOTHING: &[(&str, &str, &str)] = &[
         "a platform setting",
     ),
     (
+        "set_cgroups",
+        "prov/src/module/platform.rs",
+        "a platform setting: where each provider's process is bounded, which carries out no decided action",
+    ),
+    (
         "set_call_budget",
         "prov/src/module/platform.rs",
         "a platform setting",
