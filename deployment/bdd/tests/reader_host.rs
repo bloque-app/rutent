@@ -140,9 +140,10 @@ fn reader_hosts_port_answers_cores_network_and_refuses_any_other() {
     );
 }
 
-/// The reader host sees Core's own address through the deployment's path (`T-030-07` (2), L8): each link from Core it
-/// accepted names the address Core's core host connected from, the deployment's own, with nothing in front of the host
-/// to rewrite it.
+/// The reader host sees Core's own address through the deployment's path (`T-030-07` (2), L8; the row review of #426,
+/// L1): each link from Core it accepted names the address and port it came from, and each is the very socket Core's
+/// core host recorded opening, address and port both. Every process of the standalone deployment is on one host, so
+/// the address alone would prove nothing; the port names Core's own socket, which nothing in between rewrote.
 // verifies: DEC-28
 #[test]
 fn reader_host_sees_cores_own_address_through_the_deployments_path() {
@@ -151,11 +152,23 @@ fn reader_host_sees_cores_own_address_through_the_deployments_path() {
     deployment.list_the_reader();
     let links = deployment.links_from_core();
     assert!(!links.is_empty(), "Core's link reached the reader host");
-    let core = deployment.transport.ip().to_string();
-    assert!(
-        links.iter().all(|at| *at == core),
-        "every link from Core came from {core}: {links:?}"
-    );
+    let opened: Vec<String> = deployment
+        .core_host_log()
+        .lines()
+        .filter_map(|line| line.split_once("rutent-core-host: reader link from "))
+        .map(|(_, at)| at.trim().to_owned())
+        .collect();
+    for link in &links {
+        assert!(
+            link.rsplit_once(':')
+                .is_some_and(|(_, port)| port.parse::<u16>().is_ok()),
+            "an address and its port: {link}"
+        );
+        assert!(
+            opened.contains(link),
+            "{link} is a socket Core opened: {opened:?}"
+        );
+    }
 }
 
 /// The reader host's certificate rotates with no listing change (`T-030-07` (4)): with another leaf for the same names
