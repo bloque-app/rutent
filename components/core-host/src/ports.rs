@@ -149,6 +149,7 @@ impl CoreHost {
     ) -> T {
         let core = self.core.clone();
         let operator = self.operator.clone();
+        let prices = self.current_prices();
         let cell = RefCell::new(Running {
             platform: &mut self.platform,
         });
@@ -189,7 +190,7 @@ impl CoreHost {
             sessions: &mut held,
             reads: &mut reads,
             bounds: &self.bounds,
-            prices: &self.prices,
+            prices: &prices,
             core: &core,
             operator: &operator,
             holds: &mut self.holds,
@@ -333,6 +334,35 @@ impl Ports for Due<'_> {
     /// publication point, in tick order (`T-030-05` (3)), and acknowledges them once all are there. Where one isn't
     /// written, none is acknowledged: the checkpointer hands every one out again on the next tick, and those already
     /// there are written again as no-ops (`REQ-AUD-14`, at least once).
+    /// Refreshes the prices Core quotes from, asking each granted tuple's module through the platform in the operator's
+    /// name ([`rutent_core_orch::rounds::prices::refresh`], `T-030-16`).
+    fn refresh_prices(&mut self) -> Vec<rutent_core_orch::rounds::prices::Refreshed> {
+        let host = &mut *self.0;
+        let operator = host.operator.clone();
+        let bounds = host.bounds.clone();
+        let mut charges = host.policy.clone();
+        let mut persons = host.policy.clone();
+        let cell = RefCell::new(Running {
+            platform: &mut host.platform,
+        });
+        let mut asking = Shared(&cell);
+        let mut parts = Rounds {
+            catalogue: &mut host.catalogue,
+            clock: &host.clock,
+            exposures: &host.exposures,
+            releases: &host.releases,
+            log: &mut host.general,
+            evidence: &mut host.keeper,
+            charges: &mut charges,
+            persons: &mut persons,
+            providers: &mut asking,
+            operator_key: &mut host.signer,
+            fresh: &mut host.fresh,
+            issued: &mut host.issued,
+        };
+        rutent_core_orch::rounds::prices::refresh(&mut parts, &operator, &bounds, &mut host.prices)
+    }
+
     fn run_checkpoints(&mut self) -> Result<usize, String> {
         let host = &mut *self.0;
         let ran = host.checkpoints.run_due();
@@ -393,6 +423,7 @@ impl Ports for Due<'_> {
 
     fn with_recalculations(&mut self, with: &mut RecalculationsLent<'_>) {
         let host = &mut *self.0;
+        let prices = host.current_prices();
         let mut charges = host.policy.clone();
         let mut persons = host.policy.clone();
         let cell = RefCell::new(Running {
@@ -418,7 +449,7 @@ impl Ports for Due<'_> {
             kept: &mut host.kept,
             recorded: &recorded,
         };
-        with(&mut host.recalculations, &mut parts, &host.prices);
+        with(&mut host.recalculations, &mut parts, &prices);
     }
 
     fn with_hand_on(

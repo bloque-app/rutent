@@ -62,6 +62,9 @@
     "max_admission_bytes": 33554432,
     "admission_read_seconds": 120
   },
+  "prices": {
+    "validity_seconds": 3600
+  },
   "readers": {
     "chain": "/etc/rutent/core-host.pem",
     "key": "/etc/rutent/core-host.key.pem",
