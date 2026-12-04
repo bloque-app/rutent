@@ -848,6 +848,11 @@ Built by builder A, after `T-030-15` (#386) and `T-030-04` (#385), which also ed
   This row's reapply test checks the first against the core host. The host makes no other catalogue edit today.
 - **Read access for tests and the signals to come:** `CoreHost::operator_settings`, `CoreHost::bounds` (the bounds Core
   routes and quotes under) and `CoreHost::catalogue`.
+- **One edit outside the row's `Edits`:** `deployment/standalone/src/make.rs`, `T-030-02`'s code. `first_start` is a
+  required settings section, so the settings `rutent-standalone make` writes would otherwise be refused by the core
+  host (`missing field first_start`). It now writes the section with nothing to set, by the operator's login, so the
+  first start sends no call. The row's `Edits` name only `components/core-host/`, since `T-030-02`'s deployment
+  merged after the row was planned.
 
 ### Readings (reversible)
 
