@@ -7317,7 +7317,12 @@ pub static STATED_RELATIONS: [Relation<StatedCiting>; 3] = [
                 &[
                     matches!(t.attribution, Attribution::Verified { .. }),
                     maker_provider(t) == &citing.operator,
-                    asked.order.is_some() && order.is_none_or(|o| asked.order.as_ref() == Some(o)),
+                    // A question about an order is answered about that order or none; one about its transaction alone
+                    // (the price refresh's, `T-030-16`, the engineer's ruling item 12) only by an answer about none.
+                    match &asked.order {
+                        Some(asked) => order.is_none_or(|o| asked == o),
+                        None => order.is_none(),
+                    },
                 ],
             )
         },

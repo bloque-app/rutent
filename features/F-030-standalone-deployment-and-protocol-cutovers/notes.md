@@ -865,3 +865,21 @@ standing prices hold none for the withdrawal):
 **Rule-off.** With the pricing answers left in the offer's search, `acceptance_cites_the_withdrawal_asked_after_the_shortlist`
 went red. With the pricing pass switched off, all three others went red; the restored tree was green, and so was the rest of
 `core-orch`'s suite, whose deployments hold a standing price for the withdrawal and so ask nothing more.
+
+### An answer about no order, admitted to its own transaction's question
+
+The engineer's ruling of 2026-12-04, item 12, ahead of part 3. Part 3's price refresh asks each tuple's dry run about
+its own transaction and no order (the ruling's (b)), and part 4a's rig found the log refused every such answer:
+`core-internal`'s `answer-follows-its-question` required the question to name an order. The row now reads the question's
+`about` (`contracts/src/core_internal/relations.rs`, a `DEC-20` path):
+- a question about an order is answered about that order or none, as before;
+- a question about its transaction alone is answered only about none. An answer about an order is refused (`order`),
+  and one under another transaction finds no question (`missing`).
+
+Fixtures (`contracts/core-internal/fixtures/admission/`):
+- `answer-follows-its-question--an-order-free-answer-after-its-order-free-question` (admitted);
+- `--an-order-free-answer-under-another-transaction` (refused, `missing`);
+- `--an-answer-about-an-order-to-an-order-free-question` (refused, `order`).
+
+The README's row and the 3.0.0 changelog say the same. **Rule-off:** with an order-free question answered by nothing,
+the admitted fixture went red (`every_relation_of_the_citation_table_holds_and_breaks_as_its_cases_say`).
