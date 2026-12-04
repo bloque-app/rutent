@@ -77,6 +77,27 @@ jobs:
           set -o pipefail
           cargo test --locked -p rutent-prov --features jail-layers --test jail_layers -- --test-threads=1 2>&1 \
             | tee -a "$RUNNER_TEMP/test-results.txt"
+      # T-030-10: each provider's process in a cgroup of its own. The tests need a cgroup v2 subtree delegated to the
+      # runner's user, with the memory, cpu and pids controllers, and the test process in a leaf of its own under it:
+      # cgroup v2 lets a process move only where its writer owns the common ancestor's `cgroup.procs`, so each test can
+      # then move itself into a subtree of its own beside the leaf. `RUTENT_TEST_CGROUP_REQUIRED` makes a missing
+      # subtree fail the tests instead of skipping them.
+      - name: The providers' cgroups (T-030-10)
+        shell: bash
+        env:
+          RUTENT_TEST_CGROUP: /sys/fs/cgroup/rutent-test
+          RUTENT_TEST_CGROUP_REQUIRED: "1"
+        run: |
+          set -o pipefail
+          root="$RUTENT_TEST_CGROUP"
+          echo "+memory +cpu +pids" | sudo tee /sys/fs/cgroup/cgroup.subtree_control > /dev/null
+          sudo mkdir -p "$root"
+          echo "+memory +cpu +pids" | sudo tee "$root/cgroup.subtree_control" > /dev/null
+          sudo mkdir -p "$root/ci"
+          sudo chown -R "$(id -u):$(id -g)" "$root"
+          echo $$ | sudo tee "$root/ci/cgroup.procs" > /dev/null
+          cargo test --locked -p rutent-prov --test module_cgroup -- --test-threads=1 2>&1 \
+            | tee -a "$RUNNER_TEMP/test-results.txt"
       # T-024-09: the requirement-to-evidence table (`conformance/evidence/v0-scope`), from the tags on the tests and
       # the results the Test step kept. `develop`, checked out beside the head, is what the scope file is compared
       # with: its strict switch, and the rows it classes as M3's. The checkout is a hidden directory, which the walk over

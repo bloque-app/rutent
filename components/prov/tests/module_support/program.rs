@@ -20,6 +20,9 @@ pub enum Probe {
     Spin,
     /// Grow linear memory by this many 64 KiB pages, and trap if refused (`B-04`).
     Grow(u32),
+    /// Grow linear memory by this many 64 KiB pages and write each, so the process holds them resident (the Rust
+    /// stand-in alone; `T-030-10`).
+    Touch(u32),
     /// Trap (`B-05`).
     Trap,
     /// Ask the outside part `times` times, through outside requests for the operation it serves, to count to
@@ -158,6 +161,7 @@ pub fn encode(spec: &ModuleSpec, probes: &[Probe]) -> String {
         lines.push(match probe {
             Probe::Spin => "spin".to_owned(),
             Probe::Grow(pages) => format!("grow {pages}"),
+            Probe::Touch(pages) => format!("touch {pages}"),
             Probe::Trap => "trap".to_owned(),
             Probe::StartError(message) => format!("starts 0 {message}"),
             Probe::Output { pointer, value } => format!("output set {pointer} {value}"),

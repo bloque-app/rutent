@@ -1492,10 +1492,18 @@ property-based suites, not by a guided fuzzer.
   host's test support says `"none"`: its providers' cgroups are tested in `rutent-prov` under a delegated subtree.
   Until `make --cgroup` lands, the standalone deployment's `make` also writes `"none"`. That is this row's open finding,
   closed when the deployment workflow delegates a subtree and `make` names it.
+- The row's two tests are in `components/prov/tests/module_cgroup.rs`. They run on Linux under a subtree that a
+  `ci.yml` step delegates to the runner's user, with the step's shell in a leaf of its own under it. The memory test
+  lowers the provider's `memory.max` to 4 MiB above what it holds once started, and its stand-in writes 12 MiB
+  (`touch`, the Rust stand-in's new step). The kernel's kill shows in the subtree's `memory.events`, and the other
+  provider answers before and after. The CPU test spins a provider at the default quota on a clock that stands still:
+  the kernel counts its periods throttled, its share of a CPU stays within the quota, and the other provider's next
+  operation is throttled in none. Children get no swap (`memory.swap.max` 0), so a runner with swap stops the process
+  at its bound instead of paging it out. Off Linux, and without `RUTENT_TEST_CGROUP`, the tests say they didn't run;
+  CI's `RUTENT_TEST_CGROUP_REQUIRED` fails them instead.
 
 ### Still to build
 
-- (1) `make --cgroup`, and the deployment workflow's delegated subtree. The Linux tests of a provider stopped at its
-  memory bound and slowed at its CPU bound, run under `RUTENT_TEST_CGROUP`.
+- (1) `make --cgroup`, and the deployment workflow's delegated subtree.
 - (2) The AppArmor profile, with the jail probes run under it on the host image.
 - (3) `T-025-03`'s scan of the deployment's stores after a full run.

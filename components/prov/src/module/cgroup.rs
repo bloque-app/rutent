@@ -6,10 +6,10 @@
 //!   a leaf of its own, `host`, and turns the memory, cpu and pids controllers on for the root's children (a cgroup
 //!   that holds processes of its own can't, by cgroup v2's rule that only leaves hold processes).
 //! - **One cgroup per process.** Each provider's process gets a child of its own ([`Cgroups::child`]): `memory.max`,
-//!   `cpu.max` (a quota in each period), `pids.max`, and `memory.oom.group`, so a process over its memory is killed
-//!   whole, its jail's launcher with it, and the platform sees it end as any crash. The child moves itself in before
-//!   its program runs ([`join`], between `fork` and `exec`), so it never runs outside it; the cgroup is removed once
-//!   the process has ended.
+//!   `cpu.max` (a quota in each period), `pids.max`, no swap (`memory.swap.max`), and `memory.oom.group`, so a
+//!   process over its memory is killed whole, its jail's launcher with it, and the platform sees it end as any crash.
+//!   The child moves itself in before its program runs ([`join`], between `fork` and `exec`), so it never runs outside
+//!   it; the cgroup is removed once the process has ended.
 //! - **Where none is delegated** (macOS, or a development run on Linux), the platform runs without one, as before; the
 //!   core host refuses to start on Linux without one unless its settings say so (`T-030-10`, the milestone reviewer's
 //!   ruling of 2026-12-04).
@@ -96,6 +96,11 @@ impl Cgroups {
         ] {
             std::fs::write(dir.join(file), value)?;
         }
+        // No swap, where the kernel accounts it: a process at its bound is stopped, not paged out.
+        match std::fs::write(dir.join("memory.swap.max"), "0") {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
         let procs = CString::new(dir.join("cgroup.procs").as_os_str().as_encoded_bytes())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a cgroup path with a NUL"))?;
         Ok(Child { dir, procs })
@@ -159,7 +164,9 @@ mod tests {
     use super::*;
 
     /// The subtree as the host writes it, into a stand-in directory: the host's leaf joined, the controllers turned
-    /// on, and each child holding its bounds; a child's cgroup removed once dropped.
+    /// on, and each child holding its bounds and no swap. A child's removal isn't checked here: only cgroupfs removes
+    /// a directory that still lists files.
+    // verifies: REQ-MDL-11
     #[test]
     fn subtree_and_child_are_written_with_the_bounds() {
         let root = std::env::temp_dir().join(format!("rutent-cgroup-{}", std::process::id()));
@@ -180,6 +187,7 @@ mod tests {
         assert_eq!(read(&child.dir().join("memory.oom.group")), "1");
         assert_eq!(read(&child.dir().join("cpu.max")), "50000 100000");
         assert_eq!(read(&child.dir().join("pids.max")), "64");
+        assert_eq!(read(&child.dir().join("memory.swap.max")), "0");
         assert!(
             child
                 .procs()
