@@ -1170,3 +1170,57 @@ The milestone reviewer's rulings of 2026-12-04 are in the row. The backup window
   `release_of_a_held_order_is_refused_to_all_but_the_deployment_operators_login_holding_it`.
 - `deployment/bdd/tests/backup.rs`:
   `state_machine_backed_up_on_the_deployment_is_restored_onto_fresh_nodes_and_the_core_host_comes_up_on_it`.
+
+## T-030-09: the test and production deployments held apart (partial)
+
+Built by builder C. The milestone reviewer's rulings of 2026-12-04 are in the row's PR and in
+`agents/builder-c/T-030-09-RULING.md`.
+
+### What is built
+
+- **Held apart at start-up.** The core host's settings name the deployments it is held apart from
+  (`deployment.apart_from`): each one's name and the public halves of its keys, never a key's value. The core host
+  refuses to start (`StartRefused::AnotherDeployment`) under one of their names, before any key is read, since the key
+  store's bucket is under the name; or with one of their keys, once its own resolve. **The test and production settings
+  must each list the other**: an empty `apart_from` is for a development run alone, and an empty one in either
+  deployment's settings is a finding (`T-030-12` writes them; `T-030-13` re-runs these tests on production).
+- **A statement of another deployment, refused under its own reason.** A provider's release assertion made for one
+  deployment, brought to the other's `admit_release`, is refused by the platform for its context, and the result
+  records `failed_for of_another_deployment`, a typed reason in core-internal, never a free-form one.
+- **Two deployments side by side** in the deployment job: `rutent-test` (the run every other test uses) and
+  `rutent-production` on ports of its own, each with its own seeds, key store, CA and three replicas, each holding the
+  other apart (`identity`, `hold-apart`). The harness takes the second as `RUTENT_STANDALONE_OTHER`.
+
+### Partial, and what it waits on
+
+The control of the two void-elsewhere tests, the same assertion brought to its own deployment, is refused for want
+of a granted provider (`refused_by_the_platform`; at the platform, exactly `Signature(NoAdvertisementThen)`). The row
+stays partial until that control is an admitted release. **Follow-up: the control as an admitted release**, once
+`T-030-16`'s parts 2 (the grant's terms) and 4 (a release fixture the platform verifies) merge.
+
+### Every inbound site that checks a statement's deployment, and the test that refuses another's
+
+| Site | Refusing test |
+|---|---|
+| The envelope, `Statement::check_context` (`contracts/src/provider_role/envelope.rs`) | `contracts/tests/provider-role.rs`: a statement replayed from another deployment or protocol version is refused (`REQ-PRT-1`) |
+| A reader's answer, `check_reader_answer` (`contracts/src/reader/check.rs`) | `contracts/tests/reader.rs`: `ReaderMismatch::OfAnotherDeployment` |
+| The catalogue's advertisements and statements (`rutent_prov::catalogue`) | `prov/tests/catalogue_advertisements.rs`: `advertisement_of_another_deployment_or_protocol_version_is_refused`, `statement_of_another_deployment_or_protocol_version_does_not_verify`, `statements_key_of_another_deployment_is_never_accepted_for_advertising` |
+| The log's advertisement join (`core-audit/src/log/keys.rs`) | `core-audit/tests/log.rs`: `a_dropped_or_crossed_key_never_signs_again` |
+| The entries' audit (`core-audit/src/statements`) | `core-audit/tests/statements.rs`: the "another deployment" case |
+| A release's admission (`prov/src/module/admission.rs`'s `read`) | `prov/tests/module_admission_signed.rs`: `release_with_an_unverified_assertion_is_refused`; `core-host/tests/releases.rs`: `release_assertion_made_for_another_deployment_is_refused_for_its_context`; the deployment's two tests |
+| The proxy's signing (`prov/src/proxy/signing.rs`) | `nested_statement_of_another_version_or_deployment_is_not_signed` |
+| The proxy's advertisements (`prov/src/proxy/shared.rs`, `world`) | `proxy/tests/shared.rs`: `advertisement_of_another_deployment_is_not_admitted`; `proxy/tests/world.rs` |
+| The core host's proxy (`core-host/src/platform.rs`'s `world`) | `core_host_refuses_a_proxy_set_up_for_another_deployment` (added by this row) |
+| Providers' statements in the snapshot (`core-orch/src/snapshot/statements.rs`) | `core-orch/tests/snapshot_statements.rs`: `statement_of_another_deployment_is_refused_before_the_record` |
+| Notices (`core-orch/src/notice/inbox.rs`) | `core-orch/tests/notice.rs`: `NotTaken::OtherDeployment` |
+| A private node's answer (`core-orch/src/closing/publishers.rs`) | `core-orch/tests/closing.rs`: `answer_to_another_question_is_not_taken_as_a_private_node_record`, its case made for another deployment (added by this row) |
+| The core host's start (`deployment.apart_from`) | `core-host/tests/core_host.rs` and the deployment: `core_host_refuses_another_deployments_identity_or_keys` |
+
+### Tests
+
+- On the deployment (`deployment/bdd/tests/apart.rs`): `statement_made_at_the_test_deployment_is_void_at_the_production_deployment`,
+  `statement_made_at_the_production_deployment_is_void_at_the_test_deployment`,
+  `core_host_refuses_another_deployments_identity_or_keys`.
+- In `core-host`: `core_host_refuses_another_deployments_identity_or_keys`,
+  `core_host_refuses_a_proxy_set_up_for_another_deployment`,
+  `release_assertion_made_for_another_deployment_is_refused_for_its_context`.

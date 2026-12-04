@@ -22,6 +22,10 @@
 //! rutent-standalone heal-host RUN
 //! rutent-standalone failing-host RUN NODE CHECK
 //! rutent-standalone digest RUN
+//! rutent-standalone identity RUN
+//! rutent-standalone hold-apart RUN IDENTITY
+//! rutent-standalone take-identity RUN OTHER-RUN name|key
+//! rutent-standalone own-identity RUN
 //! ```
 //!
 //! It exits 0 once done, 1 where what it was asked failed (and says why on its standard error), and 2 on a usage
@@ -104,6 +108,13 @@ fn main() -> ExitCode {
             return rutent_standalone::failing_host(node, std::path::Path::new(check));
         }
         ("digest", []) => rutent_standalone::digest(&run).map(|v| println!("{v}")),
+        ("identity", []) => rutent_standalone::identity(&run).map(|v| println!("{v}")),
+        ("hold-apart", [identity]) => {
+            rutent_standalone::hold_apart(&run, std::path::Path::new(identity))
+        }
+        ("take-identity", [other, what]) => Run::at(std::path::Path::new(other))
+            .and_then(|other| rutent_standalone::take_identity(&run, &other, what)),
+        ("own-identity", []) => rutent_standalone::own_identity(&run),
         _ => return usage(),
     };
     match done {
