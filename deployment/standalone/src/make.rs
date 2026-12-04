@@ -40,6 +40,10 @@ pub const REPLICAS: &str = "3";
 /// The spares of the state machine's cluster.
 pub const SPARES: &str = "1";
 
+/// How often the run backs its state machine up, in milliseconds: every 30 s, so a test sees one within its wait. The
+/// window a restore may lose is 15 minutes at most (`m4-backup-window`), which the core host holds any period to.
+pub const BACKUP_PERIOD_MS: u64 = 30_000;
+
 /// The served state machine's arguments: its cluster under `RUN/stm`, three replicas and a spare, each node's host
 /// checked by `host_check` before the node starts.
 pub fn served_args(run: &Run, host_check: &[String]) -> Vec<String> {
@@ -208,6 +212,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             "every_seconds": CHECKPOINT_EVERY_SECONDS,
         },
         "tick": { "period_ms": 1000, "late_after_periods": 10, "failures_in_a_row": 3 },
+        "backup": { "dir": at("backups"), "period_ms": BACKUP_PERIOD_MS },
         "platform": {
             "executables": plan.bin,
             "record": at("platform.record"),

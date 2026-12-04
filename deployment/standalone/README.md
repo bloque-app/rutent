@@ -25,6 +25,10 @@ The state machine's cluster directory, `RUN/stm`, is never cleared. A core host 
 again, which reattaches to the cluster there and starts its nodes on their own data; the core host then feeds it
 the whole log again, each input it already holds answered with its first record.
 
+The core host backs the state machine up every 30 s here (`backup` in the settings; 15 minutes at most anywhere,
+`m4-backup-window`): a halted export to `RUN/backups/stm-<ms>.json`, the time it held the machine halted written to
+its log.
+
 The cluster has three replicas and a spare (`T-030-06`): the spare is in the space but not started, for a replacement
 to bring in when a replica is lost, and a replacement is recorded in the cluster's directory so the next start runs
 the new replicas. Each node's host passes `T-010-08`'s check (`rutent-stm-vos-host-check`) before the node starts; a
@@ -73,6 +77,8 @@ host) and 18442 (the key store). `--name` sets the deployment's name (`rutent-st
 | `restore RUN` | runs the release `rutent-core-host restore RUN/settings.json` |
 | `tamper-copy RUN alter\|remove`, `untamper-copy RUN` | tampers with the log's copy, keeping it as it was, and puts it back |
 | `digest RUN` | the SHA-256 of the log's store and copy, and of the evidence store and its copy |
+| `restore-stm RUN [BACKUP]` | runs the release `rutent-core-host restore-stm RUN/settings.json`: the state machine's cluster directory moved aside, and the latest backup under `RUN/backups` (or `BACKUP`) imported onto fresh nodes; the core host's next start holds what the backup lacks |
+| `backups RUN` | the state machine's backups the core host wrote, by file name, oldest first |
 | `log RUN PROCESS` | what the core host or the reader host wrote to its standard output and error |
 | `fail-host RUN NODE`, `heal-host RUN` | from the core host's next start, replica `NODE`'s host fails its check (the settings' host check becomes `failing-host` in front of the real one), and puts the real check back |
 | `failing-host RUN NODE CHECK` | `fail-host`'s check, which the state machine's server runs for each node: fails for `NODE`, runs `CHECK` for any other |
