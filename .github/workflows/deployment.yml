@@ -21,6 +21,8 @@ on:
       - "f-030/t-030-06*"
       # T-032-02: M3's scenarios against the deployment run here before they merge.
       - "f-032/t-032-02*"
+      # T-032-05: the scenarios T-032-02 couldn't run, and its notes' table the suite test reads.
+      - "f-032/t-032-05*"
       - "m*"
       - "develop"
     paths:
