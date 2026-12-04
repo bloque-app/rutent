@@ -354,6 +354,9 @@ fn serve_connection(
     let mut stream = shaken?;
     // The handshake held the client to Core's certificate: its source is one Core authenticates from.
     core.authenticated(source);
+    // The address Core's link arrived from, as the deployment's path delivers it (`T-030-07` (2), R-SLOT, L8): Core's
+    // own address where nothing in front of the host rewrites it, which the slots kept for Core rest on.
+    eprintln!("rutent-reader-host: link from Core at {source}");
     stream.sock.set_read_timeout(Some(limits.idle))?;
     stream.sock.set_write_timeout(Some(limits.idle))?;
     loop {
