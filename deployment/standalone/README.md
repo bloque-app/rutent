@@ -81,6 +81,7 @@ host) and 18442 (the key store). `--name` sets the deployment's name (`rutent-st
 | `digest RUN` | the SHA-256 of the log's store and copy, and of the evidence store and its copy |
 | `restore-stm RUN [BACKUP]` | runs the release `rutent-core-host restore-stm RUN/settings.json`: the state machine's cluster directory moved aside, and the latest backup under `RUN/backups` (or `BACKUP`) imported onto fresh nodes; the core host's next start holds what the backup lacks |
 | `backups RUN` | the state machine's backups the core host wrote, by file name, oldest first |
+| `key-store-as-reader-host RUN METHOD PATH` | the status the key store answers `METHOD PATH` (under `/v1/`) with the reader host's token, never the body: the token's reach (`T-030-07`) |
 | `log RUN PROCESS` | what the core host or the reader host wrote to its standard output and error |
 | `fail-host RUN NODE`, `heal-host RUN` | from the core host's next start, replica `NODE`'s host fails its check (the settings' host check becomes `failing-host` in front of the real one), and puts the real check back |
 | `failing-host RUN NODE CHECK` | `fail-host`'s check, which the state machine's server runs for each node: fails for `NODE`, runs `CHECK` for any other |
