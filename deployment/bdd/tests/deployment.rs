@@ -159,14 +159,26 @@ fn harness_reaches_the_deployment_only_through_its_transport() {
         "the lock gives the harness a crate of rutent's: {ours}"
     );
 
-    // What the run hands the harness: the transport, its callers, process control and the publication point.
+    // What the run hands the harness: the transport, its callers, process control and the publication point; and the
+    // deployment's identity and protocol version (`T-030-09`), which the harness only names in the statements it brings
+    // to the transport, and which reach nothing.
     let file = &deployment.file;
     let keys =
         |v: &Value| -> Vec<String> { v.as_object().expect("an object").keys().cloned().collect() };
     assert_eq!(
         keys(file),
-        ["callers", "control", "publication", "transport"]
+        [
+            "callers",
+            "control",
+            "deployment",
+            "protocol_version",
+            "publication",
+            "transport"
+        ]
     );
+    assert!(file["protocol_version"].is_string());
+    // Its name and the operator key's public half, never a key.
+    assert_eq!(keys(&file["deployment"]), ["name", "operator_key"]);
     assert_eq!(
         keys(&file["transport"]),
         ["address", "call", "host_name", "root"]
