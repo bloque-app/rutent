@@ -208,7 +208,13 @@ pub struct Readers {
     clock: Box<dyn Clock>,
     put: RefCell<VecDeque<Put>>,
     raised: Raised,
+    /// The local address each recent link to a reader host left from, for the deployment to record (`T-030-07` (2)),
+    /// at most [`LINK_SOURCES`].
+    sources: RefCell<VecDeque<SocketAddr>>,
 }
+
+/// How many links' local addresses [`Readers`] keeps until they are taken ([`Readers::take_link_sources`]).
+pub const LINK_SOURCES: usize = 64;
 
 impl core::fmt::Debug for Readers {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -241,6 +247,7 @@ impl Readers {
             random: Box::new(SystemRandom),
             clock,
             put: RefCell::new(VecDeque::new()),
+            sources: RefCell::new(VecDeque::new()),
             raised: Raised::default(),
         }
     }
@@ -372,6 +379,12 @@ impl Readers {
             None => Standing::Started,
             Some(why) => Standing::NotStarted(why.clone()),
         }
+    }
+
+    /// The local addresses Core's recent links to a reader host left from, oldest first, taken: the address and port
+    /// of Core's own socket, which a reader host that sees Core's own address names in turn (`T-030-07` (2), L8).
+    pub fn take_link_sources(&self) -> Vec<SocketAddr> {
+        self.sources.borrow_mut().drain(..).collect()
     }
 
     /// The networks whose reader passed its start-up check, in name order.
@@ -694,6 +707,13 @@ impl Readers {
         let until = Instant::now() + ANSWER_WINDOW;
         let tcp = TcpStream::connect_timeout(&address, Duration::from_secs(10))
             .map_err(|_| Unreadable::Unreachable)?;
+        if let Ok(local) = tcp.local_addr() {
+            let mut sources = self.sources.borrow_mut();
+            if sources.len() == LINK_SOURCES {
+                sources.pop_front();
+            }
+            sources.push_back(local);
+        }
         let connection = ClientConnection::new(Arc::clone(&self.tls.client), name)
             .map_err(|_| Unreadable::Unreachable)?;
         let mut stream = StreamOwned::new(connection, Bounded { tcp, until });
