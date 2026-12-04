@@ -113,13 +113,18 @@ pub const ADMIT_RELEASE: &str = "admit_release";
 /// policy reads, so a caller without it is refused at the header with nothing read. This is an early refusal alone,
 /// never a second policy: Core's policy still decides every admission, and may refuse one this lets through. The body
 /// is read under its own hard cap, failing at the cap, within its own read deadline, one admission at a time.
+///
+/// The logins are read from the settings once, as the host starts. A login granted `change:admit_release` later, by
+/// `grant_permission`, is refused here until the host starts again: this fails closed. One whose permission is revoked
+/// later is let through here, and Core's policy refuses it once its body is read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Admission {
     /// The logins the register lists for `change:admit_release`.
     pub admitters: std::collections::BTreeSet<String>,
     /// The largest admission body, in bytes.
     pub cap: usize,
-    /// How long the head and an admission's body may take to read, together, from the accept.
+    /// How long an admission's body may take to read, counted from when its head has been read (the handshake and the
+    /// head stay under the connection's deadline from the accept).
     pub read: Duration,
 }
 

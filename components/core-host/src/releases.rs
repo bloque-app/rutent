@@ -94,7 +94,8 @@ impl ReleaseStore {
         Ok(root.join(name_of(provider)?).join(name_of(version)?))
     }
 
-    /// Keeps `kept` as `provider`'s release `version`, in the store and then its copy, each file synced. The same
+    /// Keeps `kept` as `provider`'s release `version`, in the store and then its copy, each file written whole and
+    /// synced. The same
     /// bytes again are kept already; other bytes under the same version are refused: a changed release is another
     /// admission, under another version.
     ///
@@ -123,9 +124,14 @@ impl ReleaseStore {
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                     Err(e) => return Err(e),
                 }
-                let mut file = std::fs::File::create(&path)?;
+                // Written whole under a temporary name, synced, then renamed into place and the directory synced: a
+                // crash leaves the file there whole or not at all, never short.
+                let temporary = place.join(format!(".{name}.writing"));
+                let mut file = std::fs::File::create(&temporary)?;
                 file.write_all(bytes)?;
                 file.sync_all()?;
+                std::fs::rename(&temporary, &path)?;
+                std::fs::File::open(&place)?.sync_all()?;
             }
         }
         Ok(())
@@ -197,16 +203,38 @@ struct AdmitRelease {
 }
 
 /// The releases a log holds admitted, in its order, and those it holds no further: each admission's provider and
-/// version, its effect's receipt, and how it ended.
+/// version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Admissions {
-    /// Admitted (`done`), in the log's order, and not since withdrawn, revoked or declared exploited.
+    /// Admitted: the release's last admission ended `done`, in the log's order of those admissions, and the release was
+    /// never withdrawn, revoked or declared exploited.
     pub admitted: Vec<(Id, Id)>,
-    /// Held: an admission whose effect has no result. Each needs a new permitted admission.
+    /// Held: the release's last admission has an effect with no result. Each needs a new permitted admission.
     pub held: Vec<(Id, Id)>,
 }
 
+/// How an admission the log holds ended, for the release it names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Settled {
+    Done,
+    Held,
+}
+
+/// Whether `outcome`, a result's, says the change didn't take place.
+fn failed(outcome: Option<Outcome>) -> bool {
+    matches!(
+        outcome,
+        Some(Outcome::Failed {} | Outcome::FailedFor { .. })
+    )
+}
+
 /// The admissions `entries` hold (see [`Admissions`]).
+///
+/// Each release settles on its last admission that took place or may have: one ended `done` admits it, one whose
+/// effect has no result holds it, and one that failed (a digest mismatch, the platform's refusal) leaves it as it
+/// was. A release the log holds withdrawn, revoked or declared exploited is never admitted again, whatever its
+/// admissions: Core counts such a change as taken once its effect is recorded, so only a result that says it failed
+/// leaves the release in force.
 pub fn admissions(entries: &[(Receipt, Entry)]) -> Admissions {
     let verified = || {
         entries.iter().filter_map(|(receipt, entry)| match entry {
@@ -220,7 +248,8 @@ pub fn admissions(entries: &[(Receipt, Entry)]) -> Admissions {
             _ => None,
         })
     };
-    let (mut admitted, mut held) = (Vec::new(), Vec::new());
+    // Each release's last admission, in the order those admissions were made.
+    let mut last: Vec<((Id, Id), Settled)> = Vec::new();
     let mut ended: Vec<(Id, Id)> = Vec::new();
     for (receipt, v) in verified() {
         let What::Effect {
@@ -238,25 +267,36 @@ pub fn admissions(entries: &[(Receipt, Entry)]) -> Admissions {
         };
         let release = (provider.clone(), version.clone());
         match change {
-            CatalogueChange::AdmitRelease => match result_of(receipt) {
-                Some(Outcome::Done {}) => admitted.push(release),
-                Some(_) => {}
-                None => held.push(release),
-            },
-            // A release the log holds withdrawn, revoked or declared exploited is never admitted again.
+            CatalogueChange::AdmitRelease => {
+                let settled = match result_of(receipt) {
+                    Some(Outcome::Done {}) => Settled::Done,
+                    None => Settled::Held,
+                    Some(_) => continue,
+                };
+                last.retain(|(r, _)| r != &release);
+                last.push((release, settled));
+            }
             CatalogueChange::WithdrawRelease
             | CatalogueChange::RevokeRelease
             | CatalogueChange::DeclareExploited
-                if result_of(receipt) == Some(Outcome::Done {}) =>
+                if !failed(result_of(receipt)) =>
             {
                 ended.push(release);
             }
             _ => {}
         }
     }
-    admitted.retain(|release| !ended.contains(release));
-    admitted.dedup();
-    Admissions { admitted, held }
+    last.retain(|(release, _)| !ended.contains(release));
+    let of = |kind: Settled| {
+        last.iter()
+            .filter(|(_, k)| *k == kind)
+            .map(|(release, _)| release.clone())
+            .collect()
+    };
+    Admissions {
+        admitted: of(Settled::Done),
+        held: of(Settled::Held),
+    }
 }
 
 impl CoreHost {
@@ -412,9 +452,14 @@ impl CoreHost {
                 held.push((provider, version));
                 continue;
             };
-            let _ = self
-                .platform
-                .admit(&kept.assertion, &kept.binaries, &mut self.catalogue, at);
+            // A release the platform no longer takes (its provider's advertisement no longer accepted, say) is held
+            // too, for the operator to see.
+            let readmitted =
+                self.platform
+                    .admit(&kept.assertion, &kept.binaries, &mut self.catalogue, at);
+            if !matches!(readmitted, Admitted::Artefact(_)) {
+                held.push((provider, version));
+            }
         }
         held
     }
@@ -509,6 +554,71 @@ mod tests {
             Admissions {
                 admitted: vec![release("1.0.0")],
                 held: vec![release("1.1.0")],
+            }
+        );
+    }
+
+    /// Core counts a withdrawal, a revocation or a declaration of an exploit as taken once its effect is recorded: one
+    /// whose effect has no result (a crash between them) ends the release, and is never admitted again. Only a result
+    /// that says it failed leaves the release in force (the row review of #392, M1).
+    // verifies: NFR-6, INV-7
+    #[test]
+    fn release_ended_by_an_effect_with_no_result_is_not_admitted_again() {
+        let done = json!({ "status": "done" });
+        let entries = vec![
+            effect(0, "admit_release", "1.0.0"),
+            result(1, 0, done.clone()),
+            effect(2, "admit_release", "1.1.0"),
+            result(3, 2, done.clone()),
+            effect(4, "admit_release", "1.2.0"),
+            result(5, 4, done.clone()),
+            // 1.0.0's exploit declared, with no result; 1.1.0 revoked, with no result; 1.2.0's withdrawal failed.
+            effect(6, "declare_exploited", "1.0.0"),
+            effect(7, "revoke_release", "1.1.0"),
+            effect(8, "withdraw_release", "1.2.0"),
+            result(9, 8, json!({ "status": "failed" })),
+        ];
+        assert_eq!(
+            admissions(&entries),
+            Admissions {
+                admitted: vec![release("1.2.0")],
+                held: vec![],
+            }
+        );
+    }
+
+    /// Each release settles on its last admission that took place or may have (the row review of #392, L1): held, then
+    /// admitted by a new permitted admission, it is admitted and no longer held; admitted twice, it is admitted once,
+    /// in the place of its last admission; and an admission that failed leaves it as it was.
+    // verifies: NFR-6
+    #[test]
+    fn release_settles_on_its_last_admission() {
+        let done = json!({ "status": "done" });
+        let mismatch = json!({ "status": "failed_for", "why": "digest_mismatch" });
+        let entries = vec![
+            // 1.0.0 held, then admitted.
+            effect(0, "admit_release", "1.0.0"),
+            effect(1, "admit_release", "1.0.0"),
+            result(2, 1, done.clone()),
+            // 1.1.0 admitted, then 1.0.0 again.
+            effect(3, "admit_release", "1.1.0"),
+            result(4, 3, done.clone()),
+            effect(5, "admit_release", "1.0.0"),
+            result(6, 5, done.clone()),
+            // 1.2.0 admitted, then an admission of it that failed; 1.3.0 held, then one that failed.
+            effect(7, "admit_release", "1.2.0"),
+            result(8, 7, done),
+            effect(9, "admit_release", "1.2.0"),
+            result(10, 9, mismatch.clone()),
+            effect(11, "admit_release", "1.3.0"),
+            effect(12, "admit_release", "1.3.0"),
+            result(13, 12, mismatch),
+        ];
+        assert_eq!(
+            admissions(&entries),
+            Admissions {
+                admitted: vec![release("1.1.0"), release("1.0.0"), release("1.2.0")],
+                held: vec![release("1.3.0")],
             }
         );
     }
