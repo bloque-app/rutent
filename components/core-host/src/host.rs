@@ -146,6 +146,9 @@ pub enum StartRefused {
     /// The first start on a restored state machine couldn't hold what the restore lost, or clear the restore's marker
     /// once it had (`T-030-06`).
     Restore(String),
+    /// The deployment's name, or one of its keys, is another deployment's that the settings hold it apart from
+    /// (`REQ-PRT-1`, `T-030-09`): which, and what they share.
+    AnotherDeployment(String),
 }
 
 impl std::fmt::Display for StartRefused {
@@ -294,6 +297,19 @@ impl CoreHost {
     ///
     /// As [`CoreHost::start`].
     pub fn start_syncing(settings: &Settings, sync: Syncer) -> Result<Self, StartRefused> {
+        // 0. Held apart from the deployments the settings name (`REQ-PRT-1`, `T-030-09`): its name before any key is
+        //    read, since the key store's bucket is under the name.
+        if let Some(other) = settings
+            .deployment
+            .apart_from
+            .iter()
+            .find(|other| other.name == settings.deployment.name)
+        {
+            return Err(StartRefused::AnotherDeployment(format!(
+                "the name {} is the deployment's this one is held apart from",
+                other.name
+            )));
+        }
         // 1. The keys.
         let resolved =
             keys::resolve(&settings.keys, &settings.deployment.name).map_err(StartRefused::Key)?;
@@ -301,6 +317,16 @@ impl CoreHost {
             return Err(StartRefused::KeyAcrossPurposes);
         }
         let publics = resolved.publics();
+        //    And its keys, once resolved: none may be one of another deployment's.
+        for other in &settings.deployment.apart_from {
+            if let Some(shared) = publics.iter().find(|key| other.keys.contains(key)) {
+                return Err(StartRefused::AnotherDeployment(format!(
+                    "the key {} is {}'s",
+                    shared.as_str(),
+                    other.name
+                )));
+            }
+        }
         let keys::Resolved {
             operator: operator_key,
             receipts: receipts_key,
