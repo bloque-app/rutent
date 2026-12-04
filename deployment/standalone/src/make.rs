@@ -265,6 +265,8 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 { "acts": "core", "permission": "read_holding_balance" },
                 { "acts": "core", "permission": "repeat_operation" },
                 { "acts": CALLERS[0].1, "permission": "grant_read" },
+                // The operator releases an order held since the state machine's restore (`T-030-06`).
+                { "acts": CALLERS[0].1, "permission": "release_held" },
                 { "acts": CALLERS[0].1, "permission": "setting:operator_fee" },
             ],
             "scopes": [],
