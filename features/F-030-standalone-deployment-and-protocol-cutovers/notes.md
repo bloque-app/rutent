@@ -1047,6 +1047,148 @@ tested now on Core's simulated providers.
 | a tuple needing inputs priced at the quote | `tuple_needing_the_orders_inputs_is_priced_with_them_and_the_route_quoted` |
 | only where the order holds every input the tuple requires | `tuple_whose_inputs_the_order_lacks_stays_unpriced` |
 
+### Part 4a: a provider's module joined on the core host
+
+The engineer's rulings of 2026-12-04, items 10 and 11 (`agents/builder-b/RULING-T-030-16.md`), on the gaps
+`agents/builder-b/FINDINGS-T-030-16-part4.md` mapped.
+
+**What is built.**
+- **B. The platform's world receives each advertisement Core lists** (`src/grants.rs`, `hand_to_world`), on
+  `advertise` and on the reopening. The credential proxy finds a provider's statement keys there; before, it found
+  none, retired the provider, and no operation reached a module. A refusal is kept by its maker
+  (`CoreHost::advertisements_refused`) and answered as `platform_refused`.
+- **C. The catalogue names each provider's module version in force** (`src/releases.rs`, `module_in_force`,
+  `release_accepted`): the platform's `active_version`, after an admission done, a re-admission at start, an
+  acceptance, a promotion, a roll-back and every other lifecycle change. Each accepted release is recorded in Core's
+  `Releases`. An acceptance through `change_release` keeps the artefact the platform hands back, through a core-host
+  wrapper over core-orch's `Judged` (`releases::Accepting`). A release still waiting is recorded by neither.
+- **D. A private node's account is registered as its publisher's advertisement is listed** (`grants::hold_private_nodes`),
+  live and on the reopening, from the register's `publisher_accounts`. The catalogue takes a private node's account
+  only once an advertisement of its publisher declares the node, and the host registered them only before the
+  catalogue was rebuilt, when no advertisement was listed yet: every tuple on a private node was left out of every
+  snapshot for want of a holding account.
+- **E. The reopening lists again the advertisements the log accepted** (`host.rs`, `reopen_core`). Core's rebuild
+  joins only the advertisements the deployment hands it as installed, and the core host handed none: after any
+  restart, every provider came back granted but unlisted. It now hands, for each provider, the advertisement the log's
+  key register accepted last, read from the evidence store and held to the log's commitment.
+- **F. The platform's output limit** (`settings.platform.output_limit_bytes`, one mebibyte where the settings name
+  none; `settings.example.json`). The core host never set it, and the platform's own default passes nothing: every
+  answer was refused as oversized.
+- **G. Core's catalogue rebuild skips a release ended** (`components/core-orch/src/settings/listing.rs`, `skipped`):
+  withdrawn while it waited, revoked or declared exploited. The platform's record holds it ended and the host never
+  admits it again; refusing the reopening, as before, left the core host unable to start on any log that ever ended a
+  release. A promotion or a roll-back still refuses it (`reopened_core_refuses_a_catalogue_change_it_does_not_replay`
+  stands).
+- **A. The simulated providers take their deployment from the operation's envelope** where world state names none
+  (`components/prov/module-guests/sim/src/lib.rs`, `provider`): a production world holds no such state. The platform's
+  signer still refuses what a module nests for another deployment than the platform's.
+- **Item 11. The simulated reserve's sessions on a production world** (`conformance/src/sim/mod.rs`,
+  `Simulated::answer_in`; the guest calls it). Where the world names no session, a withdrawal's own session is taken
+  as the holder's for that operation alone: the stand-in is told of it, answers, and forgets it
+  (`RoleHarness::close_session`, a hook with a default of `false`, which the reserve stand-in implements). A
+  withdrawal that names no session is refused as before, and where the world names sessions a foreign one is too. The
+  world's sessions are now told to the stand-in after any rebuild of its books from the journal, which starts a fresh
+  stand-in and used to forget them.
+- **A dry run's validity runs from its question** (`conformance/src/sim/mod.rs`, `valid_from_the_question`): the
+  stand-ins state a fixed `valid_until` (2026-11-13), which a question asked on a deployment's own clock finds already
+  passed. Where it ends before the question was made, it ends an hour after it; a scenario's question, made before it,
+  keeps the stand-in's own.
+- **`SimWorld::forget_state`** (`conformance/scenarios/src/sim/world.rs`): a scenario's world that names no deployment,
+  as a production one names none.
+
+**The rig** (`components/core-host/tests/rig/mod.rs`). The simulated reserve `sim-reserve` joins a test deployment of the
+core host through the host's own calls: granted and advertised over the transport, its release admitted
+(`admit_release`) and accepted (`change_release`), each tuple's evidence floor set (`set_setting`). Its ledger and its
+bank rail are both declared private by its publisher, so no tuple needs a public network or a reader host. The core host
+takes no dependency on the stand-ins or the conformance suites:
+- the simulated providers' components are found by `RUTENT_SIM_GUESTS`, else built by `sim/build.sh` into the build
+  directory, in a directory named by a hash of their sources, under a lock, as the scenarios' `disk.rs` builds them (the
+  two share a build);
+- `rutent-prov`'s two executables are found by `RUTENT_PROV_EXECUTABLES`, else in the test's profile directory, built
+  there by `cargo build -p rutent-prov --bins` where either is missing;
+- the advertisement, the declaration and the release assertion are made in the test from the contracts' types and
+  signed with the test's own Ed25519 keys; the proxy's settings name a role for the reserve over the deployment's
+  loopback key store, which holds the statement key's seed where the proxy reads it.
+
+**Readings (reversible).**
+- An advertisement's statements key is held by the deployment's key store for the role the proxy's settings give the
+  provider: the test deployment's store is the one it holds its own keys in, under another path.
+- The release assertion is made after the advertisement it is verified against (`NoAdvertisementThen` otherwise): the
+  rig makes it four seconds ahead, within the log's skew.
+- "In force", in the tests, is the module version the catalogue's snapshot names in each of the reserve's figures.
+
+**Blocked, and why: test (c) and the private-rail order (11a).** The core host's refresh asks the reserve's deposit tuple
+and its module answers, signed, but no price comes of it, for three reasons:
+1. **The log refuses the answer.** `core-internal`'s `answer-follows-its-question` holds a provider's answer under a
+   transaction to a question about an order; the refresh's question is about no order (the ruling's (b), part 3), so
+   every answer is refused (`a question ... an answer is about the order its question asked for`). Core-orch's own
+   tests ran on a log that holds no such rule. Either the contract's rule takes an answer about no order to a question
+   about none (a `DEC-20` path), or the refresh appends its answers about nothing, as a verifier's judgement is (the
+   residual of `T-025-05`), bound to its question by its own body.
+2. **A standing dry run carries no order's inputs.** A reserve's deposit names its beneficiary's account
+   (`beneficiary.bank_account`, the stand-in's and a real reserve's alike), which only an order gives, so the reserve
+   refuses the dry run as waiting on the person. A tuple that requires inputs can be priced only at the quote, in the
+   order's inputs, as a withdrawal is in its session (item 8).
+3. The stand-ins' fixed validity, fixed here (above).
+
+The order on a private rail also needs the withdrawal's price at the quote (#393), which isn't on this branch.
+
+**Part 4a's tests.**
+- `components/core-host/tests/joined.rs`:
+  - `accepted_release_puts_its_providers_tuples_in_the_snapshot_the_refresh_asks` (C, D: admitted, out for want of a
+    module; accepted, in under 1.0.0; the next refresh asks the deposit tuple);
+  - `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module` (B, E, F: nothing refused;
+    the refresh's dry run comes back answered, and again after a restart);
+  - part 1's deferred tests, each by its name: `restarted_core_host_admits_again_every_accepted_release_in_the_order_accepted`,
+    `a_withdrawn_release_is_not_readmitted_after_a_restart`, `release_declared_exploited_is_not_admitted_again_at_start`,
+    `older_accepted_version_re_admitted_at_start_is_not_in_force`, `admission_takes_effect_only_on_a_permitted_decision`,
+    `admission_alone_starts_no_release_that_needs_an_acceptance`,
+    `changed_release_is_admitted_only_through_a_new_permitted_admission`,
+    `stored_release_whose_bytes_changed_is_held_at_start`.
+- `components/core-orch/src/settings/listing.rs`: `log_holding_an_ended_release_relists` (G).
+- `conformance/tests/sim.rs`:
+  - `reserve_takes_a_withdrawals_session_for_that_operation_alone_where_the_world_names_none` (item 11);
+  - `withdrawal_naming_no_session_is_still_refused` (item 11's first line);
+  - `foreign_session_is_still_refused_where_the_world_names_sessions` (its second);
+  - `dry_run_asked_after_the_stand_ins_fixed_validity_is_valid_from_its_question`.
+- `conformance/scenarios/tests/sim_providers.rs`:
+  `nested_statement_for_another_deployment_than_the_platforms_is_refused_where_the_world_names_none` (item 10's second
+  line: a verifier whose world names no deployment, asked under another one, gets nothing signed; under the platform's
+  own, its judgement is signed).
+
+**Part 4a's rule-offs.** Each rule was switched off alone and the tests named run; the restored tree was green.
+
+| Rule switched off | Tests that went red |
+|---|---|
+| B: a listed advertisement handed to the platform's world, live | `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module` |
+| B: the same, on the reopening | the same |
+| C: the catalogue naming the platform's module version in force | `accepted_release_puts_its_providers_tuples_in_the_snapshot_the_refresh_asks`, `older_accepted_version_re_admitted_at_start_is_not_in_force`, `restarted_core_host_admits_again_every_accepted_release_in_the_order_accepted` |
+| D: a private node's account registered as its advertisement is listed | `accepted_release_puts_its_providers_tuples_in_the_snapshot_the_refresh_asks`, `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module` |
+| E: the accepted advertisements handed to the rebuild as installed | `restarted_core_host_admits_again_every_accepted_release_in_the_order_accepted`, `older_accepted_version_re_admitted_at_start_is_not_in_force`, `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module` |
+| F: the platform's output limit set | `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module` |
+| G: an ended release skipped by the rebuild | `a_withdrawn_release_is_not_readmitted_after_a_restart`, `release_declared_exploited_is_not_admitted_again_at_start` (the host doesn't start) |
+| A: the guest's deployment from the operation's envelope | `nested_statement_for_another_deployment_than_the_platforms_is_refused_where_the_world_names_none` (the judgement is made in the platform's deployment and signed) |
+| item 11: the withdrawal's session taken where the world names none | `reserve_takes_a_withdrawals_session_for_that_operation_alone_where_the_world_names_none` |
+| item 11: the session forgotten after the operation | the same |
+| item 11: nothing taken where the world names sessions | `foreign_session_is_still_refused_where_the_world_names_sessions`, and the first |
+| a dry run's validity from its question | `dry_run_asked_after_the_stand_ins_fixed_validity_is_valid_from_its_question` |
+| part 1: releases admitted again in the log's order (reversed) | `restarted_core_host_admits_again_every_accepted_release_in_the_order_accepted`, `older_accepted_version_re_admitted_at_start_is_not_in_force` |
+| part 1: a withdrawn release not admitted again | `a_withdrawn_release_is_not_readmitted_after_a_restart` |
+| part 1: the store refusing other bytes under a version | `changed_release_is_admitted_only_through_a_new_permitted_admission` |
+| part 1: a waiting release recorded by neither, the version named from the platform | `admission_alone_starts_no_release_that_needs_an_acceptance` |
+
+Three stayed green, each because another layer holds the same line, and are recorded as such:
+- part 1's "a release declared exploited not admitted again": switched off, the host hands the release to the platform
+  again, whose own record holds it exploited and keeps it out of force; nothing outside the host tells the two apart.
+- part 1's "stored bytes held to the assertion at start": switched off, the platform's own digest check refuses the
+  changed bytes, and the release is held all the same.
+- part 1's "an admission on a permitted decision only": the decision's permit is what the effect is recorded under, so
+  the rule can't be switched off alone; `admission_takes_effect_only_on_a_permitted_decision` stays green under the
+  other rule-offs.
+
+`withdrawal_naming_no_session_is_still_refused` holds the stand-in's own rule, which part 4a doesn't add: it stays
+green under each of item 11's rule-offs.
+
 ## T-030-14: the deployment's live calls and settings
 
 Built by builder A, after `T-030-15` (#386) and `T-030-04` (#385), which also edit `components/core-host/`.
