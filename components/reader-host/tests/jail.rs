@@ -140,6 +140,10 @@ mod linux {
 
         // Started by the host's launcher, it is bounded at a provider's process's bound, soft and hard, though it set
         // nothing itself: the check holds the bound, and refuses it only for the rest of its jail.
+        // The host undumpable, as the release binary makes itself at start (`harden_host`): its launcher's child
+        // inherits that until `exec`, which once refused the launcher's own step and kept every reader from starting on
+        // the deployment (`T-030-07` (3)), while this probe, its host a dumpable test process, passed.
+        rutent_reader_host::jail::harden_host().expect("the host made undumpable");
         let dir_hosted = workdir(&std::env::temp_dir(), "loose", 2).expect("a working directory");
         let hosted = command(&reader, &dir_hosted)
             .expect("the host's launcher")
@@ -150,7 +154,9 @@ mod linux {
         // The kernel stops a reader before the host (`T-030-07` (3)): the host's launcher sets the reader's
         // `oom_score_adj` to the highest, and the host keeps its own.
         let (reader_oom, host_oom) = oom_scores(&hosted);
-        eprintln!("jail-probe run {run}: reader-host: oom_score_adj: reader {reader_oom:?}, host {host_oom:?}");
+        eprintln!(
+            "jail-probe run {run}: reader-host: oom_score_adj: reader {reader_oom:?}, host {host_oom:?}"
+        );
         if reader_oom.as_deref() != Some("1000") {
             failed.push(format!(
                 "the host's launcher sets the reader's oom_score_adj to 1000: {reader_oom:?}"

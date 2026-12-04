@@ -1313,8 +1313,11 @@ stays partial until that control is an admitted release. **Follow-up: the contro
 Core opens its link to the reader host only for a listed network, and the standalone deployment listed none. A
 loopback RPC stand-in can't be reached: the reader host's egress refuses every special-purpose address after
 resolution (`SPECIAL_PURPOSE`: loopback, private and every documentation range), and loosening that rule is out. So
-a CI run lists `T-031-03`'s EVM reader at a pool under RFC 2606's `.invalid`, which never resolves. The reader never
-starts, and the reader host answers Core with the reader's signed refusal, so Core's link is exercised end to end.
+a CI run lists `T-031-03`'s EVM reader at a pool under RFC 2606's `.invalid`, which never resolves. The reader starts,
+its start-up checks fail at the pool, and it is started again a second later. Core's questions get the reader host's
+own refusal (`checks_not_passed`), signed under the reader's statement key: the host's answer, never one a reader made.
+That exercises Core's link end to end. Until the fix below (part 3), the reader didn't even start on Linux, so every
+answer the link tests saw there was already the host's.
 
 - **The transport lists and delists a public network** (`list_public_network`, `delist_public_network`): Core's own
   `change_public_network`, under the permissions it already checks, with no new action, permission or shape (the
@@ -1374,6 +1377,20 @@ The network rule in front of the port and the TCP pass-through are `T-030-12`'s 
     be killed first. That run's reader lives only for its failed checks, a few milliseconds a second, so `reader-host`'s
     jail probe (`memory_bounded_by_the_host`) holds a reader that stays up to `oom_score_adj` 1000 and its 4 GiB
     address space.
+
+**Found on the deployment: no reader started under the release binary on Linux.** Every Linux run of the deployment
+test failed: the EVM reader never ran and made no request. A scratch run (47427626438, a branch never merged) traced the
+reader host:
+- The launcher's child aborted a few milliseconds after each fork, before it executed anything.
+- Its `pre_exec` step that raises `oom_score_adj` to 1000 (`T-015-05`, in m4 since 2026-11-27) was refused `EACCES`.
+  The release binary makes the host undumpable at start (`harden_host`). A forked child inherits that until `exec`, and
+  an undumpable process's `/proc/self` files belong to root. The standard library's report of the failed step then hit
+  the descriptor the jail had already closed, and the child aborted.
+- The reader host's tests never saw it, because their host is a dumpable test process.
+
+The fix: the child is made dumpable for the open alone and undumpable again before it writes; its `exec` of the
+launcher, a moment later, makes it dumpable in any case. `memory_bounded_by_the_host` now hardens its host first, as the
+release binary does, so it holds the launcher to the deployment's conditions.
 
 ## T-030-08: running REQ-PRT-2's and REQ-PRT-4's cutovers in production (partial)
 
