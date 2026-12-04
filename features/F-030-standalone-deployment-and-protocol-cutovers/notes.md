@@ -983,9 +983,12 @@ The milestone reviewer's rulings of 2026-12-04 are in the row. The backup window
 
 - **A spare, and a recorded replacement** (`F-010`'s `cluster.rs`). The deployment's cluster is three replicas and one
   spare (`--spares 1`): the spare is in the space, with its key, but not started. `Cluster::replace` brings it in at
-  the leader, and records the agent's replicas (`replicas` in the cluster's directory, written and synced before
-  anything else), so a reattach starts those nodes, never the lost one. The host server takes `Replace` and
-  `Replicas` on its wire.
+  the leader, and records the agent's replicas (`replicas` in the cluster's directory), so a reattach starts those
+  nodes, never the lost one. The replacement is recorded pending (`replicas.pending`, synced) before it is asked, and
+  its outcome once VOS committed it, the pending record removed only then (the row reviewer's L1 on #394): a start cut
+  off between the two starts the nodes of both sets, the host server asks the replacement again, which completes it,
+  and while it stays unconfirmed the replica-health signal says so. VOS's replica status doesn't carry the agent's
+  replicas, so they can't be read from the quorum here. The host server takes `Replace` and `Replicas` on its wire.
 - **Each node's host is checked before the node starts** (`EXP-1`'s `G-37`). `ClusterConfig::host_check` names a
   program run with `RUTENT_STM_NODE` before each node's process; a node whose check fails is not spawned, and the
   error says which and why. The deployment's check is `rutent-stm-vos-host-check`, beside the host server: Linux
@@ -1017,5 +1020,20 @@ The milestone reviewer's rulings of 2026-12-04 are in the row. The backup window
   (`REQ-OPS-3`): node 2's host fails, the core host comes up on replicas 1 and 3 and answers, node 2's process never
   starts, the replica-health signal names it; healed, all three run, and the spare never does.
 - In `components/stm/vos-program/client/tests/vos_node.rs`, in `stm-vos.yml`:
-  `replica_lost_is_replaced_by_the_spare_and_the_cluster_reattached_runs_on_the_new_replicas` and
-  `node_whose_host_fails_its_check_is_not_started_and_a_reattach_runs_on_the_majority`.
+  `replica_lost_is_replaced_by_the_spare_and_the_cluster_reattached_runs_on_the_new_replicas`,
+  `node_whose_host_fails_its_check_is_not_started_and_a_reattach_runs_on_the_majority` (with a lost replica's
+  directory, which is not counted toward the majority: the row reviewer's L2 on #394), and
+  `replacement_cut_off_before_its_outcome_is_recorded_starts_both_sets_and_completes_when_asked_again` (L1).
+
+### Where each of the row's named tests lands (the row reviewer's L3 on #394)
+
+| Test | Part | Against the deployment |
+|---|---|---|
+| `replica host that fails the host check starts no node` | 1 (#394) | here |
+| `replica replaced mid order loses no order in flight` | 1 builds the replacement; the F-010 test replaces a lost replica under submits | needs an order in flight: after `T-030-16`, in the row's last PR with `T-030-02`'s order paths |
+| `backup runs at least every fifteen minutes and a late one raises a signal` | 2 | `core-host`'s `tests/backup.rs`; the deployment backs up every 30 s and its drill reads the halt |
+| `store restored from an export reopens core with every record acknowledged before it` | 2 | needs acknowledged orders: after `T-030-16` |
+| `core reopened on a restored store moves no value twice` | 2 | needs value moved: after `T-030-16` |
+| `order acknowledged inside the backup window is found from the log's copy after a restore and held for the operator` | 2 (holds and `release_held`) | needs an order in flight: after `T-030-16` |
+| `held order released by the operator is fed and carries on` | 2 | needs an order in flight: after `T-030-16` |
+| `archived order replays from the cold store` | 3 (`journal_bounded.rs`, three VOS nodes) | needs an ended order: after `T-030-16` |
