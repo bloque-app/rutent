@@ -132,9 +132,6 @@ pub struct Targets<'a> {
     pub cadences: Option<&'a mut Cadences>,
     /// Arrivals and their waits.
     pub arrivals: Option<&'a mut Arrivals>,
-    /// The module platform, which admits a release assertion by the protocol versions in force (`REQ-PRT-4`,
-    /// `T-020-54`).
-    pub platform: Option<&'a mut dyn Cutovers>,
     /// Core's reversals: how often a reversal is asked again (`reversal_retries`, `T-020-61`).
     pub reversals: Option<&'a mut crate::reversal::Reversals>,
     /// Core's reader adapter: a public node's `confirmations`, which its start-up check holds a light client's
@@ -148,20 +145,6 @@ pub struct Targets<'a> {
     /// Left out, as `Targets::default()` leaves it, no cadence is refused here: a caller applying live settings passes
     /// it.
     pub tick_period_ms: Option<u64>,
-}
-
-/// What takes an older protocol version's cutover date: the module platform's admission of a release assertion.
-pub trait Cutovers {
-    /// Puts the older protocol version `version` in force until `cutover`.
-    fn set_cutover(&mut self, version: &str, cutover: &str);
-}
-
-impl<W: rutent_prov::module::platform::World> Cutovers
-    for rutent_prov::module::platform::Platform<W>
-{
-    fn set_cutover(&mut self, version: &str, cutover: &str) {
-        rutent_prov::module::platform::Platform::set_cutover(self, version, cutover);
-    }
 }
 
 /// The catalogue's key for the router's tuple: an exchange where both ends are one node in two assets, a reserve where
@@ -560,11 +543,6 @@ impl Settings {
                 catalogue.set_cutover(version, cutover.as_str());
             }
         }
-        if let Some(platform) = targets.platform.as_deref_mut() {
-            for (version, cutover) in &self.cutovers {
-                platform.set_cutover(version, cutover.as_str());
-            }
-        }
         if let (Some(arrivals), Some(seconds)) =
             (targets.arrivals.as_deref_mut(), self.deposit_wait)
         {
@@ -686,16 +664,14 @@ impl Settings {
         }
     }
 
-    /// Puts only the cutovers into `targets`' catalogue and platform, as a reopened Core must before it lists its
-    /// providers again or judges what its log holds: an advertisement or a result taken before its cutover is read by it
-    /// still (`REQ-PRT-4`, `T-020-54`).
+    /// Puts only the cutovers into `targets`' catalogue, as a reopened Core must before it lists its providers again or
+    /// judges what its log holds: an advertisement or a result taken before its cutover is read by it still
+    /// (`REQ-PRT-4`, `T-020-54`). The catalogue's is the one copy: the module platform judges a release assertion by it
+    /// (`T-030-08`).
     pub fn apply_cutovers(&self, targets: &mut Targets<'_>) {
         for (version, cutover) in &self.cutovers {
             if let Some(catalogue) = targets.catalogue.as_deref_mut() {
                 catalogue.set_cutover(version, cutover.as_str());
-            }
-            if let Some(platform) = targets.platform.as_deref_mut() {
-                platform.set_cutover(version, cutover.as_str());
             }
         }
     }
@@ -806,13 +782,11 @@ fn apply_one(setting: &OperatorSetting, targets: &mut Targets<'_>) -> Result<(),
             }
         }
         // The older version is in force in the catalogue until the date, and a statement under it is void from then
-        // on (`REQ-PRT-4`, `THR-64`).
+        // on (`REQ-PRT-4`, `THR-64`): a release assertion's too, since the module platform judges by the catalogue's
+        // versions (`T-030-08`).
         OperatorSetting::Cutover { version, cutover } => {
             if let Some(catalogue) = targets.catalogue.as_deref_mut() {
                 catalogue.set_cutover(version.as_str(), cutover.as_str());
-            }
-            if let Some(platform) = targets.platform.as_deref_mut() {
-                platform.set_cutover(version.as_str(), cutover.as_str());
             }
         }
         OperatorSetting::OperatorFee { .. }

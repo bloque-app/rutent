@@ -542,9 +542,6 @@ impl CoreHost {
             clock: &'a SystemClock,
         }
         impl Platform for Platformed<'_> {
-            fn cutovers(&mut self) -> &mut dyn rutent_core_orch::settings::Cutovers {
-                self.platform
-            }
             fn releases(
                 &mut self,
                 with: &mut dyn FnMut(&dyn rutent_core_orch::segments::lifecycle::Releases),

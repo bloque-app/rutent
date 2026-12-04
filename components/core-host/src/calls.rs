@@ -417,7 +417,6 @@ impl CoreHost {
                 catalogue: Some(&mut self.catalogue),
                 cadences: Some(self.schedule.cadences_mut()),
                 arrivals: Some(&mut self.arrivals),
-                platform: Some(&mut self.platform),
                 reversals: Some(&mut self.reversals),
                 readers: Some(&mut self.readers),
                 tick_period_ms: Some(self.tick.period_ms),
