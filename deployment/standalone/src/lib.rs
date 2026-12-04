@@ -33,7 +33,21 @@ const CORE_HOST_WITHIN: Duration = Duration::from_secs(300);
 /// The core host as the supervisor starts it: `rutent-core-host RUN/settings.json`, ready once its transport listens.
 /// On VOS its served state machine finds the node, the agent and the program through its environment.
 fn core_host(run: &Run, plan: &Plan) -> Managed {
-    let env = match &plan.state_machine {
+    let env = core_host_environment(plan);
+    Managed {
+        name: CORE_HOST,
+        program: plan.bin.join("rutent-core-host"),
+        args: vec![run.path("settings.json").into()],
+        env,
+        ready: Ready::Says("the transport listens on"),
+        within: CORE_HOST_WITHIN,
+    }
+}
+
+/// The environment the core host, and its restore of the state machine, find the VOS node, the agent and the program
+/// in: none for the purpose-built store.
+fn core_host_environment(plan: &Plan) -> Vec<(&'static str, OsString)> {
+    match &plan.state_machine {
         StateMachine::Vos {
             vos_bin,
             agent_elf,
@@ -45,14 +59,6 @@ fn core_host(run: &Run, plan: &Plan) -> Managed {
             ("STM_PROGRAM_ELF", program_elf.into()),
         ],
         StateMachine::PurposeBuilt => Vec::new(),
-    };
-    Managed {
-        name: CORE_HOST,
-        program: plan.bin.join("rutent-core-host"),
-        args: vec![run.path("settings.json").into()],
-        env,
-        ready: Ready::Says("the transport listens on"),
-        within: CORE_HOST_WITHIN,
     }
 }
 
@@ -229,6 +235,55 @@ pub fn restore(run: &Run) -> Result<std::process::ExitStatus, Failed> {
         .stderr(log)
         .status()
         .map_err(|e| failed("rutent-core-host restore", e))
+}
+
+/// Runs the release `rutent-core-host restore-stm RUN/settings.json [BACKUP]` (`T-030-06`): the state machine's cluster
+/// directory moved aside, and the latest backup, or `backup`, imported onto fresh nodes in its place. Its exit status;
+/// what it said is in `logs/restore-stm.log`.
+pub fn restore_stm(run: &Run, backup: Option<&str>) -> Result<std::process::ExitStatus, Failed> {
+    stopped(run)?;
+    let plan = run.plan()?;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(run.path("logs/restore-stm.log"))
+        .map_err(|e| failed("the restore's log", e))?;
+    let mut command = std::process::Command::new(plan.bin.join("rutent-core-host"));
+    command.arg("restore-stm").arg(run.path("settings.json"));
+    if let Some(backup) = backup {
+        command.arg(run.path("backups").join(backup));
+    }
+    command.envs(core_host_environment(&plan));
+    command
+        .stdout(
+            log.try_clone()
+                .map_err(|e| failed("the restore's log", e))?,
+        )
+        .stderr(log)
+        .status()
+        .map_err(|e| failed("rutent-core-host restore-stm", e))
+}
+
+/// The state machine's backups the core host wrote, by file name, oldest first.
+pub fn backups(run: &Run) -> Value {
+    let mut names: Vec<String> = std::fs::read_dir(run.path("backups"))
+        .map(|items| {
+            items
+                .filter_map(Result::ok)
+                .filter_map(|item| item.file_name().into_string().ok())
+                .filter(|name| name.starts_with("stm-") && name.ends_with(".json"))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort_by_key(|name| {
+        name.trim_start_matches("stm-")
+            .trim_end_matches(".json")
+            .split('-')
+            .next()
+            .and_then(|millis| millis.parse::<u128>().ok())
+            .unwrap_or(0)
+    });
+    json!(names)
 }
 
 /// How a copy of the log is tampered with.
