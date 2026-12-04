@@ -1176,3 +1176,41 @@ The milestone reviewer's rulings of 2026-12-04 are in the row. The backup window
   `release_of_a_held_order_is_refused_to_all_but_the_deployment_operators_login_holding_it`.
 - `deployment/bdd/tests/backup.rs`:
   `state_machine_backed_up_on_the_deployment_is_restored_onto_fresh_nodes_and_the_core_host_comes_up_on_it`.
+
+## T-030-07: the reader host's deployment shape (partial: part 1)
+
+Built by builder C, split by the engineer on 2026-12-04: (1) now, the reader host as its own process, its isolation
+and its key store token's policy; Kreivo's reader, and with it the memory check over the listed readers (3), after
+`T-031-02`'s part 2 (builder E); the link (2) and the certificate's rotation (4) follow.
+
+### What part 1 builds
+
+- **Its own process, apart from the core host.** The supervisor already ran the reader host as a process of its own
+  (`T-030-02`). Its command line names its own configuration, its link's certificate and key, and its own key store's
+  settings (`reader-key-store.json`, whose keys are the readers' path), and none of the core host's volume, the
+  stores' copies, the state machine, the core host's settings or the key store's root token.
+- **Its own key store token** (R-READER-HOST, `F-015`'s notes: the facade names no secrets path, so the token's policy
+  is the bound). `make` mints `secrets/reader-host.token`. Each start of the key store writes the policy
+  `rutent-reader-host`, which reads `secret/data/rutent/readers/keys/*` and nothing else, and makes the token under that
+  id with that policy alone (`no_default_policy`), so it survives the key store's restart as the root token does. The
+  supervisor hands the reader host that token, never the root one.
+- **The harness's probe:** `rutent-standalone key-store-as-reader-host RUN METHOD PATH` prints the status the key store
+  answers with the reader host's token, never the body.
+- **One edit outside the row's `Edits`:** `deployment/standalone/` and `deployment/bdd/`, `T-030-02`'s code, which the
+  row's tests run against; the row's `Edits` name only `components/reader-host/`, for part 3's memory check.
+
+Checked locally against the pinned key store image (`hashicorp/vault` 2.0.3 by digest): the readers' path answers the
+reader host's token 404 for a key no reader holds and 200 for one written there, every other path 403 (a core key
+that exists among them), every write 403, and the token reads again after the key store's restart.
+
+### Tests (part 1)
+
+In `deployment/bdd/tests/reader_host.rs`: `reader_hosts_key_store_token_reads_the_readers_keys_and_nothing_else` (the
+row's) and `reader_host_runs_apart_from_the_core_host_and_names_none_of_its_stores`.
+
+### What follows
+
+`reader host's port answers core's network and refuses any other` and `reader host sees core's own address through the
+deployment's path` (2), `every listed reader at its memory bound fits the task and the kernel stops a reader before the
+host` and `reader whose memory bound does not fit the task is refused at start up` (3, with Kreivo's reader), and
+`reader host's certificate rotates with no listing change` (4).
