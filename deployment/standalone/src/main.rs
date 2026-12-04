@@ -23,6 +23,8 @@
 //! rutent-standalone failing-host RUN NODE CHECK
 //! rutent-standalone digest RUN
 //! rutent-standalone key-store-as-reader-host RUN GET|POST|PUT|DELETE PATH
+//! rutent-standalone reader-host-cert RUN first|next|other-ca
+//! rutent-standalone reader-link-handshake RUN none|stranger|operator|core
 //! ```
 //!
 //! It exits 0 once done, 1 where what it was asked failed (and says why on its standard error), and 2 on a usage
@@ -105,6 +107,11 @@ fn main() -> ExitCode {
             return rutent_standalone::failing_host(node, std::path::Path::new(check));
         }
         ("digest", []) => rutent_standalone::digest(&run).map(|v| println!("{v}")),
+        ("reader-host-cert", [which]) => rutent_standalone::reader_host_cert(&run, which),
+        ("reader-link-handshake", [who]) => {
+            rutent_standalone::probe::reader_link_handshake(&run, who)
+                .map(|said| println!("{said}"))
+        }
         ("key-store-as-reader-host", [method, target]) => {
             rutent_standalone::keystore::as_reader_host(&run, method, target)
                 .map(|s| println!("{s}"))
