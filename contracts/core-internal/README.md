@@ -583,7 +583,8 @@ accepted, so a fixture breaking two rules can't pass on its first refusal (`T-02
   either.
 - **A release's admission** (`admit_release`, `T-030-16`): a catalogue change about one release, decided under its own
   permission, its effect appended before the platform admits and its result after: `done`, or `failed_for` with its
-  reason (`digest_mismatch`, `refused_by_the_platform`). `failed_for` is a result's outcome alone.
+  reason (`digest_mismatch`, `refused_by_the_platform`, or `of_another_deployment` where the platform refused the
+  assertion as a statement of another deployment, `REQ-PRT-1`, `T-030-09`). `failed_for` is a result's outcome alone.
 - **A revocation** counts from its admitted `revoke_grant` effect until a `failed` result undoes it
   (`revoked_before_receipt`, `F-025`'s L5); a grant still takes force only from its `done` result.
 

@@ -3311,10 +3311,11 @@
           "const": "failed_for"
         },
         "why": {
-          "description": "Why: a binary not the assertion's by digest, or the platform's refusal.",
+          "description": "Why: a binary not the assertion's by digest, the platform's refusal, or the platform's refusal of a statement of another deployment (REQ-PRT-1).",
           "enum": [
             "digest_mismatch",
-            "refused_by_the_platform"
+            "refused_by_the_platform",
+            "of_another_deployment"
           ]
         }
       }
