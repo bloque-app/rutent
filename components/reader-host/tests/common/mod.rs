@@ -305,10 +305,18 @@ pub fn kreivo_rule(cap: u32) -> LightClientRule {
 
 /// A host's configuration of `readers`.
 pub fn host_config(readers: Vec<ReaderConfig>) -> HostConfig {
+    // Room for every reader at its bound, and the host's own share (`T-030-07` (3)).
+    let host_bytes = 512 << 20;
+    let task_bytes =
+        host_bytes + readers.len().max(1) as u64 * rutent_reader_host::config::READER_BOUND;
     HostConfig {
         deployment: deployment(),
         protocol_version: ProtocolVersion::new(PROTOCOL).expect("a protocol version"),
         readers,
+        memory: rutent_reader_host::config::TaskMemory {
+            task_bytes,
+            host_bytes,
+        },
     }
 }
 
