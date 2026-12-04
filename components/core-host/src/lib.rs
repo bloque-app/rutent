@@ -29,6 +29,7 @@
 //! Nothing test-only reaches this crate, and nothing of ours depends on it (`tools/boundary-check`).
 
 pub mod calls;
+pub mod cutover;
 pub mod first_start;
 pub mod fresh;
 pub mod grants;
