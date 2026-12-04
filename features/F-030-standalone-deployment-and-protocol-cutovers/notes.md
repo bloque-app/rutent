@@ -1476,8 +1476,26 @@ admitting compiler is written as an `F-013` row with `M5`'s tables. This is the 
 release record (`T-034-02`): v0 ships with the admitting compiler fuzzed by `F-025`'s corpus runs and the
 property-based suites, not by a guided fuzzer.
 
+### (1) The cgroup per provider process
+
+- `rutent-prov`'s `module::cgroup` opens a cgroup v2 subtree delegated to the host. The host moves itself into a leaf
+  of its own, `host`, and turns the memory, cpu and pids controllers on for the root's children.
+- Each provider's process gets a child cgroup with `memory.max`, `memory.oom.group`, `cpu.max` and `pids.max`. It
+  joins that cgroup between `fork` and `exec`, so its program never runs outside it, and the cgroup is removed once
+  the process has ended. A process whose cgroup can't be made or joined isn't started.
+- The core host's settings require `platform.cgroup`: either `"none"` or `{root, memory_bytes, cpu_quota_us,
+  cpu_period_us, pids}`. The bounds default to 1 GiB, 50 ms in each 100 ms, and 64 tasks (the milestone reviewer's
+  ruling, Q2); `T-033-01`'s runbook names them. A host never runs its providers unbounded by omission: a missing
+  field is refused on every platform, so on Linux the host doesn't start without a subtree unless the settings say
+  `"none"` (ruling Q1).
+- **`"none"` in a test or production deployment's settings is a finding**, as with `apart_from` (ruling Q1). The core
+  host's test support says `"none"`: its providers' cgroups are tested in `rutent-prov` under a delegated subtree.
+  Until `make --cgroup` lands, the standalone deployment's `make` also writes `"none"`. That is this row's open finding,
+  closed when the deployment workflow delegates a subtree and `make` names it.
+
 ### Still to build
 
-- (1) The cgroup per provider process: memory, CPU and processes, beside `RLIMIT_AS`.
+- (1) `make --cgroup`, and the deployment workflow's delegated subtree. The Linux tests of a provider stopped at its
+  memory bound and slowed at its CPU bound, run under `RUTENT_TEST_CGROUP`.
 - (2) The AppArmor profile, with the jail probes run under it on the host image.
 - (3) `T-025-03`'s scan of the deployment's stores after a full run.

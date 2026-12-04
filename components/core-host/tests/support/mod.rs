@@ -325,6 +325,9 @@ impl Deployment {
                 "proxy": at("proxy.json"),
                 "tokens": {},
                 "egress_roots": at("ca.pem"),
+                // A test's host runs where no subtree is delegated (`T-030-10`): the providers' cgroups are tested in
+                // `rutent-prov`, under `RUTENT_TEST_CGROUP`.
+                "cgroup": "none",
             },
             "state_machine": { "purpose_built": { "dir": at("stm") } },
             // Required (`T-030-06`); at the window's length, so a test's host takes none unless it asks.

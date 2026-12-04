@@ -269,6 +269,95 @@ pub struct Platform {
     pub tokens: BTreeMap<String, PathBuf>,
     /// The PEM file of the certificate authorities a provider's outbound peer must chain to (`B-18`).
     pub egress_roots: PathBuf,
+    /// The cgroup v2 subtree each provider's process gets a cgroup of its own under (`T-030-10`), or `"none"`.
+    /// Required, so a host never runs its providers unbounded by omission: `"none"` is for a development run where no
+    /// subtree is delegated (macOS among them), and in a test or production deployment's settings it is a finding.
+    pub cgroup: Cgroup,
+}
+
+/// Where each provider's process's cgroup is made (`T-030-10`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cgroup {
+    /// None: the providers' processes run in the host's own cgroup, bounded by their address space alone.
+    None,
+    /// A subtree delegated to the host.
+    Delegated(Delegated),
+}
+
+/// A cgroup v2 subtree delegated to the core host, and the bounds each provider's process's cgroup holds: the
+/// operator's settings, each defaulting to `rutent_prov::module::cgroup::Bounds::DEFAULT`'s.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Delegated {
+    /// The subtree's directory, writable by the host's user (`Delegate=yes`, or made so by the deployment).
+    pub root: PathBuf,
+    /// Each process's memory, in bytes.
+    #[serde(default = "default_memory_bytes")]
+    pub memory_bytes: u64,
+    /// Its CPU in each period, in microseconds.
+    #[serde(default = "default_cpu_quota_us")]
+    pub cpu_quota_us: u64,
+    /// The period, in microseconds.
+    #[serde(default = "default_cpu_period_us")]
+    pub cpu_period_us: u64,
+    /// The most processes and threads it may hold.
+    #[serde(default = "default_pids")]
+    pub pids: u64,
+}
+
+fn default_memory_bytes() -> u64 {
+    rutent_prov::module::cgroup::Bounds::DEFAULT.memory_bytes
+}
+
+fn default_cpu_quota_us() -> u64 {
+    rutent_prov::module::cgroup::Bounds::DEFAULT.cpu_quota_us
+}
+
+fn default_cpu_period_us() -> u64 {
+    rutent_prov::module::cgroup::Bounds::DEFAULT.cpu_period_us
+}
+
+fn default_pids() -> u64 {
+    rutent_prov::module::cgroup::Bounds::DEFAULT.pids
+}
+
+impl Delegated {
+    /// Its bounds, as the platform takes them.
+    pub fn bounds(&self) -> rutent_prov::module::cgroup::Bounds {
+        rutent_prov::module::cgroup::Bounds {
+            memory_bytes: self.memory_bytes,
+            cpu_quota_us: self.cpu_quota_us,
+            cpu_period_us: self.cpu_period_us,
+            pids: self.pids,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Cgroup {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Either {
+            Word(String),
+            Delegated(Delegated),
+        }
+        match Either::deserialize(d).map_err(|_| {
+            serde::de::Error::custom(
+                "cgroup is \"none\" or {root, memory_bytes, cpu_quota_us, cpu_period_us, pids}, each known field once",
+            )
+        })? {
+            Either::Word(w) if w == "none" => Ok(Cgroup::None),
+            Either::Word(w) => Err(serde::de::Error::custom(format!(
+                "cgroup is \"none\" or a delegated subtree, not {w:?}"
+            ))),
+            Either::Delegated(d) => {
+                if d.cpu_period_us == 0 || d.cpu_quota_us == 0 || d.memory_bytes == 0 || d.pids == 0 {
+                    return Err(serde::de::Error::custom("a cgroup bound of zero"));
+                }
+                Ok(Cgroup::Delegated(d))
+            }
+        }
+    }
 }
 
 /// Where the state machine's host runs (`DEC-26`, ADR-0002).
