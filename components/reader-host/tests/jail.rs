@@ -88,6 +88,19 @@ mod linux {
             })
     }
 
+    /// The `oom_score_adj` of the reader `child` launched, and of this process, the host's stand-in.
+    fn oom_scores(child: &Child) -> (Option<String>, Option<String>) {
+        let read = |pid: &str| {
+            std::fs::read_to_string(format!("/proc/{pid}/oom_score_adj"))
+                .ok()
+                .map(|s| s.trim().to_owned())
+        };
+        (
+            reader_of(child.id()).and_then(|reader| read(&reader.to_string())),
+            read("self"),
+        )
+    }
+
     fn stop(mut child: Child) {
         let _ = child.kill();
         let _ = child.wait();
@@ -134,6 +147,18 @@ mod linux {
             .expect("started");
         let (refused, bounded) = (verdict(&hosted), address_space(&hosted));
         eprintln!("jail-probe run {run}: reader-host: hosted reader: {refused:?}, {bounded:?}");
+        // The kernel stops a reader before the host (`T-030-07` (3)): the host's launcher sets the reader's
+        // `oom_score_adj` to the highest, and the host keeps its own.
+        let (reader_oom, host_oom) = oom_scores(&hosted);
+        eprintln!("jail-probe run {run}: reader-host: oom_score_adj: reader {reader_oom:?}, host {host_oom:?}");
+        if reader_oom.as_deref() != Some("1000") {
+            failed.push(format!(
+                "the host's launcher sets the reader's oom_score_adj to 1000: {reader_oom:?}"
+            ));
+        }
+        if host_oom.as_deref() == Some("1000") {
+            failed.push("the host is not killed first".to_owned());
+        }
         if bounded.as_deref() != Some(bound.as_str()) {
             failed.push(format!(
                 "the host bounds the reader's address space at {bound}: {bounded:?}"

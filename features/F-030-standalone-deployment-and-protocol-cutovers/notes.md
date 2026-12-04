@@ -1315,5 +1315,8 @@ The network rule in front of the port and the TCP pass-through are `T-030-12`'s 
   - `reader_whose_memory_bound_does_not_fit_the_task_is_refused_at_start_up` (`reader-host`'s `tests/memory.rs`).
     It goes red with the fit check switched off.
   - `every_listed_reader_at_its_memory_bound_fits_the_task_and_the_kernel_stops_a_reader_before_the_host`
-    (`deployment/bdd/tests/reader_host.rs`). It checks that no reader is refused, and reads `/proc` on Linux: the
-    reader at 4 GiB of address space and `oom_score_adj` 1000, and the host not set to be killed first.
+    (`deployment/bdd/tests/reader_host.rs`). It checks that no reader is refused at start-up, that the EVM reader was
+    started (its start-up requests are in the reader host's records), and on Linux that the reader host is not set to
+    be killed first. That run's reader lives only for its failed checks, a few milliseconds a second, so `reader-host`'s
+    jail probe (`memory_bounded_by_the_host`) holds a reader that stays up to `oom_score_adj` 1000 and its 4 GiB
+    address space.
