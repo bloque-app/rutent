@@ -49,20 +49,40 @@ fn core_host_refuses_another_deployments_identity_or_keys() {
     test.up();
     production.up();
     let test_run = test.run().to_string_lossy().into_owned();
-    for what in ["name", "key"] {
+    let test_name = test.identity()["name"]
+        .as_str()
+        .expect("the test deployment's name")
+        .to_owned();
+    // Each case's own refusal, in its own words: the log is appended to, so each reads only what its start wrote (the
+    // row review of #408, L1).
+    let said = [
+        (
+            "name",
+            format!("the name {test_name} is the deployment's this one is held apart from"),
+        ),
+        ("key", format!("is {test_name}'s")),
+    ];
+    for (what, words) in said {
         production.controlled("kill", &["core-host"]);
         production.controlled("take-identity", &[&test_run, what]);
+        let before = production.controlled("log", &["core-host"]).len();
         let refused = production.control("start", &["core-host"]);
-        // The supervisor's `log` verb (`T-030-06`'s #394, which this row's branch is rebased on).
         let log = production.controlled("log", &["core-host"]);
+        let this_start = log.get(before..).unwrap_or_default();
         assert!(
             !refused.status.success(),
             "production started with the test deployment's {what}"
         );
         assert!(
-            log.contains("AnotherDeployment"),
-            "refused as another deployment ({what}): {log}"
+            this_start.contains("AnotherDeployment") && this_start.contains(&words),
+            "refused as another deployment for its {what} ({words}): {this_start}"
         );
+        if what == "key" {
+            assert!(
+                this_start.contains("the key "),
+                "the key's refusal names the key: {this_start}"
+            );
+        }
         assert!(!production.transport_listens());
         production.controlled("own-identity", &[]);
     }
