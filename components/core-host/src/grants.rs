@@ -210,7 +210,7 @@ impl CoreHost {
         // ties these terms to the grant they follow (`CoreHost::reopen_core`).
         let Some(statement) = self.operator_statement(GRANT_TERMS_SHAPE, &terms) else {
             return not_done(
-                "granted, but the terms can't be signed: the grant reopens on none, failing closed",
+                "granted, but the terms can't be signed: after a restart the grant takes its provider's next kept terms, and none until a grant keeps some",
             );
         };
         let operator = self.operator.clone();
@@ -220,7 +220,7 @@ impl CoreHost {
         {
             Ok(stated) => done(json!({ "terms": stated, "effects": effects })),
             Err(e) => not_done(&format!(
-                "granted, but the terms can't be kept ({e:?}): the grant reopens on none, failing closed"
+                "granted, but the terms can't be kept ({e:?}): after a restart the grant takes its provider's next kept terms, and none until a grant keeps some"
             )),
         }
     }
