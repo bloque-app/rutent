@@ -159,14 +159,23 @@ fn harness_reaches_the_deployment_only_through_its_transport() {
         "the lock gives the harness a crate of rutent's: {ours}"
     );
 
-    // What the run hands the harness: the transport, its callers, process control and the publication point.
+    // What the run hands the harness: the transport, its callers, process control and the publication point; and, on
+    // this CI run (`--listed-reader invalid-evm-pool`, `T-030-07`), the listing it asks Core for over the transport,
+    // which reaches nothing itself.
     let file = &deployment.file;
     let keys =
         |v: &Value| -> Vec<String> { v.as_object().expect("an object").keys().cloned().collect() };
     assert_eq!(
         keys(file),
-        ["callers", "control", "publication", "transport"]
+        [
+            "callers",
+            "control",
+            "publication",
+            "reader_listing",
+            "transport"
+        ]
     );
+    assert_eq!(keys(&file["reader_listing"]), ["listing", "network"]);
     assert_eq!(
         keys(&file["transport"]),
         ["address", "call", "host_name", "root"]
