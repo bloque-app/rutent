@@ -1837,7 +1837,6 @@ impl Core {
                 catalogue: Some(&mut self.catalogue),
                 cadences: Some(self.schedule.cadences_mut()),
                 arrivals: Some(&mut self.arrivals),
-                platform: Some(&mut self.fleet.platform),
                 segments: Some(&mut self.segments),
                 reversals: Some(&mut self.life.reversals),
                 readers: Some(&mut self.readers),
