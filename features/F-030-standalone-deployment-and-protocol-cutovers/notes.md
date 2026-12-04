@@ -1079,6 +1079,12 @@ The engineer's rulings of 2026-12-04, items 10 and 11 (`agents/builder-b/RULING-
   admits it again; refusing the reopening, as before, left the core host unable to start on any log that ever ended a
   release. A promotion or a roll-back still refuses it (`reopened_core_refuses_a_catalogue_change_it_does_not_replay`
   stands).
+- **H. A session opened over the transport is handed to the catalogue** (`src/intake.rs`, `open_session`), found by
+  11a. The start hands the catalogue's register every session policy's register holds, but a session the transport
+  opened live reached policy alone. The catalogue begins a reserve's balance check only in a session it holds, so the
+  withdrawal dry run an order's quote asks in the order's session was refused before it was sent (`NoSession`), and the
+  router cut every route that starts with a withdrawal for want of a price. The session is now handed to the catalogue
+  as policy opens it.
 - **A. The simulated providers take their deployment from the operation's envelope** where world state names none
   (`components/prov/module-guests/sim/src/lib.rs`, `provider`): a production world holds no such state. The platform's
   signer still refuses what a module nests for another deployment than the platform's.
@@ -1122,28 +1128,59 @@ takes no dependency on the stand-ins or the conformance suites:
   rig makes it four seconds ahead, within the log's skew.
 - "In force", in the tests, is the module version the catalogue's snapshot names in each of the reserve's figures.
 
-**Blocked, and why: test (c) and the private-rail order (11a).** The core host's refresh asks the reserve's deposit tuple
-and its module answers, signed, but no price comes of it, for three reasons:
-1. **The log refuses the answer.** `core-internal`'s `answer-follows-its-question` holds a provider's answer under a
-   transaction to a question about an order; the refresh's question is about no order (the ruling's (b), part 3), so
-   every answer is refused (`a question ... an answer is about the order its question asked for`). Core-orch's own
-   tests ran on a log that holds no such rule. Either the contract's rule takes an answer about no order to a question
-   about none (a `DEC-20` path), or the refresh appends its answers about nothing, as a verifier's judgement is (the
-   residual of `T-025-05`), bound to its question by its own body.
-2. **A standing dry run carries no order's inputs.** A reserve's deposit names its beneficiary's account
-   (`beneficiary.bank_account`, the stand-in's and a real reserve's alike), which only an order gives, so the reserve
-   refuses the dry run as waiting on the person. A tuple that requires inputs can be priced only at the quote, in the
-   order's inputs, as a withdrawal is in its session (item 8).
-3. The stand-ins' fixed validity, fixed here (above).
+**Test (c) and the private-rail order (11a), no longer blocked.** Three things kept the reserve's dry runs from
+pricing anything on the core host:
+1. **The log refused a refresh's answer.** `core-internal`'s `answer-follows-its-question` held a provider's answer
+   under a transaction to a question about an order, and a refresh's question is about none. The engineer's item 12(1)
+   admits an order-free answer to its own transaction's order-free question, and still refuses one under another
+   transaction. It is a `DEC-20` change in a PR of its own (#409), which merges into `m4` apart from this part; this
+   part's tests ran on a tree that holds it.
+2. **A standing dry run carries no order's inputs.** Each of the reserve's two tuples requires one
+   (`payer.bank_account` for the withdrawal, `beneficiary.bank_account` for the deposit), so the refresh asks neither,
+   and both are priced at the quote, the withdrawal in the order's session (items 8 and 12(2), part 3 and #393).
+3. The stand-ins' fixed validity, fixed above.
 
-The order on a private rail also needs the withdrawal's price at the quote (#393), which isn't on this branch.
+So test (c) folds into 11a (the engineer's item 13, option 1): the snapshot test checks that the refresh asks none of
+the reserve's tuples, and the price comes from the quote. Item 13's option 2, a refresh answer about no order admitted
+on the core host's real log end to end, comes from the simulated exchange (below).
+
+**11a: an order on a private rail, through intake on the core host.** The rig's customer opens its session on its account
+at the reserve, opens an order from the reserve's bank network back to it through its ledger, has it quoted and accepts
+it, each through intake's calls on the transport. No price stands for either tuple: Core prices the withdrawal from the
+module's signed dry run in the order's session, and the deposit from its dry run with the order's inputs, both before
+the shortlist, and asks each again after it. The log admits each entry as it is appended, and the core host reopens on it
+and tells the order accepted. It needs no operator wallet: no stand-in beyond the simulated reserve.
+
+**The simulated exchange in the rig** (the engineer's item 13, option 2). `sim-join-exchange` joins as the reserve does:
+granted, advertised, its release admitted and accepted through the host's calls, its evidence floor set. It converts COP
+to USD at the private node `sim-join-ledger`, which its publisher declares and the register names its account at, as the
+simulated providers shape it by its name (`conformance/src/sim/mod.rs`, `shape_of`). Its conversion's terms require no
+input (`conformance/src/role/stand_in.rs`, `Exchange::named`: `required_inputs` empty) and a conversion needs no session,
+so the core host's own refresh asks it. Its answer, about the refresh's own transaction and no order, is admitted by the
+core host's log and prices the tuple.
+
+**`platform.output_limit_bytes` in `make`** (`deployment/standalone/src/make.rs`). Fix F's setting is written in the
+`platform` section the deployment's settings carry, at one mebibyte, under the engineer's rule that `make` writes every
+core-host setting a row adds in the same PR. It is an edit in `T-030-02`'s code outside the letter of the row's Edits,
+which name `make.rs` for each settings section the row adds: this is a setting in a section that already exists.
+
+**Readings (reversible), for 11a.**
+- The payer's account the withdrawal takes from (`payer.bank_account`) is the customer's own account at the reserve:
+  policy holds an acceptance's origin account, which intake takes from that input, to the payer's accounts in the
+  register, and refuses the acceptance otherwise.
+- The rig's deployment names the exchange's node account for every test; where the exchange isn't joined, the holding
+  read for it is refused and raised, as the reserve's already is.
 
 **Part 4a's tests.**
 - `components/core-host/tests/joined.rs`:
-  - `accepted_release_puts_its_providers_tuples_in_the_snapshot_the_refresh_asks` (C, D: admitted, out for want of a
-    module; accepted, in under 1.0.0; the next refresh asks the deposit tuple);
+  - `accepted_release_puts_its_providers_tuples_in_the_snapshot` (C, D: admitted, out for want of a module; accepted,
+    both tuples in under 1.0.0; the refresh asks neither);
   - `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module` (B, E, F: nothing refused;
-    the refresh's dry run comes back answered, and again after a restart);
+    an order's quote asks the module's dry runs, which come back answered and quote the order, and again after a
+    restart);
+  - `private_rail_order_is_quoted_and_accepted_through_intake_on_the_core_host` (11a, and H);
+  - `refresh_prices_a_tuple_from_an_admitted_release_on_the_core_hosts_log` (item 13's option 2: the exchange's
+    conversion refreshed, its answer about no order admitted by the log and pricing the tuple, the log reopened on it);
   - part 1's deferred tests, each by its name: `restarted_core_host_admits_again_every_accepted_release_in_the_order_accepted`,
     `a_withdrawn_release_is_not_readmitted_after_a_restart`, `release_declared_exploited_is_not_admitted_again_at_start`,
     `older_accepted_version_re_admitted_at_start_is_not_in_force`, `admission_takes_effect_only_on_a_permitted_decision`,
@@ -1161,16 +1198,18 @@ The order on a private rail also needs the withdrawal's price at the quote (#393
   line: a verifier whose world names no deployment, asked under another one, gets nothing signed; under the platform's
   own, its judgement is signed).
 
-**Part 4a's rule-offs.** Each rule was switched off alone and the tests named run; the restored tree was green.
+**Part 4a's rule-offs.** Each rule was switched off alone and the tests named run; the restored tree was green. B to F
+and H were run again against the reshaped tests and 11a, each over all of `joined.rs`, on a tree holding #409.
 
 | Rule switched off | Tests that went red |
 |---|---|
-| B: a listed advertisement handed to the platform's world, live | `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module` |
-| B: the same, on the reopening | the same |
-| C: the catalogue naming the platform's module version in force | `accepted_release_puts_its_providers_tuples_in_the_snapshot_the_refresh_asks`, `older_accepted_version_re_admitted_at_start_is_not_in_force`, `restarted_core_host_admits_again_every_accepted_release_in_the_order_accepted` |
-| D: a private node's account registered as its advertisement is listed | `accepted_release_puts_its_providers_tuples_in_the_snapshot_the_refresh_asks`, `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module` |
-| E: the accepted advertisements handed to the rebuild as installed | `restarted_core_host_admits_again_every_accepted_release_in_the_order_accepted`, `older_accepted_version_re_admitted_at_start_is_not_in_force`, `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module` |
-| F: the platform's output limit set | `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module` |
+| B: a listed advertisement handed to the platform's world, live | `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module`, `private_rail_order_is_quoted_and_accepted_through_intake_on_the_core_host`, `refresh_prices_a_tuple_from_an_admitted_release_on_the_core_hosts_log` |
+| B: the same, on the reopening | `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module` (its order after the restart) |
+| C: the catalogue naming the platform's module version in force (`module_in_force` sets nothing) | every test in `joined.rs` but `stored_release_whose_bytes_changed_is_held_at_start`, which asserts no version in force: `accepted_release_puts_its_providers_tuples_in_the_snapshot` among them |
+| D: a private node's account registered as its advertisement is listed | the same eleven: no tuple of the reserve's or the exchange's enters a snapshot |
+| E: the accepted advertisements handed to the rebuild as installed | `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module`, `restarted_core_host_admits_again_every_accepted_release_in_the_order_accepted`, `older_accepted_version_re_admitted_at_start_is_not_in_force`, `a_withdrawn_release_is_not_readmitted_after_a_restart`, `release_declared_exploited_is_not_admitted_again_at_start` |
+| F: the platform's output limit set | `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module`, `private_rail_order_is_quoted_and_accepted_through_intake_on_the_core_host`, `refresh_prices_a_tuple_from_an_admitted_release_on_the_core_hosts_log` |
+| H: a session opened over the transport handed to the catalogue | `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module`, `private_rail_order_is_quoted_and_accepted_through_intake_on_the_core_host` (the withdrawal never asked: no route) |
 | G: an ended release skipped by the rebuild | `a_withdrawn_release_is_not_readmitted_after_a_restart`, `release_declared_exploited_is_not_admitted_again_at_start` (the host doesn't start) |
 | A: the guest's deployment from the operation's envelope | `nested_statement_for_another_deployment_than_the_platforms_is_refused_where_the_world_names_none` (the judgement is made in the platform's deployment and signed) |
 | item 11: the withdrawal's session taken where the world names none | `reserve_takes_a_withdrawals_session_for_that_operation_alone_where_the_world_names_none` |
