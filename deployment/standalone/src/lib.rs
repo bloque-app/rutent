@@ -682,6 +682,7 @@ fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), Failed> {
 mod tests {
     use super::{is_provider, replica_of};
 
+    // verifies: REQ-OPS-4
     #[test]
     fn vos_node_command_names_its_replica() {
         let node = "/rel/vos node run --data /run/stm/node-2 --agent /rel/agent.elf --config /run/stm/node-2.toml \
@@ -698,6 +699,7 @@ mod tests {
         );
     }
 
+    // verifies: REQ-OPS-4
     #[test]
     fn provider_command_is_told_from_the_core_host_and_its_replicas() {
         assert!(is_provider("/rel/rutent-wasm-provider"));
