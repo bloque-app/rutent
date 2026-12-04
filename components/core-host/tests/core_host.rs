@@ -319,6 +319,25 @@ fn core_host_refuses_another_deployments_identity_or_keys() {
         .expect("apart from a deployment of its own name and keys");
 }
 
+/// The credential proxy's settings name the deployment the core host runs, or it refuses to start: a proxy set up for
+/// another deployment would sign that deployment's statements here (`REQ-PRT-1`, `T-030-09`).
+// verifies: REQ-PRT-1
+#[test]
+fn core_host_refuses_a_proxy_set_up_for_another_deployment() {
+    let deployment = Deployment::new("proxy-apart");
+    let path = deployment.dir.join("proxy.json");
+    let mut proxy: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    proxy["deployment"]["name"] = json!("rutent-production");
+    std::fs::write(&path, proxy.to_string()).unwrap();
+    match CoreHost::start(&deployment.settings()) {
+        Err(StartRefused::Platform(why)) => {
+            assert!(format!("{why:?}").contains("another deployment"), "{why:?}");
+        }
+        other => panic!("started with another deployment's proxy: {:?}", other.err()),
+    }
+}
+
 /// A public node's holding account names its address on its network in the canonical form, or the core host refuses to
 /// start (`T-031-09`; the milestone reviewer, 2026-12-03): Core names that address to the network's reader, which
 /// answers EVM addresses in lower case, so a register naming none, one with whitespace around it, or one in its
