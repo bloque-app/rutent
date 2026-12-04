@@ -23,7 +23,9 @@ name: STM on VOS
 # GitHub runs a workflow_dispatch only for a workflow file on the default branch, so until this file reaches main
 # the run is the push of this task's branch; the run id goes in F-010's notes (F-024's for T-024-02's steps).
 # T-030-02 adds its branches: the host server's reattach to an existing cluster, and its test in vos_node.rs (the
-# full-suite step runs it), are F-010's code edited in that row; its run id goes in F-030's notes.
+# full-suite step runs it), are F-010's code edited in that row; its run id goes in F-030's notes. T-030-06 adds its
+# branches likewise: the cluster's spare and replacement, and each node's host check before it starts, with their
+# tests in vos_node.rs.
 on:
   push:
     branches:
@@ -33,6 +35,7 @@ on:
       - "f-024/t-024-02-assembly"
       - "f-025/t-025-03-secrets-scan-vos"
       - "f-030/t-030-02*"
+      - "f-030/t-030-06*"
       - "m*"
       - "develop"
     paths:
