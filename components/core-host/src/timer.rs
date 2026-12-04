@@ -394,7 +394,8 @@ pub fn serve_with(
             continue;
         }
         if host.cold_sweep_due(now) {
-            host.sweep_cold();
+            // A failure is written by the host, and the next sweep is due a period on.
+            let _ = host.sweep_cold();
             continue;
         }
         let wait = host.backup_wait(now).min(timer.wait(now));

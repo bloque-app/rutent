@@ -46,10 +46,10 @@ pub struct Settings {
     /// The state machine's backups (`T-030-06`): where, and how often. Required: a deployment that takes none would lose
     /// every order since its start to a restore, and raise no signal (the row review of #405, M2).
     pub backup: Backup,
-    /// How often the state machine's ended orders' archive rows are moved to its cold store (`T-030-06` (5)), where
-    /// its host names one. A host without it moves none.
-    #[serde(default)]
-    pub cold_sweep: Option<ColdSweep>,
+    /// How often the state machine's ended orders' archive rows are moved to its cold store (`T-030-06` (5)). Required,
+    /// as `backup` is (the row review of #406, L3): a deployment that swept none would grow its replicas without bound.
+    /// A host with no cold store, the purpose-built one, moves nothing on it.
+    pub cold_sweep: ColdSweep,
     /// The operator's CA: its offline root and the intermediates accepted under it (`m4-operator-ca`), which the
     /// transport holds its callers to and Core's reader link holds each reader host to.
     pub operator_ca: OperatorCa,
