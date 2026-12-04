@@ -245,6 +245,9 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             "holding_accounts": [],
             "publisher_accounts": [],
         },
+        // The operator's settings the deployment starts with (`T-030-14`): none here, so the first start sets nothing
+        // and the operator sets each one live.
+        "first_start": { "by": CALLERS[0].1, "slippage_limits": [], "public_nodes": [] },
     });
     write(&run.path("settings.json"), pretty(&settings)?)?;
 
