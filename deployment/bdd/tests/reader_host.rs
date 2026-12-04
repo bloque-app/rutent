@@ -185,3 +185,66 @@ fn reader_hosts_certificate_rotates_with_no_listing_change() {
     assert_eq!(handshake(&deployment, "core"), "refused");
     assert!(restart("first") > 0, "the first leaf put back");
 }
+
+/// Every listed reader at its memory bound fits the task, and the kernel stops a reader before the host (`T-030-07`
+/// (3), `NFR-3`): the reader host refused no reader at start-up for its memory, and on Linux the run's EVM reader is
+/// bounded at its address space and set to be killed first (`oom_score_adj` 1000), while the reader host is not. The
+/// task's own memory limit is the infrastructure's (`T-030-12`).
+// verifies: DEC-28, NFR-3
+#[test]
+fn every_listed_reader_at_its_memory_bound_fits_the_task_and_the_kernel_stops_a_reader_before_the_host()
+ {
+    let deployment = Deployment::from_env();
+    deployment.up();
+    let log = deployment.controlled("log", &["reader-host"]);
+    assert!(!log.contains("refused at start-up"), "{log}");
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let listed: serde_json::Value =
+        serde_json::from_str(&deployment.controlled("processes", &[])).expect("JSON");
+    let members: Vec<&serde_json::Value> = listed
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter(|p| p["name"] == "reader-host")
+        .collect();
+    let read = |pid: &serde_json::Value, file: &str| {
+        std::fs::read_to_string(format!("/proc/{}/{file}", pid.as_u64().expect("a pid")))
+            .unwrap_or_default()
+    };
+    let host = members
+        .iter()
+        .find(|p| p["leads"] == true)
+        .expect("the reader host");
+    assert_ne!(
+        read(&host["pid"], "oom_score_adj").trim(),
+        "1000",
+        "the host is not killed first"
+    );
+    let readers: Vec<&&serde_json::Value> = members
+        .iter()
+        .filter(|p| {
+            p["command"]
+                .as_str()
+                .is_some_and(|c| c.contains("rutent-evm-reader"))
+        })
+        .collect();
+    assert!(!readers.is_empty(), "the EVM reader runs: {members:?}");
+    for reader in readers {
+        assert_eq!(
+            read(&reader["pid"], "oom_score_adj").trim(),
+            "1000",
+            "{reader}"
+        );
+        let limits = read(&reader["pid"], "limits");
+        let address_space = limits
+            .lines()
+            .find(|l| l.starts_with("Max address space"))
+            .unwrap_or_default();
+        assert!(
+            address_space.contains(&(4u64 << 30).to_string()),
+            "{address_space}"
+        );
+    }
+}
