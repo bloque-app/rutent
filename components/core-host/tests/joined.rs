@@ -11,7 +11,6 @@ mod rig;
 mod support;
 
 use rutent_core_host::CoreHost;
-use rutent_core_orch::rounds::prices::NotRefreshed;
 use rutent_core_orch::schedule::Job;
 use serde_json::{Value, json};
 use support::Deployment;
@@ -44,12 +43,14 @@ fn not_done(answer: &Value) -> bool {
 }
 
 /// After the reserve's first release is admitted and then accepted, its module version is the catalogue's: its tuples
-/// enter the snapshot under that version, and the next refresh asks them for a price. Admitted but not yet accepted,
-/// they stay out, for want of a module in force (before part 4a, they stayed out for good: nothing on the core host
-/// named a module version, nor held a private node's account).
+/// enter the snapshot under that version. Admitted but not yet accepted, they stay out, for want of a module in force
+/// (before part 4a, they stayed out for good: nothing on the core host named a module version, nor held a private
+/// node's account). In, the refresh asks none of them: the withdrawal needs the holder's session and the deposit an
+/// order's inputs, so each is priced at an order's quote alone
+/// (`private_rail_order_is_quoted_and_accepted_through_intake_on_the_core_host`).
 // verifies: REQ-MDL-3, REQ-CAT-23, REQ-QTE-1
 #[test]
-fn accepted_release_puts_its_providers_tuples_in_the_snapshot_the_refresh_asks() {
+fn accepted_release_puts_its_providers_tuples_in_the_snapshot() {
     let (deployment, mut host) = started("joined-version");
     rig::join(&deployment, &mut host);
     let admitted = rig::admit(&mut host, &deployment, "1.0.0", false);
@@ -63,22 +64,22 @@ fn accepted_release_puts_its_providers_tuples_in_the_snapshot_the_refresh_asks()
         "{:?}",
         rig::in_snapshot(&host)
     );
+    assert_eq!(rig::in_snapshot(&host).len(), 2, "both tuples are in");
     let round = host.tick();
     assert!(round.did(Job::PriceRefresh));
-    assert_eq!(
-        round.prices.len(),
-        1,
-        "the deposit tuple, whose dry run takes no session, is asked: {:?}",
+    assert!(
+        round.prices.is_empty(),
+        "the refresh asks none of the reserve's tuples: {:?}",
         round.prices
     );
-    assert_eq!(round.prices[0].tuple.provider.as_str(), rig::PROVIDER);
 }
 
 /// The reserve's listed advertisement reaches the platform's world, which takes it, and an operation Core sends its
-/// module, the refresh's dry run, reaches the module and comes back answered: the platform resolved the advertisement's
-/// statement key and signed with it, and passed the answer on. So it does after a restart, where the advertisement the
-/// log accepted is listed again and handed to the world before any release is admitted again. Before part 4a, the world
-/// held no advertisement, the proxy retired the provider and nothing came back.
+/// module, the dry runs an order's quote asks, reaches the module and comes back answered: the platform resolved the
+/// advertisement's statement key and signed with it, and passed the answer on, and the order is quoted from it. So it
+/// does after a restart, where the advertisement the log accepted is listed again and handed to the world before any
+/// release is admitted again. Before part 4a, the world held no advertisement, the proxy retired the provider and
+/// nothing came back.
 // verifies: REQ-MDL-12, NFR-6
 #[test]
 fn listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module() {
@@ -89,21 +90,185 @@ fn listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the
         "{:?}",
         host.advertisements_refused()
     );
-    let answered = |host: &mut CoreHost| {
-        let round = host.tick();
-        assert!(round.did(Job::PriceRefresh));
-        assert!(!round.prices.is_empty(), "nothing asked");
-        round
-            .prices
-            .iter()
-            .all(|r| !matches!(r.outcome, Err(NotRefreshed::Silent)))
+    let answered = |host: &mut CoreHost, key: &str, session: &str| {
+        let before = rig::results_of(host, rig::PROVIDER).len();
+        let quoted = rig::quote_order(&deployment, host, key, session, AMOUNT);
+        assert_eq!(quoted.opened.0, 200, "{:?}", quoted.opened);
+        assert!(
+            rig::results_of(host, rig::PROVIDER).len() > before,
+            "the module answered nothing: {:?}",
+            quoted.quoted
+        );
+        quoted.digest().is_some()
     };
-    assert!(answered(&mut host), "the module answered nothing");
+    assert!(
+        answered(&mut host, "client-order-1", "session-1"),
+        "not quoted"
+    );
     let mut host = restarted(&deployment, host);
     assert!(host.advertisements_refused().is_empty());
     assert!(
-        answered(&mut host),
-        "the module answered nothing after a restart"
+        answered(&mut host, "client-order-2", "session-2"),
+        "not quoted after a restart"
+    );
+}
+
+/// The amount the rig's orders move, in COP units: within the reserve's bands and its opening balance.
+const AMOUNT: &str = "100000";
+
+/// An order on the reserve's private rail, from its bank's network back to it through its ledger, is quoted and
+/// accepted through intake's calls on the transport, on the core host's own log. No price stands for either tuple (the
+/// refresh asks neither): Core prices the withdrawal from the reserve's signed dry run in the order's own session, and
+/// the deposit from its dry run with the order's own inputs, both asked before the shortlist, and asks each again after
+/// it. The log admits every entry as it is appended, and the core host reopens on it and tells the order accepted.
+// verifies: REQ-OPS-4, REQ-QTE-1
+#[test]
+fn private_rail_order_is_quoted_and_accepted_through_intake_on_the_core_host() {
+    let (deployment, mut host) = started("joined-order");
+    rig::joined_and_admitted(&deployment, &mut host);
+    let round = host.tick();
+    assert!(
+        round.prices.is_empty(),
+        "no standing price: {:?}",
+        round.prices
+    );
+    let quoted = rig::quote_order(
+        &deployment,
+        &mut host,
+        "client-order-1",
+        "session-1",
+        AMOUNT,
+    );
+    assert_eq!(
+        (quoted.session.0, quoted.session.1["answer"].as_str()),
+        (200, Some("opened")),
+        "{:?}",
+        quoted.session
+    );
+    assert_eq!(
+        (quoted.opened.0, quoted.opened.1["told"].as_str()),
+        (200, Some("exists")),
+        "{:?}",
+        quoted.opened
+    );
+    assert_eq!(quoted.quoted.0, 200, "{:?}", quoted.quoted);
+    let digest = quoted
+        .digest()
+        .unwrap_or_else(|| panic!("not quoted: {}", quoted.quoted.1));
+    assert!(digest.is_object(), "{digest}");
+    let quote = &quoted.quoted.1["status"]["quote"];
+    assert_eq!(quote["order"], quoted.order(), "{quote}");
+    // Each of the two dry runs asked twice, to price and to confirm, under a transaction of its own, each answered and
+    // signed by the reserve's module and appended about the order.
+    let answers = rig::results_of(&host, rig::PROVIDER);
+    assert_eq!(
+        answers.len(),
+        4,
+        "the withdrawal and the deposit, priced then confirmed: {answers:?}"
+    );
+    assert!(
+        answers.iter().all(|a| a["about"]["order"] == quoted.order()
+            && a["attribution"]["signature"] == "verified"),
+        "{answers:?}"
+    );
+    let mut transactions: Vec<&str> = answers
+        .iter()
+        .filter_map(|a| a["about"]["transaction"].as_str())
+        .collect();
+    transactions.sort_unstable();
+    transactions.dedup();
+    assert_eq!(transactions.len(), 4, "each under its own transaction");
+    let accepted = rig::accept_order(&deployment, &mut host, &quoted);
+    assert_eq!(accepted.0, 200, "{:?}", accepted);
+    assert_eq!(
+        (
+            accepted.1["told"].as_str(),
+            accepted.1["status"]["status"].as_str()
+        ),
+        (Some("exists"), Some("accepted")),
+        "{}",
+        accepted.1
+    );
+    assert!(
+        accepted.1["status"]["acceptance"].is_string(),
+        "{}",
+        accepted.1
+    );
+    let order = quoted.order().to_owned();
+    let mut host = restarted(&deployment, host);
+    let told = {
+        let settings = deployment.settings();
+        let (root, customer) = (
+            deployment.root(),
+            deployment.caller(rig::CUSTOMER, support::Under::Accepted),
+        );
+        support::serve_calls(&mut host, &settings, move |at| {
+            support::https(
+                at,
+                &root,
+                &customer,
+                "told",
+                &json!({ "key": "client-order-1" }),
+            )
+        })
+        .expect("answered")
+    };
+    assert_eq!(told.1["order"], order.as_str(), "{}", told.1);
+    assert_eq!(told.1["status"]["status"], "accepted", "{}", told.1);
+}
+
+/// The exchange joins beside the reserve, its release admitted and accepted as the reserve's is. Its conversion needs
+/// neither a session nor an input, so the core host's own refresh asks it, under a transaction of its own and about no
+/// order; the module's signed answer is appended about that transaction alone, admitted by the core host's real log
+/// (an order-free answer to its own transaction's order-free question), and prices the tuple. The reserve's tuples are
+/// not asked. The core host reopens on the log that holds the answer.
+// verifies: REQ-QTE-1
+#[test]
+fn refresh_prices_a_tuple_from_an_admitted_release_on_the_core_hosts_log() {
+    let (deployment, mut host) = started("joined-refresh");
+    rig::joined_and_admitted(&deployment, &mut host);
+    rig::EXCHANGE_JOINER.joined_and_admitted(&deployment, &mut host);
+    let round = host.tick();
+    assert!(round.did(Job::PriceRefresh));
+    assert_eq!(
+        round
+            .prices
+            .iter()
+            .map(|r| r.tuple.provider.as_str())
+            .collect::<Vec<_>>(),
+        [rig::EXCHANGE],
+        "the exchange's conversion alone is asked: {:?}",
+        round.prices
+    );
+    let receipt = round.prices[0]
+        .outcome
+        .clone()
+        .unwrap_or_else(|why| panic!("not priced: {why:?}"));
+    let answer = {
+        let log = host.log();
+        let (_, entry) = log
+            .entries()
+            .iter()
+            .find(|(r, _)| *r == receipt)
+            .expect("the answer is in the log");
+        serde_json::to_value(entry).expect("JSON")
+    };
+    assert_eq!(answer["kind"], "stated", "{answer}");
+    assert_eq!(answer["attribution"]["signature"], "verified", "{answer}");
+    assert_eq!(
+        answer["attribution"]["who"]["acts"],
+        rig::EXCHANGE,
+        "{answer}"
+    );
+    assert!(answer["about"]["transaction"].is_string(), "{answer}");
+    assert!(
+        answer["about"]["order"].is_null(),
+        "about no order: {answer}"
+    );
+    let host = restarted(&deployment, host);
+    assert!(
+        host.log().entries().iter().any(|(r, _)| *r == receipt),
+        "the reopened log holds the answer"
     );
 }
 
