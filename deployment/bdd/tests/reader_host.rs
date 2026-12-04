@@ -238,29 +238,70 @@ fn every_listed_reader_at_its_memory_bound_fits_the_task_and_the_kernel_stops_a_
         "1000",
         "the host is not killed first"
     );
-    let readers: Vec<&&serde_json::Value> = members
-        .iter()
-        .filter(|p| {
-            p["command"]
-                .as_str()
-                .is_some_and(|c| c.contains("rutent-evm-reader"))
-        })
-        .collect();
-    assert!(!readers.is_empty(), "the EVM reader runs: {members:?}");
-    for reader in readers {
-        assert_eq!(
-            read(&reader["pid"], "oom_score_adj").trim(),
-            "1000",
-            "{reader}"
-        );
-        let limits = read(&reader["pid"], "limits");
-        let address_space = limits
-            .lines()
-            .find(|l| l.starts_with("Max address space"))
-            .unwrap_or_default();
+    // The reader runs under `unshare`, in a process group of its own, so it is found by its ancestry: each process
+    // whose command line runs the EVM reader and whose parents lead to the reader host.
+    let parent_of = |pid: u64| -> Option<u64> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat.rsplit_once(')')?
+            .1
+            .split_whitespace()
+            .nth(1)?
+            .parse()
+            .ok()
+    };
+    let host_pid = host["pid"].as_u64().expect("a pid");
+    let readers = || -> Vec<u64> {
+        std::fs::read_dir("/proc")
+            .map(|dir| {
+                dir.flatten()
+                    .filter_map(|entry| entry.file_name().to_str()?.parse::<u64>().ok())
+                    .filter(|pid| {
+                        std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| {
+                            String::from_utf8_lossy(&c).contains("rutent-evm-reader")
+                        })
+                    })
+                    .filter(|pid| {
+                        let mut at = *pid;
+                        while let Some(parent) = parent_of(at) {
+                            if parent == host_pid {
+                                return true;
+                            }
+                            if parent <= 1 {
+                                break;
+                            }
+                            at = parent;
+                        }
+                        false
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    // Its pool never resolves, so the reader fails its checks and the host starts it again after a pause: it is
+    // looked for until one is caught running, and read while it runs.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        for pid in readers() {
+            let pid = serde_json::json!(pid);
+            let (oom, limits) = (read(&pid, "oom_score_adj"), read(&pid, "limits"));
+            if oom.is_empty() || limits.is_empty() {
+                continue;
+            }
+            assert_eq!(oom.trim(), "1000", "reader {pid} is killed first");
+            let address_space = limits
+                .lines()
+                .find(|l| l.starts_with("Max address space"))
+                .unwrap_or_default();
+            assert!(
+                address_space.contains(&(4u64 << 30).to_string()),
+                "{address_space}"
+            );
+            return;
+        }
         assert!(
-            address_space.contains(&(4u64 << 30).to_string()),
-            "{address_space}"
+            std::time::Instant::now() < until,
+            "the EVM reader was never caught running under the reader host"
         );
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
