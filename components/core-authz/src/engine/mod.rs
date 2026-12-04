@@ -1309,6 +1309,8 @@ mod tests {
                 | Action::ChangeCatalogue { .. } => {}
                 // A decided action too (`REQ-AUD-13`), in policy's tables since `T-021-10`: the operator's permission.
                 Action::EraseStatement { .. } => {}
+                // In policy's tables since `T-030-06`: the deployment operator's permission alone.
+                Action::ReleaseHeld { .. } => {}
                 Action::AskReversal { .. } => {}
                 // In policy's tables since `T-021-09`: asked as a reversal is.
                 Action::AskStatus { .. } => {}

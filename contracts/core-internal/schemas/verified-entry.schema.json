@@ -149,7 +149,8 @@
             "wait_ended",
             "order_opened",
             "revocations",
-            "revoked_call"
+            "revoked_call",
+            "order_held"
           ]
         }
       },
@@ -857,6 +858,21 @@
           },
           "then": {
             "$ref": "#/$defs/what_revoked_call"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "call"
+            ],
+            "properties": {
+              "call": {
+                "const": "order_held"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/what_order_held"
           }
         }
       ]
@@ -3316,6 +3332,29 @@
             "digest_mismatch",
             "refused_by_the_platform"
           ]
+        }
+      }
+    },
+    "what_order_held": {
+      "description": "An order the log holds that the state machine's store lacks once it was restored from a backup (T-030-06): Core holds it for the operator, never feeding its inputs or running it, until a decided release_held releases it. Written when the core host first starts on the restored store, before anything is fed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call",
+        "order",
+        "restore"
+      ],
+      "properties": {
+        "call": {
+          "const": "order_held"
+        },
+        "order": {
+          "description": "The order.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "restore": {
+          "description": "The restore that found it missing, fresh from Core's source: an order held again after a later restore is a new entry.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
         }
       }
     }

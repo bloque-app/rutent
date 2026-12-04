@@ -639,6 +639,8 @@ fn kind(entry: &Entry) -> &'static str {
         // `T-030-03`'s, the core host's revocation list: no world holds one.
         What::Revocations { .. } => "revocations",
         What::RevokedCall { .. } => "revoked_call",
+        // `T-030-06`'s, an order held since the state machine's restore: no world holds one.
+        What::OrderHeld { .. } => "order_held",
     }
 }
 

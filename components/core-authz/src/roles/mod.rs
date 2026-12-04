@@ -202,6 +202,10 @@ pub enum Permission {
     /// [`Permission::EraseStatement`], never in its place, so it erases nothing alone (`REQ-AUZ-6`, `REQ-AUD-13`).
     /// Asked by `T-021-13`'s rule.
     EraseOverridingCitations,
+    /// An operator's login, the deployment operator's by the register, releasing an order Core holds since the state
+    /// machine was restored from a backup that lacks it (`T-030-06`, the milestone reviewer's ruling of 2026-12-04), a
+    /// permission of its own. Core's own actors never hold it.
+    ReleaseHeld,
     /// An operator's login granting a regulator or a checker a read permission (`REQ-AUZ-7`, `REQ-AUD-12`), a
     /// permission of its own. Asked by `T-021-14`'s rule.
     GrantRead,
@@ -316,6 +320,10 @@ fn needs_of(asked: Asked<'_>) -> Option<Needs> {
                 Action::EraseStatement { .. } => {
                     operator_holds(caller, Permission::EraseStatement).map(Needs::from)
                 }
+                // Releasing an order Core holds since the state machine's restore (`T-030-06`, the milestone reviewer's
+                // ruling of 2026-12-04): the operator's authority alone, a login the register lists for it and the
+                // deployment operator's. Core's own actors never release one, nor does any other role.
+                Action::ReleaseHeld { .. } => of_operator_holds(caller, Permission::ReleaseHeld),
                 // Asking a segment's provider for a late status (core-internal's `T-020-21` round, `T-021-09`), as
                 // a reversal is asked: an operator's login the register lists for it, a permission of its own, or
                 // one of Core's own actors carrying the order on. Nobody else, and an unknown role fails closed.

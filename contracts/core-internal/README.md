@@ -572,6 +572,12 @@ accepted, so a fixture breaking two rules can't pass on its first refusal (`T-02
   commitment of the operator's statement of the order's inputs (`order-inputs`), kept in the evidence store, so the log
   holds no account: the request, caller, parties, origin reserve, session, destination and route asked for; the
   tuples' inputs only through that commitment (`REQ-AUD-6`).
+- **An order held since the state machine's restore** (`order_held {order, restore}`, `T-030-06`, the milestone
+  reviewer's ruling of 2026-12-04): written by Core when the core host first starts on a state machine restored from a
+  backup, before anything is fed, for each order the log holds and the restored store lacks; `restore` is fresh for
+  each restore. Core feeds none of its inputs and runs nothing on it until **a decided `release_held {order, hold}`**,
+  the deployment operator's permission alone, is done: its `hold` is the receipt of the `order_held` entry, and once
+  its effect's result is `done` the order's inputs are fed from the log and it carries on. No relation reads either.
 - **The core host's revocation list** (`revocations {digest, follows, added, removed}`, `T-030-03`, the milestone reviewer's
   ruling of 2026-12-03): written by Core when the host starts and whenever the list's digest changes, naming the
   logins it adds and removes against the list it follows (`follows`, absent for the first), each once and none in

@@ -1,0 +1,21 @@
+{
+  "kind": "verified",
+  "who": {
+    "party": "rutent",
+    "acts": "core-host",
+    "role": "core",
+    "kind": "component"
+  },
+  "what": {
+    "call": "order_held",
+    "order": "ord-41",
+    "restore": "restore-2"
+  },
+  "when": {
+    "at": "2026-12-04T09:15:00Z",
+    "source": "core_clock"
+  },
+  "outcome": {
+    "status": "observed"
+  }
+}

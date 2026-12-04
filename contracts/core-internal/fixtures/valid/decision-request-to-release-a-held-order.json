@@ -1,0 +1,22 @@
+{
+  "request": "req-141",
+  "caller": {
+    "party": "operator",
+    "acts": "op-login-2",
+    "role": "operator",
+    "kind": "person"
+  },
+  "action": {
+    "kind": "release_held",
+    "order": "ord-41",
+    "hold": {
+      "log": "log-main",
+      "index": 12,
+      "entry": {
+        "algorithm": "sha-256",
+        "value": "4141414141414141414141414141414141414141414141414141414141414141"
+      }
+    }
+  },
+  "at": "2026-12-04T09:30:00Z"
+}
