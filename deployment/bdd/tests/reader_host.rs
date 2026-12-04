@@ -95,3 +95,93 @@ fn reader_host_runs_apart_from_the_core_host_and_names_none_of_its_stores() {
         assert!(!command.contains(store), "{store} in {command}");
     }
 }
+
+/// What a TLS handshake to the reader host's port by `who` came to: `accepted` or `refused`.
+fn handshake(deployment: &Deployment, who: &str) -> String {
+    deployment
+        .controlled("reader-link-handshake", &[who])
+        .trim()
+        .to_owned()
+}
+
+/// The reader host's port answers Core's network and refuses any other (`T-030-07` (2), R-SLOT): Core's link, opened
+/// when the operator lists the run's EVM reader, reaches it, and so does a handshake with Core's own link certificate,
+/// the probe's control. A handshake with no certificate, with a caller's under another root, or with the operator's
+/// own caller certificate under the run's CA is refused: the host answers Core's link alone. The network rule in front
+/// of the port is the infrastructure's (`T-030-12`).
+// verifies: DEC-28
+#[test]
+fn reader_hosts_port_answers_cores_network_and_refuses_any_other() {
+    let deployment = Deployment::from_env();
+    deployment.up();
+    let before = deployment.links_from_core().len();
+    let listed = deployment.list_the_reader();
+    assert_eq!(
+        listed["standing"], "not_started",
+        "its pool never resolves: {listed}"
+    );
+    assert!(
+        deployment.links_from_core().len() > before,
+        "Core's link reached the reader host"
+    );
+    assert_eq!(
+        handshake(&deployment, "core"),
+        "accepted",
+        "the probe's control"
+    );
+    let links = deployment.links_from_core().len();
+    for who in ["none", "stranger", "operator"] {
+        assert_eq!(handshake(&deployment, who), "refused", "{who}");
+    }
+    assert_eq!(
+        deployment.links_from_core().len(),
+        links,
+        "no refused handshake counts as Core's link"
+    );
+}
+
+/// The reader host sees Core's own address through the deployment's path (`T-030-07` (2), L8): each link from Core it
+/// accepted names the address Core's core host connected from, the deployment's own, with nothing in front of the host
+/// to rewrite it.
+// verifies: DEC-28
+#[test]
+fn reader_host_sees_cores_own_address_through_the_deployments_path() {
+    let deployment = Deployment::from_env();
+    deployment.up();
+    deployment.list_the_reader();
+    let links = deployment.links_from_core();
+    assert!(!links.is_empty(), "Core's link reached the reader host");
+    let core = deployment.transport.ip().to_string();
+    assert!(
+        links.iter().all(|at| *at == core),
+        "every link from Core came from {core}: {links:?}"
+    );
+}
+
+/// The reader host's certificate rotates with no listing change (`T-030-07` (4)): with another leaf for the same names
+/// under the operator's CA, the reader host started again and Core started again, Core's start-up check links to it,
+/// the listing as it was. A leaf under another root is refused by Core: no link is accepted. The first leaf is put
+/// back.
+// verifies: DEC-28
+#[test]
+fn reader_hosts_certificate_rotates_with_no_listing_change() {
+    let deployment = Deployment::from_env();
+    deployment.up();
+    deployment.list_the_reader();
+    let restart = |leaf: &str| {
+        deployment.controlled("reader-host-cert", &[leaf]);
+        deployment.controlled("restart", &["reader-host"]);
+        let before = deployment.links_from_core().len();
+        deployment.controlled("restart", &["core-host"]);
+        deployment.links_from_core().len() - before
+    };
+    assert!(restart("next") > 0, "Core links to the rotated leaf");
+    assert_eq!(handshake(&deployment, "core"), "accepted");
+    assert_eq!(
+        restart("other-ca"),
+        0,
+        "Core refuses a leaf under another root"
+    );
+    assert_eq!(handshake(&deployment, "core"), "refused");
+    assert!(restart("first") > 0, "the first leaf put back");
+}

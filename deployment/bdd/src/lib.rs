@@ -346,6 +346,28 @@ impl Deployment {
         self.controlled("log", &["core-host"])
     }
 
+    /// Lists the run's EVM reader with Core over the transport, by the operator (`T-030-07`): the listing `harness.json`
+    /// names on a run made with `--listed-reader invalid-evm-pool`. Core checks the reader at once, over its link to
+    /// the reader host. The answer's `done` value.
+    pub fn list_the_reader(&self) -> Value {
+        let mut body = json!({ "role": "operator" });
+        body["network"] = self.file["reader_listing"].clone();
+        assert!(
+            body["network"].is_object(),
+            "the run lists no reader: make it with --listed-reader invalid-evm-pool"
+        );
+        self.done("operator", "list_public_network", &body)
+    }
+
+    /// Each link from Core the reader host accepted, as its log names it (`T-030-07`): the address it came from.
+    pub fn links_from_core(&self) -> Vec<String> {
+        self.controlled("log", &["reader-host"])
+            .lines()
+            .filter_map(|line| line.split_once("rutent-reader-host: link from Core at "))
+            .map(|(_, at)| at.trim().to_owned())
+            .collect()
+    }
+
     /// The SHA-256 digests of the log's store and copy, and of the evidence store and its copy.
     pub fn digest(&self) -> Value {
         serde_json::from_str(&self.controlled("digest", &[])).expect("JSON")
