@@ -4,8 +4,10 @@
 //!
 //! A tuple's price is its provider's word: the fee, the rate where the tuple sets one and the declared settlement time
 //! of its signed dry-run answer (`REQ-QTE-1`, `REQ-QTE-3`, `REQ-QTE-6`). [`refresh`] asks each tuple the snapshot
-//! advertises whose dry run takes no session (a reserve's deposit, a ramp's transfer, an exchange's conversion: a
-//! withdrawal's carries the holder's session, and is priced at the quote, `Run::price_withdrawals`):
+//! advertises whose dry run needs neither a session nor an input (a reserve's deposit, a ramp's transfer, an exchange's
+//! conversion, whose terms require no input). A withdrawal's dry run carries the holder's session, and a tuple whose
+//! terms require inputs is asked with an order's own: both are priced at the quote, for that routing alone
+//! (`Run::price_at_quote`, the engineer's ruling items 8 and 12(2)). The refresh asks:
 //!
 //! - each question its own transaction, drawn fresh and never one Core asked under, at the tuple's smallest band;
 //! - signed with the operator key and appended about that transaction alone, no order (the ruling's (b)), before it is
@@ -28,12 +30,12 @@ use rutent_contracts::core_internal::calls::AppendFailure;
 use rutent_contracts::core_internal::{About, Actor, Receipt, Role};
 use rutent_contracts::provider_role::{
     ConversionOutcome, ConversionResult, Denomination, Fee, NodeRef, ReserveMovementOutcome,
-    ReserveMovementResult, ResultBody, SafeInteger, Statement, TransferOutcome, TransferResult,
-    TupleTerms,
+    ReserveMovementResult, ResultBody, SafeInteger, Statement, Terms, TransferOutcome,
+    TransferResult, TupleTerms,
 };
 use rutent_contracts::router_api::{
-    Endpoint, FeeFormula, FigureValue, Id, OperationKind, PolicyBounds, PositiveAmount, Pricing,
-    Timestamp, TupleKey,
+    CatalogueSnapshot, Endpoint, FeeFormula, FigureValue, Id, OperationKind, PolicyBounds,
+    PositiveAmount, Pricing, Timestamp, TupleKey,
 };
 
 use super::ask::{self, Question};
@@ -122,8 +124,8 @@ pub enum NotRefreshed {
     Unpriceable,
 }
 
-/// Refreshes `book` from a dry run of each tuple the catalogue advertises whose dry run takes no session, asked as the
-/// module's documentation gives, in `operator`'s name under `bounds`.
+/// Refreshes `book` from a dry run of each tuple the catalogue advertises whose dry run needs neither a session nor an
+/// input, asked as the module's documentation gives, in `operator`'s name under `bounds`.
 pub fn refresh(
     parts: &mut Parts<'_>,
     operator: &Actor,
@@ -145,19 +147,10 @@ pub fn refresh(
     }) else {
         return Vec::new();
     };
-    let questions: Vec<Question> = formed
-        .snapshot
-        .figures
-        .iter()
-        .filter_map(|figure| {
-            let provider = figure.origin.provider()?.clone();
-            let (kind, from, to, min) = sessionless(&figure.value)?;
-            Some(Question {
-                tuple: TupleKey { provider, from, to },
-                kind,
-                amount_in: PositiveAmount::new(min)?,
-            })
-        })
+    let questions: Vec<Question> = sessionless(&formed.snapshot)
+        .into_iter()
+        .filter(|tuple| tuple.required_inputs.is_empty())
+        .map(|tuple| tuple.question)
         .collect();
     questions
         .into_iter()
@@ -172,7 +165,7 @@ fn refresh_one(
     parts: &mut Parts<'_>,
     operator: &Actor,
     bounds: &PolicyBounds,
-    snapshot: &rutent_contracts::router_api::CatalogueSnapshot,
+    snapshot: &CatalogueSnapshot,
     question: &Question,
     book: &mut PriceBook,
 ) -> Result<Receipt, NotRefreshed> {
@@ -245,15 +238,43 @@ fn append(
     })
 }
 
-/// The kind, ends and smallest band of a tuple whose dry run takes no session; `None` for a withdrawal, or a figure
-/// that isn't a tuple.
-fn sessionless(value: &FigureValue) -> Option<(OperationKind, Endpoint, Endpoint, String)> {
+/// A tuple whose dry run takes no session: the question that prices it, at its smallest band, and the inputs its terms
+/// require of an order.
+pub(super) struct Sessionless {
+    pub(super) question: Question,
+    pub(super) required_inputs: Vec<String>,
+}
+
+/// The tuples of `snapshot` whose dry run takes no session: each reserve's deposit, ramp's transfer and exchange's
+/// conversion, never a withdrawal, whose dry run carries the holder's session.
+pub(super) fn sessionless(snapshot: &CatalogueSnapshot) -> Vec<Sessionless> {
+    snapshot
+        .figures
+        .iter()
+        .filter_map(|figure| {
+            let provider = figure.origin.provider()?.clone();
+            let (kind, from, to, terms) = sessionless_tuple(&figure.value)?;
+            Some(Sessionless {
+                question: Question {
+                    tuple: TupleKey { provider, from, to },
+                    kind,
+                    amount_in: PositiveAmount::new(terms.bands.first()?.min.clone())?,
+                },
+                required_inputs: terms.required_inputs.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The kind, ends and terms of a tuple whose dry run takes no session; `None` for a withdrawal, or a figure that isn't
+/// a tuple.
+fn sessionless_tuple(value: &FigureValue) -> Option<(OperationKind, Endpoint, Endpoint, &Terms)> {
     let unit = |id: &str, decimals: u8| Denomination {
         id: id.to_owned(),
         decimals,
     };
     let at = |node: NodeRef, asset| Endpoint { node, asset };
-    let (kind, from, to, bands) = match value {
+    Some(match value {
         FigureValue::ReserveTuple { tuple } if matches!(tuple.origin, NodeRef::Inner(_)) => (
             OperationKind::Deposit,
             at(
@@ -264,7 +285,7 @@ fn sessionless(value: &FigureValue) -> Option<(OperationKind, Endpoint, Endpoint
                 tuple.destination.clone(),
                 unit(&tuple.asset, tuple.decimals.destination),
             ),
-            &tuple.terms.bands,
+            &tuple.terms,
         ),
         FigureValue::RampTuple { tuple } => (
             OperationKind::Route,
@@ -276,17 +297,16 @@ fn sessionless(value: &FigureValue) -> Option<(OperationKind, Endpoint, Endpoint
                 NodeRef::Inner(tuple.destination.clone()),
                 unit(&tuple.asset, tuple.decimals.destination),
             ),
-            &tuple.terms.bands,
+            &tuple.terms,
         ),
         FigureValue::ExchangeTuple { tuple } => (
             OperationKind::Exchange,
             at(NodeRef::Inner(tuple.node.clone()), tuple.from.clone()),
             at(NodeRef::Inner(tuple.node.clone()), tuple.to.clone()),
-            &tuple.terms.bands,
+            &tuple.terms,
         ),
         _ => return None,
-    };
-    Some((kind, from, to, bands.first()?.min.clone()))
+    })
 }
 
 /// An accepted dry run's figures: its fee, validity, settlement time, rate and signed terms.
@@ -303,6 +323,13 @@ fn accepted(body: &ResultBody, kind: OperationKind) -> Option<Accepted<'_>> {
         (
             OperationKind::Deposit,
             ResultBody::Deposit(ReserveMovementResult {
+                outcome: ReserveMovementOutcome::DryRunAccepted(a),
+                ..
+            }),
+        )
+        | (
+            OperationKind::Withdrawal,
+            ResultBody::Withdrawal(ReserveMovementResult {
                 outcome: ReserveMovementOutcome::DryRunAccepted(a),
                 ..
             }),
@@ -343,8 +370,9 @@ fn accepted(body: &ResultBody, kind: OperationKind) -> Option<Accepted<'_>> {
     })
 }
 
-/// The price `answer` states for `question`'s tuple, and until when it is valid, as the module's documentation gives.
-fn price_of(
+/// The price `answer` states for `question`'s tuple, and until when it is valid, as the module's documentation gives:
+/// the refresh's, and the quote's for a tuple it prices for one routing (`Run::price_at_quote`).
+pub(super) fn price_of(
     catalogue: &rutent_prov::catalogue::Catalogue,
     clock: &dyn Clock,
     question: &Question,
