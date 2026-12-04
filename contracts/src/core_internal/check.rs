@@ -514,7 +514,8 @@ impl What {
             | What::WaitEnded { .. }
             | What::OrderOpened { .. }
             | What::Revocations { .. }
-            | What::RevokedCall { .. } => matches!(outcome, Outcome::Observed {}),
+            | What::RevokedCall { .. }
+            | What::OrderHeld { .. } => matches!(outcome, Outcome::Observed {}),
         }
     }
 
@@ -728,7 +729,8 @@ impl What {
             | What::InputNotTaken { .. }
             | What::WaitEnded { .. }
             | What::OrderOpened { .. }
-            | What::RevokedCall { .. } => Ok(()),
+            | What::RevokedCall { .. }
+            | What::OrderHeld { .. } => Ok(()),
             What::Revocations { added, removed, .. } => {
                 let mut seen = alloc::collections::BTreeSet::new();
                 if added

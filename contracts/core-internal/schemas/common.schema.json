@@ -210,7 +210,7 @@
       ]
     },
     "action": {
-      "description": "An action policy decides: one that moves value, posts a route, changes the catalogue, moves a stuck order's value, erases a kept statement, reads a private node's record or a holding account's balance (REQ-AUZ-1, REQ-AUD-13, REQ-ORD-41, REQ-AUD-15).",
+      "description": "An action policy decides: one that moves value, posts a route, changes the catalogue, moves a stuck order's value, erases a kept statement, reads a private node's record or a holding account's balance, releases an order held since the state machine's restore (T-030-06, REQ-AUZ-1, REQ-AUD-13, REQ-ORD-41, REQ-AUD-15).",
       "type": "object",
       "required": [
         "kind"
@@ -232,7 +232,8 @@
             "repeat_operation",
             "read_recorded_answer",
             "end_order",
-            "dispute_fault"
+            "dispute_fault",
+            "release_held"
           ]
         }
       },
@@ -460,6 +461,21 @@
           },
           "then": {
             "$ref": "#/$defs/action_dispute_fault"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "release_held"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/action_release_held"
           }
         }
       ]
@@ -1490,6 +1506,29 @@
             "grading",
             "tick"
           ]
+        }
+      }
+    },
+    "action_release_held": {
+      "description": "Releasing an order Core holds for the operator since the state machine was restored from a backup that lacks it (T-030-06): only the operator may, and once its effect is done the order's inputs are fed to the restored state machine from the log and it carries on.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "order",
+        "hold"
+      ],
+      "properties": {
+        "kind": {
+          "const": "release_held"
+        },
+        "order": {
+          "description": "The order.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "hold": {
+          "description": "The receipt of the order_held entry it releases.",
+          "$ref": "urn:rutent:core-internal:receipt"
         }
       }
     }

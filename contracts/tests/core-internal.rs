@@ -382,7 +382,12 @@ type SchemaRule = (
     &'static str,
 );
 
-const SCHEMA_RULES: [SchemaRule; 165] = [
+const SCHEMA_RULES: [SchemaRule; 166] = [
+    (
+        "verified-entry-of-an-order-held-naming-no-restore",
+        &[("/what", "required")],
+        "missing field `restore`",
+    ),
     (
         "verified-entry-of-a-revoked-call-naming-no-list",
         &[("/what", "required")],
