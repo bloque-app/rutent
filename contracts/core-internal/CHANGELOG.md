@@ -3,7 +3,9 @@
 ## 3.0.0
 - `T-030-16`, the engineer's ruling of 2026-12-04, item 12 (`DEC-4`, `DEC-20`; `REQ-QTE-1`, `REQ-ORD-32`, `REQ-AUD-2`):
   `answer-follows-its-question` admits a provider's result about no order where its question, under the same
-  transaction, asked about that transaction alone, as the core host's price refresh asks a tuple's dry run. A question
+  transaction, was an `operation` about that transaction alone, as the core host's price refresh asks a tuple's dry
+  run; an arrival question names its order, always (`--an-order-free-arrival-answer-to-an-order-free-arrival-question`,
+  refused, `order`). A question
   about an order is held as before; an answer about an order to a question about none is refused (`order`), and an
   answer about no order under another transaction finds no question (`missing`). Fixtures:
   `answer-follows-its-question--an-order-free-answer-after-its-order-free-question` (admitted),
