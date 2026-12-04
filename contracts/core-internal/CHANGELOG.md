@@ -1,6 +1,15 @@
 # core-internal changelog
 
 ## 3.0.0
+- `T-030-16`, the engineer's ruling of 2026-12-04, item 12 (`DEC-4`, `DEC-20`; `REQ-QTE-1`, `REQ-ORD-32`, `REQ-AUD-2`):
+  `answer-follows-its-question` admits a provider's result about no order where its question, under the same
+  transaction, was an `operation` about that transaction alone, as the core host's price refresh asks a tuple's dry
+  run; an arrival question names its order, always (`--an-order-free-arrival-answer-to-an-order-free-arrival-question`,
+  refused, `order`). A question
+  about an order is held as before; an answer about an order to a question about none is refused (`order`), and an
+  answer about no order under another transaction finds no question (`missing`). Fixtures:
+  `answer-follows-its-question--an-order-free-answer-after-its-order-free-question` (admitted),
+  `--an-order-free-answer-under-another-transaction` and `--an-answer-about-an-order-to-an-order-free-question`.
 - Breaking, forced by provider-role 5.0.0 / reader 2.0.0 (the contract guard's major rule; the milestone reviewer, 2026-12-03). This contract's schemas name
   the reader's URNs and its Rust uses `crate::reader` and `crate::provider_role`, so its shapes change with their
   majors. The unreleased 2.0.0 is not folded in, since the guard compares against `m4`, and a version number costs

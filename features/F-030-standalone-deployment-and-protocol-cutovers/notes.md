@@ -918,6 +918,26 @@ holds the provider granted again after the restart, under the kept terms' party.
 | each grant's terms keyed by its provider and effect time (the provider's latest instead) | `each_grant_reopens_on_its_own_terms` |
 | a grant's reversal ceiling never above its bond (`core-internal`) | the contract's fixture tests |
 
+### An answer about no order, admitted to its own transaction's question
+
+The engineer's ruling of 2026-12-04, item 12, ahead of part 3. Part 3's price refresh asks each tuple's dry run about
+its own transaction and no order (the ruling's (b)), and part 4a's rig found the log refused every such answer:
+`core-internal`'s `answer-follows-its-question` required the question to name an order. The row now reads the question's
+`about` (`contracts/src/core_internal/relations.rs`, a `DEC-20` path):
+- a question about an order is answered about that order or none, as before;
+- an `operation` about its transaction alone is answered only by a result about none. An answer about an order is
+  refused (`order`), one under another transaction finds no question (`missing`), and an order-free arrival answer to
+  an order-free arrival question is refused (`order`): an arrival question names its order, always (the row review of
+  #397, Low).
+
+Fixtures (`contracts/core-internal/fixtures/admission/`):
+- `answer-follows-its-question--an-order-free-answer-after-its-order-free-question` (admitted);
+- `--an-order-free-answer-under-another-transaction` (refused, `missing`);
+- `--an-answer-about-an-order-to-an-order-free-question` (refused, `order`).
+
+The README's row and the 3.0.0 changelog say the same. **Rule-off:** with an order-free question answered by nothing,
+the admitted fixture went red (`every_relation_of_the_citation_table_holds_and_breaks_as_its_cases_say`).
+
 ## T-030-14: the deployment's live calls and settings
 
 Built by builder A, after `T-030-15` (#386) and `T-030-04` (#385), which also edit `components/core-host/`.
