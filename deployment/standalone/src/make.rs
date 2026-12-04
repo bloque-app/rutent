@@ -417,6 +417,9 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             "max_admission_bytes": 4_194_304,
             "admission_read_seconds": 30,
         },
+        // The window a price Core quotes from stays in force after its provider's answer (`T-030-16`, part 3): an hour,
+        // the `price_refresh` job's own default cadence, which is never shorter.
+        "prices": { "validity_seconds": 3_600 },
         // The operator's settings the deployment starts with (`T-030-14`): none here, so the first start sets nothing
         // and the operator sets each one live.
         "first_start": { "by": CALLERS[0].1, "slippage_limits": [], "public_nodes": [] },
