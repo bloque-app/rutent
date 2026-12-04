@@ -30,6 +30,7 @@
 
 pub mod backup;
 pub mod calls;
+pub mod cutover;
 pub mod first_start;
 pub mod fresh;
 pub mod grants;
