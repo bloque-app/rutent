@@ -2,8 +2,8 @@
 //!
 //! ```text
 //! rutent-standalone make RUN --bin DIR --key-store-image IMAGE [--name NAME] [--ports BASE]
-//!     [--state-machine vos --stm-serve PATH --vos-bin PATH --vos-agent-elf PATH --stm-program-elf PATH
-//!      | --state-machine purpose-built]
+//!     [--state-machine vos --stm-serve PATH --stm-host-check PATH --vos-bin PATH --vos-agent-elf PATH
+//!      --stm-program-elf PATH | --state-machine purpose-built]
 //! rutent-standalone up RUN
 //! rutent-standalone down RUN
 //! rutent-standalone status RUN
@@ -15,6 +15,10 @@
 //! rutent-standalone restore RUN
 //! rutent-standalone tamper-copy RUN alter|remove
 //! rutent-standalone untamper-copy RUN
+//! rutent-standalone log RUN PROCESS
+//! rutent-standalone fail-host RUN NODE
+//! rutent-standalone heal-host RUN
+//! rutent-standalone failing-host RUN NODE CHECK
 //! rutent-standalone digest RUN
 //! ```
 //!
@@ -74,6 +78,12 @@ fn main() -> ExitCode {
             _ => return usage(),
         },
         ("untamper-copy", []) => rutent_standalone::untamper_copy(&run),
+        ("log", [name]) => rutent_standalone::log(&run, name).map(|text| print!("{text}")),
+        ("fail-host", [node]) => rutent_standalone::fail_host(&run, node),
+        ("heal-host", []) => rutent_standalone::heal_host(&run),
+        ("failing-host", [node, check]) => {
+            return rutent_standalone::failing_host(node, std::path::Path::new(check));
+        }
         ("digest", []) => rutent_standalone::digest(&run).map(|v| println!("{v}")),
         _ => return usage(),
     };
@@ -126,6 +136,7 @@ fn plan(run: &Run, flags: &[String]) -> Result<Plan, Failed> {
     let state_machine = match take("--state-machine").as_deref() {
         None | Some("vos") => StateMachine::Vos {
             serve: absolute(need(take("--stm-serve"), "--stm-serve")?)?,
+            host_check: absolute(need(take("--stm-host-check"), "--stm-host-check")?)?,
             vos_bin: absolute(need(take("--vos-bin"), "--vos-bin")?)?,
             agent_elf: absolute(need(take("--vos-agent-elf"), "--vos-agent-elf")?)?,
             program_elf: absolute(need(take("--stm-program-elf"), "--stm-program-elf")?)?,

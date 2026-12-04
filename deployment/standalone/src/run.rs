@@ -55,6 +55,8 @@ pub enum StateMachine {
         agent_elf: PathBuf,
         /// The state machine's program (`STM_PROGRAM_ELF`).
         program_elf: PathBuf,
+        /// `rutent-stm-vos-host-check`, run on each replica's host before its node starts (`T-030-06`).
+        host_check: PathBuf,
     },
     /// The purpose-built store on this host's disk: a local development run, never the deployment's CI run.
     PurposeBuilt,

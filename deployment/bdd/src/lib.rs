@@ -287,6 +287,45 @@ impl Deployment {
             .collect()
     }
 
+    /// Each live process's command line, by the name of the process the supervisor started it under.
+    pub fn live_commands(&self) -> Vec<(String, String)> {
+        let listed: Value = serde_json::from_str(&self.controlled("processes", &[])).expect("JSON");
+        listed
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|p| {
+                (
+                    p["name"].as_str().expect("a name").to_owned(),
+                    p["command"].as_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// The state machine's nodes that run, by number: each live `vos node run` on a node directory under `RUN/stm`.
+    pub fn running_nodes(&self) -> Vec<usize> {
+        let mut nodes: Vec<usize> = self
+            .live_commands()
+            .iter()
+            .filter(|(name, command)| name == "core-host" && command.contains(" node run "))
+            .filter_map(|(_, command)| {
+                let data = command
+                    .split_whitespace()
+                    .skip_while(|a| *a != "--data")
+                    .nth(1)?;
+                data.rsplit('/').next()?.strip_prefix("node-")?.parse().ok()
+            })
+            .collect();
+        nodes.sort_unstable();
+        nodes
+    }
+
+    /// The core host's log, as the supervisor keeps its standard output and error and hands it over.
+    pub fn core_host_log(&self) -> String {
+        self.controlled("log", &["core-host"])
+    }
+
     /// The SHA-256 digests of the log's store and copy, and of the evidence store and its copy.
     pub fn digest(&self) -> Value {
         serde_json::from_str(&self.controlled("digest", &[])).expect("JSON")
