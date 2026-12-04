@@ -7,6 +7,8 @@
 #[cfg(feature = "vos")]
 pub mod cluster;
 #[cfg(feature = "vos")]
+pub mod cold;
+#[cfg(feature = "vos")]
 pub mod host;
 #[cfg(feature = "vos")]
 pub mod platform;
