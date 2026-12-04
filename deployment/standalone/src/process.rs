@@ -242,6 +242,56 @@ pub fn kill(run: &Run, name: &str, signal: libc::c_int) -> Result<(), Failed> {
     Ok(())
 }
 
+/// Sends `signal` to each of `pids`, processes of a group the supervisor started (a VOS replica, a provider's
+/// process), and not to the rest of their group. For a signal that ends them, waits until each has ended or waits to be
+/// reaped by its parent (a `TERM` not obeyed within 20 s is followed by a `KILL`). `what` names them in a failure.
+pub fn signal_each(pids: &[u32], signal: libc::c_int, what: &str) -> Result<(), Failed> {
+    let send = |signal: libc::c_int| {
+        for pid in pids {
+            if let Ok(id) = libc::pid_t::try_from(*pid) {
+                // SAFETY: plain integer arguments; a positive pid names the one process.
+                unsafe { libc::kill(id, signal) };
+            }
+        }
+    };
+    send(signal);
+    if matches!(signal, libc::SIGSTOP | libc::SIGCONT) {
+        return Ok(());
+    }
+    let left = || pids.iter().any(|pid| alive(*pid));
+    let mut until = Instant::now() + Duration::from_secs(20);
+    let mut killed = signal == libc::SIGKILL;
+    while left() {
+        if Instant::now() > until {
+            if killed {
+                return Err(format!("{what} is left after a KILL"));
+            }
+            send(libc::SIGKILL);
+            killed = true;
+            until = Instant::now() + Duration::from_secs(10);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+/// Whether `pid` runs: it is there and hasn't ended waiting to be reaped.
+fn alive(pid: u32) -> bool {
+    libc::pid_t::try_from(pid)
+        // SAFETY: plain integer arguments.
+        .is_ok_and(|id| unsafe { libc::kill(id, 0) } == 0)
+        && !zombie(pid)
+}
+
+/// Process `pid`'s parent, as `ps` gives it, where it is there.
+pub fn parent(pid: u32) -> Option<u32> {
+    let out = Command::new("ps")
+        .args(["-o", "ppid=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
 /// Every process of the group `pid` leads, by `ps`.
 pub fn members(pid: u32) -> Vec<u32> {
     let Ok(out) = Command::new("ps").args(["-A", "-o", "pid=,pgid="]).output() else {

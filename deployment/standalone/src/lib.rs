@@ -348,6 +348,103 @@ pub fn log(run: &Run, name: &str) -> Result<String, Failed> {
     }
 }
 
+/// The core host's children the harness kills one at a time (`T-032-02`): a VOS replica and a provider's process each
+/// run in the core host's process group, so `kill core-host` ends them with it, and these end one alone.
+///
+/// The replica a command line runs, where it is a VOS node's: `vos node run --data DIR/node-N ...`.
+fn replica_of(command: &str) -> Option<u8> {
+    if !command.contains(" node run ") {
+        return None;
+    }
+    let data = command
+        .split_whitespace()
+        .skip_while(|a| *a != "--data")
+        .nth(1)?;
+    data.rsplit('/').next()?.strip_prefix("node-")?.parse().ok()
+}
+
+/// The provider's process the platform starts (`rutent-wasm-provider`), as itself or as the executable a jail
+/// (`unshare`, `sandbox-exec`) runs.
+const PROVIDER: &str = "rutent-wasm-provider";
+
+/// Whether a command line runs a provider's process, or the jail it runs in.
+fn is_provider(command: &str) -> bool {
+    command
+        .split_whitespace()
+        .any(|a| a.rsplit('/').next() == Some(PROVIDER))
+}
+
+/// The core host's group's live processes, each with its command line; none where the core host doesn't run.
+fn core_host_children(run: &Run) -> Vec<(u32, String)> {
+    process::running(run, CORE_HOST)
+        .map(|pid| {
+            process::members(pid)
+                .into_iter()
+                .filter(|m| *m != pid)
+                .map(|m| (m, process::command(m)))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Sends `signal` to replica `node`'s VOS node, alone: the core host and the other replicas run on. For a signal that
+/// ends it, waits until it has ended. Refused on the purpose-built state machine, which has no replicas, and where the
+/// replica doesn't run.
+pub fn kill_replica(run: &Run, node: &str, signal: libc::c_int) -> Result<(), Failed> {
+    let node: u8 = node
+        .parse()
+        .map_err(|_| format!("{node} is no node: a number"))?;
+    if matches!(run.plan()?.state_machine, StateMachine::PurposeBuilt) {
+        return Err("the purpose-built state machine has no replicas".to_owned());
+    }
+    let pids: Vec<u32> = core_host_children(run)
+        .into_iter()
+        .filter(|(_, command)| replica_of(command) == Some(node))
+        .map(|(pid, _)| pid)
+        .collect();
+    if pids.is_empty() {
+        return Err(format!("replica {node} isn't running"));
+    }
+    process::signal_each(&pids, signal, &format!("replica {node}"))
+}
+
+/// Sends `signal` to a provider's process the core host's platform started, alone: the core host runs on. `which` is
+/// the process's pid, as `processes` lists it, or every provider's process where it is `None`. A process in a jail is
+/// signalled with its jail. For a signal that ends it, waits until it has ended. Refused where no provider's process
+/// runs, or `which` is none of them.
+pub fn kill_provider(run: &Run, which: Option<&str>, signal: libc::c_int) -> Result<(), Failed> {
+    let providers: Vec<u32> = core_host_children(run)
+        .into_iter()
+        .filter(|(_, command)| is_provider(command))
+        .map(|(pid, _)| pid)
+        .collect();
+    if providers.is_empty() {
+        return Err("no provider's process runs".to_owned());
+    }
+    let pids: Vec<u32> = match which {
+        None => providers,
+        Some(which) => {
+            let pid: u32 = which
+                .parse()
+                .map_err(|_| format!("{which} is no pid: a number"))?;
+            if !providers.contains(&pid) {
+                return Err(format!("{pid} is no provider's process of the core host"));
+            }
+            // The process and, in a jail, the provider it runs or the jail it runs in.
+            providers
+                .iter()
+                .copied()
+                .filter(|p| {
+                    *p == pid
+                        || process::parent(*p) == Some(pid)
+                        || process::parent(pid) == Some(*p)
+                })
+                .collect()
+        }
+    };
+    process::signal_each(&pids, signal, "the provider's process")
+}
+
 /// The variable the state machine's host check names its node in (`rutent_stm_vos::cluster::NODE_VAR`).
 const NODE_VAR: &str = "RUTENT_STM_NODE";
 
@@ -457,4 +554,39 @@ fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), Failed> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_provider, replica_of};
+
+    #[test]
+    fn vos_node_command_names_its_replica() {
+        let node = "/rel/vos node run --data /run/stm/node-2 --agent /rel/agent.elf --config /run/stm/node-2.toml \
+                    --space /run/stm/space --peer-bind 127.0.0.1:18452";
+        assert_eq!(replica_of(node), Some(2));
+        assert_eq!(
+            replica_of("strace -f -c -o /x /rel/vos node run --data /run/stm/node-3 --agent a"),
+            Some(3)
+        );
+        assert_eq!(replica_of("/rel/rutent-core-host /run/settings.json"), None);
+        assert_eq!(
+            replica_of("/rel/vos node run --data /run/stm/spare --agent a"),
+            None
+        );
+    }
+
+    #[test]
+    fn provider_command_is_told_from_the_core_host_and_its_replicas() {
+        assert!(is_provider("/rel/rutent-wasm-provider"));
+        assert!(is_provider(
+            "unshare --user --map-root-user --net --pid --fork --kill-child -- /rel/rutent-wasm-provider"
+        ));
+        assert!(is_provider(
+            "/usr/bin/sandbox-exec -p (version 1) /rel/rutent-wasm-provider"
+        ));
+        assert!(!is_provider("/rel/rutent-wasm-compiler"));
+        assert!(!is_provider("/rel/rutent-core-host /run/settings.json"));
+        assert!(!is_provider("/rel/vos node run --data /run/stm/node-1"));
+    }
 }

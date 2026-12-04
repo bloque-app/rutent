@@ -11,6 +11,8 @@
 //! rutent-standalone start RUN PROCESS
 //! rutent-standalone kill RUN PROCESS [--signal TERM|KILL|INT|HUP|STOP|CONT]
 //! rutent-standalone restart RUN PROCESS
+//! rutent-standalone kill-replica RUN NODE [--signal TERM|KILL|INT|HUP|STOP|CONT]
+//! rutent-standalone kill-provider RUN [PID] [--signal TERM|KILL|INT|HUP|STOP|CONT]
 //! rutent-standalone lose-volume RUN
 //! rutent-standalone restore RUN
 //! rutent-standalone tamper-copy RUN alter|remove
@@ -66,6 +68,17 @@ fn main() -> ExitCode {
             process::signal(signal).and_then(|s| rutent_standalone::kill(&run, name, s))
         }
         ("restart", [name]) => rutent_standalone::restart(&run, name),
+        ("kill-replica", [node]) => rutent_standalone::kill_replica(&run, node, libc_term()),
+        ("kill-replica", [node, flag, signal]) if flag == "--signal" => {
+            process::signal(signal).and_then(|s| rutent_standalone::kill_replica(&run, node, s))
+        }
+        ("kill-provider", []) => rutent_standalone::kill_provider(&run, None, libc_term()),
+        ("kill-provider", [pid]) => rutent_standalone::kill_provider(&run, Some(pid), libc_term()),
+        ("kill-provider", [flag, signal]) if flag == "--signal" => {
+            process::signal(signal).and_then(|s| rutent_standalone::kill_provider(&run, None, s))
+        }
+        ("kill-provider", [pid, flag, signal]) if flag == "--signal" => process::signal(signal)
+            .and_then(|s| rutent_standalone::kill_provider(&run, Some(pid), s)),
         ("lose-volume", []) => rutent_standalone::lose_volume(&run),
         ("restore", []) => rutent_standalone::restore(&run).and_then(|status| {
             if status.success() {
