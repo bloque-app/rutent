@@ -1170,12 +1170,20 @@ volume signal's default.
   store and check it against the program's digest before using it.
 - **The host server and the core host.** `rutent-stm-vos-serve --cold DIR --cold-share PERCENT` takes `SweepCold`,
   and writes `rutent-stm-vos-serve: signal: cold store volume: N% in use, past its 80%` past the share. The core host
-  sends it every `cold_sweep.period_ms` (the deployment: 30 s, to `RUN/cold`).
+  sends it every `cold_sweep.period_ms` (the deployment: 30 s, to `RUN/cold`), a setting the core host requires, as it
+  does `backup` (the row review of #406, L3).
+- **A sweep moves a page.** Each moves at most 64 rows (`COLD_PAGE`), on Core's thread, and the VOS client keeps a
+  cursor between sweeps: the next starts from the first row the last didn't move, or from one that failed, and one
+  that finds nothing past its cursor starts the next from the first place. After a restore every ended order is
+  pending, and no sweep holds Core's thread for all of them (the row review of #406, L1). Test
+  `cold_sweep_moves_one_page_at_a_time_and_carries_on_from_its_cursor` (`journal_bounded.rs`).
 
 ### Readings (part 3, reversible)
 
 8. **BLAKE2b-256, not SHA-256**, for the digests: it is in the program's lock already (through `vos-sdk`), and SHA-256
-   would add a crate to the no_std program. The locks gain only the edge.
+   would add a crate to the no_std program. The locks gain only the edge. The ruling named SHA-256; the milestone
+   reviewer kept BLAKE2b-256 on 2026-12-04 (the same strength, already in the lock, internal only:
+   `agents/builder-c/T-030-06-RULING.md`, "Digest function"; the row review of #406, L2).
 9. **A halted host drops nothing**, so an export reads a stable set of rows.
 10. **The deployment's cold-store test waits on `T-030-16`**: an archived order needs an order that ends. The row's
     `archived order replays from the cold store` and the ruling's `archive row is dropped only after the cold store
