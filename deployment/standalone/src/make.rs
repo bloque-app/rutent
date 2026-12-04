@@ -138,6 +138,12 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         &run.path("secrets/key-store.token"),
         format!("{}\n", base64url(&random::<24>()?)).as_bytes(),
     )?;
+    // The reader host's own token, which the key store makes under this id at each start, confined to the readers'
+    // keys (`T-030-07` (1)).
+    write_secret(
+        &run.path("secrets/reader-host.token"),
+        format!("{}\n", base64url(&random::<24>()?)).as_bytes(),
+    )?;
     write(&run.path("revoked.json"), "[]")?;
     let key_store = json!({
         "server": "vault",
