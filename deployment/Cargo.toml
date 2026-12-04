@@ -1,0 +1,15 @@
+# The standalone deployment (`T-030-02`, `REQ-OPS-4`): its supervisor, `rutent-standalone`, and the harness that runs
+# tests against it from outside, `rutent-deployment-bdd`. A workspace of its own with its own Cargo.lock, outside the
+# root workspace, as `components/prov/module-guests/` is: nothing here depends on a crate of rutent's. The deployment
+# runs rutent's release binaries as processes, and the harness reaches them through the transport alone.
+[workspace]
+resolver = "3"
+members = ["standalone", "bdd"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.lints.rust]
+missing_docs = "deny"

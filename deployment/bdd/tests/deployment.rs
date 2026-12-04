@@ -1,0 +1,203 @@
+//! The standalone deployment itself (`T-030-02`): its processes are the release binaries, and the harness reaches it
+//! through its transport alone. Each test runs against a deployment that is up (`RUTENT_STANDALONE`), and fails
+//! without one.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use rutent_deployment_bdd::{Deployment, sha256};
+use serde_json::{Value, json};
+
+/// The release manifest written when the binaries were built: each binary's SHA-256 digest by its path, as
+/// `sha256sum` writes it (`RUTENT_RELEASE_MANIFEST`).
+fn manifest() -> BTreeMap<PathBuf, String> {
+    let path = std::env::var_os("RUTENT_RELEASE_MANIFEST").expect(
+        "RUTENT_RELEASE_MANIFEST names no manifest of the release binaries' digests, written when they were built",
+    );
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}", PathBuf::from(&path).display()))
+        .lines()
+        .filter_map(|line| {
+            let (digest, file) = line.split_once(' ')?;
+            let file = file.trim_start().trim_start_matches('*');
+            let file = std::fs::canonicalize(file).unwrap_or_else(|_| file.into());
+            Some((file, digest.to_owned()))
+        })
+        .collect()
+}
+
+/// The executable process `pid` runs, read through `/proc`, and its bytes. A process that made itself undumpable
+/// (the reader host does, so no process of its user reads its memory) has its `/proc` entries owned by root: they are
+/// read through `sudo -n`, never skipped.
+fn executable(pid: u32) -> (PathBuf, Vec<u8>) {
+    let exe = format!("/proc/{pid}/exe");
+    match (std::fs::read_link(&exe), std::fs::read(&exe)) {
+        (Ok(path), Ok(bytes)) => (path, bytes),
+        _ => {
+            let sudo = |args: &[&str]| {
+                let out = std::process::Command::new("sudo")
+                    .arg("-n")
+                    .args(args)
+                    .output()
+                    .unwrap_or_else(|e| panic!("sudo: {e}"));
+                assert!(
+                    out.status.success(),
+                    "{exe} can't be read, even through sudo: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                out.stdout
+            };
+            let path = String::from_utf8(sudo(&["readlink", &exe])).expect("a path");
+            (PathBuf::from(path.trim()), sudo(&["cat", &exe]))
+        }
+    }
+}
+
+/// Every process the deployment runs is a release binary: each live process of each process group the supervisor
+/// started, the core host's state machine and its nodes included, runs an executable that the release manifest lists,
+/// with the digest written when it was built. The core host and the reader host each lead their own group. The key
+/// store is a development container that stands for the deployment's, and is no process of the supervisor's.
+// verifies: REQ-OPS-4
+#[test]
+fn deployments_processes_start_from_the_release_binaries_alone() {
+    let deployment = Deployment::from_env();
+    deployment.up();
+    assert!(
+        std::path::Path::new("/proc/self/exe").exists(),
+        "this test reads each process's executable through /proc, which only Linux gives"
+    );
+    let release = manifest();
+    assert!(!release.is_empty(), "the release manifest lists nothing");
+    let live = deployment.live_processes();
+    for leader in ["core-host", "reader-host"] {
+        assert!(
+            live.iter().any(|(name, _)| name == leader),
+            "{leader} isn't running: {live:?}"
+        );
+    }
+    for (name, pid) in &live {
+        let (path, bytes) = executable(*pid);
+        let path = path
+            .to_string_lossy()
+            .trim_end_matches(" (deleted)")
+            .to_owned();
+        let path = PathBuf::from(path);
+        let built = release.get(&path).unwrap_or_else(|| {
+            panic!(
+                "{name}'s process {pid} runs {}, which the release manifest doesn't list",
+                path.display()
+            )
+        });
+        assert_eq!(
+            &sha256(&bytes),
+            built,
+            "{name}'s process {pid} runs {} as other bytes than were built",
+            path.display()
+        );
+    }
+    let leads = |name: &str, binary: &str| {
+        live.iter().any(|(n, pid)| {
+            n == name && executable(*pid).0.file_name().is_some_and(|f| f == binary)
+        })
+    };
+    assert!(leads("core-host", "rutent-core-host"));
+    assert!(leads("reader-host", "rutent-reader-host"));
+}
+
+/// The names of the dependencies a manifest's `[dependencies]`, `[dev-dependencies]` and `[build-dependencies]`
+/// tables name.
+fn dependencies(manifest: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut within = false;
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with('[') {
+            within = line.ends_with("dependencies]");
+            continue;
+        }
+        if within
+            && !line.starts_with('#')
+            && let Some((name, _)) = line.split_once('=')
+        {
+            out.push(name.trim().to_owned());
+        }
+    }
+    out
+}
+
+/// The harness reaches the deployment through its transport alone: it links no crate of rutent's (its manifest names
+/// none, and the lock gives it none); the run hands it the transport, its callers, process control and the
+/// publication point, and nothing more; a call without a certificate reaches nothing; and every address it connected
+/// to is the transport's.
+// verifies: REQ-OPS-5
+#[test]
+fn harness_reaches_the_deployment_only_through_its_transport() {
+    let deployment = Deployment::from_env();
+    deployment.up();
+
+    // No crate of rutent's, by its manifest and by the lock.
+    let manifest = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))
+        .expect("the harness's manifest");
+    let named = dependencies(&manifest);
+    assert!(
+        !named.is_empty(),
+        "the manifest's dependencies weren't read"
+    );
+    assert!(
+        named.iter().all(|d| !d.starts_with("rutent")),
+        "the harness depends on {named:?}"
+    );
+    let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.lock"))
+        .expect("the deployment's lock");
+    let ours = lock
+        .split("[[package]]")
+        .find(|p| p.contains("name = \"rutent-deployment-bdd\""))
+        .expect("the harness in the lock");
+    assert!(
+        !ours
+            .split_once("dependencies = [")
+            .is_some_and(|(_, deps)| deps.contains("\"rutent")),
+        "the lock gives the harness a crate of rutent's: {ours}"
+    );
+
+    // What the run hands the harness: the transport, its callers, process control and the publication point.
+    let file = &deployment.file;
+    let keys =
+        |v: &Value| -> Vec<String> { v.as_object().expect("an object").keys().cloned().collect() };
+    assert_eq!(
+        keys(file),
+        ["callers", "control", "publication", "transport"]
+    );
+    assert_eq!(
+        keys(&file["transport"]),
+        ["address", "call", "host_name", "root"]
+    );
+    assert_eq!(keys(&file["control"]), ["processes", "program", "run"]);
+    for caller in file["callers"].as_object().expect("the callers").values() {
+        assert_eq!(keys(caller), ["chain", "key", "login"]);
+    }
+
+    // A call without a certificate reaches nothing; one with the regulator's certificate and no permission reaches
+    // Core, which withholds the trail; the operator's, through the command line, is answered.
+    let body = json!({ "role": "regulator", "permission": null });
+    assert_eq!(deployment.https(None, "read_trail", &body), None);
+    let (status, answer) = deployment
+        .https(Some("regulator"), "read_trail", &body)
+        .expect("the transport answered the regulator");
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer, json!({ "withheld": {} }));
+    let operator = deployment.call(
+        "operator",
+        "read_trail",
+        &json!({ "role": "operator", "permission": null }),
+    );
+    assert!(operator.answered, "{} {}", operator.body, operator.said);
+
+    // Every peer was the transport.
+    let peers = deployment.peers();
+    assert!(peers.len() >= 3);
+    assert!(
+        peers.iter().all(|p| *p == deployment.transport),
+        "the harness connected to {peers:?}, not {} alone",
+        deployment.transport
+    );
+}

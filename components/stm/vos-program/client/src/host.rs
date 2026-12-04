@@ -694,6 +694,9 @@ impl<M> VosHarness<M> {
         }
     }
 
+    /// A store in a new directory, `{prefix}N` under `base`, refused where that directory exists: an import needs
+    /// an empty one. It records the cluster's members there ([`MEMBERS`]), which [`attach`](Self::attach) holds a
+    /// later start to.
     pub fn fresh(&mut self) -> Result<VosStore, HarnessError> {
         self.next += 1;
         let dir = self.base.join(format!("{}{}", self.prefix, self.next));
@@ -702,11 +705,65 @@ impl<M> VosHarness<M> {
                 reason: format!("{} exists", dir.display()),
             });
         }
+        let runtime = |e: std::io::Error| HarnessError::Runtime {
+            reason: format!("{}: {e}", dir.display()),
+        };
+        std::fs::create_dir_all(&dir).map_err(runtime)?;
+        std::fs::write(dir.join(MEMBERS), members(&self.config)).map_err(runtime)?;
         Ok(VosStore {
             dir,
             config: Arc::clone(&self.config),
         })
     }
+
+    /// Whether the first store's directory, `{prefix}1` under `base`, exists: a cluster [`attach`](Self::attach)
+    /// reopens.
+    pub fn attachable(&self) -> bool {
+        self.first().exists()
+    }
+
+    /// The store of the cluster in `{prefix}1` under `base`, as a kill or a stop left it, for [`Host::open`] to start
+    /// its nodes again on their own data (the milestone reviewer's ruling of 2026-12-03, `T-030-02`). Nothing in it
+    /// is removed. Its members, as [`fresh`](Self::fresh) recorded them, must be this harness's replicas and spares:
+    /// a cluster of other members is refused, since starting it so would lose a replica's state or invent one.
+    pub fn attach(&mut self) -> Result<VosStore, HarnessError> {
+        let dir = self.first();
+        let recorded =
+            std::fs::read_to_string(dir.join(MEMBERS)).map_err(|e| HarnessError::Runtime {
+                reason: format!(
+                    "{} holds no record of its cluster's members: {e}",
+                    dir.display()
+                ),
+            })?;
+        let configured = members(&self.config);
+        if recorded != configured {
+            return Err(HarnessError::Runtime {
+                reason: format!(
+                    "{} holds a cluster of other members: {} recorded, {} configured",
+                    dir.display(),
+                    recorded.trim().replace('\n', ", "),
+                    configured.trim().replace('\n', ", "),
+                ),
+            });
+        }
+        self.next = self.next.max(1);
+        Ok(VosStore {
+            dir,
+            config: Arc::clone(&self.config),
+        })
+    }
+
+    fn first(&self) -> PathBuf {
+        self.base.join(format!("{}1", self.prefix))
+    }
+}
+
+/// The file in a store's directory recording its cluster's members, written by [`VosHarness::fresh`].
+pub const MEMBERS: &str = "members";
+
+/// The members' record for `config`: its replicas and its spares.
+fn members(config: &ClusterConfig) -> String {
+    format!("replicas {}\nspares {}\n", config.replicas, config.spares)
 }
 
 impl<M: StateMachine> Harness<M> for VosHarness<M> {

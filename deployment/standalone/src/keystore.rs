@@ -1,0 +1,169 @@
+//! The key store: the development key-store container `ci.yml` pins by digest, run through `docker` on a loopback
+//! port, over plain HTTP (which the key store's settings allow on loopback, for development). Its storage is in memory,
+//! so each start seeds the deployment's four keys again, from the run's seeds, at the path the core host reads:
+//! `secret/data/rutent/core/keys/<deployment>/<name>`, each `{"value": seed}` (KV version 2).
+//!
+//! Its token is the run's (`secrets/key-store.token`), handed to the container through `docker`'s environment, never
+//! on a command line, and never printed.
+
+use std::io::{Read as _, Write as _};
+use std::net::{SocketAddr, TcpStream};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::make::{CORE_KEYS, MOUNT};
+use crate::run::{Plan, Run};
+use crate::util::{Failed, failed};
+
+/// The development container's variable that sets its root token.
+const ROOT_TOKEN_VARIABLE: &str = "VAULT_DEV_ROOT_TOKEN_ID";
+/// The port the key store listens on inside its container.
+const INSIDE: u16 = 8200;
+
+fn token(run: &Run) -> Result<String, Failed> {
+    let path = run.path("secrets/key-store.token");
+    Ok(std::fs::read_to_string(&path)
+        .map_err(|e| failed(path.display(), e))?
+        .trim()
+        .to_owned())
+}
+
+fn address(plan: &Plan) -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], plan.ports.key_store))
+}
+
+/// Whether the key store's container runs.
+pub fn running(plan: &Plan) -> bool {
+    Command::new("docker")
+        .args([
+            "inspect",
+            "-f",
+            "{{.State.Running}}",
+            &plan.key_store_container,
+        ])
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "true")
+}
+
+/// Starts the key store's container, waits until it answers, and seeds the deployment's keys.
+pub fn start(run: &Run, plan: &Plan) -> Result<(), Failed> {
+    if running(plan) {
+        return Err("the key store runs already".to_owned());
+    }
+    let token = token(run)?;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(run.log(crate::run::KEY_STORE))
+        .map_err(|e| failed("the key store's log", e))?;
+    let status = Command::new("docker")
+        .args([
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            &plan.key_store_container,
+            "-p",
+        ])
+        .arg(format!("{}:{INSIDE}", address(plan)))
+        .args(["-e", ROOT_TOKEN_VARIABLE])
+        .arg(&plan.key_store_image)
+        .env(ROOT_TOKEN_VARIABLE, &token)
+        .stdout(
+            log.try_clone()
+                .map_err(|e| failed("the key store's log", e))?,
+        )
+        .stderr(log)
+        .status()
+        .map_err(|e| failed("docker", e))?;
+    if !status.success() {
+        return Err(format!("docker run of the key store: {status}"));
+    }
+    let until = Instant::now() + Duration::from_secs(60);
+    while http(plan, "GET", "/v1/sys/health", None, None).map(|(s, _)| s) != Ok(200) {
+        if Instant::now() > until {
+            return Err("the key store didn't answer within 60 s".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    seed(run, plan, &token)
+}
+
+/// Writes each of the deployment's keys to the key store.
+fn seed(run: &Run, plan: &Plan, token: &str) -> Result<(), Failed> {
+    let path = run.path("secrets/seeds.json");
+    let seeds: serde_json::Map<String, Value> =
+        serde_json::from_slice(&std::fs::read(&path).map_err(|e| failed(path.display(), e))?)
+            .map_err(|e| failed(path.display(), e))?;
+    for (name, seed) in seeds {
+        let target = format!("/v1/{MOUNT}/data/{CORE_KEYS}/{}/{name}", plan.name);
+        let body = json!({ "data": { "value": seed } }).to_string();
+        match http(plan, "POST", &target, Some(token), Some(&body)) {
+            Ok((200 | 204, _)) => {}
+            Ok((status, _)) => return Err(format!("the key store refused key {name}: {status}")),
+            Err(e) => return Err(format!("the key store, writing key {name}: {e}")),
+        }
+    }
+    Ok(())
+}
+
+/// Stops the key store's container, which removes it and what it held.
+pub fn stop(plan: &Plan) -> Result<(), Failed> {
+    let status = Command::new("docker")
+        .args(["rm", "-f", &plan.key_store_container])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| failed("docker", e))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("docker rm of the key store: {status}"))
+    }
+}
+
+/// One HTTP/1.0 request to the key store: its status and body.
+fn http(
+    plan: &Plan,
+    method: &str,
+    target: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+) -> Result<(u16, String), Failed> {
+    let mut stream = TcpStream::connect_timeout(&address(plan), Duration::from_secs(2))
+        .map_err(|e| failed("the key store", e))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .map_err(|e| failed("the key store", e))?;
+    let body = body.unwrap_or_default();
+    let mut request = format!(
+        "{method} {target} HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    if let Some(token) = token {
+        request.push_str(&format!("X-Vault-Token: {token}\r\n"));
+    }
+    request.push_str("\r\n");
+    request.push_str(body);
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| failed("the key store", e))?;
+    let mut answer = Vec::new();
+    stream
+        .read_to_end(&mut answer)
+        .map_err(|e| failed("the key store", e))?;
+    let text = String::from_utf8_lossy(&answer);
+    let status = text
+        .split(' ')
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or("the key store's answer has no status")?;
+    let body = text
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b.to_owned())
+        .unwrap_or_default();
+    Ok((status, body))
+}
