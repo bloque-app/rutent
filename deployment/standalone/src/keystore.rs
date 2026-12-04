@@ -108,7 +108,36 @@ pub fn start(run: &Run, plan: &Plan) -> Result<(), Failed> {
         std::thread::sleep(Duration::from_millis(250));
     }
     seed(run, plan, &token)?;
+    seed_readers(run, plan, &token)?;
     confine_reader_host(run, plan, &token)
+}
+
+/// Writes each listed reader's statement key to the key store (`T-030-07`), at the path the reader host resolves it
+/// by: under the readers' keys, the reader's name, then its public key's text. A run that lists no reader has none.
+fn seed_readers(run: &Run, plan: &Plan, token: &str) -> Result<(), Failed> {
+    let path = run.path("secrets/reader-seeds.json");
+    if !path.exists() {
+        return Ok(());
+    }
+    let seeds: serde_json::Map<String, Value> =
+        serde_json::from_slice(&std::fs::read(&path).map_err(|e| failed(path.display(), e))?)
+            .map_err(|e| failed(path.display(), e))?;
+    for (reader, seed) in seeds {
+        let seed = seed.as_str().ok_or("a reader's seed that is not text")?;
+        let public = crate::make::public_key(seed)?;
+        let target = format!("/v1/{MOUNT}/data/{READER_KEYS}/{reader}/{public}");
+        let body = json!({ "data": { "value": seed } }).to_string();
+        match http(plan, "POST", &target, Some(token), Some(&body)) {
+            Ok((200 | 204, _)) => {}
+            Ok((status, _)) => {
+                return Err(format!(
+                    "the key store refused reader {reader}'s key: {status}"
+                ));
+            }
+            Err(e) => return Err(format!("the key store, writing reader {reader}'s key: {e}")),
+        }
+    }
+    Ok(())
 }
 
 /// Writes [`READER_POLICY`] and makes the reader host's token under it alone, with the id the run holds.
