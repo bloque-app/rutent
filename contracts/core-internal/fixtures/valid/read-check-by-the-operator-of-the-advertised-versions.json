@@ -1,0 +1,13 @@
+{
+  "request": "req-405",
+  "reader": {
+    "party": "operator",
+    "acts": "op-login-2",
+    "role": "operator",
+    "kind": "person"
+  },
+  "reads": {
+    "kind": "advertised_versions"
+  },
+  "at": "2026-11-10T09:00:00Z"
+}
