@@ -229,6 +229,10 @@ pub struct Sim {
     pub silent: BTreeSet<String>,
     /// Providers that sign with a key their advertisement doesn't list.
     pub wrong_key: BTreeSet<String>,
+    /// Providers whose answers another provider makes and signs, with its own listed key: provider to maker.
+    pub answer_as: BTreeMap<String, String>,
+    /// Providers that answer about the transaction of the question they were asked before, not the one asked.
+    pub stale_transaction: BTreeSet<String>,
     /// Providers that answer with these bytes instead.
     pub relay: BTreeMap<String, Vec<u8>>,
     /// Verifiers that judge no.
@@ -247,6 +251,8 @@ impl Sim {
             refuse: BTreeSet::new(),
             silent: BTreeSet::new(),
             wrong_key: BTreeSet::new(),
+            answer_as: BTreeMap::new(),
+            stale_transaction: BTreeSet::new(),
             relay: BTreeMap::new(),
             deny: BTreeSet::new(),
         }
@@ -332,8 +338,13 @@ impl Providers for Sim {
             Some(fee) if operation["kind"] == "deposit" => *fee,
             _ => self.fees.get(&provider).copied().unwrap_or(0),
         };
+        let maker = self
+            .answer_as
+            .get(&provider)
+            .cloned()
+            .unwrap_or_else(|| provider.clone());
         let value = answer(
-            &provider,
+            &maker,
             &operation,
             now,
             fee,
@@ -348,12 +359,19 @@ impl Providers for Sim {
             let out: u64 = out.parse().unwrap();
             value["statement"]["outcome"]["amount_out"] = (out + more).to_string().into();
         }
+        if self.stale_transaction.contains(&provider) {
+            let before = self.asked(&provider);
+            let before = before[..before.len() - 1]
+                .last()
+                .expect("a question asked before");
+            value["statement"]["transaction"] = before["transaction"].clone();
+        }
         let n = if self.wrong_key.contains(&provider) {
             2
         } else {
             1
         };
-        Some(sign(value, &statements_key(&provider, n)))
+        Some(sign(value, &statements_key(&maker, n)))
     }
 }
 
