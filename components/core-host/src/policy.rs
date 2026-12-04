@@ -363,6 +363,7 @@ pub fn permission(name: &str) -> Result<Permission, RegistersRefused> {
         "carry_onward" => Permission::CarryOnward,
         "act_for_user" => Permission::ActForUser,
         "read_order_state" => Permission::ReadOrderState,
+        "read_advertised_versions" => Permission::ReadAdvertisedVersions,
         "decide_stuck" => Permission::DecideStuck,
         "move_stuck" => Permission::MoveStuck,
         "confirm_outcome" => Permission::ConfirmOutcome,
