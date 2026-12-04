@@ -9,6 +9,7 @@ use std::time::Duration;
 use rutent_contracts::provider_role::{Deployment, PublicKey};
 use rutent_contracts::reader::{NetworkIdentity, TrustRule, check_pairing};
 use rutent_contracts::router_api::{Id, ProtocolVersion, Version};
+use rutent_prov::confine::PROVIDER_ADDRESS_SPACE;
 use serde::{Deserialize, Serialize};
 
 /// What the host runs, and for whom.
@@ -41,7 +42,7 @@ pub struct TaskMemory {
 }
 
 /// Each reader's memory bound: the address space the jail bounds it at, a provider's process's.
-pub const READER_BOUND: u64 = rutent_prov::confine::PROVIDER_ADDRESS_SPACE;
+pub const READER_BOUND: u64 = PROVIDER_ADDRESS_SPACE;
 
 /// One reader: who it is, the network it reads, the program the host starts for it, its statement key by name, its
 /// trust rule and what it may reach.
