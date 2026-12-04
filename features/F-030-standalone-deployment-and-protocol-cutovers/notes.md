@@ -832,13 +832,13 @@ Built by builder A, after `T-030-15` (#386) and `T-030-04` (#385), which also ed
 
 - **(2) The operator's settings the deployment starts with.** A new settings section, `first_start`, names a login
   (`by`), each exchange tuple's slippage limit (`slippage_limits`, `REQ-QTE-9`) and each public node's settings
-  (`public_nodes`: listed or not, and its confirmations where the operator sets them). These are the values the
-  scenario assembly held for the scenarios (`F-024`'s notes). At start-up, after Core reopens and the revocation list
-  is read, the host sends each one the log holds no setting for, for its tuple or node, as a `set_setting` call by
-  that login through the transport's own entry point (`CoreHost::answer`, `T-030-03`). So the revocation list, the
-  register's roles and policy's decision all apply as for a call from outside, and the log holds the decision, the
-  effect and its result (`T-020-49`). After the first start Core's reopen rebuilds them from the log, and a later
-  change is the operator's own `set_setting` over the transport. A refusal stops the start
+  (`public_nodes`: listed or not, and its confirmations where the operator sets them). These are the values the scenario
+  assembly held for the scenarios (`F-024`'s notes). At start-up, after Core reopens, its releases are admitted again
+  and the revocation list is read, the host sends each one the log holds no setting for, for its tuple or node, as a
+  `set_setting` call by that login through the transport's own entry point (`CoreHost::answer`, `T-030-03`). So the
+  revocation list, the register's roles and policy's decision all apply as for a call from outside, and the log holds
+  the decision, the effect and its result (`T-020-49`). After the first start Core's reopen rebuilds them from the log,
+  and a later change is the operator's own `set_setting` over the transport. A refusal stops the start
   (`StartRefused::FirstStart`), so the deployment never runs on settings its operator wrote but policy didn't permit.
 - **(1) Reapply and the record retry** were already Core's when this row started. `T-020-61`'s round 3 moved
   `reapply_catalogue_settings` into `settings::listing`'s join, and `sync_record_retry` into Core's settings
@@ -870,9 +870,11 @@ Built by builder A, after `T-030-15` (#386) and `T-030-04` (#385), which also ed
 
 ### What isn't here, and where it goes
 
-- **A live catalogue edit by the deployment.** The host's only edit is the holding-account register's, inside Core's
-  reopen. A wallet installed by a release comes with the platform re-admitting releases (`T-030-01`'s gap, a fix row
-  of `F-030` that `T-033-01`'s drill checks), and it must call `Settings::apply_listings` after it.
+- **A node listed by the deployment after Core's reopen.** The host's only edit that lists a node is the
+  holding-account register's, inside Core's reopen. `T-030-16`'s releases, admitted live or again at start-up (step
+  9), change the catalogue's advertisements and list no node, so no operator listing needs putting back after them. A
+  wallet a release installs, listing its node, isn't built yet; whatever builds it must call
+  `Settings::apply_listings` after it.
 - **A route quoted under the limit.** The test checks the bounds Core hands the router. A quote bounded by the limit
   needs a priced exchange in the core host, and the first one is `T-030-02`'s deployment with the corridor's providers.
 

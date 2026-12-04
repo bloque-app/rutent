@@ -511,7 +511,7 @@ impl CoreHost {
         host.revocations = crate::calls::Revocations::recorded(host.log.borrow().entries());
         host.revocations_in_force()
             .map_err(StartRefused::Revocations)?;
-        // 10. The operator's settings the deployment starts with, each the log doesn't hold yet set through the
+        // 11. The operator's settings the deployment starts with, each the log doesn't hold yet set through the
         //     operator's decided command over the transport's own entry point (`T-030-14`).
         host.set_first_settings(&settings.first_start)?;
         Ok(host)

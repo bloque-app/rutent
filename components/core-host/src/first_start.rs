@@ -13,8 +13,9 @@
 //! own catalogue edits: the host's holding accounts are listed inside Core's reopen, first, and the settings rebuilt
 //! from the log are applied after them (`schedule::reopen`, steps 1 and 2). A setting set live reaches the catalogue,
 //! the segments' record retry and the rest through [`rutent_core_orch::settings::Targets`], which
-//! `set_setting` hands Core whole. The host makes no other catalogue edit: a wallet a release installs comes with the
-//! platform's re-admission (`F-030`'s notes), which must apply Core's listings after it
+//! `set_setting` hands Core whole. The host's releases (`T-030-16`), admitted live or again at start-up, change
+//! the catalogue's advertisements and list no node, so no operator listing needs putting back after them; whatever
+//! lists a node after Core's reopen must apply Core's listings after it
 //! ([`rutent_core_orch::settings::Settings::apply_listings`]).
 
 use rutent_contracts::core_internal::OperatorSetting;
