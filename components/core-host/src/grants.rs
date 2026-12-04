@@ -132,6 +132,31 @@ pub fn platform_terms(
     })
 }
 
+/// Registers, in `catalogue`, the account the register names at each private node the advertisement `bytes` declares
+/// (`T-030-16`, part 4a): the way its publisher gave the operator to the node's holding account (`REQ-CAT-23`). The
+/// catalogue takes a private node's account only once an advertisement of its publisher declares the node, so the
+/// register's accounts are set as each advertisement is listed, live or reopened, never at start alone: before this, no
+/// tuple on a private node entered a snapshot on the core host (it was left out for want of a holding account). An
+/// account the catalogue refuses, another publisher's node among them, is left unregistered: its tuples stay out.
+pub(crate) fn hold_private_nodes(
+    catalogue: &mut rutent_prov::catalogue::Catalogue,
+    registers: &crate::policy::Registers,
+    bytes: &[u8],
+) {
+    let Ok(ad) = serde_json::from_slice::<Statement<Advertisement>>(bytes) else {
+        return;
+    };
+    for node in &ad.statement.private_nodes {
+        if let Some(account) = registers.publisher_accounts.get(node) {
+            let _ = catalogue.register_private_holding(
+                &account.node,
+                &account.publisher,
+                &account.module,
+            );
+        }
+    }
+}
+
 impl CoreHost {
     /// Hands an advertisement Core listed, as the bytes it was made in, to the platform's world (`T-030-16`, part 4a, gap
     /// B): the credential proxy finds a provider's statement keys in its accepted advertisement, and retires a provider
@@ -302,9 +327,12 @@ impl CoreHost {
                 .accepted_advertisement(maker)
                 .map(|a| a.commitment)
         };
-        // The advertisement listed, handed to the platform's world once Core is done with it (gap B).
+        // The advertisement listed: the register's accounts at its private nodes set, and the advertisement handed to
+        // the platform's world once Core is done with it (gap B).
+        let registers = std::rc::Rc::clone(&self.deployed.registers);
         let mut listed: Option<Vec<u8>> = None;
-        let mut joined = |_: &mut rutent_prov::catalogue::Catalogue, bytes: &[u8]| {
+        let mut joined = |catalogue: &mut rutent_prov::catalogue::Catalogue, bytes: &[u8]| {
+            hold_private_nodes(catalogue, &registers.borrow(), bytes);
             listed = Some(bytes.to_vec());
         };
         let advertised = advertise(

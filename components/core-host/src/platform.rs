@@ -165,6 +165,8 @@ pub fn open(
     .map_err(PlatformRefused)?;
     platform.set_staging(staging(settings.staging)?);
     platform.set_deadline(Duration::from_millis(settings.deadline_ms));
+    // The platform's own default passes no output at all: every answer would be refused as oversized (`T-030-16`).
+    platform.set_output_limit(settings.output_limit_bytes);
     let providers: Vec<String> = platform
         .lifecycle()
         .providers()

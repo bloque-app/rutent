@@ -403,6 +403,13 @@ fn skipped(change: CatalogueChange) -> bool {
             | CatalogueChange::AdmitRelease
             | CatalogueChange::ConfirmReleases
             | CatalogueChange::AcceptModule
+            // A release ended (`T-030-16`, part 4a): withdrawn while it waited, revoked, or declared exploited. The
+            // platform's record holds it ended, the deployment never admits it again (the core host's `releases`), and
+            // the catalogue holds nothing of it to rebuild: refusing the reopening would leave the core host unable to
+            // start on any log that ever ended a release.
+            | CatalogueChange::WithdrawRelease
+            | CatalogueChange::RevokeRelease
+            | CatalogueChange::DeclareExploited
     )
 }
 
@@ -439,7 +446,7 @@ fn instant(at: &Timestamp) -> Instant {
 
 #[cfg(test)]
 mod tests {
-    use super::{Relisting, relist};
+    use super::{RelistRefused, Relisting, relist};
     use rutent_contracts::core_internal::{Entry, Receipt};
     use rutent_contracts::router_api::Id;
     use rutent_prov::catalogue::Catalogue;
@@ -499,5 +506,52 @@ mod tests {
             },
         );
         assert_eq!(relisted, Ok(()));
+    }
+
+    /// A release ended (`T-030-16`, part 4a), withdrawn, revoked or declared exploited, is the platform's to hold
+    /// ended: a log holding such a `done` change rebuilds the catalogue, listing nothing for it, rather than refusing the
+    /// reopening. A promotion still refuses it, as a change the rebuild doesn't replay.
+    // verifies: NFR-6, THR-85
+    #[test]
+    fn log_holding_an_ended_release_relists() {
+        let relisted = |change: &str| {
+            let mut effect = fixture("verified-entry-of-an-effect");
+            effect["what"]["action"] = json!({
+                "kind": "change_catalogue", "change": change, "provider": "acme-co", "version": "1.0.0",
+            });
+            let mut result = fixture("verified-entry-of-a-result-unanswered");
+            result["what"]["effect"] = serde_json::to_value(receipt(0)).expect("JSON");
+            result["outcome"] = json!({ "status": "done" });
+            let history: Vec<(Receipt, Entry)> = vec![
+                (
+                    receipt(0),
+                    serde_json::from_value(effect).expect("an effect"),
+                ),
+                (
+                    receipt(1),
+                    serde_json::from_value(result).expect("a result"),
+                ),
+            ];
+            relist(
+                &history,
+                &mut Catalogue::new(),
+                None,
+                &mut Relisting {
+                    kept: &mut |_| None,
+                    accepted: &|_| None,
+                    installed: &[],
+                    terms: &|_, _, _| None,
+                    tuple_id: &|_, _| Id::new("tuple").expect("an id"),
+                    joined: &mut |_, _| {},
+                },
+            )
+        };
+        for change in ["withdraw_release", "revoke_release", "declare_exploited"] {
+            assert_eq!(relisted(change), Ok(()), "{change}");
+        }
+        assert!(matches!(
+            relisted("promote"),
+            Err(RelistRefused::NotReplayed { .. })
+        ));
     }
 }

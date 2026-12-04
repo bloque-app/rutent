@@ -751,9 +751,33 @@ impl CoreHost {
                 .and_then(Option::as_ref)
                 .and_then(|terms| crate::grants::platform_terms(terms, decider, at))
         };
-        // Each advertisement the rebuild lists, handed to the platform's world once the reopening is done (gap B).
+        // Each advertisement the log's key register accepted last, as the evidence store keeps it, held to the log's
+        // commitment (`T-030-16`, part 4a): the core host installs no provider of its own, so these are the ones the
+        // rebuild lists again. Handed none, it listed none, and every provider came back unlisted after a restart.
+        let mut installed: Vec<(String, Vec<u8>)> = Vec::new();
+        for (_, entry) in &history {
+            if let Entry::Stated(stated) = entry
+                && stated.what.statement.as_str()
+                    == rutent_contracts::provider_role::ADVERTISEMENT_SHAPE
+                && accepted(stated.attribution.maker().acts.as_str()).as_ref()
+                    == Some(&stated.commitment)
+                && let Some(Some(kept)) =
+                    KeptStatements::kept(&mut self.kept, &stated.commitment).ok()
+                && let Some(bytes) = rutent_core_audit::receipts::store::bearing_out(&kept)
+            {
+                let maker = stated.attribution.maker().acts.as_str().to_owned();
+                installed.retain(|(provider, _)| *provider != maker);
+                installed.push((maker, bytes));
+            }
+        }
+        // Each advertisement the rebuild lists: the register's accounts at its private nodes set, and the advertisement
+        // handed to the platform's world once the reopening is done (gap B).
         let mut listed_ads: Vec<Vec<u8>> = Vec::new();
-        let mut joined = |_: &mut Catalogue, bytes: &[u8]| listed_ads.push(bytes.to_vec());
+        let private_registers = Rc::clone(&self.deployed.registers);
+        let mut joined = |catalogue: &mut Catalogue, bytes: &[u8]| {
+            crate::grants::hold_private_nodes(catalogue, &private_registers.borrow(), bytes);
+            listed_ads.push(bytes.to_vec());
+        };
         let registers = Rc::clone(&self.deployed.registers);
         let holdings = Rc::clone(&self.holdings);
         let mut listed = |catalogue: &mut Catalogue| {
@@ -798,7 +822,7 @@ impl CoreHost {
                 listed: &mut listed,
                 relisting: Relist {
                     accepted: &accepted,
-                    installed: &[],
+                    installed: &installed,
                     terms: &terms,
                     tuple_id: &tuple_id,
                     joined: &mut joined,

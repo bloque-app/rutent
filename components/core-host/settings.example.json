@@ -36,6 +36,7 @@
     "executables": "/usr/lib/rutent",
     "record": "/var/lib/rutent/platform/platform.record",
     "deadline_ms": 30000,
+    "output_limit_bytes": 1048576,
     "staging": { "staged": { "share_percent": 10, "window_seconds": 86400, "minimum_operations": 100 } },
     "proxy": "/etc/rutent/proxy.json",
     "tokens": {},
