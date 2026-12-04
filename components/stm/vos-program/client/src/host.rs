@@ -446,7 +446,7 @@ impl VosHost {
     /// (`T-030-06` (5)), from where the last sweep stopped: each row read, written durably, read back and compared byte
     /// for byte, and only then dropped by the program on its digest. A write that fails, or a read-back that differs,
     /// stops the sweep there, the row still held, and the next sweep starts from it. A sweep that finds nothing past its
-    /// cursor starts the next from the first place, for orders ended behind it.
+    /// cursor looks again from the first place, for rows behind it: an order ended since, or a late row of one swept.
     ///
     /// # Errors
     ///
@@ -467,12 +467,18 @@ impl VosHost {
     ) -> Result<Swept, HostError> {
         self.refuse_if_stopped()?;
         let mut swept = Swept::default();
-        let page = self.query::<Vec<(u64, Vec<u8>, u64)>>(
+        let mut page = self.query::<Vec<(u64, Vec<u8>, u64)>>(
             self.methods.droppable_from,
             &self.cold_cursor.encode(),
         )?;
-        let Some((last, _, _)) = page.last() else {
+        // Nothing past the cursor: rows behind it (an order ended since, or a late row of one already swept) are this
+        // sweep's, from the first place, still one page.
+        if page.is_empty() && self.cold_cursor > 1 {
             self.cold_cursor = 1;
+            page = self
+                .query::<Vec<(u64, Vec<u8>, u64)>>(self.methods.droppable_from, &1u64.encode())?;
+        }
+        let Some((last, _, _)) = page.last() else {
             return Ok(swept);
         };
         let mut next = last + 1;

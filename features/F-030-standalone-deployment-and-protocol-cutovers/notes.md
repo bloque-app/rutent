@@ -1174,7 +1174,8 @@ volume signal's default.
   does `backup` (the row review of #406, L3).
 - **A sweep moves a page.** Each moves at most 64 rows (`COLD_PAGE`), on Core's thread, and the VOS client keeps a
   cursor between sweeps: the next starts from the first row the last didn't move, or from one that failed, and one
-  that finds nothing past its cursor starts the next from the first place. After a restore every ended order is
+  that finds nothing past its cursor looks again from the first place, in the same sweep, for rows behind it (an order
+  ended since, or a late row of one swept). After a restore every ended order is
   pending, and no sweep holds Core's thread for all of them (the row review of #406, L1). Test
   `cold_sweep_moves_one_page_at_a_time_and_carries_on_from_its_cursor` (`journal_bounded.rs`).
 

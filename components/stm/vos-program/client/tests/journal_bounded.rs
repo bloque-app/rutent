@@ -555,7 +555,8 @@ fn archive_row_is_dropped_only_after_the_cold_store_holds_it() {
 
 // A cold sweep moves one page at a time and carries on from its cursor (`T-030-06`, the row review of #406, L1): with
 // a page of one row, each sweep moves one, the next starts where it stopped, and once every row is cold a sweep moves
-// nothing and starts the next from the first place again. Every row is cold at the end, none moved twice.
+// nothing. A late row of the first order, behind the cursor, is moved by the very next sweep, which looks again from
+// the first place. Every row is cold at the end, none moved twice.
 // verifies: NFR-4
 #[test]
 fn cold_sweep_moves_one_page_at_a_time_and_carries_on_from_its_cursor() {
@@ -591,6 +592,19 @@ fn cold_sweep_moves_one_page_at_a_time_and_carries_on_from_its_cursor() {
         archived_row(&host, "ord-p1", 0),
         Err(Refused::Cold { .. })
     ));
+    // A late row of the first order opens a new row behind the cursor: the next sweep moves it.
+    let mut late = probe::order_inputs("ord-p0", 5_000)[1].clone();
+    late.record_id = RecordId::new("late-p0").unwrap();
+    assert!(matches!(
+        Host::<Stm>::submit(&mut host, late),
+        Ok(Delivery::Recorded(_))
+    ));
+    assert_eq!(
+        host.sweep_cold_page(&cold, 1).unwrap().dropped,
+        1,
+        "the late row, behind the cursor"
+    );
+    assert_eq!(host.status().unwrap().cold_rows, moved + 1);
     prove_backend();
 }
 
