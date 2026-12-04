@@ -463,6 +463,7 @@ impl CoreHost {
                 core: &self.core,
             },
         );
+        self.module_in_force(provider.as_str());
         Ok(promoted.map_or_else(|e| not_done(&e), |v| done(&json!({ "version": v }))))
     }
 
@@ -482,6 +483,7 @@ impl CoreHost {
                 core: &self.core,
             },
         );
+        self.module_in_force(provider.as_str());
         Ok(rolled.map_or_else(|e| not_done(&e), |v| done(&json!({ "version": v }))))
     }
 
@@ -502,13 +504,17 @@ impl CoreHost {
             Change::Confirm { versions } => ReleaseChange::Confirm { versions },
         };
         let mut decisions = self.policy.clone();
-        let changed = self.segments.change_release(
-            &mut self.general,
-            &mut decisions,
-            &mut Judged {
+        let mut releases = crate::releases::Accepting {
+            judged: Judged {
                 platform: &mut self.platform,
                 judge: &self.catalogue,
             },
+            accepted: None,
+        };
+        let changed = self.segments.change_release(
+            &mut self.general,
+            &mut decisions,
+            &mut releases,
             &self.clock,
             &mut self.fresh,
             &ReleaseAsked {
@@ -518,6 +524,10 @@ impl CoreHost {
                 core: &self.core,
             },
         );
+        if let Some(artefact) = releases.accepted.take() {
+            self.release_accepted(&artefact);
+        }
+        self.module_in_force(provider.as_str());
         Ok(changed.map_or_else(|e| not_done(&e), |c| done(&format!("{c:?}"))))
     }
 
