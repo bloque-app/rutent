@@ -1394,6 +1394,9 @@ pub enum Reads {
         /// The party that filed the request: the order's requester.
         requester: Id,
     },
+    /// The protocol version each provider's accepted advertisement is at, and when it was made: the operator's, for its
+    /// cutover runner's report, through a login the register lists for it (`REQ-PRT-4`, `T-030-08`).
+    AdvertisedVersions {},
 }
 
 /// A read check: who reads and what. A customer reads only its own orders and a provider only its own segments; a

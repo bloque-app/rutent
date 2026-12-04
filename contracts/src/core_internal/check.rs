@@ -825,17 +825,21 @@ impl VerifiedEntry {
                     "a provider's permitted read is of a segment, never an order, its state or the trail",
                 )?;
             }
-            // The operator reads an order's state and age without a permission (`REQ-ORD-5`), and its own
-            // evidence; anything else it reads rests on a permission.
+            // The operator reads an order's state and age without a permission (`REQ-ORD-5`), its own evidence, and the
+            // protocol versions providers advertise (`REQ-PRT-4`, `T-030-08`); anything else it reads rests on a
+            // permission.
             if check.reader.role == Role::Operator
                 && check.permission.is_none()
                 && !matches!(
                     check.reads,
-                    Reads::OrderState { .. } | Reads::FiledOrder { .. } | Reads::Evidence { .. }
+                    Reads::OrderState { .. }
+                        | Reads::FiledOrder { .. }
+                        | Reads::Evidence { .. }
+                        | Reads::AdvertisedVersions {}
                 )
             {
                 broke(
-                    "an operator's permitted read without a permission is of an order's state, a filed order's or its own evidence",
+                    "an operator's permitted read without a permission is of an order's state, a filed order's, its own evidence or the advertised versions",
                 )?;
             }
             if check.reader.role == Role::Customer && matches!(check.reads, Reads::Trail {}) {
