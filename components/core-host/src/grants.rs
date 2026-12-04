@@ -1,0 +1,269 @@
+//! A provider joining the catalogue on the core host (`T-030-16`, part 2; the engineer's rulings of 2026-12-04, items 5
+//! and 6): its advertisement received, and its grant, with the grant's terms kept for the next start.
+//!
+//! - **`advertise`.** A provider's signed advertisement, as the bytes it was made in, handed to Core's own entry point
+//!   (`settings::listing::advertise`): kept in the evidence store, stated in the log as its maker's claim, and listed in
+//!   the catalogue where the log's key register accepted that very statement. It is the provider's word, not a
+//!   decision: the log attributes it by its signature, whoever relays it.
+//! - **`grant`.** The operator's grant of a provider, decided by policy tuple by tuple as Core's own command decides it
+//!   (`settings::grant::grant`, `CatalogueChange::Grant`), trusting the advertisement's key and granting the tuples it
+//!   offers (a verifier's classes, where it offers no reserve). Its terms (the party, the expiry, the categories and the
+//!   reversal capacity, which `core-internal`'s `change_catalogue` doesn't carry) are kept as the operator's statement
+//!   of shape `grant-terms`, appended as a stated entry about nothing, once policy permitted the grant and its effects
+//!   are in the log: a caller policy refuses signs and keeps nothing (the row review of #395, H1).
+//! - **On reopen** the catalogue's rebuild is handed back each grant's terms: the operator's verified `grant-terms`
+//!   statement that follows its effects, held to the log's commitment, by provider and effect time
+//!   (`CoreHost::reopen_core`), so each grant reopens on its own terms (M1). Terms that are altered or missing don't let
+//!   the host start: the evidence store refuses altered bytes as it opens, and the log refuses itself where a verified
+//!   statement isn't kept. Were either to pass, the rebuild, handed no terms, would skip the grant, and the provider
+//!   would come back ungranted, failing closed.
+
+use base64::Engine as _;
+use rutent_contracts::core_internal::{Actor, GRANT_TERMS_SHAPE, GrantTerms};
+use rutent_contracts::provider_role::{
+    Advertisement, Signature, SignatureScheme, Statement, signing_input,
+};
+use rutent_core_orch::rounds::OperatorKey as _;
+use rutent_core_orch::settings::grant::{GrantAsked, Granted, grant};
+use rutent_core_orch::settings::listing::{Advertised, Advertising, advertise};
+use rutent_core_orch::snapshot::Clock as _;
+use rutent_prov::catalogue::{Bond, Instant, ReversalCapacity};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::CoreHost;
+use crate::calls::Answered;
+use crate::transport::refusal;
+
+/// The body of `grant`, beside its `role`: the provider's signed advertisement, in standard base64 of the bytes it was
+/// made in, and the grant's terms.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrantCall {
+    advertisement: String,
+    terms: GrantTerms,
+}
+
+/// The body of `advertise`, beside its `role`: the provider's signed advertisement, as for `grant`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdvertiseCall {
+    advertisement: String,
+}
+
+fn done(value: Value) -> Answered {
+    (
+        200,
+        serde_json::to_vec(&json!({ "done": value })).unwrap_or_default(),
+    )
+}
+
+fn not_done(why: &str) -> Answered {
+    (
+        200,
+        serde_json::to_vec(&json!({ "not_done": why })).unwrap_or_default(),
+    )
+}
+
+/// The catalogue's instant of a timestamp, in whole seconds.
+pub(crate) fn instant(at: &rutent_contracts::router_api::Timestamp) -> Instant {
+    Instant(u64::try_from(at.unix_nanos().div_euclid(1_000_000_000)).unwrap_or(0))
+}
+
+/// The platform's terms of a grant, from the operator's stated ones, granted by `granted_by` at `granted_at`: Core sets
+/// the grant's id and tuples from the log. `None` where the stated capacity isn't one the platform takes.
+pub fn platform_terms(
+    terms: &GrantTerms,
+    granted_by: &str,
+    granted_at: Instant,
+) -> Option<rutent_prov::catalogue::GrantTerms> {
+    let capacity = &terms.reversal_capacity;
+    let reversal_capacity = ReversalCapacity::check(
+        Bond {
+            asset: capacity.bond.asset.as_str().to_owned(),
+            amount: capacity.bond.amount.get(),
+            held_by: capacity.bond.held_by.as_str().to_owned(),
+        },
+        capacity.ceiling.get(),
+        capacity.checked_by.as_str(),
+        instant(&capacity.checked_at),
+    )
+    .ok()?;
+    Some(rutent_prov::catalogue::GrantTerms {
+        id: format!("grant-{}", terms.provider.as_str()),
+        provider: terms.provider.as_str().to_owned(),
+        party: terms.party.as_str().to_owned(),
+        granted_by: granted_by.to_owned(),
+        granted_at,
+        expires_at: instant(&terms.expires_at),
+        categories: terms.categories.clone(),
+        tuples: Vec::new(),
+        reversal_capacity,
+    })
+}
+
+impl CoreHost {
+    /// Signs `body` as the operator's statement of shape `shape`, made now: the envelope Core's rounds sign their
+    /// questions in.
+    fn operator_statement<T: serde::Serialize>(&mut self, shape: &str, body: T) -> Option<Vec<u8>> {
+        let made_at = self.clock.now().timestamp()?;
+        let mut statement = Statement {
+            deployment: self.bounds.deployment.clone(),
+            protocol_version: self.bounds.protocol_version.as_str().to_owned(),
+            shape: shape.to_owned(),
+            maker: self.operator.acts.as_str().to_owned(),
+            made_at: made_at.as_str().to_owned(),
+            signature: Signature {
+                scheme: SignatureScheme::Ed25519,
+                key: self.signer.key(),
+                value: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0u8; 64]),
+            },
+            statement: body,
+        };
+        let unsigned = serde_json::to_vec(&statement).ok()?;
+        let input = signing_input(&unsigned).ok()?;
+        statement.signature.value =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(self.signer.sign(&input)?);
+        serde_json::to_vec(&statement).ok()
+    }
+
+    /// Grants the provider `body` names, by `caller`, as the module's documentation gives.
+    pub(crate) fn grant_provider(&mut self, caller: &Actor, body: Value) -> Answered {
+        let Ok(GrantCall {
+            advertisement,
+            terms,
+        }) = serde_json::from_value(body)
+        else {
+            return (400, refusal("the body is not the call's"));
+        };
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(advertisement) else {
+            return (400, refusal("the advertisement is standard base64"));
+        };
+        let Ok(ad) = serde_json::from_slice::<Statement<Advertisement>>(&bytes) else {
+            return (
+                400,
+                refusal("the advertisement is not a provider's advertisement"),
+            );
+        };
+        if ad.statement.provider != terms.provider.as_str() {
+            return (
+                400,
+                refusal("the terms name another provider than the advertisement"),
+            );
+        }
+        let Some(now) = self.clock.now().timestamp() else {
+            return not_done("Core's clock can't be read");
+        };
+        let Some(platform_terms) = platform_terms(&terms, caller.acts.as_str(), instant(&now))
+        else {
+            return (
+                400,
+                refusal("the reversal capacity is not one the platform takes"),
+            );
+        };
+        // A verifier advertises classes, not tuples: its grant names a class, one for each.
+        let classes = ad
+            .statement
+            .offers
+            .verifier
+            .as_ref()
+            .filter(|_| ad.statement.offers.reserve.is_none())
+            .map(|v| v.classes.clone())
+            .unwrap_or_default();
+        let granting: Vec<Granted> = rutent_prov::catalogue::tuples_of(&ad.statement)
+            .into_iter()
+            .map(|tuple| Granted::Tuple {
+                id: crate::host::tuple_id(terms.provider.as_str(), &tuple),
+                tuple,
+            })
+            .chain(
+                classes
+                    .iter()
+                    .filter_map(|c| rutent_contracts::router_api::Id::new(c.as_str()))
+                    .map(Granted::Class),
+            )
+            .collect();
+        let mut decisions = self.policy.clone();
+        let core = self.core.clone();
+        let granted = grant(
+            &mut self.general,
+            &mut decisions,
+            &mut self.catalogue,
+            &self.clock,
+            &mut self.fresh,
+            &GrantAsked {
+                provider: &terms.provider,
+                advertising_key: &ad.signature.key,
+                granting: &granting,
+                terms: &platform_terms,
+                caller,
+                core: &core,
+            },
+        );
+        let effects = match granted {
+            Ok(effects) if !effects.is_empty() => effects,
+            Ok(_) => return not_done("nothing was granted"),
+            Err(e) => return not_done(&format!("{e:?}")),
+        };
+        // The terms, kept as the operator's statement only once policy permitted the grant and its effects are in the
+        // log (the row review of #395, H1): a caller policy refused signs and keeps nothing, and a Core that reopens
+        // ties these terms to the grant they follow (`CoreHost::reopen_core`).
+        let Some(statement) = self.operator_statement(GRANT_TERMS_SHAPE, &terms) else {
+            return not_done(
+                "granted, but the terms can't be signed: after a restart the grant takes its provider's next kept terms, and none until a grant keeps some",
+            );
+        };
+        let operator = self.operator.clone();
+        match self
+            .keep_statement(&statement)
+            .and_then(|commitment| self.state_kept(&statement, &commitment, &operator))
+        {
+            Ok(stated) => done(json!({ "terms": stated, "effects": effects })),
+            Err(e) => not_done(&format!(
+                "granted, but the terms can't be kept ({e:?}): after a restart the grant takes its provider's next kept terms, and none until a grant keeps some"
+            )),
+        }
+    }
+
+    /// Receives the advertisement `body` carries, as the module's documentation gives.
+    pub(crate) fn advertise_provider(&mut self, body: Value) -> Answered {
+        let Ok(AdvertiseCall { advertisement }) = serde_json::from_value(body) else {
+            return (400, refusal("the body is not the call's"));
+        };
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(advertisement) else {
+            return (400, refusal("the advertisement is standard base64"));
+        };
+        let Some(received_at) = self.clock.now().timestamp() else {
+            return not_done("Core's clock can't be read");
+        };
+        let log = std::rc::Rc::clone(&self.log);
+        let history = move || log.borrow().entries().to_vec();
+        let register = std::rc::Rc::clone(&self.log);
+        let accepted = move |maker: &str| {
+            register
+                .borrow()
+                .accepted_advertisement(maker)
+                .map(|a| a.commitment)
+        };
+        let mut joined = |_: &mut rutent_prov::catalogue::Catalogue, _: &[u8]| {};
+        let advertised = advertise(
+            &bytes,
+            &mut self.catalogue,
+            &mut Advertising {
+                log: &mut self.general,
+                history: &history,
+                evidence: &mut self.keeper,
+                received_at,
+                accepted: &accepted,
+                joined: &mut joined,
+            },
+        );
+        match advertised {
+            Ok(Advertised::Listed(receipt)) => done(json!({ "listed": receipt })),
+            Ok(Advertised::NotAccepted(receipt)) => not_done(&format!(
+                "not accepted by the log's key register, stated at {receipt:?}"
+            )),
+            Err(e) => not_done(&format!("{e:?}")),
+        }
+    }
+}
