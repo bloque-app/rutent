@@ -29,14 +29,15 @@ pub const STATE_FILE: &str = "state.json";
 /// The seal's file name, beside it.
 pub const SEAL_FILE: &str = "state.seal";
 
-/// What of a saved database the reader keeps: its genesis, to hold it to the pinned one, the peers, and the runtime
+/// What of a saved database the reader keeps, under the names smoldot-light's own serialiser gives them (`SerdeDatabase`
+/// in the `bloque-app/smoldot` fork at the pinned commit; its `chain` is the one dropped): its genesis, to hold it to the pinned one, the peers, and the runtime
 /// hint. Everything else, the chain information above all, is dropped.
 const KEPT: [&str; 5] = [
-    "genesis_hash",
+    "genesisHash",
     "nodes",
-    "code_merkle_value",
-    "code_storage_value",
-    "code_closest_ancestor_excluding",
+    "codeMerkleValue",
+    "runtimeCode",
+    "codeClosestAncestor",
 ];
 
 /// The host's sealing of a state's digest, as the reader asks for it.
@@ -80,7 +81,7 @@ pub fn without_finality(content: &str, genesis_hash: &str) -> Result<String, Dis
         return Err(Discard::Undecodable);
     };
     let genesis = all
-        .get("genesis_hash")
+        .get("genesisHash")
         .and_then(Value::as_str)
         .ok_or(Discard::Undecodable)?;
     if format!("0x{}", genesis.trim_start_matches("0x")) != genesis_hash {
@@ -94,8 +95,8 @@ pub fn without_finality(content: &str, genesis_hash: &str) -> Result<String, Dis
 }
 
 /// Writes what [`without_finality`] keeps of `content`, and its seal, into `dir`, each through a file of its own that
-/// is renamed into place. A crash between the two leaves a state whose seal doesn't check, which is discarded on
-/// resume.
+/// is written in full before either is renamed into place. A crash between the two renames leaves a state beside a
+/// seal that isn't its own, which is discarded on resume: the peers are lost for one start, nothing is trusted wrongly.
 pub fn save(
     dir: &Path,
     content: &str,
@@ -106,14 +107,15 @@ pub fn save(
     let seal = sealer
         .seal(&sha256_hex(kept.as_bytes()))
         .map_err(SaveError::NotSealed)?;
-    let put = |name: &str, text: &str| -> io::Result<()> {
-        let temporary = dir.join(format!("{name}.tmp"));
-        fs::write(&temporary, text)?;
-        fs::rename(&temporary, dir.join(name))
+    let write = |name: &str, text: &str| -> io::Result<()> {
+        fs::write(dir.join(format!("{name}.tmp")), text)
     };
-    // The seal goes first: a state is only ever read beside a seal of exactly its digest.
-    put(SEAL_FILE, &seal).map_err(SaveError::Io)?;
-    put(STATE_FILE, &kept).map_err(SaveError::Io)
+    write(STATE_FILE, &kept).map_err(SaveError::Io)?;
+    write(SEAL_FILE, &seal).map_err(SaveError::Io)?;
+    for name in [SEAL_FILE, STATE_FILE] {
+        fs::rename(dir.join(format!("{name}.tmp")), dir.join(name)).map_err(SaveError::Io)?;
+    }
+    Ok(())
 }
 
 /// Why a state wasn't saved.

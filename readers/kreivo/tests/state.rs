@@ -22,15 +22,18 @@ impl Sealer for Host {
 
 const GENESIS: &str = "0xb0a8d493285c2df73290dfb7e61f870f17b41801197a149ca93654499ea3dafe";
 
-/// A database as the light client gives it: chain information, peers and a runtime hint.
+/// A database in the shape smoldot-light's own serialiser writes (`SerdeDatabase`, `light-base/src/database.rs` in the
+/// `bloque-app/smoldot` fork at `67ad6c37`): `genesisHash` hex with no prefix, `chain` (what it writes for the chain
+/// information), `nodes` a map of base58 peer id to addresses, and the runtime hint as `runtimeCode` (base64, no
+/// padding), `codeMerkleValue` (hex) and `codeClosestAncestor` (nibbles).
 fn database(genesis: &str, finalised_header: &str) -> String {
     json!({
-        "genesis_hash": genesis.trim_start_matches("0x"),
+        "genesisHash": genesis.trim_start_matches("0x"),
         "chain": {"version": "1", "finalized_block_header": finalised_header, "grandpa_authorities": ["x"]},
-        "nodes": [["12D3KooWPeer", ["/dns/peer.example/tcp/30333"]]],
-        "code_merkle_value": "ab",
-        "code_storage_value": "cd",
-        "code_closest_ancestor_excluding": "0a"
+        "nodes": {"12D3KooWPeer": ["/dns/peer.example/tcp/30333"]},
+        "codeMerkleValue": "ab",
+        "runtimeCode": "Y2Q",
+        "codeClosestAncestor": "0a"
     })
     .to_string()
 }
@@ -77,8 +80,11 @@ fn kreivo_reader_resumes_after_a_restart_from_its_pinned_checkpoint_with_its_sav
     // A restart: a new reader, the same host key, reads what the last one saved: its peers and its runtime hint, and
     // no chain information at all, so the light client warp-syncs from the pinned checkpoint.
     let resumed = parsed(&load(&scratch.0, GENESIS, &Host("key")).unwrap());
-    assert_eq!(resumed["nodes"][0][0], "12D3KooWPeer");
-    assert_eq!(resumed["code_merkle_value"], "ab");
+    assert_eq!(
+        resumed["nodes"]["12D3KooWPeer"][0],
+        "/dns/peer.example/tcp/30333"
+    );
+    assert_eq!(resumed["codeMerkleValue"], "ab");
     assert!(
         resumed.get("chain").is_none(),
         "no finality in what resumes"
@@ -143,7 +149,10 @@ fn a_sealed_state_carrying_chain_information_is_ignored_for_finality() {
     let resumed = load(&scratch.0, GENESIS, &Host("key")).unwrap();
     let resumed = parsed(&resumed);
     assert!(resumed.get("chain").is_none());
-    assert_eq!(resumed["nodes"][0][0], "12D3KooWPeer");
+    assert_eq!(
+        resumed["nodes"]["12D3KooWPeer"][0],
+        "/dns/peer.example/tcp/30333"
+    );
 }
 
 // verifies: DEC-28
