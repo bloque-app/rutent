@@ -10,9 +10,9 @@ as `T-030-02`'s row does, and the live EVM run waits on `act-evm-test-endpoints`
 
 The tests are in `deployment/bdd/tests/`, run by the deployment's workflow against the standalone deployment
 through its transport alone (`rutent-core-call`), its processes controlled through `rutent-standalone`. They passed in
-the deployment's run 47374182091, on this branch's push at `2c729eed` on `m4` `6d102552` (the state machine on VOS),
-every test of the deployment's workspace with them; before the rebases they passed in runs 47352674235 (`d9833a40`),
-47338293361 (`3d2ce6e7`) and 47323464599 (`795961a2`).
+the deployment's run 47378527216, on this branch's push at `544ea897` on `m4` `23a3d78f` (the state machine on VOS),
+every test of the deployment's workspace with them; before the rebases they passed in runs 47374182091 (`2c729eed`),
+47352674235 (`d9833a40`), 47338293361 (`3d2ce6e7`) and 47323464599 (`795961a2`).
 
 - `authenticated_caller_on_the_deployment_is_still_refused_where_policy_denies` (`AC-25`, `REQ-AUZ-1`), in
   `policy.rs`: the regulator's examiner setting the operator's fee in the regulator's role, and the operator's login
