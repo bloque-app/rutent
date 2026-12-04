@@ -20,8 +20,3 @@ rcgen = { version = "=0.13.2", default-features = false, features = ["ring", "pe
 ring = "0.17.14"
 # Signals to a process group.
 libc = "0.2.191"
-
-# The settings `make` writes are read by the core host's own settings type, so a section the core host comes to need
-# fails here, in the change that adds it.
-[dev-dependencies]
-rutent-core-host = { path = "../../components/core-host" }

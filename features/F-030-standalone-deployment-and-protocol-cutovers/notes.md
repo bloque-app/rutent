@@ -897,11 +897,9 @@ Built by builder A, after `T-030-15` (#386) and `T-030-04` (#385), which also ed
   merged after the row was planned.
 - **And `T-030-16`'s `releases` section there too** (the engineer, 2026-12-04): `m4`'s deployment run failed on it
   from #392's merge (run 47292675005, `missing field releases`), so `make` writes it as the core host's test
-  deployment does. A test, `settings_make_writes_are_read_by_the_core_hosts_settings_type` in
-  `deployment/standalone/tests/settings.rs`, reads what `make` writes, on VOS and on the purpose-built store, with
-  `rutent-core-host`'s own settings type (a dev-dependency, its versions the root lock's), and `ci.yml`'s new
-  `deployment-settings` job runs it on every change: a section the core host comes to require fails the change that
-  adds it. With the section taken out the test is red.
+  deployment does. A guard that reads what `make` writes on every change, so the next required section fails its own
+  change, follows in a change of its own: through the core host's binary, since nothing of ours depends on the core
+  host's crate (`T-030-01`).
 
 ### Readings (reversible)
 
