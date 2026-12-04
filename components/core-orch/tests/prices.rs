@@ -1,6 +1,6 @@
-//! The prices Core quotes from (`T-030-16`, part 3): each granted tuple whose dry run takes no session asked its
-//! provider's signed dry run in the operator's name, about its own transaction and no order, and priced only from an
-//! answer its provider's key binds, until the earlier of the answer's validity and the deployment's window.
+//! The prices Core quotes from (`T-030-16`, part 3): each granted tuple whose dry run needs neither a session nor an
+//! input asked its provider's signed dry run in the operator's name, about its own transaction and no order, and priced
+//! only from an answer its provider's key binds, until the earlier of the answer's validity and the deployment's window.
 
 mod rounds_support;
 mod snapshot_support;
@@ -16,8 +16,17 @@ use snapshot_support::*;
 /// A day: longer than the simulated providers' hour of validity.
 const DAY: u64 = 86_400;
 
+/// The reserve fixture, its deposit's terms requiring no input.
 fn env() -> Env {
-    Env::new(catalogue(&[(RESERVE, "acme")], 100_000), false, 100)
+    Env::new(
+        catalogue_with(&[(RESERVE, "acme")], 100_000, |ad| {
+            for tuple in &mut ad.offers.reserve.as_mut().unwrap().tuples {
+                tuple.terms.required_inputs.clear();
+            }
+        }),
+        false,
+        100,
+    )
 }
 
 fn refresh(env: &mut Env, sim: &mut Sim, book: &mut PriceBook) -> Vec<Refreshed> {
@@ -172,5 +181,19 @@ fn price_lapses_at_the_validity_window_before_its_answers_validity() {
     env.clock.set(START + 599);
     assert_eq!(book.current(&now(&env)).len(), 1);
     env.clock.set(START + 601);
+    assert!(book.current(&now(&env)).is_empty());
+}
+
+/// A tuple whose terms require inputs isn't refreshed (the engineer's ruling item 12(2)): a standing dry run carries no
+/// order's inputs, so the refresh asks nothing of it, and it is priced only at the quote, with an order's own.
+// verifies: REQ-QTE-1
+#[test]
+fn tuple_whose_terms_require_inputs_isnt_refreshed() {
+    let mut env = Env::new(catalogue(&[(RESERVE, "acme")], 100_000), false, 100);
+    let mut sim = env.sim();
+    let mut book = PriceBook::new(DAY);
+    let refreshed = refresh(&mut env, &mut sim, &mut book);
+    assert!(refreshed.is_empty(), "{refreshed:?}");
+    assert!(sim.asked(RESERVE).is_empty(), "nothing asked");
     assert!(book.current(&now(&env)).is_empty());
 }
