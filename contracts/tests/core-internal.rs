@@ -387,11 +387,16 @@ type SchemaRule = (
     &'static str,
 );
 
-const SCHEMA_RULES: [SchemaRule; 166] = [
+const SCHEMA_RULES: [SchemaRule; 167] = [
     (
         "grant-terms-in-no-category",
         &[("/categories", "minItems")],
         "a grant's terms name at least one category, each once",
+    ),
+    (
+        "verified-entry-of-an-order-held-naming-no-restore",
+        &[("/what", "required")],
+        "missing field `restore`",
     ),
     (
         "verified-entry-of-a-revoked-call-naming-no-list",

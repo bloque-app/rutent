@@ -118,7 +118,8 @@ fn action_order(action: &Action) -> Option<&str> {
         | Action::EndOrder { order }
         | Action::DisputeFault { order, .. }
         | Action::AcceptFault { order, .. }
-        | Action::ResolveStuck { order, .. } => Some(order.as_str()),
+        | Action::ResolveStuck { order, .. }
+        | Action::ReleaseHeld { order, .. } => Some(order.as_str()),
         Action::ChangeCatalogue { .. }
         | Action::ReadHoldingBalance { .. }
         | Action::EraseStatement { .. } => None,
