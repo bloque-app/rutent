@@ -291,6 +291,8 @@ pub struct CoreHost {
     pub(crate) releases_held: Vec<(Id, Id)>,
     /// The cutover runner's daily reports, watched for one missed (`T-030-08`).
     pub(crate) report_watch: crate::cutover::ReportWatch,
+    /// Each listed advertisement the platform's world refused, by its maker, with why (`T-030-16`, part 4a).
+    pub(crate) advertisements_refused: Vec<(String, String)>,
 }
 
 impl CoreHost {
@@ -564,6 +566,7 @@ impl CoreHost {
             )
             .map_err(|e| StartRefused::Releases(e.to_string()))?,
             releases_held: Vec::new(),
+            advertisements_refused: Vec::new(),
             feed_stalled: None,
             checkpoints_pending: 0,
             tick: settings.tick,
@@ -782,7 +785,9 @@ impl CoreHost {
                 .and_then(Option::as_ref)
                 .and_then(|terms| crate::grants::platform_terms(terms, decider, at))
         };
-        let mut joined = |_: &mut Catalogue, _: &[u8]| {};
+        // Each advertisement the rebuild lists, handed to the platform's world once the reopening is done (gap B).
+        let mut listed_ads: Vec<Vec<u8>> = Vec::new();
+        let mut joined = |_: &mut Catalogue, bytes: &[u8]| listed_ads.push(bytes.to_vec());
         let registers = Rc::clone(&self.deployed.registers);
         let holdings = Rc::clone(&self.holdings);
         let mut listed = |catalogue: &mut Catalogue| {
@@ -848,6 +853,11 @@ impl CoreHost {
             },
         )
         .map_err(StartRefused::Reopen)?;
+        for bytes in &listed_ads {
+            // A refusal is kept by its maker (`advertisements_refused`): the host starts, and that provider's module
+            // takes no operation until it advertises again.
+            let _ = self.hand_to_world(bytes);
+        }
         self.records = reopened.records;
         self.settings = reopened.settings;
         self.bounds = self.settings.bounds(&self.base_bounds);

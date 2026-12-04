@@ -133,6 +133,26 @@ pub fn platform_terms(
 }
 
 impl CoreHost {
+    /// Hands an advertisement Core listed, as the bytes it was made in, to the platform's world (`T-030-16`, part 4a, gap
+    /// B): the credential proxy finds a provider's statement keys in its accepted advertisement, and retires a provider
+    /// it has none for, so before this no operation reached a module on the core host. A refusal is kept, by its maker
+    /// ([`CoreHost::advertisements_refused`]), and answered.
+    pub(crate) fn hand_to_world(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let ad = serde_json::from_slice::<Statement<Advertisement>>(bytes)
+            .map_err(|e| format!("not an advertisement: {e}"))?;
+        let maker = ad.maker.clone();
+        self.platform.world.advertise(ad).map_err(|refusal| {
+            let why = format!("{refusal:?}");
+            self.advertisements_refused.push((maker, why.clone()));
+            why
+        })
+    }
+
+    /// Each listed advertisement the platform's world refused, by its maker, with why.
+    pub fn advertisements_refused(&self) -> &[(String, String)] {
+        &self.advertisements_refused
+    }
+
     /// Signs `body` as the operator's statement of shape `shape`, made now: the envelope Core's rounds sign their
     /// questions in.
     fn operator_statement<T: serde::Serialize>(&mut self, shape: &str, body: T) -> Option<Vec<u8>> {
@@ -282,7 +302,11 @@ impl CoreHost {
                 .accepted_advertisement(maker)
                 .map(|a| a.commitment)
         };
-        let mut joined = |_: &mut rutent_prov::catalogue::Catalogue, _: &[u8]| {};
+        // The advertisement listed, handed to the platform's world once Core is done with it (gap B).
+        let mut listed: Option<Vec<u8>> = None;
+        let mut joined = |_: &mut rutent_prov::catalogue::Catalogue, bytes: &[u8]| {
+            listed = Some(bytes.to_vec());
+        };
         let advertised = advertise(
             &bytes,
             &mut self.catalogue,
@@ -295,8 +319,12 @@ impl CoreHost {
                 joined: &mut joined,
             },
         );
+        let world = listed.map(|bytes| self.hand_to_world(&bytes));
         match advertised {
-            Ok(Advertised::Listed(receipt)) => done(json!({ "listed": receipt })),
+            Ok(Advertised::Listed(receipt)) => match world {
+                Some(Err(why)) => done(json!({ "listed": receipt, "platform_refused": why })),
+                _ => done(json!({ "listed": receipt })),
+            },
             Ok(Advertised::NotAccepted(receipt)) => not_done(&format!(
                 "not accepted by the log's key register, stated at {receipt:?}"
             )),
