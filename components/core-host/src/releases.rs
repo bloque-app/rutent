@@ -394,13 +394,17 @@ impl CoreHost {
             Err(e) => return not_done(&format!("{e:?}")),
         };
         // 5. The platform admits it, or not, and the result.
+        let mut admitted = None;
         let outcome = if matches {
             let at = self.clock.now().floor();
             match self
                 .platform
                 .admit(&kept.assertion, &kept.binaries, &mut self.catalogue, at)
             {
-                Admitted::Artefact(_) => Outcome::Done {},
+                Admitted::Artefact(artefact) => {
+                    admitted = Some(artefact);
+                    Outcome::Done {}
+                }
                 _ => Outcome::FailedFor {
                     why: ResultFailure::RefusedByThePlatform,
                 },
@@ -419,6 +423,10 @@ impl CoreHost {
             Ok(result) => result,
             Err(e) => return not_done(&format!("{e:?}")),
         };
+        // Accepted at once where only an automatic acceptance was required: its module is in force (gap C).
+        if let Some(artefact) = admitted {
+            self.release_accepted(&artefact);
+        }
         match outcome {
             Outcome::Done {} => (
                 200,
@@ -457,11 +465,43 @@ impl CoreHost {
             let readmitted =
                 self.platform
                     .admit(&kept.assertion, &kept.binaries, &mut self.catalogue, at);
-            if !matches!(readmitted, Admitted::Artefact(_)) {
-                held.push((provider, version));
+            match readmitted {
+                Admitted::Artefact(artefact) => self.release_accepted(&artefact),
+                _ => held.push((provider, version)),
             }
         }
         held
+    }
+
+    /// Records a release the platform accepted (`T-030-16`, part 4a, gap C): Core's releases take it (the calls its
+    /// module declares, which a route names), and its provider's module version in force is the catalogue's to name
+    /// in each of its tuples' figures ([`CoreHost::module_in_force`]). A release still waiting for its acceptance is
+    /// recorded by neither until it is accepted.
+    pub(crate) fn release_accepted(
+        &mut self,
+        artefact: &rutent_contracts::module_interface::AdmissionArtefact,
+    ) {
+        if artefact.acceptance.accepted.is_none() {
+            return;
+        }
+        let _ = self.releases.record(artefact);
+        self.module_in_force(artefact.declaration().provider.as_str());
+    }
+
+    /// Sets `provider`'s module version in the catalogue to the one the platform holds in force (`T-030-16`, part 4a,
+    /// gap C). A tuple whose provider the catalogue names no module version for is left out of every snapshot, so
+    /// before this nothing on the core host was routable or priced. It is set after every change of a provider's
+    /// releases on the core host: an admission done, a re-admission at start, an acceptance, a promotion, a roll-back
+    /// and any other lifecycle change. Where the platform holds none in force, the catalogue keeps the version it last
+    /// named: an operation can't reach a module that isn't running, as the platform refuses it.
+    pub(crate) fn module_in_force(&mut self, provider: &str) {
+        if let Some(version) = self
+            .platform
+            .active_version(provider)
+            .and_then(rutent_contracts::router_api::Version::new)
+        {
+            self.catalogue.set_module_version(provider, version);
+        }
     }
 
     /// The releases held at the last start: each needs a new permitted admission (`T-030-16`).
@@ -621,5 +661,130 @@ mod tests {
                 held: vec![release("1.3.0")],
             }
         );
+    }
+}
+
+/// The platform's releases as Core's lifecycle changes them, keeping the release an acceptance accepted (`T-030-16`,
+/// part 4a, gap C): Core's `Judged` hands the platform's accepted artefact back to no one, and the core host records
+/// it ([`CoreHost::release_accepted`]). Every other change is `Judged`'s own.
+pub(crate) struct Accepting<'a> {
+    /// The platform and its judge.
+    pub judged: rutent_core_orch::segments::lifecycle::Judged<'a, crate::platform::ProductionWorld>,
+    /// The release the acceptance accepted, once it did.
+    pub accepted: Option<rutent_contracts::module_interface::AdmissionArtefact>,
+}
+
+mod accepting {
+    use std::collections::BTreeSet;
+
+    use rutent_contracts::core_internal::Effect;
+    use rutent_contracts::module_interface::Digest;
+    use rutent_contracts::router_api::Id;
+    use rutent_core_orch::segments::lifecycle::{Releases, Waiting};
+    use rutent_prov::catalogue::Instant;
+    use rutent_prov::module::lifecycle::{LifecycleRefusal, Mark};
+
+    use super::Accepting;
+
+    impl Releases for Accepting<'_> {
+        fn waiting(&self, provider: &Id) -> Option<Waiting> {
+            self.judged.waiting(provider)
+        }
+        fn held(&self, provider: &Id) -> Option<BTreeSet<String>> {
+            self.judged.held(provider)
+        }
+        fn accept(
+            &mut self,
+            _effect: &Effect,
+            provider: &Id,
+            digest: &Digest,
+            by: &Id,
+            at: Instant,
+        ) -> Result<(), LifecycleRefusal> {
+            let accepted = self
+                .judged
+                .platform
+                .accept(
+                    provider.as_str(),
+                    digest,
+                    by.as_str(),
+                    self.judged.judge,
+                    at,
+                )
+                .ok_or(LifecycleRefusal::NoSuchVersion)?;
+            self.accepted = Some(accepted);
+            Ok(())
+        }
+        fn withdraw(
+            &mut self,
+            effect: &Effect,
+            provider: &Id,
+            digest: &Digest,
+            by: &Id,
+            at: Instant,
+        ) -> Result<(), LifecycleRefusal> {
+            self.judged.withdraw(effect, provider, digest, by, at)
+        }
+        fn revoke(
+            &mut self,
+            effect: &Effect,
+            provider: &Id,
+            version: &Id,
+            by: &Id,
+            at: Instant,
+        ) -> Result<Option<String>, LifecycleRefusal> {
+            self.judged.revoke(effect, provider, version, by, at)
+        }
+        fn declare_exploited(
+            &mut self,
+            effect: &Effect,
+            provider: &Id,
+            version: &Id,
+            by: &Id,
+            at: Instant,
+        ) -> Result<Option<String>, LifecycleRefusal> {
+            self.judged
+                .declare_exploited(effect, provider, version, by, at)
+        }
+        fn mark_stale(
+            &mut self,
+            effect: &Effect,
+            provider: &Id,
+            version: &Id,
+            by: &Id,
+            at: Instant,
+        ) -> Result<usize, LifecycleRefusal> {
+            self.judged.mark_stale(effect, provider, version, by, at)
+        }
+        fn staged(&self, provider: &Id) -> Option<String> {
+            self.judged.staged(provider)
+        }
+        fn mark(&self, provider: &Id, version: &Id) -> Option<Mark> {
+            self.judged.mark(provider, version)
+        }
+        fn in_force(&self, provider: &Id) -> Option<String> {
+            self.judged.in_force(provider)
+        }
+        fn is_accepted(&self, provider: &Id, version: &Id) -> bool {
+            self.judged.is_accepted(provider, version)
+        }
+        fn roll_back(
+            &mut self,
+            effect: &Effect,
+            provider: &Id,
+            by: &Id,
+            at: Instant,
+        ) -> Result<String, LifecycleRefusal> {
+            self.judged.roll_back(effect, provider, by, at)
+        }
+        fn confirm(
+            &mut self,
+            effect: &Effect,
+            provider: &Id,
+            by: &Id,
+            at: Instant,
+        ) -> Result<(), LifecycleRefusal> {
+            self.judged.confirm(effect, provider, by, at)
+        }
     }
 }
