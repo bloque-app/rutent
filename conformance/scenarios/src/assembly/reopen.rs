@@ -186,9 +186,6 @@ impl Core {
             clock: &'a SharedClock,
         }
         impl Platform for Platformed<'_> {
-            fn cutovers(&mut self) -> &mut dyn rutent_core_orch::settings::Cutovers {
-                &mut self.fleet.platform
-            }
             fn releases(
                 &mut self,
                 with: &mut dyn FnMut(&dyn rutent_core_orch::segments::lifecycle::Releases),
