@@ -223,6 +223,7 @@ mod tests {
 
     /// The check CI runs: the committed checkpoint is within the bound on the clock today. It fails on its own once the
     /// pinned checkpoint ages out, and the fix is a reviewed bump of `specs/`.
+    // verifies: DEC-28
     #[test]
     fn the_pinned_checkpoint_is_within_its_bound_today() {
         let now = std::time::SystemTime::now()
@@ -233,6 +234,7 @@ mod tests {
             .expect("refresh the pinned checkpoint in a reviewed commit");
     }
 
+    // verifies: DEC-28
     #[test]
     fn the_compiled_in_specs_are_the_pinned_ones() {
         verify_compiled_in().expect("specs match their pins");
@@ -249,6 +251,7 @@ mod tests {
         );
     }
 
+    // verifies: DEC-28
     #[test]
     fn times_and_malformed_lines_are_read_strictly() {
         assert_eq!(rfc3339_seconds("1970-01-01T00:00:00Z"), Some(0));

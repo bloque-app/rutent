@@ -54,6 +54,7 @@ fn poll_once<F: std::future::Future + Unpin>(future: &mut F) -> Poll<F::Output> 
     std::pin::Pin::new(future).poll(&mut Context::from_waker(&waker))
 }
 
+// verifies: DEC-28, REQ-MDL-7
 #[test]
 fn a_connection_streams_both_ways_over_the_wire() {
     let (link, written, questions) = setup();
@@ -129,6 +130,7 @@ fn a_connection_streams_both_ways_over_the_wire() {
     assert!(futures_lite::future::block_on(socket.write_all(b"x")).is_err());
 }
 
+// verifies: DEC-28, REQ-MDL-7
 #[test]
 fn a_refused_open_says_why_and_a_gone_wire_ends_what_waits() {
     let (link, _written, questions) = setup();
@@ -151,6 +153,7 @@ fn a_refused_open_says_why_and_a_gone_wire_ends_what_waits() {
     assert!(matches!(poll_once(&mut sealing), Poll::Ready(Err(_))));
 }
 
+// verifies: DEC-28, REQ-MDL-7
 #[test]
 fn a_peer_that_outpaces_the_reader_is_closed_on() {
     let (link, written, questions) = setup();
