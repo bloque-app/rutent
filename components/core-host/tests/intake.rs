@@ -1,9 +1,9 @@
 //! Order intake on the transport (`T-030-15`): the core host as shipped, its transport on loopback, each caller's
 //! certificate naming its login, each call's body the `intake` contract's.
 //!
-//! The core host quotes from no provider yet (`T-030-01`'s notes), so every test here stops short of a quote. The two
-//! named tests that need one run at Core's intake level, in `core-orch`'s `tests/intake.rs`, and against the deployment
-//! in `T-030-02`.
+//! No provider joins the deployment here, so every test here stops short of a quote. The two named tests that need one
+//! run at Core's intake level, in `core-orch`'s `tests/intake.rs`, and against the deployment in `T-030-02`; an order
+//! quoted and accepted on the core host, on a provider's admitted release, is `tests/joined.rs`'s (`T-030-16`, 11a).
 
 mod support;
 
