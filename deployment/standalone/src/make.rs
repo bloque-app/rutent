@@ -183,7 +183,8 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         StateMachine::PurposeBuilt => json!({ "purpose_built": { "dir": at("stm") } }),
     };
     let settings = json!({
-        "deployment": { "name": plan.name },
+        // The deployments this one is held apart from (`REQ-PRT-1`, `T-030-09`): none until `hold-apart` names one.
+        "deployment": { "name": plan.name, "apart_from": [] },
         "actors": {
             "core": { "party": "core-party", "acts": "core" },
             "operator": { "party": "operator-party", "acts": "operator" },
@@ -269,6 +270,8 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 // The operator releases an order held since the state machine's restore (`T-030-06`).
                 { "acts": CALLERS[0].1, "permission": "release_held" },
                 { "acts": CALLERS[0].1, "permission": "setting:operator_fee" },
+                // A provider's release, as the harness brings one (`T-030-09`'s statements of a deployment).
+                { "acts": CALLERS[0].1, "permission": "change:admit_release" },
             ],
             "scopes": [],
             "accounts": {},
@@ -305,6 +308,9 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             "processes": crate::run::PROCESSES,
         },
         "publication": at("publication"),
+        // The deployment every statement made for it names, and the protocol version in force (`REQ-PRT-1`): public.
+        "deployment": { "name": plan.name, "operator_key": operator_key },
+        "protocol_version": PROTOCOL_VERSION,
     });
     write(&run.path("harness.json"), pretty(&harness)?)?;
     write(
