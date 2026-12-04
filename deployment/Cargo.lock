@@ -173,6 +173,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rutent-contract-guard"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "rutent-cutover"
+version = "0.0.0"
+dependencies = [
+ "rutent-contract-guard",
+ "serde_json",
+]
+
+[[package]]
 name = "rutent-deployment-bdd"
 version = "0.0.0"
 dependencies = [
