@@ -1197,6 +1197,7 @@ mod tests {
             CatalogueChange::Grant,
             CatalogueChange::RevokeGrant,
             CatalogueChange::AcceptModule,
+            CatalogueChange::AdmitRelease,
             CatalogueChange::RevokeRelease,
             CatalogueChange::MarkStale,
             CatalogueChange::DeclareExploited,
@@ -1213,6 +1214,7 @@ mod tests {
                 CatalogueChange::Grant
                 | CatalogueChange::RevokeGrant
                 | CatalogueChange::AcceptModule
+                | CatalogueChange::AdmitRelease
                 | CatalogueChange::RevokeRelease
                 | CatalogueChange::MarkStale
                 | CatalogueChange::DeclareExploited
@@ -1604,7 +1606,7 @@ mod tests {
     fn every_value_moving_action_is_refused_when_policy_denies() {
         let denies = || Service::ruling(Reply::Given(Ruling::Refuse(RefusalClass::NotPermitted)));
         let actions = every_decided_action();
-        assert_eq!(actions.len(), 31);
+        assert_eq!(actions.len(), 32);
         let requests: Vec<DecisionRequest> = actions.iter().cloned().map(request).collect();
         let mut policy = Engine::with_policy(
             Guarded::with_a_decision_record(),
@@ -1743,7 +1745,7 @@ mod tests {
         }
         assert_eq!(
             callers.len(),
-            3 * 31 + 2 * 3 + 3 + 3 + 3 + 3 + 3,
+            3 * 32 + 2 * 3 + 3 + 3 + 3 + 3 + 3,
             "the operator on every action, the user and Core on a move, Core on a reversal, a status, a read of a node's record, a balance read or a repeat asked"
         );
         let seen: Vec<Actor> = policy

@@ -29,12 +29,50 @@ impl From<io::Error> for Unread {
     }
 }
 
-/// Reads one request from `stream`.
+/// A request's head, as the transport read it before any byte of its body: the call it names and the body's length.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Head {
+    /// The call, from the path `/v1/<call>`.
+    pub call: String,
+    /// The body's length, as `Content-Length` states it.
+    pub length: usize,
+}
+
+/// Reads one request from `stream`, its body held to [`MAX_BODY`].
 ///
 /// # Errors
 ///
 /// [`Unread`]: the status to answer, and why.
 pub fn read_request(stream: &mut impl Read) -> Result<Request, Unread> {
+    let head = read_head(stream)?;
+    let body = read_body(stream, &head, MAX_BODY)?;
+    Ok(Request {
+        call: head.call,
+        body,
+    })
+}
+
+/// Reads `head`'s body from `stream`, refusing it unread where its length is over `cap`: the body is never read past
+/// the cap.
+///
+/// # Errors
+///
+/// [`Unread`]: 413 over the cap, or 400 where the body ends early.
+pub fn read_body(stream: &mut impl Read, head: &Head, cap: usize) -> Result<Vec<u8>, Unread> {
+    if head.length > cap {
+        return Err(Unread(413, "the body is too large"));
+    }
+    let mut body = vec![0u8; head.length];
+    stream.read_exact(&mut body)?;
+    Ok(body)
+}
+
+/// Reads one request's head from `stream`, and nothing of its body.
+///
+/// # Errors
+///
+/// [`Unread`]: the status to answer, and why.
+pub fn read_head(stream: &mut impl Read) -> Result<Head, Unread> {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
@@ -93,12 +131,7 @@ pub fn read_request(stream: &mut impl Read) -> Result<Request, Unread> {
         }
     }
     let length = length.ok_or(Unread(411, "the request has no content length"))?;
-    if length > MAX_BODY {
-        return Err(Unread(413, "the body is too large"));
-    }
-    let mut body = vec![0u8; length];
-    stream.read_exact(&mut body)?;
-    Ok(Request { call, body })
+    Ok(Head { call, length })
 }
 
 /// Writes the answer `status` with `body`, JSON, and closes the exchange.

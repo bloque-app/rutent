@@ -86,7 +86,11 @@ const REFERRED: [&str; 5] = [
 
 /// Invalid fixtures the schemas accept and the Rust types refuse, each with the refusal it must give. Every other
 /// invalid fixture is listed in `SCHEMA_RULES`.
-const RUST_RULES: [(&str, &str); 70] = [
+const RUST_RULES: [(&str, &str); 71] = [
+    (
+        "verified-entry-of-an-effect-failed-for-a-digest-mismatch",
+        "an entry's outcome is one its call can have",
+    ),
     (
         "verified-entry-of-revocations-adding-and-removing-one-login",
         "a revocation list's change names each login once, added or removed",

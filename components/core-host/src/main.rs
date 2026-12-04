@@ -67,13 +67,16 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (transport, asked) = match Transport::start(settings.transport.listen, tls) {
-        Ok(started) => started,
-        Err(e) => {
-            eprintln!("the transport: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let admission = rutent_core_host::transport::Admission::from_settings(&settings);
+    let limits = rutent_core_host::transport::Limits::default();
+    let (transport, asked) =
+        match Transport::start_admitting(settings.transport.listen, tls, limits, admission) {
+            Ok(started) => started,
+            Err(e) => {
+                eprintln!("the transport: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
     eprintln!("the transport listens on {}", transport.address());
     // Each call and each tick runs on this thread, and the host is looked at after each: a host whose store failed a
     // write or a sync exits here, for its supervisor to start it again on what the disk holds (R-FSYNC).

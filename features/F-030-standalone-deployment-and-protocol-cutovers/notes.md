@@ -724,3 +724,86 @@ run: VOS's nodes need Linux); plan-check and tag-check, strict, 0 findings; plan
 brought up here with `--state-machine purpose-built` and the key-store container: four of the five deployment tests
 pass against it (the restart, both drills, and the transport test); the release binaries' test fails here, as it
 must off Linux, since it reads `/proc`.
+
+## T-030-16: the core host's prices, grant terms and release store
+
+Built by builder B in four PRs, each partial until the last (the engineer's rulings, `agents/builder-b/RULING-T-030-16.md`):
+(1) admission and the release store; (2) the grant's terms; (3) prices; (4) an order end to end on the core host.
+
+### Part 1: admission and the release store
+
+- **`admit_release`**, a decided command on the transport (`src/releases.rs`). Its body carries the provider's signed
+  release assertion and the two binaries it states, in base64. In order:
+  1. Policy decides it, as `CatalogueChange::AdmitRelease` under the permission `change:admit_release`, apart from
+     the lifecycle actions, `promote` and `roll_back`. The decision records the attempt, permitted or refused.
+  2. Each binary's digest is held to the assertion's.
+  3. The release is kept in the store and its copy, each file synced and written once.
+  4. The effect is appended.
+  5. The platform admits it (`Platform::admit`, which judges the provider's signed assertion), and the result is
+     appended: `done`, or `failed_for`, a new outcome a result alone may carry (`refused_by_the_platform`; or
+     `digest_mismatch`, the platform never called and nothing kept).
+
+  Admission accepts nothing beyond the platform's own automatic acceptance: a release that needs the operator's
+  acceptance waits for `change_release`'s `accept` (`REQ-MDL-3`). The order (the decision first, then the digests) is
+  the engineer's later ruling of 2026-12-03, item 3 of the ruling file: a refusal before any decision would leave
+  nothing in the log.
+- **The transport's early refusal** (item 2). The admission is the one call whose body may be over 1 MiB, up to
+  `releases.max_admission_bytes` (32 MiB in the example). Before a byte of the body is read, the caller's login is held
+  to the register policy reads (the logins listed for `change:admit_release`); a login not on it is refused at the
+  header (403). This is an early refusal alone, never a second policy: Core's policy still decides, and refuses a login
+  the transport let through, such as another party's (the milestone reviewer's L3; the refused-admission test). The
+  body is read under its cap, failing at the cap (413), within its own read deadline
+  (`releases.admission_read_seconds`), one admission at a time (503 for a second).
+- **Re-admission at start**, after Core reopens and before it takes a call (`CoreHost::readmit`). Only an admission whose
+  effect has a `done` result is admitted again, from the store and in the log's order. A release the log holds
+  withdrawn, revoked or declared exploited after it stays in the store as evidence and is never compiled again
+  (`THR-85`). An admission whose effect has no result (a crash between them), a release missing from the store, or one
+  whose binaries are no longer the ones its assertion states, is held (`CoreHost::releases_held`), never retried: it
+  needs a new permitted admission. A changed release is another version, under a new admission: the store refuses
+  other bytes under a version it keeps.
+- **Settings:** `releases { store, copy, max_admission_bytes, admission_read_seconds }`.
+- **`core-internal`**, folded into its unreleased 3.0.0: `CatalogueChange::AdmitRelease` and
+  `Outcome::FailedFor { why }` (`digest_mismatch`, `refused_by_the_platform`). It is a variant rather than a field,
+  since a field on `What::Result` or `Outcome::Failed` would touch the 52 and 65 files that build them.
+  `core-authz` decides the change through its generic `change:<change>` permission; only its tests' lists and counts
+  change.
+
+**What part 1 doesn't test yet, and why.** A release the platform admits needs its provider granted in the catalogue,
+since the judge reads its accepted advertisement, and a release fixture the platform verifies. The first comes with
+part 2 (the grant), the second with part 4 (a fixture loaded by path, never a dependency on `rutent-prov`'s stand-ins:
+the engineer's ruling). So these named tests land with those parts:
+- `restarted core host admits again every accepted release in the order accepted`;
+- `a withdrawn release is not readmitted after a restart`;
+- `release declared exploited is not admitted again at start`;
+- `older accepted version re-admitted at start is not in force`;
+- `admission takes effect only on a permitted decision`;
+- `admission alone starts no release that needs an acceptance`;
+- `changed release is admitted only through a new permitted admission`;
+- `stored release whose bytes changed is held at start`.
+
+The selection rule behind the start-up ones (only `done`, never withdrawn, revoked or exploited, an effect with no
+result held) is tested now on the log's entries (`admission_whose_effect_has_no_result_is_held_at_start`, in
+`src/releases.rs`).
+
+**Part 1's tests** (`tests/releases.rs`):
+- `refused_admission_admits_nothing_and_is_recorded` (the transport and policy disagree; policy wins);
+- `caller_without_the_permission_to_admit_is_refused_before_any_byte_is_read` (a head announcing a gigabyte, answered
+  at once);
+- `admission_body_over_its_cap_is_refused_at_the_cap`;
+- `admission_whose_binaries_are_not_the_assertions_admits_nothing_and_records_why` (decision, effect, `failed_for`,
+  nothing kept, nothing admitted again at the next start);
+- `each_admission_reaches_the_log_before_the_platform_admits`;
+- `admission_whose_effect_has_no_result_is_held_at_start` (the unit test above).
+
+The contracts' fixtures: a decision request to admit a release, a result `failed_for` a digest mismatch, and an effect
+`failed_for` one, invalid: an entry's outcome is one its call can have.
+
+**Rule-offs.** Each rule was switched off alone and the tests run; the restored tree was green.
+
+| Rule switched off | Test that went red |
+|---|---|
+| the caller held to the register before any byte is read | `caller_without_the_permission_to_admit_is_refused_before_any_byte_is_read` |
+| the admission body read under its cap | `admission_body_over_its_cap_is_refused_at_the_cap` |
+| the binaries held to the signed assertion | `admission_whose_binaries_are_not_the_assertions_admits_nothing_and_records_why` |
+| a withdrawn, revoked or exploited release not admitted again | `admission_whose_effect_has_no_result_is_held_at_start` |
+| an effect with no result held | the same |

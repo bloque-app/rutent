@@ -132,6 +132,8 @@ pub enum StartRefused {
     Reopen(rutent_core_orch::schedule::reopen::ReopenRefused),
     /// The transport's revocation list couldn't be read, or its change recorded.
     Revocations(AppendFailure),
+    /// The release store couldn't be opened.
+    Releases(String),
     /// The timer's settings: a period of zero, or longer than the shortest cadence above zero of Core's jobs, or a
     /// bound of zero periods (`T-030-04`).
     Tick(crate::timer::TickRefused),
@@ -254,6 +256,10 @@ pub struct CoreHost {
     pub(crate) revoked: std::path::PathBuf,
     /// The revocation list in force, as the log last recorded it.
     pub(crate) revocations: crate::calls::Revocations,
+    /// The release store (`T-030-16`).
+    pub(crate) release_store: crate::releases::ReleaseStore,
+    /// The releases held at start, each its provider and version: each needs a new permitted admission.
+    pub(crate) releases_held: Vec<(Id, Id)>,
 }
 
 impl CoreHost {
@@ -479,6 +485,12 @@ impl CoreHost {
             records: BTreeMap::new(),
             revoked: settings.transport.revoked.clone(),
             revocations: crate::calls::Revocations::default(),
+            release_store: crate::releases::ReleaseStore::open(
+                &settings.releases.store,
+                &settings.releases.copy,
+            )
+            .map_err(|e| StartRefused::Releases(e.to_string()))?,
+            releases_held: Vec::new(),
             feed_stalled: None,
             checkpoints_pending: 0,
             tick: settings.tick,
@@ -488,7 +500,10 @@ impl CoreHost {
         // 8. The timer's period, held to the cadences Core reopened with (`T-030-04`).
         crate::timer::check(&settings.tick, host.schedule.cadences())
             .map_err(StartRefused::Tick)?;
-        // 9. The transport's revocation list: the one the log holds, and the file's, its change recorded before any
+        // 9. Every release the log holds admitted, admitted again from the store in its order, before Core takes a
+        //    call; one withdrawn, revoked or declared exploited stays evidence, never compiled again (`T-030-16`).
+        host.releases_held = host.readmit();
+        // 10. The transport's revocation list: the one the log holds, and the file's, its change recorded before any
         //    call is taken (`T-030-03`).
         host.revocations = crate::calls::Revocations::recorded(host.log.borrow().entries());
         host.revocations_in_force()

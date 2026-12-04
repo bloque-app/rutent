@@ -337,6 +337,12 @@ impl Deployment {
                 "key": at("transport.key.pem"),
                 "revoked": at("revoked.json"),
             },
+            "releases": {
+                "store": at("host/releases"),
+                "copy": at("copies/releases"),
+                "max_admission_bytes": 4_194_304,
+                "admission_read_seconds": 30,
+            },
             "readers": {
                 "chain": at("core.pem"),
                 "key": at("core.key.pem"),

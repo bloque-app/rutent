@@ -555,6 +555,7 @@ fn every_permission(caller: &Actor) -> Vec<(Permission, DecisionRequest)> {
         CatalogueChange::Grant,
         CatalogueChange::RevokeGrant,
         CatalogueChange::AcceptModule,
+        CatalogueChange::AdmitRelease,
         CatalogueChange::RevokeRelease,
         CatalogueChange::MarkStale,
         CatalogueChange::DeclareExploited,
@@ -571,6 +572,7 @@ fn every_permission(caller: &Actor) -> Vec<(Permission, DecisionRequest)> {
             CatalogueChange::Grant
             | CatalogueChange::RevokeGrant
             | CatalogueChange::AcceptModule
+            | CatalogueChange::AdmitRelease
             | CatalogueChange::RevokeRelease
             | CatalogueChange::MarkStale
             | CatalogueChange::DeclareExploited
@@ -1422,9 +1424,9 @@ fn every_call() -> Vec<Call> {
 #[test]
 fn each_permission_alone_allows_only_its_own_action() {
     let all = every_permission_held();
-    assert_eq!(all.len(), 44, "every permission of the register's");
+    assert_eq!(all.len(), 45, "every permission of the register's");
     let calls = every_call();
-    assert_eq!(calls.len(), 47, "every call a permission lets through");
+    assert_eq!(calls.len(), 48, "every call a permission lets through");
     for permission in &all {
         assert!(
             calls.iter().any(|c| &c.owner == permission),
@@ -4098,7 +4100,7 @@ fn another_partys_login_listed_in_the_operator_role_is_refused_every_setting_and
             "{permission:?}"
         );
     }
-    assert_eq!(asked, 14 + 9, "every catalogue change and every setting");
+    assert_eq!(asked, 15 + 9, "every catalogue change and every setting");
     assert_eq!(
         policy.policy.1.ruled, 0,
         "none reached the deployment's policy"

@@ -278,6 +278,7 @@ impl CoreHost {
             "grant_permission" => self.permission(&caller, body, true),
             "revoke_permission" => self.permission(&caller, body, false),
             "read_trail" => self.read_trail(&caller, body),
+            crate::transport::ADMIT_RELEASE => Ok(self.admit_release(&caller, body)),
             _ => Err((404, refusal("no such call"))),
         };
         self.fed();

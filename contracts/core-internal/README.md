@@ -581,6 +581,9 @@ accepted, so a fixture breaking two rules can't pass on its first refusal (`T-02
   of the review agent's report on #382). Neither carries who revoked: the list
   changes only through the deployment's reviewed path, and a decided `revoke_login` is a later row. No relation reads
   either.
+- **A release's admission** (`admit_release`, `T-030-16`): a catalogue change about one release, decided under its own
+  permission, its effect appended before the platform admits and its result after: `done`, or `failed_for` with its
+  reason (`digest_mismatch`, `refused_by_the_platform`). `failed_for` is a result's outcome alone.
 - **A revocation** counts from its admitted `revoke_grant` effect until a `failed` result undoes it
   (`revoked_before_receipt`, `F-025`'s L5); a grant still takes force only from its `done` result.
 
