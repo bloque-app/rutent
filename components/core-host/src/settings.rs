@@ -263,6 +263,10 @@ pub struct Platform {
     pub record: PathBuf,
     /// How long the platform waits on a module's answer, in milliseconds.
     pub deadline_ms: u64,
+    /// The largest answer, in bytes as a module emits it, the platform passes on (`T-030-16`, part 4a): a larger one is
+    /// refused as oversized output. One mebibyte where the settings name none, as the scenarios' platforms take.
+    #[serde(default = "default_output_limit")]
+    pub output_limit_bytes: usize,
     /// How upgrades are staged.
     pub staging: Staging,
     /// The credential proxy's own settings file (`rutent_prov::proxy::ProxySettings`): each role's bucket, each
@@ -361,6 +365,11 @@ impl<'de> Deserialize<'de> for Cgroup {
             }
         }
     }
+}
+
+/// The platform's output limit where the settings name none: one mebibyte.
+fn default_output_limit() -> usize {
+    1 << 20
 }
 
 /// Where the state machine's host runs (`DEC-26`, ADR-0002).

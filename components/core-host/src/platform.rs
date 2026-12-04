@@ -178,6 +178,8 @@ pub fn open(
                 })?;
         platform.set_cgroups(cgroups);
     }
+    // The platform's own default passes no output at all: every answer would be refused as oversized (`T-030-16`).
+    platform.set_output_limit(settings.output_limit_bytes);
     let providers: Vec<String> = platform
         .lifecycle()
         .providers()
