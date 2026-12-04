@@ -239,15 +239,22 @@ impl Backups {
         &self.clock
     }
 
-    /// Takes a backup of `machine` and writes it. The next is due one period from now, whether this one was taken or
-    /// not; one not taken leaves the clock as it was, so the late signal comes once the window passes.
+    /// Takes a backup of `machine` and writes it. The next is due one period after this one ends, whether it was taken
+    /// or not, so an export as long as its period never makes the next due at once, and the calls waiting meanwhile
+    /// are answered first (the row review of #411); one not taken leaves the clock as it was, so the late signal comes
+    /// once the window passes.
     ///
     /// # Errors
     ///
     /// Where the host refuses the export, or the file can't be written.
     pub fn take(&mut self, machine: &mut dyn Machine) -> Result<Taken, BackupFailed> {
+        let taken = self.take_now(machine);
+        self.next = Instant::now() + self.period;
+        taken
+    }
+
+    fn take_now(&mut self, machine: &mut dyn Machine) -> Result<Taken, BackupFailed> {
         let started = Instant::now();
-        self.next = started + self.period;
         let entries = machine.back_up().map_err(|e| match e {
             machine::BackUpFailed::Taken(e) => BackupFailed {
                 why: format!("the state machine's export: {e:?}"),
