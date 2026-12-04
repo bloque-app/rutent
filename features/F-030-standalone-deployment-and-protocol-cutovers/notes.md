@@ -952,3 +952,22 @@ The three named tests are in `components/core-host/tests/live_settings.rs`:
 make`'s settings read by `rutent-core-host restore` (refused without `first_start`); every `rutent-core-host` test binary;
 `rutent-boundary-check`; licence-check; `cargo doc -p rutent-core-host` with `-D warnings`; plan-check and tag-check,
 strict, 0 findings; plan-names in report mode, 0 findings.
+
+## The deployment's settings, checked on every change (the engineer, 2026-12-04)
+
+`m4`'s deployment run failed from #392's merge (run 47292675005) until #399's (`61c40972`), whose run on `m4`,
+47322771962, passed: `T-030-16` made the core host's settings require a `releases` section that
+`rutent-standalone make` didn't write, and the deployment's workflow runs only on pushes, so no pull request saw it. The engineer ruled a guard through the core host's binary, since nothing of ours links the
+core host's crate (`T-030-01`, the row review of #396).
+
+- **`rutent-core-host check SETTINGS`** reads the settings and holds them to what the host holds them to before it
+  touches anything (`Settings::check`): their form (every section required, none unknown) and the registers they give
+  (each permission and scope one the register knows). It opens no store, key or socket, writes nothing, and exits 0 or
+  1, saying why.
+- **`ci.yml`'s `deployment-settings` job**, on every change: it builds the core host and `rutent-standalone`, runs
+  `make` for a run on VOS (stand-in paths) and one on the purpose-built store, and runs `check` on each run's settings.
+  A section the core host comes to require now fails the change that adds it.
+- **The test**, `check_refuses_settings_missing_a_required_section_and_writes_nothing` in
+  `components/core-host/tests/check.rs`: the test deployment's settings pass; without `releases`, or with a permission
+  the register doesn't know, `check` exits 1 naming it; the directory holds the same paths after each. With
+  `Settings::check` not building the registers, the test is red.

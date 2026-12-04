@@ -103,6 +103,25 @@ impl Settings {
             .map_err(|e| SettingsError::Read(path.to_path_buf(), e))?;
         Self::from_json(&text)
     }
+
+    /// Holds the settings to what the core host holds them to before it touches anything else: their own form, which
+    /// reading them already did (every section it requires, none it doesn't know), and the registers they give, each
+    /// permission and scope one the register knows (`crate::policy::Registers::from_settings`). It opens no store,
+    /// key or socket, and writes nothing: `rutent-core-host check SETTINGS` runs it on the settings a deployment
+    /// writes, so a section the core host comes to require fails the change that adds it.
+    ///
+    /// # Errors
+    ///
+    /// Where the registers are refused.
+    pub fn check(&self) -> Result<(), SettingsError> {
+        crate::policy::Registers::from_settings(
+            &self.registers,
+            &self.actors.operator.party,
+            &self.actors.core.party,
+        )
+        .map(|_| ())
+        .map_err(|e| SettingsError::Invalid(format!("the registers are refused: {e:?}")))
+    }
 }
 
 /// The deployment's identity.

@@ -320,3 +320,33 @@ jobs:
           RUTENT_REDERIVE_REFERENCE: ${{ runner.temp }}/rederive/reference.txt
           RUTENT_REDERIVE_OUT: ${{ runner.temp }}/rederive/this-cpu.txt
           RUTENT_REDERIVE_REQUIRED: "1"
+
+  # The settings `rutent-standalone make` writes, held by the core host's own `check` on every change: a section the
+  # core host comes to require fails the change that adds it, not the deployment's run after it merges (the
+  # deployment's workflow runs only on pushes). `check` reads the settings and writes nothing; nothing of ours links
+  # the core host's crate (`T-030-01`), so the job runs both binaries.
+  deployment-settings:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: 1.98.0
+      - name: The core host and the deployment's command line
+        run: |
+          cargo build --locked -p rutent-core-host --bin rutent-core-host
+          cargo build --locked --manifest-path deployment/Cargo.toml -p rutent-standalone
+      - name: The settings make writes, on VOS and on the purpose-built store, checked by the core host
+        run: |
+          set -eu
+          work="$RUNNER_TEMP/settings"
+          stand="$work/stand-ins"
+          mkdir -p "$work/bin" "$stand"
+          for f in serve vos agent.elf stm.elf; do : > "$stand/$f"; done
+          standalone_make() { deployment/target/debug/rutent-standalone make "$@" --bin "$work/bin" --key-store-image "key-store:0@sha256:00"; }
+          standalone_make "$work/vos" --stm-serve "$stand/serve" --vos-bin "$stand/vos" --vos-agent-elf "$stand/agent.elf" \
+            --stm-program-elf "$stand/stm.elf"
+          standalone_make "$work/purpose-built" --state-machine purpose-built
+          for run in vos purpose-built; do target/debug/rutent-core-host check "$work/$run/settings.json"; done
