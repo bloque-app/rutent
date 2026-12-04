@@ -387,7 +387,15 @@ pub fn serve_with(
             timer.turn(|| tick(host));
             continue;
         }
-        match asked.recv_timeout(timer.wait(now).min(LISTEN)) {
+        // The state machine's backup, on this thread, between calls (`T-030-06`).
+        if host.backup_due(now) {
+            host.back_up();
+            continue;
+        }
+        let wait = host
+            .backup_wait(now)
+            .map_or(timer.wait(now), |backup| backup.min(timer.wait(now)));
+        match asked.recv_timeout(wait.min(LISTEN)) {
             Ok(call) => {
                 let (status, body) =
                     host.answer(&call.login, &call.request.call, &call.request.body);

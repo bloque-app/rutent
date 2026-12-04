@@ -24,7 +24,8 @@
 //!    state machine and answer.
 //! 8. **The timer's period** is held to the cadences Core reopened with: zero, or longer than the shortest cadence
 //!    above zero of Core's jobs, is refused (`T-030-04`, [`crate::timer::check`]). A live cadence shorter than the
-//!    period is refused when it is set, so no setting taken live refuses a restart.
+//!    period is refused when it is set, so no setting taken live refuses a restart. The state machine's backups'
+//!    period is held to 15 minutes at most (`T-030-06`, [`crate::backup::check`]).
 //!
 //! # A failed write or sync stops the host
 //!
@@ -140,6 +141,8 @@ pub enum StartRefused {
     /// One of the operator's settings the deployment starts with wasn't set: refused by policy or by its target, or
     /// not recorded (`T-030-14`).
     FirstStart(String),
+    /// The backups' settings: a period of zero, or longer than the 15-minute window (`T-030-06`).
+    Backup(crate::backup::BackupRefused),
 }
 
 impl std::fmt::Display for StartRefused {
@@ -241,6 +244,8 @@ pub struct CoreHost {
     pub(crate) checkpoints_pending: usize,
     /// The timer's settings: a live cadence shorter than its period is refused (`T-030-04`).
     pub(crate) tick: crate::settings::Tick,
+    /// The state machine's backups, where the settings name them (`T-030-06`).
+    pub(crate) backups: Option<crate::backup::Backups>,
     pub(crate) schedule: Schedule,
     pub(crate) checkpoints: Checkpointer<LogStore, LogsRead, LogStore>,
     /// The publication point the checkpoints and their openings are written to.
@@ -400,6 +405,9 @@ impl CoreHost {
         for (setting, address) in &settings.readers.hosts {
             readers = readers.with_host(setting, *address);
         }
+        if let Some(backup) = &settings.backup {
+            crate::backup::check(backup).map_err(StartRefused::Backup)?;
+        }
         let feed =
             Feed::new(machine::open(&settings.state_machine).map_err(StartRefused::StateMachine)?);
         let schedule = CheckpointSchedule::new(
@@ -497,6 +505,9 @@ impl CoreHost {
             feed_stalled: None,
             checkpoints_pending: 0,
             tick: settings.tick,
+            backups: settings.backup.as_ref().map(|backup| {
+                crate::backup::Backups::new(backup, crate::backup::BackupClock::new())
+            }),
         };
         // 7. Core reopens from its log, before it takes a call.
         host.reopen_core()?;
@@ -796,6 +807,34 @@ impl CoreHost {
             Some(_) => Err(AppendFailure::Unavailable),
             None => Ok(()),
         }
+    }
+
+    /// Whether a backup of the state machine is due at `now` (`T-030-06`): never for a host whose settings name none,
+    /// nor for a stopped one.
+    pub fn backup_due(&self, now: std::time::Instant) -> bool {
+        self.stopped.is_none() && self.backups.as_ref().is_some_and(|b| b.due(now))
+    }
+
+    /// How long until the next backup is due, at `now`, where the settings name backups.
+    pub fn backup_wait(&self, now: std::time::Instant) -> Option<std::time::Duration> {
+        self.backups.as_ref().map(|b| b.wait(now))
+    }
+
+    /// The clock the backups' late signal reads, for a thread of its own to watch ([`crate::backup::watch`]).
+    pub fn backup_clock(&self) -> Option<crate::backup::BackupClock> {
+        self.backups.as_ref().map(|b| b.clock().clone())
+    }
+
+    /// Takes a backup of the state machine now, where the settings name backups (`T-030-06`). It runs on the thread
+    /// that holds Core, so nothing is fed while the host is halted; a backup that fails is written to the standard
+    /// error, and the late signal comes once the window passes with none taken.
+    pub fn back_up(&mut self) -> Option<Result<crate::backup::Taken, String>> {
+        let backups = self.backups.as_mut()?;
+        let taken = backups.take(self.feed.machine());
+        if let Err(why) = &taken {
+            eprintln!("rutent-core-host: the state machine's backup failed: {why}");
+        }
+        Some(taken)
     }
 
     /// One tick of Core's schedule: each job due on Core's clock, Core's own body of it over the host's ports. The
