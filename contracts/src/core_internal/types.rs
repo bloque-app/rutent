@@ -3998,6 +3998,58 @@ pub struct OrderInputs {
     pub needs: alloc::vec::Vec<FilingNeed>,
 }
 
+/// The shape of the operator's statement of a grant's terms (`T-030-16`).
+pub const GRANT_TERMS_SHAPE: &str = "urn:rutent:core-internal:grant-terms";
+
+/// The deployment's terms of a grant to a provider, as the operator states them when it grants (`T-030-16`, the
+/// engineer's ruling of 2026-12-04, item 6): the party the provider is, until when the grant stands, the categories it
+/// is granted in, and the reversal capacity checked for it. The body of a statement of shape [`GRANT_TERMS_SHAPE`],
+/// kept in the evidence store and appended as a stated entry about nothing, beside the grant's effects, so a Core that
+/// reopens hands them back to its catalogue's rebuild: `core-internal`'s `change_catalogue` doesn't carry them. Core
+/// sets the grant's id, who granted it and when, and its tuples, from the log. Schema:
+/// `urn:rutent:core-internal:grant-terms`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct GrantTerms {
+    /// The provider granted.
+    pub provider: Id,
+    /// The party it is, by reference.
+    pub party: Id,
+    /// Until when the grant stands.
+    pub expires_at: Timestamp,
+    /// The categories it is granted in, each once, at least one.
+    pub categories: alloc::vec::Vec<crate::provider_role::Category>,
+    /// The reversal capacity checked for it (`DEC-11`, ADR-0010).
+    pub reversal_capacity: ReversalCapacityTerms,
+}
+
+/// A grant's reversal capacity, as checked: the bond, the ceiling sized to it, and who checked it when (`DEC-11`).
+/// Schema: `urn:rutent:core-internal:grant-terms#/$defs/reversal_capacity`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReversalCapacityTerms {
+    /// The bond a third party holds.
+    pub bond: BondTerms,
+    /// The ceiling, in the bond's asset's smallest unit: never above the bond.
+    pub ceiling: SafeInteger,
+    /// Who checked it.
+    pub checked_by: Id,
+    /// When.
+    pub checked_at: Timestamp,
+}
+
+/// A bond held by a third party (ADR-0010). Schema: `urn:rutent:core-internal:grant-terms#/$defs/bond`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BondTerms {
+    /// The asset the bond and the ceiling are counted in.
+    pub asset: Id,
+    /// The bond's size, in the asset's smallest unit.
+    pub amount: SafeInteger,
+    /// The third party holding it.
+    pub held_by: Id,
+}
+
 /// The shape of the operator's statement of a filing's inputs and objective.
 pub const FILING_INPUTS_SHAPE: &str = "urn:rutent:core-internal:filing-inputs";
 

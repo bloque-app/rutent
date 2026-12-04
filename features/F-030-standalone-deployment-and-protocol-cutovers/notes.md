@@ -710,3 +710,42 @@ The contracts' fixtures: a decision request to admit a release, a result `failed
 | an admission skipped by Core's catalogue rebuild | `log_holding_a_done_admission_relists` |
 | a withdrawal, revocation or exploit with no result ending the release | `release_ended_by_an_effect_with_no_result_is_not_admitted_again` |
 | each release settled on its last admission | `release_settles_on_its_last_admission` |
+
+### Part 2: a provider's grant and advertisement, and the grant's terms kept
+
+- **`grant`**, by the operator's login (`src/grants.rs`). Its body carries the provider's signed advertisement and
+  the grant's terms. The terms are kept first, as the operator's statement of `core-internal`'s new shape `grant-terms`
+  (the ruling's item 6), and appended as a stated entry about nothing. Then Core's own command grants the provider
+  tuple by tuple (`settings::grant::grant`): policy decides each grant as a catalogue change, the effect comes before
+  the catalogue takes it, and its result after. It trusts the advertisement's key and grants the tuples the
+  advertisement offers, or a verifier's classes. The commands add no new action (item 5).
+- **`advertise`**: a provider's signed advertisement, handed to Core's own entry point (`settings::listing::advertise`),
+  kept, stated as its maker's claim, and listed where the log's key register accepts it. It is the provider's word,
+  attributed by its signature whoever relays it, and no decision.
+- **On reopen**, the catalogue's rebuild is handed each provider's terms from its latest kept `grant-terms` statement,
+  held to the log's commitment, and grants the provider again under them. Before this part the rebuild was handed none,
+  and it skips a grant it has no terms for (`listing::relist`; `T-030-01`'s notes said such a log refused to reopen,
+  which is no longer what relist does): the provider came back ungranted. Terms that are altered or missing don't let
+  the host start: the evidence store refuses altered bytes as it opens, and the log refuses itself where a verified
+  statement isn't kept. Were either to pass, the rebuild would skip the grant, and nothing would route through the
+  provider, failing closed.
+- **A reading, from the log's rules.** A grant's effect is dated at the next whole second, while the log stamps an
+  advertisement's receipt to the nanosecond, and a provider's first advertisement is accepted only while its grant is in
+  force at its receipt and made after the grant's effect. So the advertisement follows its grant by at least that
+  second; one sent within it is stated but not accepted, and is sent again.
+
+**Part 2's tests** (`tests/grants.rs`): `log_holding_a_grant_reopens_on_the_grants_kept_terms` and
+`grant_whose_kept_terms_are_missing_or_altered_refuses_the_reopen`. The provider's advertisement is the contract's
+reserve fixture, made for the test deployment and signed in the test, with no dependency on the conformance suites. The
+contract's own: a valid `grant-terms` fixture, and two invalid ones (a ceiling above its bond, a Rust rule; no
+category).
+
+**Part 2's rule-offs.** Each rule was switched off alone and the tests run; the restored tree was green. The first run
+found that the reopen test passed with the terms withheld: the rebuild skips a grant it has no terms for, so the test now
+holds the provider granted again after the restart, under the kept terms' party.
+
+| Rule switched off | Tests that went red |
+|---|---|
+| the kept terms handed back to the rebuild on reopen | `log_holding_a_grant_reopens_on_the_grants_kept_terms` |
+| the terms kept as the operator's statement before the grant | both of part 2's tests |
+| a grant's reversal ceiling never above its bond (`core-internal`) | the contract's fixture tests |
