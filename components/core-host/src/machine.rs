@@ -14,13 +14,19 @@
 //! **Fed from the log, every time.** The host takes each input once (`exactly-once`): a repeat is answered with its
 //! first record. So a host that starts feeds every input the log holds from the first, and the state machine holds what
 //! the log does whatever the host held before; nothing is fed that the log doesn't hold.
+//!
+//! **Backed up halted, restored onto an empty directory** (`T-030-06`). [`Machine::back_up`] halts the host, exports
+//! everything it holds and resumes it, the export taken or not; [`import`] makes a host holding exactly an export's
+//! entries on the machine's empty directory, and resumes it.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use rutent_contracts::core_internal::{Entry, What};
 use rutent_contracts::state_machine::host::TransitionRecord;
-use rutent_contracts::state_machine::host::{Delivery, Host, HostError, RefusalRecord};
+use rutent_contracts::state_machine::host::{
+    Delivery, Host, HostError, RefusalRecord, SnapshotEntry,
+};
 use rutent_contracts::state_machine::{Id, Order, RecordedInput};
 use rutent_stm::Stm;
 use rutent_stm::purpose_built_store::{DiskStore, PurposeBuiltHost};
@@ -48,6 +54,74 @@ pub trait Machine {
     ///
     /// As the host fails.
     fn state(&mut self, order: &Id) -> Result<Option<Order>, HostError>;
+    /// A halted export (`T-030-06`): the host halted, everything it holds exported, and the host resumed, whether the
+    /// export was taken or not. A submit while it is halted would be refused; the core host makes none meanwhile, since
+    /// it backs up on the thread that feeds.
+    ///
+    /// # Errors
+    ///
+    /// As the host refuses to halt, export or resume. A failed resume is the error even when the export was taken.
+    fn back_up(&mut self) -> Result<Vec<SnapshotEntry>, HostError>;
+}
+
+/// The directory the machine `settings` name keeps its store under: the served host's first argument, or the
+/// purpose-built store's directory.
+///
+/// # Errors
+///
+/// Where a served host is given no directory.
+pub fn directory(settings: &settings::StateMachine) -> Result<&std::path::Path, HostError> {
+    match settings {
+        settings::StateMachine::PurposeBuilt { dir } => Ok(dir),
+        settings::StateMachine::Served { args, .. } => args
+            .first()
+            .map(std::path::Path::new)
+            .ok_or_else(|| unavailable("the served state machine is given no directory")),
+    }
+}
+
+/// Makes the machine `settings` name, on its directory, which must be empty or missing, a host holding exactly what
+/// `entries` hold, and resumes it (`T-030-06`'s restore). The host is stopped once it is made.
+///
+/// # Errors
+///
+/// As the host refuses the import or the resume: an import onto a directory that holds a store is refused.
+pub fn import(
+    settings: &settings::StateMachine,
+    entries: Vec<SnapshotEntry>,
+) -> Result<(), HostError> {
+    match settings {
+        settings::StateMachine::PurposeBuilt { dir } => {
+            if std::fs::read_dir(dir).is_ok_and(|mut items| items.next().is_some()) {
+                return Err(unavailable(format!(
+                    "{} holds a store: an import needs an empty directory",
+                    dir.display()
+                )));
+            }
+            std::fs::create_dir_all(dir)
+                .map_err(|e| unavailable(format!("{}: {e}", dir.display())))?;
+            let mut host = PurposeBuiltHost::<Stm>::import(
+                DiskStore::at(dir),
+                Box::new(entries.into_iter().map(Ok)),
+            )?;
+            Host::<Stm>::resume(&mut host)
+        }
+        settings::StateMachine::Served { program, args } => {
+            let mut served = Served::spawn(program, args)?;
+            match served.call(&Request::Import { entries: &entries })? {
+                Answer::Done => {}
+                other => {
+                    return Err(unavailable(format!(
+                        "the server imported nothing: {other:?}"
+                    )));
+                }
+            }
+            match served.call(&Request::Resume)? {
+                Answer::Done => Ok(()),
+                other => Err(unavailable(format!("not a resume's answer: {other:?}"))),
+            }
+        }
+    }
 }
 
 /// The purpose-built store's host on its directory.
@@ -93,6 +167,16 @@ impl<H: Host<Stm>> Machine for Hosted<H> {
     fn state(&mut self, order: &Id) -> Result<Option<Order>, HostError> {
         self.0.state(order)
     }
+
+    fn back_up(&mut self) -> Result<Vec<SnapshotEntry>, HostError> {
+        self.0.halt()?;
+        let exported = self
+            .0
+            .export()
+            .and_then(|stream| stream.collect::<Result<Vec<_>, _>>());
+        self.0.resume()?;
+        exported
+    }
 }
 
 /// One call on the host server's wire (`rutent-stm-vos-wire`'s `Request`).
@@ -100,9 +184,13 @@ impl<H: Host<Stm>> Machine for Hosted<H> {
 #[serde(tag = "call", rename_all = "snake_case")]
 enum Request<'a> {
     Open,
+    Import { entries: &'a [SnapshotEntry] },
     Submit { input: &'a RecordedInput },
     Orders,
     State { order: &'a Id },
+    Halt,
+    Resume,
+    Export,
 }
 
 /// One answer on the wire (`rutent-stm-vos-wire`'s `Answer`).
@@ -114,6 +202,7 @@ enum Answer {
     AlreadyRecorded { record: TransitionRecord },
     Orders { orders: Vec<Id> },
     State { state: Option<Order> },
+    Entries { entries: Vec<SnapshotEntry> },
     Failed { error: WireError },
 }
 
@@ -167,6 +256,15 @@ impl Served {
     ///
     /// Where the server can't be started, or its host doesn't open.
     pub fn start(program: &std::path::Path, args: &[String]) -> Result<Self, HostError> {
+        let mut served = Self::spawn(program, args)?;
+        match served.call(&Request::Open)? {
+            Answer::Done => Ok(served),
+            other => Err(unavailable(format!("the server opened no host: {other:?}"))),
+        }
+    }
+
+    /// Starts the server `program` with `args`, its host not opened yet.
+    fn spawn(program: &std::path::Path, args: &[String]) -> Result<Self, HostError> {
         let mut child = Command::new(program)
             .args(args)
             .stdin(Stdio::piped())
@@ -181,15 +279,11 @@ impl Served {
                 .take()
                 .ok_or_else(|| unavailable("no stdout"))?,
         );
-        let mut served = Served {
+        Ok(Served {
             child,
             to: Some(to),
             from,
-        };
-        match served.call(&Request::Open)? {
-            Answer::Done => Ok(served),
-            other => Err(unavailable(format!("the server opened no host: {other:?}"))),
-        }
+        })
     }
 
     fn call(&mut self, request: &Request<'_>) -> Result<Answer, HostError> {
@@ -252,6 +346,22 @@ impl Machine for Served {
         match self.call(&Request::State { order })? {
             Answer::State { state } => Ok(state),
             other => Err(unavailable(format!("not a state: {other:?}"))),
+        }
+    }
+
+    fn back_up(&mut self) -> Result<Vec<SnapshotEntry>, HostError> {
+        match self.call(&Request::Halt)? {
+            Answer::Done => {}
+            other => return Err(unavailable(format!("not a halt's answer: {other:?}"))),
+        }
+        let exported = match self.call(&Request::Export) {
+            Ok(Answer::Entries { entries }) => Ok(entries),
+            Ok(other) => Err(unavailable(format!("not an export's answer: {other:?}"))),
+            Err(e) => Err(e),
+        };
+        match self.call(&Request::Resume)? {
+            Answer::Done => exported,
+            other => Err(unavailable(format!("not a resume's answer: {other:?}"))),
         }
     }
 }
