@@ -873,8 +873,10 @@ its own transaction and no order (the ruling's (b)), and part 4a's rig found the
 `core-internal`'s `answer-follows-its-question` required the question to name an order. The row now reads the question's
 `about` (`contracts/src/core_internal/relations.rs`, a `DEC-20` path):
 - a question about an order is answered about that order or none, as before;
-- a question about its transaction alone is answered only about none. An answer about an order is refused (`order`),
-  and one under another transaction finds no question (`missing`).
+- an `operation` about its transaction alone is answered only by a result about none. An answer about an order is
+  refused (`order`), one under another transaction finds no question (`missing`), and an order-free arrival answer to
+  an order-free arrival question is refused (`order`): an arrival question names its order, always (the row review of
+  #397, Low).
 
 Fixtures (`contracts/core-internal/fixtures/admission/`):
 - `answer-follows-its-question--an-order-free-answer-after-its-order-free-question` (admitted);
