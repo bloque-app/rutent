@@ -527,6 +527,7 @@ impl CoreHost {
         };
         // 7. Core reopens from its log, before it takes a call.
         host.reopen_core()?;
+        host.log_link_sources();
         // 8. The timer's period, held to the cadences Core reopened with (`T-030-04`).
         crate::timer::check(&settings.tick, host.schedule.cadences())
             .map_err(StartRefused::Tick)?;
@@ -1026,7 +1027,17 @@ impl CoreHost {
         self.schedule = schedule;
         self.fed();
         self.watch_storage();
+        self.log_link_sources();
         round
+    }
+
+    /// Writes the local address and port of each link Core opened to a reader host since the last time, as Core's
+    /// adapter recorded them (`T-030-07` (2), L8): the reader host names the address each link from Core came from, so
+    /// the two sides' records match where nothing in between rewrites it.
+    pub(crate) fn log_link_sources(&self) {
+        for source in self.readers.take_link_sources() {
+            eprintln!("rutent-core-host: reader link from {source}");
+        }
     }
 
     /// The deployment the host serves: its name and the operator's key.

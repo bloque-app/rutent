@@ -1229,7 +1229,10 @@ starts, and the reader host answers Core with the reader's signed refusal, so Co
   engineer's condition). `rutent-evm-reader` joins the release manifest. The reader host's certificate also names
   `reader-host.rutent.internal`, since a listing's subject name has two labels. `T-031-03`'s reader configuration is
   written here; its code is unchanged.
-- **The reader host records each link from Core**, and the address it came from (`F-015`'s `link.rs`).
+- **Both sides record each link.** The reader host records each link from Core with the address and port it came
+  from (`F-015`'s `link.rs`). The core host records the local address and port each of its links left from (Core's
+  `Readers::take_link_sources`). The test matches the two socket for socket, since every process of the standalone
+  deployment shares one address (the row review of #426, L1).
 - **The supervisor:**
   - `reader-host-cert RUN first|next|other-ca`: the leaves issued at `make`, since nothing is issued once a run is
     made;
