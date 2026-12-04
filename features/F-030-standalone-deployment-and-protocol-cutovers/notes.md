@@ -943,3 +943,33 @@ The milestone reviewer's rulings of 2026-12-04 are in the row. The backup window
   `release_of_a_held_order_is_refused_to_all_but_the_deployment_operators_login_holding_it`.
 - `deployment/bdd/tests/backup.rs`:
   `state_machine_backed_up_on_the_deployment_is_restored_onto_fresh_nodes_and_the_core_host_comes_up_on_it`.
+
+### Part 3: the cold store
+
+The milestone reviewer's rulings of 2026-12-04 on part 3, in the row: format 3 with the input digests; every row of an
+ended order goes cold, the actor keeping only the latest state, the index and the digests; 80% by `statvfs` as the
+volume signal's default.
+
+- **The program, format 3** (`F-010`'s `components/stm/vos-program/src/`). Three new tables: each record's input
+  digest (by record id), each order's latest state (by place), and each cold row's digest. A repeat is checked against
+  the input digest, never the row: an equal input in a cold row answers `AlreadyCold`, and the client reads the record.
+  The next transition reads `latest`. A record written to an ended order whose last row is cold opens a new row. A read
+  that reaches a cold row stops before it and answers `Refused::Cold {order, place, chunk, first, digest, seq, index}`.
+  `droppable_from` lists an ended order's rows still held; `drop_archived(order, chunk, digest)` drops one only where
+  its BLAKE2b-256 digest is the one named, keeping the digest, and refuses while the host is halted or importing.
+- **The client** (`client/src/cold.rs`, `host.rs`). `ColdStore` keeps each row at `<order in hex>/<chunk>.rsa1`.
+  `VosHost::sweep_cold` reads each droppable row, writes it, syncs the file and its directory, reads it back and
+  compares, and only then asks the drop. `journal`, the halted export and a repeat's record read a cold row from the
+  store and check it against the program's digest before using it.
+- **The host server and the core host.** `rutent-stm-vos-serve --cold DIR --cold-share PERCENT` takes `SweepCold`,
+  and writes `rutent-stm-vos-serve: signal: cold store volume: N% in use, past its 80%` past the share. The core host
+  sends it every `cold_sweep.period_ms` (the deployment: 30 s, to `RUN/cold`).
+
+### Readings (part 3, reversible)
+
+8. **BLAKE2b-256, not SHA-256**, for the digests: it is in the program's lock already (through `vos-sdk`), and SHA-256
+   would add a crate to the no_std program. The locks gain only the edge.
+9. **A halted host drops nothing**, so an export reads a stable set of rows.
+10. **The deployment's cold-store test waits on `T-030-16`**: an archived order needs an order that ends. The row's
+    `archived order replays from the cold store` and the ruling's `archive row is dropped only after the cold store
+    holds it` run in `journal_bounded.rs` on three VOS nodes.
