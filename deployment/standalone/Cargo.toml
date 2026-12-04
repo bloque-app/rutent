@@ -20,3 +20,6 @@ rcgen = { version = "=0.13.2", default-features = false, features = ["ring", "pe
 ring = "0.17.14"
 # Signals to a process group.
 libc = "0.2.191"
+# The probe of the reader host's link (`T-030-07`): a TLS handshake from outside Core, on ring's primitives, as the
+# harness makes its calls.
+rustls = { version = "0.23.37", default-features = false, features = ["ring", "std", "tls12"] }
