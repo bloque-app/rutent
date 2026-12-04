@@ -144,6 +144,14 @@ impl Catalogue {
         self.older.insert(version.to_owned(), cutover.to_owned());
     }
 
+    /// Each older protocol version the operator's setting put in force, with its cutover date, in version order.
+    pub fn older_versions(&self) -> Vec<(String, String)> {
+        self.older
+            .iter()
+            .map(|(version, cutover)| (version.clone(), cutover.clone()))
+            .collect()
+    }
+
     /// The protocol versions in force: the one the catalogue serves, and each older one before its cutover date.
     pub fn protocol_versions(&self) -> Option<rutent_contracts::provider_role::ProtocolVersions> {
         let (_, current) = self.context.as_ref()?;

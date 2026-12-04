@@ -26,7 +26,7 @@
 //!
 //! An advertisement the deployment installed that the log committed to in none of its stated entries is no
 //! advertisement this Core ever recorded, tampered with or never received: the reopening is refused (`REQ-AUD-2`).
-//! Every cutover the log holds stands at the end, in the catalogue and the platform.
+//! Every cutover the log holds stands at the end, in the catalogue, whose copy the platform judges a release by.
 //!
 //! **A live Core lists by the same rule** ([`advertise`], the review of #355's round 2, M2): an advertisement a provider
 //! sends is kept, stated in the log as its maker's claim, and joined into the catalogue only where the log's key register
@@ -49,7 +49,7 @@ use rutent_contracts::provider_role::{ADVERTISEMENT_SHAPE, Advertisement, Statem
 use rutent_contracts::router_api::{Id, Timestamp};
 use rutent_prov::catalogue::{Catalogue, Grant, GrantTerms, Instant, TupleKey, tuples_of};
 
-use super::{Cutovers, Settings, Targets};
+use super::{Settings, Targets};
 
 /// What the deployment hands Core to rebuild its catalogue that the log doesn't hold.
 pub struct Relisting<'a> {
@@ -88,15 +88,15 @@ pub enum RelistRefused {
 }
 
 /// Rebuilds `catalogue` from `history`, the log's entries in order, with what the deployment hands in `relisting`;
-/// every cutover the log holds put in force in the catalogue and `platform` at the end.
+/// every cutover the log holds put in force in the catalogue at the end (the one copy: the module platform judges a
+/// release assertion by the catalogue's, `T-030-08`).
 ///
 /// # Errors
 ///
 /// As [`RelistRefused`] names; the catalogue is left as far as it was rebuilt.
-pub fn relist<'c>(
+pub fn relist(
     history: &[(Receipt, Entry)],
-    catalogue: &'c mut Catalogue,
-    platform: Option<&'c mut (dyn Cutovers + 'c)>,
+    catalogue: &mut Catalogue,
     relisting: &mut Relisting<'_>,
 ) -> Result<(), RelistRefused> {
     let done: Vec<&Receipt> = history
@@ -209,7 +209,6 @@ pub fn relist<'c>(
     }
     Settings::reopened(history).apply_cutovers(&mut Targets {
         catalogue: Some(catalogue),
-        platform,
         ..Targets::default()
     });
     Ok(())
@@ -488,7 +487,6 @@ mod tests {
         let relisted = relist(
             &history,
             &mut catalogue,
-            None,
             &mut Relisting {
                 kept: &mut |_| None,
                 accepted: &|_| None,
