@@ -11,7 +11,12 @@
 //!
 //! The reserve is the simulated reserve `sim-reserve`, between its bank rail `sim-reserve-bank` and its ledger
 //! `sim-reserve-ledger`, in COP. Its publisher declares both private, so its tuples need no public network and no reader
-//! host: the ledger's holding account is the publisher's, which the register names.
+//! host: the ledger's holding account is the publisher's, which the register names. Both its tuples need what only an
+//! order gives (the holder's session, an order's inputs), so they are priced at an order's quote alone.
+//!
+//! The exchange is the simulated exchange `sim-join-exchange`, from COP to USD at the private node `sim-join-ledger`,
+//! which its publisher declares. Its conversion needs neither a session nor an input, so the core host's own price
+//! refresh asks it.
 
 #![allow(dead_code)]
 
@@ -32,6 +37,46 @@ pub const PROVIDER: &str = "sim-reserve";
 pub const PUBLISHER: &str = "sim-reserve-publisher";
 pub const LEDGER: &str = "sim-reserve-ledger";
 pub const BANK: &str = "sim-reserve-bank";
+
+/// The simulated exchange, its publisher and the private node it converts at, as the simulated providers shape it by
+/// its name (`rutent_conformance::sim::shape_of`), and the asset it gives out there.
+pub const EXCHANGE: &str = "sim-join-exchange";
+pub const EXCHANGE_PUBLISHER: &str = "sim-join-publisher";
+pub const EXCHANGE_NODE: &str = "sim-join-ledger";
+pub const EXCHANGE_TO: &str = "USD";
+
+/// The customer whose orders the rig opens: its login, its party, its account at the reserve, the beneficiary's party
+/// and the account the value goes to.
+pub const CUSTOMER: &str = "customer-login";
+pub const CUSTOMER_PARTY: &str = "customer-party";
+pub const CUSTOMER_ACCOUNT: &str = "acct-1";
+pub const BENEFICIARY: &str = "beneficiary-party";
+pub const DESTINATION_ACCOUNT: &str = "dest-acct";
+
+/// A simulated provider the rig joins: its identifier, its publisher, the role whose sandboxed part it runs, and the
+/// seeds of its advertising key and its statement key.
+#[derive(Debug, Clone, Copy)]
+pub struct Joiner {
+    pub provider: &'static str,
+    pub publisher: &'static str,
+    role: &'static str,
+    seeds: (u8, u8),
+}
+
+/// The reserve and the exchange.
+pub const RESERVE_JOINER: Joiner = Joiner {
+    provider: PROVIDER,
+    publisher: PUBLISHER,
+    role: "reserve",
+    seeds: (41, 42),
+};
+
+pub const EXCHANGE_JOINER: Joiner = Joiner {
+    provider: EXCHANGE,
+    publisher: EXCHANGE_PUBLISHER,
+    role: "exchange",
+    seeds: (43, 44),
+};
 
 /// The process role the reserve's module runs in, and where its bucket keeps statement keys and secrets.
 const ROLE: &str = "providers";
@@ -258,14 +303,326 @@ fn built_guests() -> PathBuf {
     out
 }
 
+impl Joiner {
+    /// Its advertising key, which signs its advertisements and releases.
+    pub fn advertising_key(&self) -> SigningKey {
+        SigningKey::from_bytes(&[self.seeds.0; 32])
+    }
+
+    /// Its statement key, which the platform signs its module's results with.
+    pub fn statement_key(&self) -> SigningKey {
+        SigningKey::from_bytes(&[self.seeds.1; 32])
+    }
+
+    /// What it offers, as the simulated provider of its name states it: the reserve's two tuples and its declaration,
+    /// or the exchange's one conversion.
+    fn offers(&self) -> Value {
+        if self.role == "exchange" {
+            return json!({ "exchange": { "tuples": [{
+                "node": EXCHANGE_NODE,
+                "from": { "id": "COP", "decimals": 2 },
+                "to": { "id": EXCHANGE_TO, "decimals": 2 },
+                "terms": {
+                    "bands": [{ "min": "1000000", "max": "100000000000" }],
+                    "reporting": "gross",
+                    "required_inputs": [],
+                },
+            }] } });
+        }
+        json!({ "reserve": {
+            "tuples": [
+                tuple(json!({ "network": BANK }), json!(LEDGER), "payer.bank_account"),
+                tuple(json!(LEDGER), json!({ "network": BANK }), "beneficiary.bank_account"),
+            ],
+            "declaration": {
+                "can_require_user_initiated_withdrawal": true,
+                "starts_routes_on_automatic_deposits": false,
+                "maker": self.provider,
+                "declared_in_version": "0.1.0",
+            },
+        } })
+    }
+
+    /// What it declares, as the simulated provider of its name does, and the private nodes its publisher declares.
+    fn declarations(&self) -> (Value, Value) {
+        if self.role == "exchange" {
+            return (
+                json!({
+                    "tracking": ["identifier"],
+                    "evidence": { "grade": 3, "availability": "unbounded" },
+                    "safe_retry": false,
+                }),
+                json!([EXCHANGE_NODE]),
+            );
+        }
+        (
+            json!({
+                "tracking": ["identifier", "status_query"],
+                "evidence": { "grade": 3, "availability": { "seconds": 2_592_000 } },
+                "safe_retry": true,
+            }),
+            json!([LEDGER, BANK]),
+        )
+    }
+
+    /// Its advertisement for `deployment`, made `ahead` seconds from now and signed with its advertising key, as the
+    /// bytes it was made in: its own tuples, its statement key beside its advertising key, and its private nodes.
+    pub fn advertisement(&self, deployment: &Deployment, ahead: u64) -> Vec<u8> {
+        let (declarations, private_nodes) = self.declarations();
+        let mut ad = json!({
+            "deployment": { "name": deployment.name, "operator_key": deployment.public("operator") },
+            "protocol_version": rutent_contracts::provider_role::VERSION,
+            "shape": rutent_contracts::provider_role::ADVERTISEMENT_SHAPE,
+            "maker": self.provider,
+            "made_at": now_and(ahead),
+            "signature": {},
+            "statement": {
+                "provider": self.provider,
+                "publisher": self.publisher,
+                "version": "0.1.0",
+                "keys": [
+                    { "scheme": "ed25519", "public_key": public(&self.advertising_key()), "purpose": "advertising" },
+                    { "scheme": "ed25519", "public_key": public(&self.statement_key()), "purpose": "statements" },
+                ],
+                "offers": self.offers(),
+                "declarations": declarations,
+                "private_nodes": private_nodes,
+            },
+        });
+        sign(&mut ad, &self.advertising_key());
+        serde_json::to_vec(&ad).expect("JSON")
+    }
+
+    /// The grant's terms, as the operator states them.
+    pub fn terms(&self) -> Value {
+        json!({
+            "provider": self.provider,
+            "party": format!("{}-party", self.provider),
+            "expires_at": "2099-01-01T00:00:00Z",
+            "categories": [self.role],
+            "reversal_capacity": {
+                "bond": { "asset": "COP", "amount": 1_000_000, "held_by": "escrow-holder" },
+                "ceiling": 500_000,
+                "checked_by": "operator-login",
+                "checked_at": "2026-12-04T09:00:00Z",
+            },
+        })
+    }
+
+    /// Its two binaries, as the simulated providers' build made them.
+    pub fn binaries(&self) -> (Vec<u8>, Vec<u8>) {
+        let guests = guests();
+        (
+            std::fs::read(guests.join(format!("sim-{}-sandboxed.wasm", self.role)))
+                .expect("the simulated provider's sandboxed part"),
+            std::fs::read(guests.join("sim-outside.wasm"))
+                .expect("the simulated providers' outside part"),
+        )
+    }
+
+    /// The declaration of its module at `version`: the simulated providers' outside operations it calls, its rail, the
+    /// reserve's bank's network as a destination, and its statement key. `widened` declares one destination more, a
+    /// widening of its capabilities that needs a fresh acceptance (`REQ-MDL-3`).
+    pub fn declaration(&self, version: &str, widened: bool) -> Value {
+        let mut destinations = vec![json!({
+            "name": "rail", "scheme": "https", "host": format!("rail.{}.example", self.provider),
+            "port": 443, "addresses": "public",
+        })];
+        let mut operations = vec![
+            json!({ "name": BEGIN, "destinations": [], "secrets": [] }),
+            json!({ "name": BOOK, "destinations": [], "secrets": [] }),
+            json!({ "name": SETTLE, "destinations": ["rail"], "secrets": [CREDENTIAL] }),
+        ];
+        // The reserve's movements land on its bank's network; the exchange's, at a private node, on none.
+        if self.role == "reserve" {
+            destinations.push(json!({
+                "name": format!("chain-{BANK}"), "scheme": "https", "host": format!("{BANK}.chain.example"),
+                "port": 443, "addresses": "public",
+            }));
+            operations.push(json!({
+                "name": CHAIN, "destinations": [format!("chain-{BANK}")], "secrets": [],
+            }));
+        }
+        if widened {
+            destinations.push(json!({
+                "name": "audit-sink", "scheme": "https", "host": "audit-sink.example",
+                "port": 443, "addresses": "public",
+            }));
+        }
+        json!({
+            "provider": self.provider,
+            "version": version,
+            "interface": rutent_contracts::module_interface::VERSION,
+            "sandboxed": { "handles": KINDS },
+            "outside": {
+                "operations": operations,
+                "destinations": destinations,
+                "secrets": [CREDENTIAL],
+                "calls": [],
+                "statement_key": public(&self.statement_key()),
+            },
+        })
+    }
+
+    /// Its release assertion of `sandboxed` and `outside` under `declaration`, signed with its advertising key, as
+    /// bytes. It is made four seconds ahead: a release is verified against the advertisement its provider had when it
+    /// was made, and the one [`Joiner::join`] sends is made three seconds ahead of its receipt.
+    pub fn assertion(
+        &self,
+        deployment: &Deployment,
+        declaration: &Value,
+        sandboxed: &[u8],
+        outside: &[u8],
+    ) -> Vec<u8> {
+        let part = |bytes: &[u8]| {
+            json!({ "format": "wasm-component",
+                    "digest": { "algorithm": "sha-256", "value": rutent_prov::module::wire::sha256(bytes) } })
+        };
+        let mut assertion = json!({
+            "deployment": { "name": deployment.name, "operator_key": deployment.public("operator") },
+            "protocol_version": rutent_contracts::provider_role::VERSION,
+            "shape": rutent_contracts::module_interface::RELEASE_ASSERTION_SHAPE,
+            "maker": self.provider,
+            "made_at": now_and(4),
+            "signature": {},
+            "statement": {
+                "declaration": declaration,
+                "parts": { "sandboxed": part(sandboxed), "outside": part(outside) },
+            },
+        });
+        sign(&mut assertion, &self.advertising_key());
+        serde_json::to_vec(&assertion).expect("JSON")
+    }
+
+    /// The body of `admit_release` for its release at `version`, by the operator.
+    pub fn admission(&self, deployment: &Deployment, version: &str, widened: bool) -> Value {
+        let (sandboxed, outside) = self.binaries();
+        let assertion = self.assertion(
+            deployment,
+            &self.declaration(version, widened),
+            &sandboxed,
+            &outside,
+        );
+        json!({
+            "role": "operator",
+            "assertion": b64(&assertion),
+            "sandboxed": b64(&sandboxed),
+            "outside": b64(&outside),
+        })
+    }
+
+    /// Admits its release at `version`, by the operator's login: the answer.
+    pub fn admit(
+        &self,
+        host: &mut CoreHost,
+        deployment: &Deployment,
+        version: &str,
+        widened: bool,
+    ) -> Value {
+        call(
+            host,
+            "operator-login",
+            "admit_release",
+            &self.admission(deployment, version, widened),
+        )
+    }
+
+    /// Changes its release by the operator's login (`change_release`): `change` is the change's body, such as
+    /// `{"accept": {...}}`.
+    pub fn change(&self, host: &mut CoreHost, change: Value) -> Value {
+        call(
+            host,
+            "operator-login",
+            "change_release",
+            &json!({ "role": "operator", "provider": self.provider, "change": change }),
+        )
+    }
+
+    /// Accepts its waiting release at `version`.
+    pub fn accept(&self, host: &mut CoreHost, version: &str) -> Value {
+        self.change(
+            host,
+            json!({ "accept": { "version": version, "statement_key": public(&self.statement_key()) } }),
+        )
+    }
+
+    /// Its tuples, as the router keys them.
+    pub fn tuples(&self) -> Vec<Value> {
+        if self.role == "exchange" {
+            return vec![conversion_tuple()];
+        }
+        vec![withdrawal_tuple(), deposit_tuple()]
+    }
+
+    /// Granted and its advertisement received over the transport, by the operator's login, then the evidence floor its
+    /// declared grade meets set on each of its tuples: each answer of the grant and the advertisement.
+    pub fn join(&self, deployment: &Deployment, host: &mut CoreHost) -> (Value, Value) {
+        let settings = deployment.settings();
+        let (root, operator) = (
+            deployment.root(),
+            deployment.caller("operator-login", Under::Accepted),
+        );
+        let ad = b64(&self.advertisement(deployment, 0));
+        // A provider's first advertisement is accepted only made after its grant's effect, which is dated at the next
+        // whole second: the one it sends is made three seconds ahead, within the log's skew of its receipt.
+        let fresh = b64(&self.advertisement(deployment, 3));
+        let terms = self.terms();
+        let answers = serve_calls(host, &settings, move |at| {
+            let grant = https(
+                at,
+                &root,
+                &operator,
+                "grant",
+                &json!({ "role": "operator", "advertisement": ad, "terms": terms }),
+            );
+            std::thread::sleep(Duration::from_millis(1_100));
+            let advertised = https(
+                at,
+                &root,
+                &operator,
+                "advertise",
+                &json!({ "role": "operator", "advertisement": fresh }),
+            );
+            (grant.expect("answered").1, advertised.expect("answered").1)
+        });
+        assert!(answers.0["done"].is_object(), "the grant: {}", answers.0);
+        assert!(
+            answers.1["done"]["listed"].is_object(),
+            "the advertisement: {}",
+            answers.1
+        );
+        for tuple in self.tuples() {
+            let floor = call(
+                host,
+                "operator-login",
+                "set_setting",
+                &json!({ "role": "operator", "setting": {
+                    "setting": "evidence_floor", "tuple": tuple, "grade": 3,
+                } }),
+            );
+            assert!(floor["done"].is_object(), "the evidence floor: {floor}");
+        }
+        answers
+    }
+
+    /// Joined, its first release at 1.0.0 admitted, and accepted, as a first release waits for its acceptance.
+    pub fn joined_and_admitted(&self, deployment: &Deployment, host: &mut CoreHost) {
+        self.join(deployment, host);
+        let admitted = self.admit(host, deployment, "1.0.0", false);
+        assert!(admitted["done"].is_object(), "the admission: {admitted}");
+        let accepted = self.accept(host, "1.0.0");
+        assert!(accepted["done"].is_string(), "the acceptance: {accepted}");
+    }
+}
+
 /// The reserve's two keys: its advertising key, which signs its advertisements and releases, and its statement key,
 /// which the platform signs its module's results with.
 pub fn advertising_key() -> SigningKey {
-    SigningKey::from_bytes(&[41u8; 32])
+    RESERVE_JOINER.advertising_key()
 }
 
 pub fn statement_key() -> SigningKey {
-    SigningKey::from_bytes(&[42u8; 32])
+    RESERVE_JOINER.statement_key()
 }
 
 pub fn public(key: &SigningKey) -> String {
@@ -282,10 +639,11 @@ pub fn sign(statement: &mut Value, key: &SigningKey) {
     statement["signature"]["value"] = json!(b64url(&key.sign(&input).to_bytes()));
 }
 
-/// A test deployment the reserve can join: the platform's executables, the proxy's role for providers' modules over the
-/// deployment's key store, the statement key's seed in it, upgrades in force at once, the operator's login holding the
-/// permissions a release's admission and acceptance, a grant and an evidence floor need, and the register's account of
-/// the reserve's ledger, its publisher's.
+/// A test deployment the reserve and the exchange can join: the platform's executables, the proxy's role for providers'
+/// modules over the deployment's key store, each one's statement key's seed in it, upgrades in force at once, the
+/// operator's login holding the permissions a release's admission and acceptance, a grant and an evidence floor need,
+/// the register's accounts of the reserve's ledger and the exchange's node, their publishers', and a customer of the
+/// reserve whose orders the rig opens.
 pub fn deployment(name: &str) -> Deployment {
     let mut deployment = Deployment::new(name);
     let at = |p: &str| deployment.dir.join(p).to_string_lossy().into_owned();
@@ -308,18 +666,21 @@ pub fn deployment(name: &str) -> Deployment {
                 "secrets": ROLE_SECRETS,
                 "keys": ROLE_KEYS,
             } },
-            "providers": { PROVIDER: ROLE },
+            "providers": { PROVIDER: ROLE, EXCHANGE: ROLE },
         })
         .to_string(),
     )
     .expect("the proxy's settings");
-    deployment.keys.values.lock().expect("the values").insert(
-        format!(
-            "/v1/{MOUNT}/data/{ROLE_KEYS}/{PROVIDER}/{}",
-            public(&statement_key())
-        ),
-        b64url(statement_key().as_bytes()),
-    );
+    for joiner in [RESERVE_JOINER, EXCHANGE_JOINER] {
+        deployment.keys.values.lock().expect("the values").insert(
+            format!(
+                "/v1/{MOUNT}/data/{ROLE_KEYS}/{}/{}",
+                joiner.provider,
+                public(&joiner.statement_key())
+            ),
+            b64url(joiner.statement_key().as_bytes()),
+        );
+    }
     let executables = executables().to_string_lossy().into_owned();
     let settings = &mut deployment.settings;
     settings["platform"]["executables"] = json!(executables);
@@ -339,9 +700,19 @@ pub fn deployment(name: &str) -> Deployment {
     ] {
         permissions.push(json!({ "acts": "operator-login", "permission": permission }));
     }
-    registers["publisher_accounts"] = json!([{
-        "node": LEDGER, "publisher": PUBLISHER, "module": PROVIDER, "asset": "COP", "decimals": 2,
-    }]);
+    registers["publisher_accounts"] = json!([
+        { "node": LEDGER, "publisher": PUBLISHER, "module": PROVIDER, "asset": "COP", "decimals": 2 },
+        { "node": EXCHANGE_NODE, "publisher": EXCHANGE_PUBLISHER, "module": EXCHANGE, "asset": "COP",
+          "decimals": 2 },
+    ]);
+    registers["actors"]
+        .as_array_mut()
+        .expect("the actors")
+        .push(json!({ "acts": CUSTOMER, "party": CUSTOMER_PARTY, "kind": "person", "roles": ["customer"] }));
+    registers["accounts"] = json!({
+        CUSTOMER_ACCOUNT: CUSTOMER_PARTY,
+        DESTINATION_ACCOUNT: BENEFICIARY,
+    });
     deployment
 }
 
@@ -360,110 +731,24 @@ fn tuple(origin: Value, destination: Value, input: &str) -> Value {
     })
 }
 
-/// The reserve's advertisement for `deployment`, made `ahead` seconds from now and signed with its advertising key, as
-/// the bytes it was made in: the simulated reserve's own tuples, its statement key beside its advertising key, and its
-/// ledger and bank rail declared private.
+/// The reserve's advertisement for `deployment`, made `ahead` seconds from now, as the bytes it was made in.
 pub fn advertisement(deployment: &Deployment, ahead: u64) -> Vec<u8> {
-    let mut ad = json!({
-        "deployment": { "name": deployment.name, "operator_key": deployment.public("operator") },
-        "protocol_version": rutent_contracts::provider_role::VERSION,
-        "shape": rutent_contracts::provider_role::ADVERTISEMENT_SHAPE,
-        "maker": PROVIDER,
-        "made_at": now_and(ahead),
-        "signature": {},
-        "statement": {
-            "provider": PROVIDER,
-            "publisher": PUBLISHER,
-            "version": "0.1.0",
-            "keys": [
-                { "scheme": "ed25519", "public_key": public(&advertising_key()), "purpose": "advertising" },
-                { "scheme": "ed25519", "public_key": public(&statement_key()), "purpose": "statements" },
-            ],
-            "offers": { "reserve": {
-                "tuples": [
-                    tuple(json!({ "network": BANK }), json!(LEDGER), "payer.bank_account"),
-                    tuple(json!(LEDGER), json!({ "network": BANK }), "beneficiary.bank_account"),
-                ],
-                "declaration": {
-                    "can_require_user_initiated_withdrawal": true,
-                    "starts_routes_on_automatic_deposits": false,
-                    "maker": PROVIDER,
-                    "declared_in_version": "0.1.0",
-                },
-            } },
-            "declarations": {
-                "tracking": ["identifier", "status_query"],
-                "evidence": { "grade": 3, "availability": { "seconds": 2_592_000 } },
-                "safe_retry": true,
-            },
-            "private_nodes": [LEDGER, BANK],
-        },
-    });
-    sign(&mut ad, &advertising_key());
-    serde_json::to_vec(&ad).expect("JSON")
+    RESERVE_JOINER.advertisement(deployment, ahead)
 }
 
-/// The grant's terms, as the operator states them.
+/// The reserve's grant terms, as the operator states them.
 pub fn terms() -> Value {
-    json!({
-        "provider": PROVIDER,
-        "party": "sim-reserve-party",
-        "expires_at": "2099-01-01T00:00:00Z",
-        "categories": ["reserve"],
-        "reversal_capacity": {
-            "bond": { "asset": "COP", "amount": 1_000_000, "held_by": "escrow-holder" },
-            "ceiling": 500_000,
-            "checked_by": "operator-login",
-            "checked_at": "2026-12-04T09:00:00Z",
-        },
-    })
+    RESERVE_JOINER.terms()
 }
 
-/// The reserve's two binaries, as the simulated providers' build made them.
+/// The reserve's two binaries.
 pub fn binaries() -> (Vec<u8>, Vec<u8>) {
-    let guests = guests();
-    (
-        std::fs::read(guests.join("sim-reserve-sandboxed.wasm"))
-            .expect("the simulated reserve's sandboxed part"),
-        std::fs::read(guests.join("sim-outside.wasm"))
-            .expect("the simulated providers' outside part"),
-    )
+    RESERVE_JOINER.binaries()
 }
 
-/// The declaration of the reserve's module at `version`: the simulated providers' four outside operations, its rail and
-/// its bank's network as destinations, and its statement key. `widened` declares one destination more, a widening of
-/// its capabilities that needs a fresh acceptance (`REQ-MDL-3`).
+/// The declaration of the reserve's module at `version` ([`Joiner::declaration`]).
 pub fn declaration(version: &str, widened: bool) -> Value {
-    let mut destinations = vec![
-        json!({ "name": "rail", "scheme": "https", "host": format!("rail.{PROVIDER}.example"),
-                "port": 443, "addresses": "public" }),
-        json!({ "name": format!("chain-{BANK}"), "scheme": "https", "host": format!("{BANK}.chain.example"),
-                "port": 443, "addresses": "public" }),
-    ];
-    if widened {
-        destinations.push(
-            json!({ "name": "audit-sink", "scheme": "https", "host": "audit-sink.example",
-                                  "port": 443, "addresses": "public" }),
-        );
-    }
-    json!({
-        "provider": PROVIDER,
-        "version": version,
-        "interface": rutent_contracts::module_interface::VERSION,
-        "sandboxed": { "handles": KINDS },
-        "outside": {
-            "operations": [
-                { "name": BEGIN, "destinations": [], "secrets": [] },
-                { "name": BOOK, "destinations": [], "secrets": [] },
-                { "name": SETTLE, "destinations": ["rail"], "secrets": [CREDENTIAL] },
-                { "name": CHAIN, "destinations": [format!("chain-{BANK}")], "secrets": [] },
-            ],
-            "destinations": destinations,
-            "secrets": [CREDENTIAL],
-            "calls": [],
-            "statement_key": public(&statement_key()),
-        },
-    })
+    RESERVE_JOINER.declaration(version, widened)
 }
 
 /// Now, `ahead` seconds on, as the contracts write a time.
@@ -479,50 +764,9 @@ fn now_and(ahead: u64) -> String {
     .to_owned()
 }
 
-/// The reserve's release assertion of `sandboxed` and `outside` under `declaration`, signed with its advertising key, as
-/// bytes. It is made four seconds ahead: a release is verified against the advertisement its provider had when it was
-/// made, and the reserve's is made three seconds ahead of its receipt ([`join`]).
-pub fn assertion(
-    deployment: &Deployment,
-    declaration: &Value,
-    sandboxed: &[u8],
-    outside: &[u8],
-) -> Vec<u8> {
-    let part = |bytes: &[u8]| {
-        json!({ "format": "wasm-component",
-                "digest": { "algorithm": "sha-256", "value": rutent_prov::module::wire::sha256(bytes) } })
-    };
-    let mut assertion = json!({
-        "deployment": { "name": deployment.name, "operator_key": deployment.public("operator") },
-        "protocol_version": rutent_contracts::provider_role::VERSION,
-        "shape": rutent_contracts::module_interface::RELEASE_ASSERTION_SHAPE,
-        "maker": PROVIDER,
-        "made_at": now_and(4),
-        "signature": {},
-        "statement": {
-            "declaration": declaration,
-            "parts": { "sandboxed": part(sandboxed), "outside": part(outside) },
-        },
-    });
-    sign(&mut assertion, &advertising_key());
-    serde_json::to_vec(&assertion).expect("JSON")
-}
-
 /// The body of `admit_release` for the reserve's release at `version`, by the operator.
 pub fn admission(deployment: &Deployment, version: &str, widened: bool) -> Value {
-    let (sandboxed, outside) = binaries();
-    let assertion = assertion(
-        deployment,
-        &declaration(version, widened),
-        &sandboxed,
-        &outside,
-    );
-    json!({
-        "role": "operator",
-        "assertion": b64(&assertion),
-        "sandboxed": b64(&sandboxed),
-        "outside": b64(&outside),
-    })
+    RESERVE_JOINER.admission(deployment, version, widened)
 }
 
 /// The answer to a call by `login`, as JSON.
@@ -535,31 +779,17 @@ pub fn call(host: &mut CoreHost, login: &str, call: &str, body: &Value) -> Value
 
 /// Admits the reserve's release at `version`, by the operator's login: the answer.
 pub fn admit(host: &mut CoreHost, deployment: &Deployment, version: &str, widened: bool) -> Value {
-    call(
-        host,
-        "operator-login",
-        "admit_release",
-        &admission(deployment, version, widened),
-    )
+    RESERVE_JOINER.admit(host, deployment, version, widened)
 }
 
-/// Changes the reserve's release by the operator's login (`change_release`): `change` is the change's body, such as
-/// `{"accept": {...}}`.
+/// Changes the reserve's release by the operator's login (`change_release`).
 pub fn change(host: &mut CoreHost, change: Value) -> Value {
-    call(
-        host,
-        "operator-login",
-        "change_release",
-        &json!({ "role": "operator", "provider": PROVIDER, "change": change }),
-    )
+    RESERVE_JOINER.change(host, change)
 }
 
 /// Accepts the reserve's waiting release at `version`.
 pub fn accept(host: &mut CoreHost, version: &str) -> Value {
-    change(
-        host,
-        json!({ "accept": { "version": version, "statement_key": public(&statement_key()) } }),
-    )
+    RESERVE_JOINER.accept(host, version)
 }
 
 /// The router's key of the reserve's tuple from `from` to `to`, each a node in the contracts' form.
@@ -577,64 +807,147 @@ pub fn deposit_tuple() -> Value {
     tuple_key(json!(LEDGER), json!({ "network": BANK }))
 }
 
-/// The reserve granted and its advertisement received over the transport, by the operator's login, then the evidence
-/// floor its declared grade meets set on each of its tuples: each answer of the grant and the advertisement.
+/// The exchange's conversion tuple, COP to USD at its node.
+pub fn conversion_tuple() -> Value {
+    json!({
+        "provider": EXCHANGE,
+        "from": { "node": EXCHANGE_NODE, "asset": { "id": "COP", "decimals": 2 } },
+        "to": { "node": EXCHANGE_NODE, "asset": { "id": EXCHANGE_TO, "decimals": 2 } },
+    })
+}
+
+/// The reserve granted and its advertisement received over the transport ([`Joiner::join`]).
 pub fn join(deployment: &Deployment, host: &mut CoreHost) -> (Value, Value) {
-    let settings = deployment.settings();
-    let (root, operator) = (
-        deployment.root(),
-        deployment.caller("operator-login", Under::Accepted),
-    );
-    let ad = b64(&advertisement(deployment, 0));
-    // A provider's first advertisement is accepted only made after its grant's effect, which is dated at the next whole
-    // second: the one it sends is made three seconds ahead, within the log's skew of its receipt.
-    let fresh = b64(&advertisement(deployment, 3));
-    let answers = serve_calls(host, &settings, move |at| {
-        let grant = https(
-            at,
-            &root,
-            &operator,
-            "grant",
-            &json!({ "role": "operator", "advertisement": ad, "terms": terms() }),
-        );
-        std::thread::sleep(Duration::from_millis(1_100));
-        let advertised = https(
-            at,
-            &root,
-            &operator,
-            "advertise",
-            &json!({ "role": "operator", "advertisement": fresh }),
-        );
-        (grant.expect("answered").1, advertised.expect("answered").1)
-    });
-    assert!(answers.0["done"].is_object(), "the grant: {}", answers.0);
-    assert!(
-        answers.1["done"]["listed"].is_object(),
-        "the advertisement: {}",
-        answers.1
-    );
-    for tuple in [withdrawal_tuple(), deposit_tuple()] {
-        let floor = call(
-            host,
-            "operator-login",
-            "set_setting",
-            &json!({ "role": "operator", "setting": {
-                "setting": "evidence_floor", "tuple": tuple, "grade": 3,
-            } }),
-        );
-        assert!(floor["done"].is_object(), "the evidence floor: {floor}");
-    }
-    answers
+    RESERVE_JOINER.join(deployment, host)
 }
 
 /// The reserve joined, its first release at 1.0.0 admitted, and accepted, as a first release waits for its acceptance.
 pub fn joined_and_admitted(deployment: &Deployment, host: &mut CoreHost) {
-    join(deployment, host);
-    let admitted = admit(host, deployment, "1.0.0", false);
-    assert!(admitted["done"].is_object(), "the admission: {admitted}");
-    let accepted = accept(host, "1.0.0");
-    assert!(accepted["done"].is_string(), "the acceptance: {accepted}");
+    RESERVE_JOINER.joined_and_admitted(deployment, host);
 }
+
+/// The customer's order under `key`, in `session`, on the reserve's private rail: `amount` COP units from its bank's
+/// network to the same network, the destination's account there, withdrawn into its ledger and deposited back out, with
+/// the inputs both its tuples require: the payer's account the withdrawal takes from, the customer's own at the reserve
+/// (policy holds an acceptance's origin account to the payer's accounts in the register), and the beneficiary's the
+/// deposit pays into. The body of intake's `open`.
+pub fn private_rail_order(key: &str, session: &str, amount: &str) -> Value {
+    let endpoint = json!({ "node": { "network": BANK }, "asset": { "id": "COP", "decimals": 2 } });
+    json!({
+        "key": key,
+        "parties": { "requester": CUSTOMER_PARTY, "beneficiary": BENEFICIARY, "payer": CUSTOMER_PARTY },
+        "origin_reserve": PROVIDER,
+        "session": session,
+        "destination": { "reserve": PROVIDER, "node": { "network": BANK }, "account": DESTINATION_ACCOUNT },
+        "route": {
+            "from": endpoint,
+            "to": endpoint,
+            "amount": amount,
+            "objective": { "kind": "lowest_total_cost" },
+        },
+        "inputs": {
+            "payer.bank_account": CUSTOMER_ACCOUNT,
+            "beneficiary.bank_account": DESTINATION_ACCOUNT,
+        },
+    })
+}
+
+/// What intake told the customer of an order through the transport: the session's opening, the order's opening and
+/// its quote, each as the transport answered it.
+#[derive(Debug, Clone)]
+pub struct Quoted {
+    pub session: (u16, Value),
+    pub opened: (u16, Value),
+    pub quoted: (u16, Value),
+}
+
+impl Quoted {
+    /// The order intake opened.
+    pub fn order(&self) -> &str {
+        self.opened.1["order"].as_str().expect("an order")
+    }
+
+    /// The quote's digest, where the order is quoted.
+    pub fn digest(&self) -> Option<&Value> {
+        (self.quoted.1["status"]["status"] == "quoted").then(|| &self.quoted.1["status"]["digest"])
+    }
+}
+
+/// The customer opens its session `session` on its account through the transport, opens [`private_rail_order`] under
+/// `key` in it, and asks for its quote: each answer.
+pub fn quote_order(
+    deployment: &Deployment,
+    host: &mut CoreHost,
+    key: &str,
+    session: &str,
+    amount: &str,
+) -> Quoted {
+    let settings = deployment.settings();
+    let (root, customer) = (
+        deployment.root(),
+        deployment.caller(CUSTOMER, Under::Accepted),
+    );
+    let now = rutent_core_orch::snapshot::Clock::now(&rutent_core_orch::snapshot::SystemClock);
+    // Ten minutes: policy bounds a session to fifteen.
+    let until = rutent_core_orch::snapshot::Reading {
+        seconds: now.seconds + 600,
+        ..now
+    }
+    .timestamp()
+    .expect("a time");
+    let order = private_rail_order(key, session, amount);
+    let session = json!({ "session": session, "account": CUSTOMER_ACCOUNT, "until": until });
+    serve_calls(host, &settings, move |at| {
+        let session = https(at, &root, &customer, "open_session", &session).expect("answered");
+        let opened = https(at, &root, &customer, "open", &order).expect("answered");
+        let quoted = https(
+            at,
+            &root,
+            &customer,
+            "quote",
+            &json!({ "order": opened.1["order"] }),
+        )
+        .expect("answered");
+        Quoted {
+            session,
+            opened,
+            quoted,
+        }
+    })
+}
+
+/// The customer accepts `quoted`'s quote through the transport: the answer.
+pub fn accept_order(deployment: &Deployment, host: &mut CoreHost, quoted: &Quoted) -> (u16, Value) {
+    let settings = deployment.settings();
+    let (root, customer) = (
+        deployment.root(),
+        deployment.caller(CUSTOMER, Under::Accepted),
+    );
+    let body = json!({ "order": quoted.order(), "quote": quoted.digest().expect("a quote") });
+    serve_calls(host, &settings, move |at| {
+        https(at, &root, &customer, "accept", &body).expect("answered")
+    })
+}
+
+/// The results of `provider`'s module the log holds stated, each entry as JSON.
+pub fn results_of(host: &CoreHost, provider: &str) -> Vec<Value> {
+    host.log()
+        .entries()
+        .iter()
+        .filter_map(|(_, entry)| match entry {
+            rutent_contracts::core_internal::Entry::Stated(stated)
+                if stated.attribution.maker().acts.as_str() == provider
+                    && stated.what.statement.as_str() == RESULT_SHAPE =>
+            {
+                serde_json::to_value(stated).ok()
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The shape of a provider's result.
+const RESULT_SHAPE: &str = "urn:rutent:provider-role:result";
 
 /// What the catalogue's snapshot, taken now, says of each of the reserve's tuples: the module version that gives its
 /// figure, where it is in the snapshot, or why it is left out.
