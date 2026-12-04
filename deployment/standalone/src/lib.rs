@@ -362,6 +362,97 @@ fn set_host_check(run: &Run, check: &[String]) -> Result<(), Failed> {
     util::write(&path, pretty)
 }
 
+/// The run's seeds, by key name.
+fn seeds(run: &Run) -> Result<serde_json::Map<String, Value>, Failed> {
+    let path = run.path("secrets/seeds.json");
+    serde_json::from_slice(&std::fs::read(&path).map_err(|e| failed(path.display(), e))?)
+        .map_err(|e| failed(path.display(), e))
+}
+
+/// The run's identity as another deployment's settings name it (`REQ-PRT-1`, `T-030-09`): its name and the public halves
+/// of its keys, never a key's value.
+pub fn identity(run: &Run) -> Result<Value, Failed> {
+    let plan = run.plan()?;
+    let seeds = seeds(run)?;
+    let keys = make::KEYS
+        .iter()
+        .map(|key| {
+            let seed = seeds
+                .get(*key)
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("the run has no seed for {key}"))?;
+            make::public_key(seed)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(json!({ "name": plan.name, "keys": keys }))
+}
+
+/// The core host's settings, read and written back.
+fn with_settings(
+    run: &Run,
+    change: impl FnOnce(&mut Value) -> Result<(), Failed>,
+) -> Result<(), Failed> {
+    let path = run.path("settings.json");
+    let text = std::fs::read_to_string(&path).map_err(|e| failed(path.display(), e))?;
+    let mut settings: Value = serde_json::from_str(&text).map_err(|e| failed(path.display(), e))?;
+    change(&mut settings)?;
+    let pretty = serde_json::to_string_pretty(&settings).map_err(|e| failed(path.display(), e))?;
+    util::write(&path, pretty)
+}
+
+/// Holds the run apart from the deployment `identity` names (the output of [`identity`] for that deployment's run), from
+/// the core host's next start (`T-030-09`): its settings' `deployment.apart_from` gains it, once.
+pub fn hold_apart(run: &Run, identity: &Path) -> Result<(), Failed> {
+    let other: Value = serde_json::from_slice(
+        &std::fs::read(identity).map_err(|e| failed(identity.display(), e))?,
+    )
+    .map_err(|e| failed(identity.display(), e))?;
+    let name = other["name"]
+        .as_str()
+        .ok_or("the identity names no deployment")?
+        .to_owned();
+    with_settings(run, |settings| {
+        let apart = settings
+            .pointer_mut("/deployment/apart_from")
+            .and_then(Value::as_array_mut)
+            .ok_or("the settings hold no deployments apart")?;
+        apart.retain(|held| held["name"] != name.as_str());
+        apart.push(other);
+        Ok(())
+    })
+}
+
+/// The harness's fault (`T-030-09`): from the core host's next start, the run wears the deployment of `other`'s run:
+/// its name (`name`), or its receipts key written to this run's key store under this run's name (`key`).
+pub fn take_identity(run: &Run, other: &Run, what: &str) -> Result<(), Failed> {
+    let theirs = other.plan()?;
+    match what {
+        "name" => with_settings(run, |settings| {
+            settings["deployment"]["name"] = json!(theirs.name);
+            Ok(())
+        }),
+        "key" => {
+            let seed = seeds(other)?
+                .get("receipts")
+                .and_then(Value::as_str)
+                .ok_or("the other run has no receipts seed")?
+                .to_owned();
+            keystore::write_key(run, &run.plan()?, "receipts", &seed)
+        }
+        _ => Err(format!("no identity's part {what}: name or key")),
+    }
+}
+
+/// Puts the run's own name and keys back after [`take_identity`].
+pub fn own_identity(run: &Run) -> Result<(), Failed> {
+    let plan = run.plan()?;
+    with_settings(run, |settings| {
+        settings["deployment"]["name"] = json!(plan.name);
+        Ok(())
+    })?;
+    keystore::reseed(run, &plan)
+}
+
 /// The SHA-256 digest of each of the log's store and copy, and of the evidence store and its copy (each file's
 /// path and bytes, in order), or null where there is none.
 pub fn digest(run: &Run) -> Result<Value, Failed> {
