@@ -971,3 +971,51 @@ core host's crate (`T-030-01`, the row review of #396).
   `components/core-host/tests/check.rs`: the test deployment's settings pass; without `releases`, or with a permission
   the register doesn't know, `check` exits 1 naming it; the directory holds the same paths after each. With
   `Settings::check` not building the registers, the test is red.
+
+## T-030-06: the three-replica state machine, its backup and restore (partial: part 1)
+
+Built by builder C, in three parts (the engineer's split of 2026-12-04, as `T-031-04`'s): (1) the replicas, their spare
+and their hosts' check; (2) the backup and the restore, with the orders held for the operator; (3) the cold store.
+The milestone reviewer's rulings of 2026-12-04 are in the row. The backup window is fixed at 15 minutes
+(`m4-backup-window`, answered 2026-12-01); the row is partial on `vos-storage-bound` alone.
+
+### What part 1 builds
+
+- **A spare, and a recorded replacement** (`F-010`'s `cluster.rs`). The deployment's cluster is three replicas and one
+  spare (`--spares 1`): the spare is in the space, with its key, but not started. `Cluster::replace` brings it in at
+  the leader, and records the agent's replicas (`replicas` in the cluster's directory, written and synced before
+  anything else), so a reattach starts those nodes, never the lost one. The host server takes `Replace` and
+  `Replicas` on its wire.
+- **Each node's host is checked before the node starts** (`EXP-1`'s `G-37`). `ClusterConfig::host_check` names a
+  program run with `RUTENT_STM_NODE` before each node's process; a node whose check fails is not spawned, and the
+  error says which and why. The deployment's check is `rutent-stm-vos-host-check`, beside the host server: Linux
+  x86_64, kernel 6.7 or later, and userfaultfd write-protect (`Facts::assert_jit`).
+- **A degraded start is never silent** (the milestone reviewer's addition, 2026-12-04). A reattach starts the replicas
+  whose hosts pass if they are a majority; for each replica not running, the server writes
+  `rutent-stm-vos-serve: signal: replica health: N of 3 replicas run; ...` to its standard error, which is the core
+  host's log, for `T-033-02` to export. Fewer than a majority is refused, and nothing is left running.
+- **The supervisor** makes the run with `--stm-host-check`, and gains the harness's fault `fail-host RUN NODE` and its
+  undoing `heal-host RUN` (the settings' host check becomes `failing-host` in front of the real one, which every other
+  node still runs); `processes` now gives each process's command line.
+
+### Readings (reversible)
+
+1. **No online snapshot at the pinned VOS.** VOS at `5c789758` has no backup or snapshot command, and its operations
+   guide counts a restored copy of a node's store as a compromised node key. Part 2's backups are the halted export,
+   imported onto fresh nodes (row (2)'s "otherwise").
+2. **The perf map is not checked before a node starts.** `host-check.sh`'s third check needs a node that has run the
+   program; CI runs it on the build host, and each test's end holds every node it started to it (`backend_proof`).
+3. **A fresh cluster with a failing host is refused**, since that node's key can't be made; only a reattach runs on
+   a majority.
+4. **A removed node is not added back.** Provisioning a new spare (a new key in the space) is a runbook step for
+   `T-033-01`; each replica's own host in production is the cluster's address configuration, `T-030-12`'s (the
+   milestone reviewer, 2026-12-04).
+
+### Tests (part 1)
+
+- In `deployment/bdd/tests/replicas.rs`, against the deployment: `replica_host_that_fails_the_host_check_starts_no_node`
+  (`REQ-OPS-3`): node 2's host fails, the core host comes up on replicas 1 and 3 and answers, node 2's process never
+  starts, the replica-health signal names it; healed, all three run, and the spare never does.
+- In `components/stm/vos-program/client/tests/vos_node.rs`, in `stm-vos.yml`:
+  `replica_lost_is_replaced_by_the_spare_and_the_cluster_reattached_runs_on_the_new_replicas` and
+  `node_whose_host_fails_its_check_is_not_started_and_a_reattach_runs_on_the_majority`.
