@@ -227,9 +227,10 @@ fn scenario_files() -> BTreeMap<String, usize> {
 
 /// `M3`'s scenario suite on the deployment (`DEC-18`): each scenario `F-032`'s notes list as run here has its test in
 /// this crate, run through the deployment's transport, with the `verifies:` tags of the `M3` scenario it stands for;
-/// each one not run yet names its reason. The notes' table by file lists every one of `M3`'s scenario files, each with
-/// as many scenarios as the file holds, what they need and why they don't run yet. It runs only where a deployment is
-/// up, with the suite it lists.
+/// each one not run yet names its reason. The notes' table by file lists every one of `M3`'s scenario files, a row for
+/// each thing its scenarios need, the rows together holding as many scenarios as the file does, and why they don't run
+/// yet; a file whose scenarios are partly internal names its internal ones (`T-032-05`). It runs only where a
+/// deployment is up, with the suite it lists.
 // verifies: DEC-18
 #[test]
 fn scenario_suite_runs_against_the_deployment_through_its_transport() {
@@ -269,8 +270,9 @@ fn scenario_suite_runs_against_the_deployment_through_its_transport() {
     }
     assert!(run > 0, "the notes list no scenario run on the deployment");
 
-    // The table by file: a file, how many scenarios it holds, what they need, and why they don't run yet.
-    let mut listed = BTreeMap::new();
+    // The table by file and need: a file, how many of its scenarios need what, and why they don't run yet. A file
+    // whose scenarios need different things has a row for each.
+    let mut needed: BTreeMap<(String, String), usize> = BTreeMap::new();
     for cells in text
         .lines()
         .filter(|l| l.starts_with("| `"))
@@ -291,13 +293,59 @@ fn scenario_suite_runs_against_the_deployment_through_its_transport() {
         );
         assert!(!why.is_empty(), "{file} names no reason");
         assert!(
-            listed.insert(file.to_owned(), count).is_none(),
-            "{file} listed twice"
+            needed
+                .insert((file.to_owned(), needs.to_owned()), count)
+                .is_none(),
+            "{file} listed twice as needing {needs}"
         );
+    }
+    let mut listed: BTreeMap<String, usize> = BTreeMap::new();
+    for ((file, _), count) in &needed {
+        *listed.entry(file.clone()).or_default() += count;
     }
     assert_eq!(
         listed,
         scenario_files(),
-        "the notes' table by file lists each of M3's scenario files with as many scenarios as it holds"
+        "the notes' table by file lists each of M3's scenario files, its rows together holding as many scenarios as it does"
+    );
+
+    // The internal scenarios of a file that also has another row, each named, as a file and its scenarios.
+    let mut named: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for line in text.lines().filter(|l| l.starts_with("- `")) {
+        let mut quoted = line.split('`').skip(1).step_by(2);
+        let Some(file) = quoted.next().filter(|f| f.ends_with(".rs")) else {
+            continue;
+        };
+        let source =
+            std::fs::read_to_string(repository().join("conformance/scenarios/tests").join(file))
+                .unwrap_or_else(|e| panic!("{file}: {e}"));
+        for scenario in quoted {
+            assert!(
+                source.contains(&format!("fn {scenario}(")),
+                "{file} has no scenario {scenario}"
+            );
+            assert!(
+                named
+                    .entry(file.to_owned())
+                    .or_default()
+                    .insert(scenario.to_owned()),
+                "{file}'s {scenario} named twice"
+            );
+        }
+    }
+    let split: BTreeMap<String, usize> = needed
+        .iter()
+        .filter(|((file, needs), _)| {
+            needs == "internal" && needed.keys().any(|(f, n)| f == file && n != "internal")
+        })
+        .map(|((file, _), count)| (file.clone(), *count))
+        .collect();
+    assert_eq!(
+        named
+            .iter()
+            .map(|(file, scenarios)| (file.clone(), scenarios.len()))
+            .collect::<BTreeMap<_, _>>(),
+        split,
+        "each file with internal scenarios and others names its internal ones, as many as its row counts"
     );
 }
