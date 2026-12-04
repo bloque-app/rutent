@@ -1,0 +1,317 @@
+//! A provider's release admitted on the core host (`T-030-16`, part 1): the decided admission over the transport, its
+//! early refusals before the body is read, and its trace in the log.
+//!
+//! These tests stop short of a release the platform admits: that needs a provider granted in the catalogue, which part
+//! 2 (the grant's terms) brings, and a release fixture the platform verifies, which part 4 brings. Their release
+//! assertion is the contract's own fixture, its digests set to the test's binaries, so its signature no longer
+//! verifies and the platform refuses it, or is never called.
+
+mod support;
+
+use std::io::{Read as _, Write as _};
+
+use base64::Engine as _;
+use rutent_contracts::core_internal::{
+    Action, CatalogueChange, Entry, Outcome, ResultFailure, What,
+};
+use rutent_core_host::CoreHost;
+use serde_json::{Value, json};
+use support::{Caller, Deployment, HOST_NAME, Under, https};
+
+/// A deployment whose operator's login holds `change:admit_release`, and whose register lists a provider's login in
+/// the operator's role holding it too: the transport lets that one's body through, and policy refuses it.
+fn deployment(name: &str) -> Deployment {
+    let mut deployment = Deployment::new(name);
+    let registers = &mut deployment.settings["registers"];
+    registers["actors"]
+        .as_array_mut()
+        .expect("the actors")
+        .push(json!({ "acts": "provider-login", "party": "provider-party", "kind": "person", "roles": ["operator"] }));
+    let permissions = registers["permissions"]
+        .as_array_mut()
+        .expect("the permissions");
+    permissions.push(json!({ "acts": "operator-login", "permission": "change:admit_release" }));
+    permissions.push(json!({ "acts": "provider-login", "permission": "change:admit_release" }));
+    deployment
+}
+
+/// The contract's release assertion fixture, its two digests set to `sandboxed`'s and `outside`'s, as bytes.
+fn assertion_of(sandboxed: &[u8], outside: &[u8]) -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../contracts/module-interface/fixtures/valid/release-assertion-of-a-first-release.json",
+    );
+    let mut assertion: Value =
+        serde_json::from_slice(&std::fs::read(path).expect("the fixture")).expect("JSON");
+    let sha = |bytes: &[u8]| rutent_prov::module::wire::sha256(bytes);
+    assertion["statement"]["parts"]["sandboxed"]["digest"]["value"] = json!(sha(sandboxed));
+    assertion["statement"]["parts"]["outside"]["digest"]["value"] = json!(sha(outside));
+    serde_json::to_vec(&assertion).expect("JSON")
+}
+
+/// An `admit_release` body: the assertion and both binaries in base64.
+fn admission(assertion: &[u8], sandboxed: &[u8], outside: &[u8]) -> Value {
+    let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    json!({
+        "role": "operator",
+        "assertion": b64(assertion),
+        "sandboxed": b64(sandboxed),
+        "outside": b64(outside),
+    })
+}
+
+/// The admissions' entries the log holds, in order: each decision's outcome, each effect, each result's outcome.
+fn trace(host: &CoreHost) -> Vec<String> {
+    host.log()
+        .entries()
+        .iter()
+        .filter_map(|(_, entry)| match entry {
+            Entry::Verified(v) => match &v.what {
+                What::Decide { request, .. }
+                    if matches!(
+                        request.action,
+                        Action::ChangeCatalogue {
+                            change: CatalogueChange::AdmitRelease,
+                            ..
+                        }
+                    ) =>
+                {
+                    Some(format!("decide {:?}", v.outcome))
+                }
+                What::Effect {
+                    action:
+                        Action::ChangeCatalogue {
+                            change: CatalogueChange::AdmitRelease,
+                            ..
+                        },
+                    ..
+                } => Some("effect".to_owned()),
+                What::Result { .. } => Some(format!("result {:?}", v.outcome)),
+                _ => None,
+            },
+            Entry::Stated(_) => None,
+        })
+        .collect()
+}
+
+/// Sends a head naming `admit_release` with a body of `length` bytes, and none of the body: the answer, or `None`.
+fn head_only(at: std::net::SocketAddr, root: &[u8], caller: &Caller, length: usize) -> Option<u16> {
+    let mut roots = rustls::RootCertStore::empty();
+    for anchor in rustls::pki_types::pem::PemObject::pem_slice_iter(root) {
+        roots.add(anchor.expect("PEM")).expect("the root");
+    }
+    let chain: Vec<rustls::pki_types::CertificateDer<'static>> =
+        rustls::pki_types::pem::PemObject::pem_file_iter(&caller.chain)
+            .expect("the chain")
+            .collect::<Result<_, _>>()
+            .expect("PEM");
+    let key: rustls::pki_types::PrivateKeyDer<'static> =
+        rustls::pki_types::pem::PemObject::from_pem_file(&caller.key).expect("the key");
+    let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("TLS versions")
+    .with_root_certificates(roots)
+    .with_client_auth_cert(chain, key)
+    .expect("a certificate and its key");
+    let conn = rustls::ClientConnection::new(
+        std::sync::Arc::new(config),
+        rustls::pki_types::ServerName::try_from(HOST_NAME).expect("a name"),
+    )
+    .expect("a connection");
+    let tcp = std::net::TcpStream::connect(at).expect("the transport listens");
+    tcp.set_read_timeout(Some(std::time::Duration::from_secs(20)))
+        .expect("a timeout");
+    let mut stream = rustls::StreamOwned::new(conn, tcp);
+    let head = format!(
+        "POST /v1/admit_release HTTP/1.1\r\nHost: {HOST_NAME}\r\nContent-Length: {length}\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).ok()?;
+    stream.flush().ok()?;
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer);
+    let text = String::from_utf8_lossy(&answer);
+    text.split(' ').nth(1)?.parse().ok()
+}
+
+/// The host started on `deployment`, its transport admitting as the settings say.
+fn serve_admitting<T: Send + 'static>(
+    host: &mut CoreHost,
+    deployment: &Deployment,
+    calls: impl FnOnce(std::net::SocketAddr) -> T + Send + 'static,
+) -> T {
+    use rutent_core_host::transport::{Admission, Limits, Served, Transport, TransportTls, serve};
+    let settings = deployment.settings();
+    let tls = TransportTls::from_settings(&settings).expect("the transport's TLS");
+    let (transport, asked) = Transport::start_admitting(
+        settings.transport.listen,
+        tls,
+        Limits::default(),
+        Admission::from_settings(&settings),
+    )
+    .expect("the transport listens");
+    let address = transport.address();
+    let caller = std::thread::spawn(move || calls(address));
+    let served = serve(host, &asked, || caller.is_finished());
+    assert_eq!(served, Served::Ended);
+    drop(transport);
+    caller.join().expect("the calls ran")
+}
+
+/// The transport's early refusal and policy disagree, and policy's decision wins (the milestone reviewer's L3): a
+/// provider's login the register lists for `change:admit_release` passes the transport, which reads its body, and policy
+/// refuses it, as another party's than the operator's. The refusal is recorded, no effect follows, nothing is admitted.
+// verifies: REQ-AUZ-6, REQ-AUD-1
+#[test]
+fn refused_admission_admits_nothing_and_is_recorded() {
+    let deployment = deployment("release-refused");
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    let (root, provider) = (
+        deployment.root(),
+        deployment.caller("provider-login", Under::Accepted),
+    );
+    let (sandboxed, outside) = (b"sandboxed part".to_vec(), b"outside part".to_vec());
+    let answer = serve_admitting(&mut host, &deployment, move |at| {
+        let body = admission(&assertion_of(&sandboxed, &outside), &sandboxed, &outside);
+        https(at, &root, &provider, "admit_release", &body)
+    });
+    let (status, body) = answer.expect("answered");
+    assert_eq!(status, 200, "the transport let it through: {body}");
+    assert!(
+        body["not_done"]
+            .as_str()
+            .is_some_and(|w| w.contains("NotPermitted")),
+        "{body}"
+    );
+    let trace = trace(&host);
+    assert_eq!(trace.len(), 1, "{trace:?}");
+    assert!(
+        trace[0].starts_with("decide Refused"),
+        "the refusal recorded: {trace:?}"
+    );
+}
+
+/// A caller the register lists for no `change:admit_release` is refused at the header, with nothing of the body read:
+/// a head announcing a gigabyte is answered at once, and nothing is recorded.
+// verifies: REQ-AUZ-1, AC-25
+#[test]
+fn caller_without_the_permission_to_admit_is_refused_before_any_byte_is_read() {
+    let deployment = deployment("release-no-permission");
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    let before = host.log().entries().len();
+    let (root, staff) = (
+        deployment.root(),
+        deployment.caller("staff-login", Under::Accepted),
+    );
+    let status = serve_admitting(&mut host, &deployment, move |at| {
+        head_only(at, &root, &staff, 1 << 30)
+    });
+    assert_eq!(status, Some(403));
+    assert_eq!(host.log().entries().len(), before, "nothing recorded");
+}
+
+/// An admission whose body is over the release's own cap is refused at the cap, unread, and records nothing.
+// verifies: AC-25
+#[test]
+fn admission_body_over_its_cap_is_refused_at_the_cap() {
+    let deployment = deployment("release-cap");
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    let before = host.log().entries().len();
+    let (root, operator) = (
+        deployment.root(),
+        deployment.caller("operator-login", Under::Accepted),
+    );
+    // One byte over the test deployment's cap of 4 MiB.
+    let status = serve_admitting(&mut host, &deployment, move |at| {
+        head_only(at, &root, &operator, 4_194_304 + 1)
+    });
+    assert_eq!(status, Some(413));
+    assert_eq!(host.log().entries().len(), before, "nothing recorded");
+}
+
+/// An admission whose binaries are not the ones its signed assertion states admits nothing and records why: policy's
+/// decision, the effect, then the result `failed_for digest_mismatch`, the platform never called; and it is not
+/// admitted again at the next start.
+// verifies: REQ-AUD-1, REQ-MDL-4
+#[test]
+fn admission_whose_binaries_are_not_the_assertions_admits_nothing_and_records_why() {
+    let deployment = deployment("release-mismatch");
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    let (root, operator) = (
+        deployment.root(),
+        deployment.caller("operator-login", Under::Accepted),
+    );
+    let answer = serve_admitting(&mut host, &deployment, move |at| {
+        let assertion = assertion_of(b"the stated part", b"outside part");
+        let body = admission(&assertion, b"another part", b"outside part");
+        https(at, &root, &operator, "admit_release", &body)
+    });
+    let (_, body) = answer.expect("answered");
+    assert_eq!(body["not_done"], "digest_mismatch", "{body}");
+    let mismatch = format!(
+        "result {:?}",
+        Outcome::FailedFor {
+            why: ResultFailure::DigestMismatch
+        }
+    );
+    let trace = trace(&host);
+    assert_eq!(trace.len(), 3, "{trace:?}");
+    assert!(trace[0].starts_with("decide Permitted"), "{trace:?}");
+    assert_eq!(trace[1..], ["effect".to_owned(), mismatch], "{trace:?}");
+    assert!(host.releases_held().is_empty());
+    drop(host);
+    let host = CoreHost::start(&deployment.settings()).expect("the host starts again");
+    assert!(
+        host.releases_held().is_empty(),
+        "nothing to admit again, nothing held"
+    );
+    assert!(
+        !deployment.dir.join("host/releases/acme-co").exists(),
+        "a mismatched release isn't kept"
+    );
+}
+
+/// Each admission reaches the log before the platform admits: policy's decision, then the effect, and the result only
+/// after the platform answered, here its refusal of an assertion whose signature no longer verifies. The release is
+/// kept in the store and its copy all the same, as the platform's evidence.
+// verifies: REQ-AUD-1, INV-7
+#[test]
+fn each_admission_reaches_the_log_before_the_platform_admits() {
+    let deployment = deployment("release-order");
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    let (root, operator) = (
+        deployment.root(),
+        deployment.caller("operator-login", Under::Accepted),
+    );
+    let (sandboxed, outside) = (b"sandboxed part".to_vec(), b"outside part".to_vec());
+    let answer = serve_admitting(&mut host, &deployment, move |at| {
+        let body = admission(&assertion_of(&sandboxed, &outside), &sandboxed, &outside);
+        https(at, &root, &operator, "admit_release", &body)
+    });
+    let (_, body) = answer.expect("answered");
+    assert_eq!(body["not_done"], "refused_by_the_platform", "{body}");
+    let refused = format!(
+        "result {:?}",
+        Outcome::FailedFor {
+            why: ResultFailure::RefusedByThePlatform
+        }
+    );
+    let trace = trace(&host);
+    assert_eq!(trace.len(), 3, "{trace:?}");
+    assert!(trace[0].starts_with("decide Permitted"), "{trace:?}");
+    assert_eq!(trace[1..], ["effect".to_owned(), refused], "{trace:?}");
+    for root in ["host/releases", "copies/releases"] {
+        assert!(
+            deployment
+                .dir
+                .join(root)
+                .join("acme-co/1.4.2/assertion")
+                .exists(),
+            "kept in {root}"
+        );
+    }
+}
+
+// The rule that an admission whose effect has no result is held at start is held by `releases`'s own test
+// (`admission_whose_effect_has_no_result_is_held_at_start`, `src/releases.rs`): a crash between an effect and its result
+// can't be planted from outside the host.

@@ -370,6 +370,12 @@ pub enum CatalogueChange {
     /// listing). Its `provider` is the caller's own party, as a listing's is. Policy decides it under a permission of its
     /// own, held to the deployment operator's logins.
     DelistPublicNetwork,
+    /// Admitting a provider's release to the platform: its signed assertion and the binaries it states
+    /// (`Platform::admit`, `T-013-10`), a decided change of its own on the core host (`T-030-16`). It names the provider
+    /// and the release's version. Core carries it out only on a permitted effect, and records its result after: `done`
+    /// where the platform admitted it, `failed_for` where a binary's digest wasn't the assertion's or the platform
+    /// refused it. Policy decides it under a permission of its own (`change:admit_release`).
+    AdmitRelease,
 }
 
 /// The platform's lifecycle actions on a module release, each a [`CatalogueChange`] of its own, which Core carries
@@ -432,6 +438,7 @@ impl CatalogueChange {
         matches!(
             self,
             CatalogueChange::AcceptModule
+                | CatalogueChange::AdmitRelease
                 | CatalogueChange::RevokeRelease
                 | CatalogueChange::MarkStale
                 | CatalogueChange::DeclareExploited
@@ -3671,6 +3678,17 @@ pub enum MoveOutcome {
     Failed,
 }
 
+/// Why an effect's result failed, where the result names it ([`Outcome::FailedFor`], `T-030-16`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultFailure {
+    /// A binary the admission carried isn't the one its release's signed assertion states, by digest: the platform
+    /// was never called.
+    DigestMismatch,
+    /// The platform refused the admission.
+    RefusedByThePlatform,
+}
+
 /// How what a verified entry records came out. Schema: `urn:rutent:core-internal:verified-entry#/$defs/outcome`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
@@ -3693,6 +3711,12 @@ pub enum Outcome {
     Done {},
     /// It failed.
     Failed {},
+    /// It failed, for a reason the result names (`T-030-16`): a result's alone, never another entry's, so a refused
+    /// admission reads apart from a crash between its effect and its result.
+    FailedFor {
+        /// Why.
+        why: ResultFailure,
+    },
     /// The request went unanswered.
     Unanswered {},
     /// Something rutent saw or did on its own: an item handed over, a comparison, a measure, a raise, a record.

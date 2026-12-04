@@ -39,6 +39,7 @@ pub mod notices;
 pub mod platform;
 pub mod policy;
 pub mod ports;
+pub mod releases;
 pub mod settings;
 pub mod stores;
 pub mod timer;
