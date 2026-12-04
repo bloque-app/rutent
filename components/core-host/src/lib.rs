@@ -22,13 +22,14 @@
 //! | the registers | the settings' registers; filings forwarded to Core's sources; the holding register with each asset | [`policy`], [`holding`] |
 //! | fresh identifiers | 128 bits from the operating system | [`fresh`] |
 //! | the keys | four, resolved by name from the key store, none another | [`keys`] |
-//! | settings | one file, no unknown field | [`settings`] |
+//! | settings | one file, no unknown field; the operator's settings it starts with set through the operator's decided command | [`settings`], [`first_start`] |
 //! | Core's schedule | a timer on the thread that holds Core, between callers' calls: one tick at a time, the first at start-up, a long tick or failures in a row a signal | [`timer`] |
 //! | callers | `core-internal`'s commands and reads, and the `intake` contract's order calls, as JSON over HTTPS, each caller's certificate chained to the operator's root through an accepted intermediate and naming its login; a revoked login reaches nothing | [`transport`], [`calls`], [`intake`] |
 //!
 //! Nothing test-only reaches this crate, and nothing of ours depends on it (`tools/boundary-check`).
 
 pub mod calls;
+pub mod first_start;
 pub mod fresh;
 pub mod holding;
 pub mod host;

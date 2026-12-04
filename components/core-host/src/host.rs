@@ -137,6 +137,9 @@ pub enum StartRefused {
     /// The timer's settings: a period of zero, or longer than the shortest cadence above zero of Core's jobs, or a
     /// bound of zero periods (`T-030-04`).
     Tick(crate::timer::TickRefused),
+    /// One of the operator's settings the deployment starts with wasn't set: refused by policy or by its target, or
+    /// not recorded (`T-030-14`).
+    FirstStart(String),
 }
 
 impl std::fmt::Display for StartRefused {
@@ -508,6 +511,9 @@ impl CoreHost {
         host.revocations = crate::calls::Revocations::recorded(host.log.borrow().entries());
         host.revocations_in_force()
             .map_err(StartRefused::Revocations)?;
+        // 11. The operator's settings the deployment starts with, each the log doesn't hold yet set through the
+        //     operator's decided command over the transport's own entry point (`T-030-14`).
+        host.set_first_settings(&settings.first_start)?;
         Ok(host)
     }
 
@@ -852,6 +858,21 @@ impl CoreHost {
     /// Core's segments, to read.
     pub fn segments(&self) -> &Segments {
         &self.segments
+    }
+
+    /// The operator's settings in force, as the log's decided changes set them (`T-020-49`).
+    pub fn operator_settings(&self) -> &rutent_core_orch::settings::Settings {
+        &self.settings
+    }
+
+    /// The router's bounds Core routes and quotes under: the deployment's own, with the operator's settings over them.
+    pub fn bounds(&self) -> &PolicyBounds {
+        &self.bounds
+    }
+
+    /// Core's catalogue, to read: its public nodes among the rest.
+    pub fn catalogue(&self) -> &Catalogue {
+        &self.catalogue
     }
 
     /// How many of the log's inputs the state machine was fed.

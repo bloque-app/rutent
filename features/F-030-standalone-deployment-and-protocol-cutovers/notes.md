@@ -865,3 +865,90 @@ standing prices hold none for the withdrawal):
 **Rule-off.** With the pricing answers left in the offer's search, `acceptance_cites_the_withdrawal_asked_after_the_shortlist`
 went red. With the pricing pass switched off, all three others went red; the restored tree was green, and so was the rest of
 `core-orch`'s suite, whose deployments hold a standing price for the withdrawal and so ask nothing more.
+
+## T-030-14: the deployment's live calls and settings
+
+Built by builder A, after `T-030-15` (#386) and `T-030-04` (#385), which also edit `components/core-host/`.
+
+### What is built
+
+- **(2) The operator's settings the deployment starts with.** A new settings section, `first_start`, names a login
+  (`by`), each exchange tuple's slippage limit (`slippage_limits`, `REQ-QTE-9`) and each public node's settings
+  (`public_nodes`: listed or not, and its confirmations where the operator sets them). These are the values the scenario
+  assembly held for the scenarios (`F-024`'s notes). At start-up, after Core reopens, its releases are admitted again
+  and the revocation list is read, the host sends each one the log holds no setting for, for its tuple or node, as a
+  `set_setting` call by that login through the transport's own entry point (`CoreHost::answer`, `T-030-03`). So the
+  revocation list, the register's roles and policy's decision all apply as for a call from outside, and the log holds
+  the decision, the effect and its result (`T-020-49`). After the first start Core's reopen rebuilds them from the log,
+  and a later change is the operator's own `set_setting` over the transport. A refusal stops the start
+  (`StartRefused::FirstStart`), so the deployment never runs on settings its operator wrote but policy didn't permit.
+- **(1) Reapply and the record retry** were already Core's when this row started. `T-020-61`'s round 3 moved
+  `reapply_catalogue_settings` into `settings::listing`'s join, and `sync_record_retry` into Core's settings
+  (`Targets::segments`). Core's reopen lists the host's holding accounts first, the deployment's own catalogue edit,
+  and applies the settings it rebuilds from the log after them (steps 1 and 2). A setting set live reaches the
+  catalogue, the segments' record retry and the rest through the whole `Targets` the host's `set_setting` hands Core.
+  This row's reapply test checks the first against the core host. The host makes no other catalogue edit today.
+- **Read access for tests and the signals to come:** `CoreHost::operator_settings`, `CoreHost::bounds` (the bounds Core
+  routes and quotes under) and `CoreHost::catalogue`.
+- **One edit outside the row's `Edits`:** `deployment/standalone/src/make.rs`, `T-030-02`'s code. `first_start` is a
+  required settings section, so the settings `rutent-standalone make` writes would otherwise be refused by the core
+  host (`missing field first_start`). It now writes the section with nothing to set, by the operator's login, so the
+  first start sends no call. The row's `Edits` name only `components/core-host/`, since `T-030-02`'s deployment
+  merged after the row was planned.
+- **And `T-030-16`'s `releases` section there too** (the engineer, 2026-12-04): `m4`'s deployment run failed on it
+  from #392's merge (run 47292675005, `missing field releases`), so `make` writes it as the core host's test
+  deployment does. A guard that reads what `make` writes on every change, so the next required section fails its own
+  change, follows in a change of its own: through the core host's binary, since nothing of ours depends on the core
+  host's crate (`T-030-01`).
+
+### Readings (reversible)
+
+- **"At its first start" is per setting:** each one is set at the first start that finds the log holding none for its
+  tuple or node. A start that stopped halfway through sets the rest the next time, and a tuple added to the file
+  later is set at the next start. A value in the file that differs from the log's is named on the standard error and
+  left to the log: the operator changed it since, through policy, and the file doesn't overrule a decided change.
+- **The login is the settings':** `first_start.by` must be listed in the operator's role and hold
+  `setting:slippage_limit` and `setting:public_node` where those lists aren't empty. Core itself can't set them: the
+  register lists Core in the `core` role alone, which the transport refuses, and a rule-off that asks as Core turns
+  every test red.
+- **The example file sets none, nor do the settings `rutent-standalone make` writes** (`T-030-02`'s deployment, by
+  the operator's login). The launch values (each network's confirmations under `DEC-13`, each exchange
+  tuple's limit) belong to the first corridor's providers (`T-031-04` to `T-031-07`).
+
+### What isn't here, and where it goes
+
+- **A node listed by the deployment after Core's reopen.** The host's only edit that lists a node is the
+  holding-account register's, inside Core's reopen. `T-030-16`'s releases, admitted live or again at start-up (step
+  9), change the catalogue's advertisements and list no node, so no operator listing needs putting back after them. A
+  wallet a release installs, listing its node, isn't built yet; whatever builds it must call
+  `Settings::apply_listings` after it.
+- **A route quoted under the limit.** The test checks the bounds Core hands the router. A quote bounded by the limit
+  needs a priced exchange in the core host, and the first one is `T-030-02`'s deployment with the corridor's providers.
+
+### Tests and rule-offs
+
+The three named tests are in `components/core-host/tests/live_settings.rs`:
+- `slippage_limit_from_the_deployments_settings_is_set_through_a_permitted_decision_and_bounds_the_router` (refused
+  without the permission, then set, then rebuilt after a restart and not set again);
+- `public_node_settings_from_the_deployments_settings_survive_a_restart` (set, rebuilt, and an operator's change over
+  the transport standing over the file's after the next start);
+- `catalogue_edit_by_the_deployment_is_followed_by_cores_reapply` (a node the register lists stays off the public list
+  the operator took it off, at the first start and after a restart).
+
+**Rule-offs.** Each rule switched off alone, the three tests run, the file restored and touched
+(`builder-a/ruleoffs/run-030-14.py` in the agents' folder, outside the repository).
+
+| Rule switched off | Tests that went red |
+|---|---|
+| the first start's settings are set | all three |
+| a slippage limit the log holds isn't sent again | the slippage test |
+| a public node the log holds isn't sent again (and the log's value stands) | the public-node test, the reapply test |
+| a refusal stops the start | the slippage test |
+| the register's edit made inside Core's reopen, before its settings | the reapply test |
+| the setting asked by the settings' login, not by Core | all three |
+
+**Local checks** (on `m4` `d44fd4e6`): fmt; clippy `-D warnings` over
+`rutent-core-host` and `rutent-boundary-check`, every target, and over `deployment/`'s workspace; `rutent-standalone
+make`'s settings read by `rutent-core-host restore` (refused without `first_start`); every `rutent-core-host` test binary;
+`rutent-boundary-check`; licence-check; `cargo doc -p rutent-core-host` with `-D warnings`; plan-check and tag-check,
+strict, 0 findings; plan-names in report mode, 0 findings.
