@@ -196,3 +196,92 @@ fn grant_whose_kept_terms_are_missing_or_altered_refuses_the_reopen() {
         }
     }
 }
+
+/// `terms()` with another party.
+fn terms_of(party: &str) -> Value {
+    let mut terms = terms();
+    terms["party"] = json!(party);
+    terms
+}
+
+/// Grants the provider by `login`, under `terms`: the answer.
+fn grant_by(deployment: &Deployment, host: &mut CoreHost, login: &str, terms: Value) -> Value {
+    let settings = deployment.settings();
+    let (root, caller) = (deployment.root(), deployment.caller(login, Under::Accepted));
+    let ad = advertisement(deployment, 0);
+    serve_calls(host, &settings, move |at| {
+        https(
+            at,
+            &root,
+            &caller,
+            "grant",
+            &json!({ "role": "operator", "advertisement": ad, "terms": terms }),
+        )
+        .expect("answered")
+        .1
+    })
+}
+
+/// The parties of the provider's grants, sorted.
+fn parties(host: &CoreHost) -> Vec<String> {
+    let mut parties: Vec<String> = host
+        .catalogue()
+        .grants_of_provider(PROVIDER)
+        .iter()
+        .map(|g| g.party().to_owned())
+        .collect();
+    parties.sort();
+    parties
+}
+
+/// A grant policy refuses signs and keeps no terms (the row review of #395, H1): a login without the permission asks
+/// for a grant to another party, is refused, and after a restart the provider's grant still carries the terms the
+/// permitted grant kept, and the log holds no terms of the refused one.
+// verifies: NFR-6, REQ-AUZ-6
+#[test]
+fn refused_grant_changes_nothing_a_restart_reads() {
+    let deployment = Deployment::new("grant-refused");
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    granted(&deployment, &mut host);
+    let refused = grant_by(&deployment, &mut host, "staff-login", terms_of("mallory"));
+    assert!(refused["not_done"].is_string(), "{refused}");
+    let stated_terms = host
+        .log()
+        .entries()
+        .iter()
+        .filter(|(_, e)| matches!(e, Entry::Stated(s) if s.what.statement.as_str() == GRANT_TERMS_SHAPE))
+        .count();
+    assert_eq!(stated_terms, 1, "the permitted grant's terms alone");
+    drop(host);
+    let host = CoreHost::start(&deployment.settings()).expect("the host reopens");
+    let parties = parties(&host);
+    assert!(!parties.is_empty(), "granted again on reopen");
+    assert!(parties.iter().all(|p| p == "acme"), "{parties:?}");
+}
+
+/// Each grant reopens on its own terms (the row review of #395, M1): a provider granted twice, under two parties, comes
+/// back with both, not both under the later's.
+// verifies: NFR-6
+#[test]
+fn each_grant_reopens_on_its_own_terms() {
+    let deployment = Deployment::new("grant-twice");
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    granted(&deployment, &mut host);
+    // A grant's effect is dated at a whole second: the second grant falls in a later one.
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    let second = grant_by(
+        &deployment,
+        &mut host,
+        "operator-login",
+        terms_of("acme-two"),
+    );
+    assert!(second["done"].is_object(), "{second}");
+    let before = parties(&host);
+    assert!(
+        before.contains(&"acme".to_owned()) && before.contains(&"acme-two".to_owned()),
+        "{before:?}"
+    );
+    drop(host);
+    let host = CoreHost::start(&deployment.settings()).expect("the host reopens");
+    assert_eq!(parties(&host), before, "each grant under its own terms");
+}
