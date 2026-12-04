@@ -978,8 +978,9 @@ The engineer's rulings: 2026-12-03 (b), and 2026-12-04 items 7 to 9 and 12(2) (`
   The floor allows a cadence equal to the window, the default (an hour each). There a price lapses at the window just
   as the next refresh is due, and a tick runs that refresh only once its job is due and the tick comes round. So for a
   few seconds each cycle, from the lapse to the next tick that refreshes, the tuple is quoted from nothing and the
-  router cuts it. That is the trade of item 7: a price never outlives the window. An operator who wants no gap sets the
-  window longer than the cadence (the row review of #431, a remark).
+  router cuts it. That is the trade of item 7: a price never outlives the window. No setting closes the gap under that
+  floor: closing it would need a cadence shorter than the window, which the floor refuses, live and at start (the row
+  review of #431, a remark; the wording corrected by its second L1).
 - **Settings:** `prices { validity_seconds }`. It's optional and defaults to an hour, the job's default cadence, so
   settings that name no window still start. `rutent-standalone make` writes it, an hour (the engineer's rule of
   2026-12-04: a part that adds a core-host setting updates `deployment/standalone/src/make.rs` in the same change; an
