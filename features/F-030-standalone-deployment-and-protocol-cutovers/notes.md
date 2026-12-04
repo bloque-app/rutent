@@ -239,7 +239,8 @@ Tests: `production_assembly_depends_on_no_test_only_crate_or_feature` (the fixtu
 - **The drill against the deployment.** The row's done-when asks for it, but the deployment is `T-030-02`, which waits
   on this row. Raised to the engineer (`ALERTS.md`), with the default that `T-030-02` runs the drill against the
   deployment and records its run id here, and this row stays open (partial) until then. Its tests pass in CI against
-  the core host.
+  the core host. Ran against the deployment in `T-030-02`'s first part: `deployment.yml` run 47201799661 (`T-030-02`'s
+  section below).
 - **The publication point hosted in the production account, the copies kept off the core host's host, and every
   volume encrypted at rest:** `T-030-12`'s (`m4-deploy-account`).
 - **The copies' lag as a signal:** `T-033-02`.
@@ -714,7 +715,7 @@ In `components/stm/vos-program/client/tests/vos_node.rs`, on Linux in `stm-vos.y
 take an order and stop whole; an import and a one-replica harness are refused on their directory; a new harness
 reattaches them; they take a second order while one replica is down; that replica catches up).
 
-**CI run:** `deployment.yml` run id (builder C fills it in); `stm-vos.yml` run id (builder C fills it in).
+**CI runs**, at `bf1043f5`: `deployment.yml` (job `standalone`, three replicas on VOS), run 47201799661, every test above passed, `T-030-05`'s two drill tests among them; `stm-vos.yml`, run 47201799573, the reattach test among them.
 
 **Local checks** (macOS, on `db2eb87f`): the deployment's workspace's fmt, clippy (`-D warnings`) and `cargo doc`
 (`-D warnings`); the VOS client and host server's clippy and the client's `cargo doc` (`--features vos`; compiled, not
