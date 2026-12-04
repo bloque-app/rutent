@@ -587,10 +587,35 @@ impl CoreHost {
                 .accepted_advertisement(maker)
                 .map(|a| a.commitment)
         };
-        // The deployment installs no advertisement beside the log, and holds no grant terms of its own yet: a log
-        // holding a grant whose terms the deployment doesn't hold refuses to reopen (`RelistRefused::NotReplayed`),
-        // failing closed. The grants' terms come with the first corridor's providers (`m4-first-corridor`).
-        let terms = |_: &str, _: &str, _: rutent_prov::catalogue::Instant| None;
+        // Each provider's grant terms, read back from the operator's kept `grant-terms` statements and held to the log's
+        // commitments (`T-030-16`). Terms missing or altered here hand the rebuild nothing, and it skips the grant: the
+        // provider comes back ungranted, failing closed (the evidence store and the log refuse such terms before this).
+        let mut kept_terms = BTreeMap::new();
+        for (_, entry) in &history {
+            if let Entry::Stated(stated) = entry
+                && stated.what.statement.as_str()
+                    == rutent_contracts::core_internal::GRANT_TERMS_SHAPE
+                && let Some(Some(kept)) =
+                    KeptStatements::kept(&mut self.kept, &stated.commitment).ok()
+                && let Some(bytes) = rutent_core_audit::receipts::store::bearing_out(&kept)
+                && let Ok(statement) = serde_json::from_slice::<
+                    rutent_contracts::provider_role::Statement<
+                        rutent_contracts::core_internal::GrantTerms,
+                    >,
+                >(&bytes)
+                && statement.shape == rutent_contracts::core_internal::GRANT_TERMS_SHAPE
+            {
+                kept_terms.insert(
+                    statement.statement.provider.as_str().to_owned(),
+                    statement.statement,
+                );
+            }
+        }
+        let terms = move |provider: &str, decider: &str, at: rutent_prov::catalogue::Instant| {
+            kept_terms
+                .get(provider)
+                .and_then(|terms| crate::grants::platform_terms(terms, decider, at))
+        };
         let mut joined = |_: &mut Catalogue, _: &[u8]| {};
         let registers = Rc::clone(&self.deployed.registers);
         let holdings = Rc::clone(&self.holdings);

@@ -44,6 +44,15 @@
   `What::Result` or `Outcome::Failed` would touch every one of the 52 and 65 files that build them. Fixtures: a decision
   request to admit a release, a result failed for a digest mismatch. A shape change inside this unreleased major, no new
   version. The relation count is unmoved. (DEC-4, DEC-20, T-030-16)
+- `T-030-16`, part 2 (the engineer's ruling of 2026-12-04, item 6; `NFR-6`): the operator's statement of a grant's terms,
+  `grant-terms` (`GrantTerms`, shape `GRANT_TERMS_SHAPE`): the provider, its party, the grant's expiry, the categories it
+  is granted in (provider-role's, at least one, each once) and the reversal capacity checked for it (`DEC-11`: its bond,
+  its ceiling never above the bond, who checked it and when), which `change_catalogue` doesn't carry. Kept in the
+  evidence store and stated about nothing beside the grant's effects, so a Core that reopens hands the terms back to
+  its catalogue's rebuild. The Rust rules "a grant's terms name at least one category, each once" and "a grant's
+  reversal ceiling is never above its bond". Fixtures: a reserve's terms; terms with a ceiling above the bond (a Rust
+  rule) and terms in no category. A shape change inside this unreleased major, no new version. (DEC-4, DEC-20,
+  T-030-16)
 
 ## 2.0.0
 - `T-020-69`, what `M3`'s last checks routed to `M4` (`REQ-AUZ-1`, `REQ-OPS-1`, `THR-3`). Breaking: the log admits

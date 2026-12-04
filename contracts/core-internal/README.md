@@ -581,6 +581,9 @@ accepted, so a fixture breaking two rules can't pass on its first refusal (`T-02
   of the review agent's report on #382). Neither carries who revoked: the list
   changes only through the deployment's reviewed path, and a decided `revoke_login` is a later row. No relation reads
   either.
+- **A grant's terms** (`grant-terms`, `T-030-16`): the operator's statement of what `change_catalogue` doesn't carry of a
+  grant (the party, the expiry, the categories, the reversal capacity), kept and stated about nothing beside the grant's
+  effects, read back by a Core that reopens. No relation reads it: the kept bytes are held to the log's commitment.
 - **A release's admission** (`admit_release`, `T-030-16`): a catalogue change about one release, decided under its own
   permission, its effect appended before the platform admits and its result after: `done`, or `failed_for` with its
   reason (`digest_mismatch`, `refused_by_the_platform`). `failed_for` is a result's outcome alone.
