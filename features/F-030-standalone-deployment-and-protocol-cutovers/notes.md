@@ -901,7 +901,8 @@ Built by builder A, after `T-030-15` (#386) and `T-030-04` (#385), which also ed
   `setting:slippage_limit` and `setting:public_node` where those lists aren't empty. Core itself can't set them: the
   register lists Core in the `core` role alone, which the transport refuses, and a rule-off that asks as Core turns
   every test red.
-- **The example file sets none.** The launch values (each network's confirmations under `DEC-13`, each exchange
+- **The example file sets none, nor do the settings `rutent-standalone make` writes** (`T-030-02`'s deployment, by
+  the operator's login). The launch values (each network's confirmations under `DEC-13`, each exchange
   tuple's limit) belong to the first corridor's providers (`T-031-04` to `T-031-07`).
 
 ### What isn't here, and where it goes
@@ -934,7 +935,8 @@ The three named tests are in `components/core-host/tests/live_settings.rs`:
 | the register's edit made inside Core's reopen, before its settings | the reapply test |
 | the setting asked by the settings' login, not by Core | all three |
 
-**Local checks** (on `m4` `acfdd718`): fmt; clippy `-D warnings` over
-`rutent-core-host` and `rutent-boundary-check`, every target; every `rutent-core-host` test binary;
+**Local checks** (on `m4` `d44fd4e6`): fmt; clippy `-D warnings` over
+`rutent-core-host` and `rutent-boundary-check`, every target, and over `deployment/`'s workspace; `rutent-standalone
+make`'s settings read by `rutent-core-host restore` (refused without `first_start`); every `rutent-core-host` test binary;
 `rutent-boundary-check`; licence-check; `cargo doc -p rutent-core-host` with `-D warnings`; plan-check and tag-check,
 strict, 0 findings; plan-names in report mode, 0 findings.
