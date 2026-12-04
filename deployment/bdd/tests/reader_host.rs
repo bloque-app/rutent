@@ -149,8 +149,11 @@ fn reader_hosts_port_answers_cores_network_and_refuses_any_other() {
 fn reader_host_sees_cores_own_address_through_the_deployments_path() {
     let deployment = Deployment::from_env();
     deployment.up();
+    // Only the links this test's listing made: another test's probe with Core's own certificate is logged as a link
+    // from Core that Core never opened (the row review of #426's remark).
+    let before = deployment.links_from_core().len();
     deployment.list_the_reader();
-    let links = deployment.links_from_core();
+    let links = deployment.links_from_core().split_off(before);
     assert!(!links.is_empty(), "Core's link reached the reader host");
     let opened: Vec<String> = deployment
         .core_host_log()
