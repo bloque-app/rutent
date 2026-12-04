@@ -1,5 +1,9 @@
 //! The core host (`T-030-01`): `rutent-core-host SETTINGS`, where `SETTINGS` is the deployment's settings file.
 //!
+//! `rutent-core-host check SETTINGS` reads the settings and holds them to what the host holds them to before it
+//! touches anything ([`Settings::check`]), and exits: 0 where they pass, 1 where not, saying why. It opens no store, key
+//! or socket and writes nothing, so the settings a deployment writes are checked on every change.
+//!
 //! `rutent-core-host restore SETTINGS` restores the log, the evidence store and the checkpoint store from their copies
 //! onto a volume that lost them (`T-030-05`'s drill), and exits; the host is then started as on any other day, and its
 //! start runs the log's own checks over what was restored before Core takes a call.
@@ -19,8 +23,9 @@ fn main() -> ExitCode {
     let (restoring, path) = match args.as_slice() {
         [path] => (false, path),
         [verb, path] if verb == "restore" => (true, path),
+        [verb, path] if verb == "check" => return check(std::path::Path::new(path)),
         _ => {
-            eprintln!("usage: rutent-core-host [restore] SETTINGS");
+            eprintln!("usage: rutent-core-host [restore | check] SETTINGS");
             return ExitCode::from(2);
         }
     };
@@ -89,5 +94,24 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Served::Ended => ExitCode::SUCCESS,
+    }
+}
+
+/// `rutent-core-host check SETTINGS`: the settings read and checked, nothing else touched.
+fn check(path: &std::path::Path) -> ExitCode {
+    match Settings::read(path).and_then(|settings| settings.check()) {
+        Ok(()) => {
+            eprintln!("{}: the core host's settings", path.display());
+            ExitCode::SUCCESS
+        }
+        // A file that can't be read names its path already.
+        Err(e @ rutent_core_host::settings::SettingsError::Read(..)) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+        Err(e) => {
+            eprintln!("{}: {e}", path.display());
+            ExitCode::FAILURE
+        }
     }
 }
