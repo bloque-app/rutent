@@ -124,6 +124,46 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             leaf.key_pem().as_bytes(),
         )?;
     }
+    // The reader host's leaves a rotation swaps in (`T-030-07` (4)), issued now, since nothing is issued once the run is
+    // made: its first leaf kept to swap back, a next one under the same intermediate for the same names, and one for
+    // the same names under another root, which Core must refuse. And a caller under that other root, naming the
+    // operator's login, which the reader host must refuse on its link.
+    for at in ["pem", "key.pem"] {
+        let (from, to) = match at {
+            "pem" => ("certs/reader-host.pem", "certs/reader-host.first.pem"),
+            _ => (
+                "secrets/reader-host.key.pem",
+                "secrets/reader-host.first.key.pem",
+            ),
+        };
+        let bytes = std::fs::read(run.path(from)).map_err(|e| failed(from, e))?;
+        write_secret(&run.path(to), &bytes)?;
+    }
+    let other_root = ca::authority("standalone other root", None)?;
+    let other_intermediate = ca::authority("standalone other intermediate", Some(&other_root))?;
+    for (name, issuer) in [
+        ("reader-host.next", &intermediate),
+        ("reader-host.other-ca", &other_intermediate),
+    ] {
+        let leaf = ca::leaf(issuer, &["reader-host", "localhost", READER_SUBJECT], &[])?;
+        write(
+            &run.path(&format!("certs/{name}.pem")),
+            ca::chain(&leaf, issuer),
+        )?;
+        write_secret(
+            &run.path(&format!("secrets/{name}.key.pem")),
+            leaf.key_pem().as_bytes(),
+        )?;
+    }
+    let stranger = ca::caller(&other_intermediate, CALLERS[0].1)?;
+    write(
+        &run.path("callers/stranger.pem"),
+        ca::chain(&stranger, &other_intermediate),
+    )?;
+    write_secret(
+        &run.path("callers/stranger.key.pem"),
+        stranger.key_pem().as_bytes(),
+    )?;
     let mut callers = serde_json::Map::new();
     for (known_as, login, _, _) in CALLERS {
         let leaf = ca::caller(&intermediate, login)?;
