@@ -48,7 +48,8 @@
             "trail",
             "resource",
             "evidence",
-            "filed_order"
+            "filed_order",
+            "advertised_versions"
           ]
         }
       },
@@ -156,6 +157,21 @@
           },
           "then": {
             "$ref": "#/$defs/reads_filed_order"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "advertised_versions"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/reads_advertised_versions"
           }
         }
       ]
@@ -288,6 +304,19 @@
         "requester": {
           "description": "The party that filed the request: the order's requester, which policy holds an agent's party to (REQ-AUZ-8, T-021-16).",
           "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "reads_advertised_versions": {
+      "description": "The protocol version each provider's accepted advertisement is at, and when it was made: the operator's, for its cutover runner's report (REQ-PRT-4, T-030-08).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "const": "advertised_versions"
         }
       }
     }

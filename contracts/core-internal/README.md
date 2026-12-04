@@ -702,6 +702,11 @@ These are defaults taken where the row left a choice open. Each is reversible by
   recorded state and age and nothing else: the operator reads it without a permission, its customer reads its own,
   and no provider reads it. A permission over the trail or over the order covers it. `T-021-02`'s policy allows
   the operator's and the customer's `order_state` reads; `T-020-08` serves them.
+- **The advertised versions** (`REQ-PRT-4`, `T-030-08`). `Reads::AdvertisedVersions {}` (`kind:
+  advertised_versions`) reads the protocol version each provider's accepted advertisement is at, and when it was made,
+  for the operator's cutover runner: the operator reads it without a permission, through a login the register lists
+  for it (`read_advertised_versions`), and no other role reads it. The log holds an advertisement as its commitment,
+  never its body, so no entry is the reading, and the core host serves it from the catalogue.
 - **A part's standing** (`T-020-01`, `T-020-10`, `T-020-11`). The rows about what a part may still take read one
   reading of the log's inputs (`standing`): each of the order's inputs goes through the state machine's published
   transition rules (`state_machine::rules`), dispatched by kind as `CMP-STM` dispatches them, and an input they don't
