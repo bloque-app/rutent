@@ -86,7 +86,22 @@ impl Deployment {
             "RUTENT_STANDALONE names no run: these tests run against a standalone deployment that is up \
              (deployment/standalone/README.md)",
         );
-        let path = Path::new(&run).join("harness.json");
+        Deployment::at(Path::new(&run))
+    }
+
+    /// The second deployment, side by side with the first (`T-030-09`): the run `RUTENT_STANDALONE_OTHER` names. The
+    /// first is the test deployment's identity, this one production's.
+    pub fn other_from_env() -> Deployment {
+        let run = std::env::var_os("RUTENT_STANDALONE_OTHER").expect(
+            "RUTENT_STANDALONE_OTHER names no run: these tests run against two standalone deployments side by side \
+             (deployment/standalone/README.md)",
+        );
+        Deployment::at(Path::new(&run))
+    }
+
+    /// The deployment whose run is at `run`, from its `harness.json`.
+    pub fn at(run: &Path) -> Deployment {
+        let path = run.join("harness.json");
         let file: Value = serde_json::from_slice(
             &std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())),
         )
@@ -326,6 +341,49 @@ impl Deployment {
         self.controlled("log", &["core-host"])
     }
 
+    /// The deployment every statement made for it names (`REQ-PRT-1`): its name and operator key, as `harness.json`
+    /// holds them.
+    pub fn identity(&self) -> Value {
+        self.file["deployment"].clone()
+    }
+
+    /// The run's directory, which the supervisor's verbs name.
+    pub fn run(&self) -> &Path {
+        &self.control.1
+    }
+
+    /// A provider's release brought to this deployment's `admit_release` by the operator (`T-030-09`): the contract's
+    /// release assertion fixture, made for `made_for` (a deployment's identity) under the protocol version in force, at
+    /// `version`, its two parts' digests the binaries'. No provider is granted here, so the platform judges no more than
+    /// its context and, past it, finds no advertisement of its maker. The answer's body.
+    pub fn bring_a_release(&self, made_for: &Value, version: &str) -> Value {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../contracts/module-interface/fixtures/valid/release-assertion-of-a-first-release.json");
+        let mut assertion: Value =
+            serde_json::from_slice(&std::fs::read(&fixture).expect("the fixture")).expect("JSON");
+        let (sandboxed, outside) = (
+            format!("sandboxed part {version}").into_bytes(),
+            format!("outside part {version}").into_bytes(),
+        );
+        assertion["deployment"] = made_for.clone();
+        assertion["protocol_version"] = self.file["protocol_version"].clone();
+        assertion["statement"]["declaration"]["version"] = json!(version);
+        assertion["statement"]["parts"]["sandboxed"]["digest"]["value"] = json!(sha256(&sandboxed));
+        assertion["statement"]["parts"]["outside"]["digest"]["value"] = json!(sha256(&outside));
+        let b64 = |bytes: &[u8]| base64(bytes);
+        let body = json!({
+            "role": "operator",
+            "assertion": b64(&serde_json::to_vec(&assertion).expect("JSON")),
+            "sandboxed": b64(&sandboxed),
+            "outside": b64(&outside),
+        });
+        let (status, answer) = self
+            .https(Some("operator"), "admit_release", &body)
+            .expect("the transport answered");
+        assert_eq!(status, 200, "{answer}");
+        answer
+    }
+
     /// The SHA-256 digests of the log's store and copy, and of the evidence store and its copy.
     pub fn digest(&self) -> Value {
         serde_json::from_str(&self.controlled("digest", &[])).expect("JSON")
@@ -429,6 +487,26 @@ pub fn fresh() -> String {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     )
+}
+
+/// `bytes` in standard base64, padded, as `admit_release` takes a release's parts.
+pub fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
 }
 
 /// The SHA-256 digest of `bytes`, lower-case hexadecimal, as `sha256sum` writes one.

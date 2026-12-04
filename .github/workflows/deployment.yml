@@ -5,6 +5,8 @@ name: Standalone deployment
 # development key-store container ci.yml pins by digest; a CA made for the run issues every certificate. The harness
 # (deployment/bdd/) runs its tests against it from outside, through Core's transport alone, and kills and restarts its
 # processes through the supervisor. Every later M4 test that names the deployment runs here.
+# T-030-09 adds a second deployment beside it, production's identity on ports of its own, each holding the other apart,
+# for REQ-PRT-1's tests: two runs on one runner, each with its own three replicas.
 # The nodes run on the runner host, never in a container, whose default seccomp profile blocks userfaultfd; every
 # binary is built on the runner that runs it, with no cache, and the release manifest of their digests is written
 # once they are built, for the test that holds each running process to it. The deployment's own workspace's format,
@@ -19,6 +21,7 @@ on:
     branches:
       - "f-030/t-030-02*"
       - "f-030/t-030-06*"
+      - "f-030/t-030-09*"
       - "m*"
       - "develop"
     paths:
@@ -59,6 +62,7 @@ jobs:
           echo "BUILD=$RUNNER_TEMP/b" >> "$GITHUB_ENV"
           echo "VOS_DIR=$RUNNER_TEMP/vos" >> "$GITHUB_ENV"
           echo "RUN=$RUNNER_TEMP/run" >> "$GITHUB_ENV"
+          echo "RUN_PRODUCTION=$RUNNER_TEMP/run-production" >> "$GITHUB_ENV"
           echo "MANIFEST=$RUNNER_TEMP/out/release-manifest.txt" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/out"
 
@@ -152,32 +156,48 @@ jobs:
           cargo build --release --locked --manifest-path deployment/Cargo.toml
           cargo test --locked --manifest-path deployment/Cargo.toml --no-run
 
-      - name: The deployment, made and up
+      # T-030-09: two deployments side by side, the test deployment's identity (RUN, which every other test uses) and
+      # production's (RUN_PRODUCTION, on ports of its own), each with its own name, keys and key store, and each holding
+      # the other apart (REQ-PRT-1).
+      - name: The deployments, made and up
         run: |
-          deployment/target/release/rutent-standalone make "$RUN" \
-            --bin "$GITHUB_WORKSPACE/target/release" \
-            --key-store-image "$KEY_STORE_IMAGE" \
-            --stm-serve "$BUILD/client-target/release/rutent-stm-vos-serve" \
-            --stm-host-check "$BUILD/client-target/release/rutent-stm-vos-host-check" \
-            --vos-bin "$BUILD/bin/vos" \
-            --vos-agent-elf "$BUILD/elf/vos-agent.elf" \
-            --stm-program-elf "$BUILD/elf/stm.elf"
-          deployment/target/release/rutent-standalone up "$RUN"
-          deployment/target/release/rutent-standalone status "$RUN" | tee "$OUT/status.txt"
-          deployment/target/release/rutent-standalone processes "$RUN" | tee "$OUT/processes.txt"
+          standalone=deployment/target/release/rutent-standalone
+          make() {
+            "$standalone" make "$1" --name "$2" --ports "$3" \
+              --bin "$GITHUB_WORKSPACE/target/release" \
+              --key-store-image "$KEY_STORE_IMAGE" \
+              --stm-serve "$BUILD/client-target/release/rutent-stm-vos-serve" \
+              --stm-host-check "$BUILD/client-target/release/rutent-stm-vos-host-check" \
+              --vos-bin "$BUILD/bin/vos" \
+              --vos-agent-elf "$BUILD/elf/vos-agent.elf" \
+              --stm-program-elf "$BUILD/elf/stm.elf"
+          }
+          make "$RUN" rutent-test 18440
+          make "$RUN_PRODUCTION" rutent-production 18540
+          "$standalone" identity "$RUN" > "$RUNNER_TEMP/identity-test.json"
+          "$standalone" identity "$RUN_PRODUCTION" > "$RUNNER_TEMP/identity-production.json"
+          "$standalone" hold-apart "$RUN" "$RUNNER_TEMP/identity-production.json"
+          "$standalone" hold-apart "$RUN_PRODUCTION" "$RUNNER_TEMP/identity-test.json"
+          "$standalone" up "$RUN"
+          "$standalone" up "$RUN_PRODUCTION"
+          "$standalone" status "$RUN" | tee "$OUT/status.txt"
+          "$standalone" status "$RUN_PRODUCTION" | tee "$OUT/status-production.txt"
+          "$standalone" processes "$RUN" | tee "$OUT/processes.txt"
 
       - name: The tests against the deployment
         run: |
           set -o pipefail
           echo "deployment run ${GITHUB_RUN_ID}, attempt ${GITHUB_RUN_ATTEMPT}" | tee "$OUT/deployment-tests.txt"
-          RUTENT_STANDALONE="$RUN" RUTENT_RELEASE_MANIFEST="$MANIFEST" \
+          RUTENT_STANDALONE="$RUN" RUTENT_STANDALONE_OTHER="$RUN_PRODUCTION" RUTENT_RELEASE_MANIFEST="$MANIFEST" \
             cargo test --locked --manifest-path deployment/Cargo.toml -- --test-threads=1 2>&1 | tee -a "$OUT/deployment-tests.txt"
 
       - name: The deployment, down
         if: always()
         run: |
-          [ -x deployment/target/release/rutent-standalone ] && [ -f "$RUN/run.json" ] || exit 0
-          deployment/target/release/rutent-standalone down "$RUN" || true
+          [ -x deployment/target/release/rutent-standalone ] || exit 0
+          for run in "$RUN" "$RUN_PRODUCTION"; do
+            [ -f "$run/run.json" ] && deployment/target/release/rutent-standalone down "$run" || true
+          done
 
       # The processes' logs, the run's settings and the nodes' logs; never the run's secrets.
       - name: Upload the logs
@@ -190,4 +210,6 @@ jobs:
             ${{ runner.temp }}/run/logs/
             ${{ runner.temp }}/run/settings.json
             ${{ runner.temp }}/run/stm/**/node-*.log
+            ${{ runner.temp }}/run-production/logs/
+            ${{ runner.temp }}/run-production/settings.json
           if-no-files-found: warn
