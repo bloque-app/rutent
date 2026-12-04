@@ -151,6 +151,10 @@ pub enum Permission {
     /// An operator's login reading an order's recorded state and age, and nothing else of it, without a read
     /// permission (`REQ-ORD-5`). Asked by `T-021-02`'s read rule.
     ReadOrderState,
+    /// An operator's login reading the protocol version each provider's accepted advertisement is at, and when it was
+    /// made (core-internal's `Reads::AdvertisedVersions`), for the cutover runner's report (`REQ-PRT-4`, `T-030-08`), a
+    /// permission of its own. Asked by `T-021-02`'s read rule.
+    ReadAdvertisedVersions,
     /// An operator's login deciding a stuck order's outcome, delivered or handed on, naming its evidence: the decide
     /// step, a permission apart from the move's (`REQ-AUZ-4`, ADR-0011, `DEC-14`). Asked by `T-021-06`'s rule.
     DecideStuck,
