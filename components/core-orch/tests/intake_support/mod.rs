@@ -764,6 +764,11 @@ impl Env {
         self.book.borrow_mut().push(Through::Policy, entry).unwrap();
     }
 
+    /// Joins a verifier to the catalogue, with an accepted release (`T-030-15`).
+    pub fn add_verifier(&mut self, provider: &str) {
+        crate::rounds_support::add_verifier_to(&mut self.catalogue, &mut self.releases, provider);
+    }
+
     /// Simulated providers on this environment's clock.
     pub fn sim(&self) -> Sim {
         Sim::new(self.clock.clone())

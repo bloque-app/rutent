@@ -26,6 +26,14 @@
   counted by the core host and not recorded, so a revoked login whose certificate is still valid can't grow the log;
   a list change records the next one again, and a restart doesn't. The shape is unchanged; the type's, schema's and
   README's descriptions say so. (DEC-4, DEC-20, T-030-03)
+- `T-030-15`, the milestone reviewer's ruling of 2026-12-03 on the row and on its contract (`REQ-ORD-19`, `NFR-6`): the
+  operator's statement of an order's inputs (`order-inputs`, `OrderInputs`) gains the order's `needs`, as
+  `filing-inputs` holds a filing's (`FilingNeed`). It is kept where the order carries an input or a need, never with
+  both empty: `inputs` and `needs` are each absent or non-empty, and at least one is present (the schema's `anyOf`, and
+  the Rust rule "an order's inputs name at least one input or need", which replaces "an order's inputs name at least
+  one input"). A Core that reopens reads the needs back, holds a repeated request to them, and quotes again with them.
+  A valid fixture with needs and no input, and an invalid one with neither. A shape change inside this unreleased
+  major, no new version. (DEC-4, DEC-20, T-030-15)
 
 ## 2.0.0
 - `T-020-69`, what `M3`'s last checks routed to `M4` (`REQ-AUZ-1`, `REQ-OPS-1`, `THR-3`). Breaking: the log admits

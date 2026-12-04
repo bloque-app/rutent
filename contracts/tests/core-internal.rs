@@ -378,7 +378,7 @@ type SchemaRule = (
     &'static str,
 );
 
-const SCHEMA_RULES: [SchemaRule; 164] = [
+const SCHEMA_RULES: [SchemaRule; 165] = [
     (
         "verified-entry-of-a-revoked-call-naming-no-list",
         &[("/what", "required")],
@@ -484,7 +484,12 @@ const SCHEMA_RULES: [SchemaRule; 164] = [
     (
         "order-inputs-naming-no-input",
         &[("/inputs", "minProperties")],
-        "an order's inputs name at least one input",
+        "an order's inputs name at least one input or need",
+    ),
+    (
+        "order-inputs-naming-neither-an-input-nor-a-need",
+        &[("", "anyOf")],
+        "an order's inputs name at least one input or need",
     ),
     (
         "order-inputs-without-its-order",

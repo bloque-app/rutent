@@ -24,7 +24,7 @@
 //! | the keys | four, resolved by name from the key store, none another | [`keys`] |
 //! | settings | one file, no unknown field | [`settings`] |
 //! | Core's schedule | a timer on the thread that holds Core, between callers' calls: one tick at a time, the first at start-up, a long tick or failures in a row a signal | [`timer`] |
-//! | callers | `core-internal`'s commands and reads as JSON over HTTPS, each caller's certificate chained to the operator's root through an accepted intermediate and naming its login; a revoked login reaches nothing | [`transport`], [`calls`] |
+//! | callers | `core-internal`'s commands and reads, and the `intake` contract's order calls, as JSON over HTTPS, each caller's certificate chained to the operator's root through an accepted intermediate and naming its login; a revoked login reaches nothing | [`transport`], [`calls`], [`intake`] |
 //!
 //! Nothing test-only reaches this crate, and nothing of ours depends on it (`tools/boundary-check`).
 
@@ -32,6 +32,7 @@ pub mod calls;
 pub mod fresh;
 pub mod holding;
 pub mod host;
+pub mod intake;
 pub mod keys;
 pub mod machine;
 pub mod notices;

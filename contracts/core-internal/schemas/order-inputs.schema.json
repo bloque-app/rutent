@@ -2,12 +2,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:rutent:core-internal:order-inputs",
   "title": "An order's inputs",
-  "description": "The inputs an order carries for the tuples that require them, as the operator states them when intake opens the order (T-020-46): the body of a statement kept in the evidence store behind the salted commitment order_opened names, so a Core that reopens reads them back and the log holds no account (REQ-AUD-6). It names no transaction and is appended about nothing.",
+  "description": "The inputs an order carries for the tuples that require them, and the judgements its route's tuples need of a person, as the operator states them when intake opens the order (T-020-46; the needs T-030-15's): the body of a statement kept in the evidence store behind the salted commitment order_opened names, so a Core that reopens reads them back and the log holds no account (REQ-AUD-6). It names at least one input or need. It names no transaction and is appended about nothing.",
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "order",
-    "inputs"
+    "order"
   ],
   "properties": {
     "order": {
@@ -15,13 +14,33 @@
       "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
     },
     "inputs": {
-      "description": "Each input, by name: never empty, since an order with no input states none.",
+      "description": "Each input, by name; absent where the order carries none, never present and empty.",
       "type": "object",
       "minProperties": 1,
       "additionalProperties": {
         "type": "string",
         "minLength": 1
       }
+    },
+    "needs": {
+      "description": "The judgements the route's tuples need of a person, as the order's request named them; absent where it names none (T-030-15).",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "urn:rutent:core-internal:filing-inputs#/$defs/need"
+      }
     }
-  }
+  },
+  "anyOf": [
+    {
+      "required": [
+        "inputs"
+      ]
+    },
+    {
+      "required": [
+        "needs"
+      ]
+    }
+  ]
 }
