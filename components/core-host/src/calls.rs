@@ -21,6 +21,7 @@
 //! | `erase_statement` | `commitment`, `reason` | `erasure::erase_statement` (`T-020-42`) |
 //! | `grant_permission`, `revoke_permission` | `permission`, `grantee`, `scope` | policy's `grant_permission`, `revoke_permission` (`T-021-14`) |
 //! | `read_trail` | `permission`, where the read rests on one | `trail::hand_trail` (`T-020-55`) |
+//! | `list_public_network`, `delist_public_network` | `network`, a `PublicNetwork`: with its listing to list, without to delist | `closing::readers::listing::change_public_network` (`T-020-60`, `T-030-07`) |
 //! | `release_held` | `order` | `restored::release_held` (`T-030-06`): an order held since the state machine's restore, fed and carried on once released |
 
 use std::collections::BTreeSet;
@@ -223,6 +224,12 @@ struct ReadTrail {
     permission: Option<Id>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangeNetwork {
+    network: rutent_contracts::core_internal::PublicNetwork,
+}
+
 /// The call's own fields, the role taken out.
 fn fields<T: DeserializeOwned>(body: Value) -> Result<T, Answered> {
     serde_json::from_value(body).map_err(|_| malformed("the body is not the call's"))
@@ -287,6 +294,16 @@ impl CoreHost {
             "grant_permission" => self.permission(&caller, body, true),
             "revoke_permission" => self.permission(&caller, body, false),
             "read_trail" => self.read_trail(&caller, body),
+            "list_public_network" => self.change_network(
+                &caller,
+                body,
+                rutent_contracts::core_internal::CatalogueChange::ListPublicNetwork,
+            ),
+            "delist_public_network" => self.change_network(
+                &caller,
+                body,
+                rutent_contracts::core_internal::CatalogueChange::DelistPublicNetwork,
+            ),
             crate::transport::ADMIT_RELEASE => Ok(self.admit_release(&caller, body)),
             "grant" => Ok(self.grant_provider(&caller, body)),
             "advertise" => Ok(self.advertise_provider(body)),
@@ -654,5 +671,62 @@ impl CoreHost {
                 ),
             },
         )
+    }
+
+    /// Lists or delists a public network as the operator asks (`T-030-07`; the engineer's ruling of 2026-12-04): Core's
+    /// own command, `change_public_network`, which policy decides under the permissions it already checks, recording the
+    /// decision, the effect and its result, and which checks the listed reader before the catalogue lists the network.
+    /// The answer gives the effect's receipt and where the network stands: `started`, `not_started` (why is the raise's
+    /// in the log) or `not_listed`.
+    fn change_network(
+        &mut self,
+        caller: &Actor,
+        body: Value,
+        change: rutent_contracts::core_internal::CatalogueChange,
+    ) -> Result<Answered, Answered> {
+        use rutent_core_orch::closing::readers::Standing;
+        use rutent_core_orch::closing::readers::listing::{
+            NetworkAsked, NetworkDesk, change_public_network,
+        };
+        let ChangeNetwork { network } = fields(body)?;
+        let request = self.fresh.id();
+        let mut decisions = self.policy.clone();
+        let mut channel = rutent_core_orch::notice::Channel {
+            notices: &mut self.notices,
+            key: &mut self.notice_key,
+            transport: &mut self.outbox,
+        };
+        let changed = change_public_network(
+            &mut self.readers,
+            &mut NetworkDesk {
+                log: &mut self.general,
+                decisions: &mut decisions,
+                catalogue: &mut self.catalogue,
+                clock: &self.clock,
+                fresh: &mut self.fresh,
+                operator: &mut channel,
+                core: &self.core,
+                intake: &self.intake,
+                exposures: &self.exposures,
+                segments: &self.segments,
+            },
+            &NetworkAsked {
+                change,
+                network: &network,
+                request: &request,
+                caller,
+            },
+        );
+        Ok(changed.map_or_else(
+            |e| not_done(&e),
+            |changed| {
+                let standing = match changed.standing {
+                    Standing::Started => "started",
+                    Standing::NotStarted(_) => "not_started",
+                    Standing::NotListed => "not_listed",
+                };
+                done(&json!({ "effect": changed.effect, "standing": standing }))
+            },
+        ))
     }
 }
