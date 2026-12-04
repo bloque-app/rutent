@@ -3708,6 +3708,9 @@ pub enum ResultFailure {
     DigestMismatch,
     /// The platform refused the admission.
     RefusedByThePlatform,
+    /// The platform refused the admission because its signed assertion is a statement of another deployment
+    /// (`REQ-PRT-1`, `T-030-09`): void here, whatever else it says.
+    OfAnotherDeployment,
 }
 
 /// How what a verified entry records came out. Schema: `urn:rutent:core-internal:verified-entry#/$defs/outcome`.
