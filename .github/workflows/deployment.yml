@@ -9,14 +9,16 @@ name: Standalone deployment
 # binary is built on the runner that runs it, with no cache, and the release manifest of their digests is written
 # once they are built, for the test that holds each running process to it. The deployment's own workspace's format,
 # lint and documentation (`-D warnings`) are checked here: no other job sees it (T-024-24).
-# It never runs on a pull request. A push starts it on this task's branches, a milestone branch or develop, when the
-# deployment, a component or the contracts change. This file is a DEC-20 path. A workflow_dispatch runs only for a
-# workflow file on the default branch, so until this file reaches main the run is the push of this task's branch;
+# It never runs on a pull request. A push starts it on this task's branches, T-032-02's, a milestone branch or develop,
+# when the deployment, a component or the contracts change. This file is a DEC-20 path. A workflow_dispatch runs only
+# for a workflow file on the default branch, so until this file reaches main the run is the push of this task's branch;
 # its run id goes in F-030's notes.
 on:
   push:
     branches:
       - "f-030/t-030-02*"
+      # T-032-02: M3's scenarios against the deployment run here before they merge.
+      - "f-032/t-032-02*"
       - "m*"
       - "develop"
     paths:
