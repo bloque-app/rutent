@@ -75,6 +75,8 @@ host) and 18442 (the key store). `--name` sets the deployment's name (`rutent-st
 | `processes RUN` | every live process of each group the supervisor started, the children included, with its command line |
 | `start`, `restart RUN PROCESS` | starts a process, or stops and starts it, and waits until it is ready; non-zero if it ended first |
 | `kill RUN PROCESS [--signal SIG]` | signals the process's group (`TERM` by default); for a signal that ends it, waits until the group is gone |
+| `kill-replica RUN NODE [--signal SIG]` | signals replica `NODE`'s VOS node alone (`TERM` by default), the core host and the other replicas running on; for a signal that ends it, waits until it has ended; refused on the purpose-built state machine and where the replica doesn't run |
+| `kill-provider RUN [PID] [--signal SIG]` | signals a provider's process the core host's platform started (`PID`, as `processes` lists it, or every one), with the jail it runs in, alone; for a signal that ends it, waits until it has ended; refused where none runs |
 | `lose-volume RUN` | the core host's volume (`RUN/host`) is lost, as a lost disk is: kept under `RUN/lost`, an empty one in its place |
 | `restore RUN` | runs the release `rutent-core-host restore RUN/settings.json` |
 | `tamper-copy RUN alter\|remove`, `untamper-copy RUN` | tampers with the log's copy, keeping it as it was, and puts it back |
