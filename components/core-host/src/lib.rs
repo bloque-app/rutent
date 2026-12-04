@@ -28,6 +28,7 @@
 //!
 //! Nothing test-only reaches this crate, and nothing of ours depends on it (`tools/boundary-check`).
 
+pub mod backup;
 pub mod calls;
 pub mod fresh;
 pub mod holding;

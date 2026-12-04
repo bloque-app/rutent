@@ -1,5 +1,9 @@
 //! The core host (`T-030-01`): `rutent-core-host SETTINGS`, where `SETTINGS` is the deployment's settings file.
 //!
+//! `rutent-core-host restore-stm SETTINGS [BACKUP]` restores the state machine from a backup (`T-030-06`): the latest
+//! under the settings' backups' directory, or `BACKUP`; the machine's directory is moved aside and a host holding the
+//! backup made in its place, and the next start holds for the operator each order the log has and the backup lacks.
+//!
 //! `rutent-core-host restore SETTINGS` restores the log, the evidence store and the checkpoint store from their copies
 //! onto a volume that lost them (`T-030-05`'s drill), and exits; the host is then started as on any other day, and its
 //! start runs the log's own checks over what was restored before Core takes a call.
@@ -16,11 +20,13 @@ use rutent_core_host::{CoreHost, Settings};
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let (restoring, path) = match args.as_slice() {
-        [path] => (false, path),
-        [verb, path] if verb == "restore" => (true, path),
+    let (restoring, path, backup) = match args.as_slice() {
+        [path] => (None, path, None),
+        [verb, path] if verb == "restore" => (Some("restore"), path, None),
+        [verb, path] if verb == "restore-stm" => (Some("restore-stm"), path, None),
+        [verb, path, backup] if verb == "restore-stm" => (Some("restore-stm"), path, Some(backup)),
         _ => {
-            eprintln!("usage: rutent-core-host [restore] SETTINGS");
+            eprintln!("usage: rutent-core-host [restore | restore-stm] SETTINGS [BACKUP]");
             return ExitCode::from(2);
         }
     };
@@ -31,7 +37,20 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if restoring {
+    if restoring == Some("restore-stm") {
+        let backup = backup.map(std::path::Path::new);
+        return match rutent_core_host::backup::restore(&settings, backup) {
+            Ok(restored) => {
+                eprintln!("the state machine restored: {restored:?}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("the state machine's restore stopped: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if restoring.is_some() {
         return match rutent_core_host::stores::restore(&settings) {
             Ok(restored) => {
                 eprintln!("restored from the copies: {restored:?}");
@@ -83,6 +102,10 @@ fn main() -> ExitCode {
     let mut timer = Timer::new(&settings.tick);
     // A tick that hangs raises the late signal while it runs, from a thread of its own (`T-030-04`).
     let _watchdog = rutent_core_host::timer::watch(timer.running(), timer.period());
+    // A backup that hangs, or that never completes, raises the late signal from a thread of its own (`T-030-06`).
+    let _backups = host
+        .backup_clock()
+        .map(|clock| rutent_core_host::backup::watch(clock, std::time::Duration::from_secs(1)));
     match serve(&mut host, &asked, &mut timer, || false) {
         Served::Stopped(why) => {
             eprintln!("{why}");
