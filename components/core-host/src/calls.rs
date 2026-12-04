@@ -421,6 +421,7 @@ impl CoreHost {
                 reversals: Some(&mut self.reversals),
                 readers: Some(&mut self.readers),
                 tick_period_ms: Some(self.tick.period_ms),
+                price_validity_seconds: Some(self.prices.validity_seconds()),
             },
             &SettingAsked {
                 setting: &setting,

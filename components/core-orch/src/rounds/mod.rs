@@ -55,6 +55,7 @@
 mod ask;
 mod journal;
 mod ports;
+pub mod prices;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;

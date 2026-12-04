@@ -749,3 +749,69 @@ holds the provider granted again after the restart, under the kept terms' party.
 | the kept terms handed back to the rebuild on reopen | `log_holding_a_grant_reopens_on_the_grants_kept_terms` |
 | the terms kept as the operator's statement before the grant | both of part 2's tests |
 | a grant's reversal ceiling never above its bond (`core-internal`) | the contract's fixture tests |
+
+### Part 3: the prices Core quotes from
+
+The engineer's rulings: 2026-12-03 (b), and 2026-12-04 items 7 to 9 (`agents/builder-b/RULING-T-030-16.md`).
+
+- **`price_refresh`**, a new job on Core's schedule (`Job::PriceRefresh`; default cadence an hour, the operator's
+  `cadence` setting as for any other job). It runs before the order run, whose recalculations quote from the prices. It
+  counts as run whatever its answers came to: a tuple that wasn't refreshed keeps its last price until it lapses, and is
+  asked again at the next cadence, never every tick, so each tuple appends at most one answer a cadence.
+- **The refresh is Core's** (`components/core-orch/src/rounds/prices.rs`, `refresh`; `T-020-06`'s module, which the
+  PLAN hunk names). It asks each tuple the snapshot advertises whose dry run takes no session: a reserve's deposit, a
+  ramp's transfer, an exchange's conversion. A withdrawal's dry run carries the holder's session, and is priced at the
+  quote instead (item 8, #393). Each question:
+  - is its own transaction, drawn fresh and never one Core asked under;
+  - is asked at the tuple's smallest band;
+  - is signed with the operator key and appended about that transaction alone, with no order (the ruling's (b));
+  - has its answer appended about the same transaction, before Core quotes from it.
+
+  An answer prices its tuple only where it is the answer to Core's own question, its maker's key binds it now
+  (`bind_statement`: a key of the provider's accepted advertisement, under a grant in force), its maker is the tuple's
+  own provider, it is an accepted dry run, and it is still valid. Every other answer is kept as the log records it and
+  prices nothing. The price is the answer's fee formula from its signed terms (else its fee at the amount asked, flat),
+  its rate where it is an exchange's, and its declared settlement time.
+- **`PriceBook`** (same file) holds each tuple's last such price until the earlier of its answer's `valid_until` and its
+  `made_at` plus `prices.validity_seconds`, then quotes from nothing for it. The core host holds one
+  (`CoreHost::prices`) and hands intake and the recalculations the prices in force now (`current_prices`); none, where
+  Core's clock can't be read. No price comes from the settings or a constant.
+- **The cadence floor.** A live `price_refresh` cadence below `prices.validity_seconds` is refused, as a `failed`
+  result (core-orch's cadence setting, `Targets::price_validity_seconds`, which the host passes), and so is a start whose
+  cadence, the log's or the default, is below it (`StartRefused::PriceRefresh`).
+- **Settings:** `prices { validity_seconds }`. It's optional and defaults to an hour, the job's default cadence, so
+  settings that name no window still start.
+
+**Readings (reversible).**
+- The book isn't rebuilt from the log on reopen. The first tick after a start refreshes; until then, the tuples are
+  quoted from nothing. A restart within a window can add one answer to that window.
+- A failed refresh is the operator's to see in the round (`Round::prices`, each tuple's `Refreshed`). Raising it as a
+  signal after a bound is `T-033-02`'s.
+
+**What part 3 doesn't test on the core host yet, and why.** A provider's module answers a dry run only once a release
+of it is admitted, and the catalogue leaves out of the snapshot a tuple whose provider has none. So the core host's own
+run of a refresh that prices waits for part 4's stand-in release, as part 1's success-path tests do. Core's refresh is
+tested now on Core's simulated providers.
+
+**Part 3's tests.**
+- `components/core-orch/tests/prices.rs`:
+  - `granted_tuple_is_priced_from_its_providers_signed_dry_run` (no withdrawal asked; question and answer about their
+    own transaction, no order);
+  - `tuple_with_no_valid_dry_run_answer_is_quoted_from_nothing`;
+  - `dry_run_answer_the_log_cant_attribute_to_its_provider_is_not_quoted_from` (kept all the same);
+  - `tuple_whose_dry_run_fails_is_quoted_from_its_last_valid_answer_and_then_from_nothing`;
+  - `price_lapses_at_the_validity_window_before_its_answers_validity`.
+- `components/core-host/tests/prices.rs`: `price_refresh_cadence_shorter_than_an_answers_validity_is_refused` (live, a
+  restart, at start on the log's cadence and on the default).
+- `components/core-host/tests/grants.rs`: `granted_tuple_whose_module_answers_nothing_is_quoted_from_nothing` (the
+  tick runs the refresh; nothing priced).
+
+**Part 3's rule-offs.** Each rule was switched off alone and the tests run; the restored tree was green.
+
+| Rule switched off | Tests that went red |
+|---|---|
+| a live cadence below the window refused | `price_refresh_cadence_shorter_than_an_answers_validity_is_refused` |
+| a start on a cadence below the window refused | the same |
+| an answer priced only where its maker's key binds it | `dry_run_answer_the_log_cant_attribute_to_its_provider_is_not_quoted_from` |
+| a price lapsing at the window | `price_lapses_at_the_validity_window_before_its_answers_validity` |
+| only the dry runs that take no session asked | all five of core-orch's price tests |

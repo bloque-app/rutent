@@ -1,0 +1,176 @@
+//! The prices Core quotes from (`T-030-16`, part 3): each granted tuple whose dry run takes no session asked its
+//! provider's signed dry run in the operator's name, about its own transaction and no order, and priced only from an
+//! answer its provider's key binds, until the earlier of the answer's validity and the deployment's window.
+
+mod rounds_support;
+mod snapshot_support;
+
+use rounds_support::*;
+use rutent_contracts::core_internal::{About, Entry};
+use rutent_contracts::router_api::Timestamp;
+use rutent_core_orch::rounds::Parts;
+use rutent_core_orch::rounds::prices::{self, NotRefreshed, PriceBook, Refreshed};
+use rutent_core_orch::snapshot::Clock;
+use snapshot_support::*;
+
+/// A day: longer than the simulated providers' hour of validity.
+const DAY: u64 = 86_400;
+
+fn env() -> Env {
+    Env::new(catalogue(&[(RESERVE, "acme")], 100_000), false, 100)
+}
+
+fn refresh(env: &mut Env, sim: &mut Sim, book: &mut PriceBook) -> Vec<Refreshed> {
+    let mut parts = Parts {
+        catalogue: &mut env.catalogue,
+        clock: &*env.clock,
+        exposures: &env.exposures,
+        releases: &env.releases,
+        log: &mut env.log,
+        evidence: &mut env.evidence,
+        charges: &mut env.bound,
+        persons: &mut env.people,
+        providers: sim,
+        operator_key: &mut env.key,
+        fresh: &mut *env.ids,
+        issued: &mut env.issued,
+    };
+    prices::refresh(&mut parts, &operator(), &no_ceilings(), book)
+}
+
+fn now(env: &Env) -> Timestamp {
+    env.clock.now().timestamp().unwrap()
+}
+
+/// The deposit tuple's refresh, the one tuple asked.
+fn the_deposit(refreshed: &[Refreshed]) -> &Refreshed {
+    assert_eq!(refreshed.len(), 1, "the deposit alone: {refreshed:?}");
+    assert_eq!(refreshed[0].tuple, deposit_tuple(RESERVE));
+    &refreshed[0]
+}
+
+/// A granted tuple is priced from its provider's own signed dry run: its fee, its settlement time. The withdrawal, whose
+/// dry run needs the holder's session, is never asked. The question and the answer are each appended about their own
+/// transaction alone, no order, before Core quotes from the answer.
+// verifies: REQ-QTE-1, REQ-QTE-3
+#[test]
+fn granted_tuple_is_priced_from_its_providers_signed_dry_run() {
+    let mut env = env();
+    let mut sim = env.sim();
+    sim.deposit_fees.insert(RESERVE.into(), 7);
+    // Asked at its smallest band, one unit: reporting gross, its fee is within what it gives out.
+    sim.gross.insert(RESERVE.into());
+    let mut book = PriceBook::new(DAY);
+    let refreshed = refresh(&mut env, &mut sim, &mut book);
+    assert!(the_deposit(&refreshed).outcome.is_ok(), "{refreshed:?}");
+    assert!(
+        sim.asked(RESERVE).iter().all(|op| op["kind"] == "deposit"),
+        "no withdrawal asked"
+    );
+    let prices = book.current(&now(&env));
+    assert_eq!(prices.len(), 1);
+    assert_eq!(prices[0].tuple, deposit_tuple(RESERVE));
+    assert_eq!(prices[0].fee.flat.as_str(), "7");
+    assert_eq!(prices[0].settlement_seconds.get(), 60);
+    let abouts: Vec<&About> = env
+        .log
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Stated(s) => s.about.as_ref(),
+            Entry::Verified(_) => None,
+        })
+        .collect();
+    assert_eq!(abouts.len(), 2, "the question, then its answer");
+    assert!(
+        abouts
+            .iter()
+            .all(|a| a.order.is_none() && a.transaction.is_some())
+    );
+    assert_eq!(abouts[0].transaction, abouts[1].transaction);
+}
+
+/// A tuple whose provider answers nothing is quoted from nothing.
+// verifies: REQ-QTE-1
+#[test]
+fn tuple_with_no_valid_dry_run_answer_is_quoted_from_nothing() {
+    let mut env = env();
+    let mut sim = env.sim();
+    sim.silent.insert(RESERVE.into());
+    let mut book = PriceBook::new(DAY);
+    let refreshed = refresh(&mut env, &mut sim, &mut book);
+    assert_eq!(the_deposit(&refreshed).outcome, Err(NotRefreshed::Silent));
+    assert!(book.current(&now(&env)).is_empty());
+}
+
+/// An answer signed with a key the provider's advertisement doesn't list is kept as the log records it, and prices
+/// nothing.
+// verifies: REQ-QTE-1, REQ-AUD-2
+#[test]
+fn dry_run_answer_the_log_cant_attribute_to_its_provider_is_not_quoted_from() {
+    let mut env = env();
+    let mut sim = env.sim();
+    sim.wrong_key.insert(RESERVE.into());
+    let mut book = PriceBook::new(DAY);
+    let refreshed = refresh(&mut env, &mut sim, &mut book);
+    assert_eq!(
+        the_deposit(&refreshed).outcome,
+        Err(NotRefreshed::NotAttributed)
+    );
+    assert!(book.current(&now(&env)).is_empty());
+    let stated = env
+        .log
+        .entries
+        .iter()
+        .filter(|e| matches!(e, Entry::Stated(_)))
+        .count();
+    assert_eq!(stated, 2, "the answer is kept all the same");
+}
+
+/// A tuple whose dry run then fails keeps its last price until that price's answer lapses, then is quoted from nothing.
+// verifies: REQ-QTE-1
+#[test]
+fn tuple_whose_dry_run_fails_is_quoted_from_its_last_valid_answer_and_then_from_nothing() {
+    let mut env = env();
+    let mut sim = env.sim();
+    let mut book = PriceBook::new(DAY);
+    assert!(
+        the_deposit(&refresh(&mut env, &mut sim, &mut book))
+            .outcome
+            .is_ok()
+    );
+    let first = book.current(&now(&env));
+    sim.refuse.insert(RESERVE.into());
+    env.clock.set(START + 600);
+    let refreshed = refresh(&mut env, &mut sim, &mut book);
+    assert_eq!(
+        the_deposit(&refreshed).outcome,
+        Err(NotRefreshed::NotAccepted)
+    );
+    assert_eq!(
+        book.current(&now(&env)),
+        first,
+        "its last valid price stands"
+    );
+    // The simulated answer is valid for an hour from when it was made.
+    env.clock.set(START + 3_601);
+    assert!(book.current(&now(&env)).is_empty(), "then nothing");
+}
+
+/// A price lapses at the deployment's window where that comes before its answer's own validity.
+// verifies: REQ-QTE-1
+#[test]
+fn price_lapses_at_the_validity_window_before_its_answers_validity() {
+    let mut env = env();
+    let mut sim = env.sim();
+    let mut book = PriceBook::new(600);
+    assert!(
+        the_deposit(&refresh(&mut env, &mut sim, &mut book))
+            .outcome
+            .is_ok()
+    );
+    env.clock.set(START + 599);
+    assert_eq!(book.current(&now(&env)).len(), 1);
+    env.clock.set(START + 601);
+    assert!(book.current(&now(&env)).is_empty());
+}

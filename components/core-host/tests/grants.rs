@@ -196,3 +196,22 @@ fn grant_whose_kept_terms_are_missing_or_altered_refuses_the_reopen() {
         }
     }
 }
+
+/// The core host's tick runs the price refresh (`T-030-16`, part 3) once the provider is granted and listed. With no
+/// release of its module admitted, its tuples stay out of the snapshot Core quotes from (the catalogue leaves out a
+/// tuple whose provider has no admitted module), so the refresh asks nothing and prices nothing: the tuple is quoted
+/// from nothing, failing closed, and no price comes from anywhere else.
+// verifies: REQ-QTE-1
+#[test]
+fn granted_tuple_whose_module_answers_nothing_is_quoted_from_nothing() {
+    let deployment = Deployment::new("grant-refresh");
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    granted(&deployment, &mut host);
+    let round = host.tick();
+    assert!(round.did(rutent_core_orch::schedule::Job::PriceRefresh));
+    assert!(
+        round.prices.iter().all(|r| r.outcome.is_err()),
+        "nothing priced: {:?}",
+        round.prices
+    );
+}
