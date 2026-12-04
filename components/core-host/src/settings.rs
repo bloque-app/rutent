@@ -283,7 +283,8 @@ pub struct Releases {
     pub copy: PathBuf,
     /// The largest `admit_release` body, in bytes: the assertion and both binaries in base64.
     pub max_admission_bytes: usize,
-    /// How long an admission's head and body may take to read, together, in seconds.
+    /// How long an admission's body may take to read, in seconds, counted from when its head has been read: the
+    /// handshake and the head stay under the transport's own deadline from the accept.
     pub admission_read_seconds: u64,
 }
 

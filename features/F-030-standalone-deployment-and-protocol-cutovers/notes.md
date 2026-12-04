@@ -753,14 +753,25 @@ Built by builder B in four PRs, each partial until the last (the engineer's ruli
   header (403). This is an early refusal alone, never a second policy: Core's policy still decides, and refuses a login
   the transport let through, such as another party's (the milestone reviewer's L3; the refused-admission test). The
   body is read under its cap, failing at the cap (413), within its own read deadline
-  (`releases.admission_read_seconds`), one admission at a time (503 for a second).
-- **Re-admission at start**, after Core reopens and before it takes a call (`CoreHost::readmit`). Only an admission whose
-  effect has a `done` result is admitted again, from the store and in the log's order. A release the log holds
-  withdrawn, revoked or declared exploited after it stays in the store as evidence and is never compiled again
-  (`THR-85`). An admission whose effect has no result (a crash between them), a release missing from the store, or one
-  whose binaries are no longer the ones its assertion states, is held (`CoreHost::releases_held`), never retried: it
-  needs a new permitted admission. A changed release is another version, under a new admission: the store refuses
-  other bytes under a version it keeps.
+  (`releases.admission_read_seconds`, counted from when its head has been read), one admission at a time (503 for a
+  second). The logins are read from the settings once, as the host starts (the row review of #392, L3): a login granted
+  `change:admit_release` later by `grant_permission` is refused at the header until the host starts again, which fails
+  closed, and one revoked later is let through and refused by policy once its body is read.
+- **Re-admission at start**, after Core reopens and before it takes a call (`CoreHost::readmit`). Each release settles on
+  its last admission that took place or may have (the row review of #392, L1): one ended `done` admits it again, from
+  the store and in the log's order of those admissions; one whose effect has no result (a crash between them) holds it;
+  one that failed leaves it as it was. A release the log holds withdrawn, revoked or declared exploited stays in the
+  store as evidence and is never compiled again (`THR-85`), and as Core counts such a change taken once its effect is
+  recorded, an effect with no result ends the release too: only a result that says it failed leaves it in force (M1).
+  A release held, missing from the store, whose binaries are no longer the ones its assertion states, or that the
+  platform no longer takes (L2), is held (`CoreHost::releases_held`), never retried: it needs a new permitted
+  admission. A changed release is another version, under a new admission: the store refuses other bytes under a version
+  it keeps, and writes each file whole under a temporary name, synced, then renamed into place with its directory synced
+  (L4), so a crash never leaves a short file that would refuse every later admission of that version.
+- **Core's catalogue rebuild skips a release's admission** (`components/core-orch/src/settings/listing.rs`, `skipped`;
+  the row review of #392, H1): the platform holds it, and the core host admits it again from its store. Before, a log
+  holding a `done` admission refused to reopen, as a catalogue change the rebuild doesn't replay
+  (`log_holding_a_done_admission_relists`, in that file).
 - **Settings:** `releases { store, copy, max_admission_bytes, admission_read_seconds }`.
 - **`core-internal`**, folded into its unreleased 3.0.0: `CatalogueChange::AdmitRelease` and
   `Outcome::FailedFor { why }` (`digest_mismatch`, `refused_by_the_platform`). It is a variant rather than a field,
@@ -781,9 +792,9 @@ the engineer's ruling). So these named tests land with those parts:
 - `changed release is admitted only through a new permitted admission`;
 - `stored release whose bytes changed is held at start`.
 
-The selection rule behind the start-up ones (only `done`, never withdrawn, revoked or exploited, an effect with no
-result held) is tested now on the log's entries (`admission_whose_effect_has_no_result_is_held_at_start`, in
-`src/releases.rs`).
+The selection rule behind the start-up ones is tested now on the log's entries, in `src/releases.rs`:
+`admission_whose_effect_has_no_result_is_held_at_start`, `release_ended_by_an_effect_with_no_result_is_not_admitted_again`
+and `release_settles_on_its_last_admission`.
 
 **Part 1's tests** (`tests/releases.rs`):
 - `refused_admission_admits_nothing_and_is_recorded` (the transport and policy disagree; policy wins);
@@ -793,7 +804,9 @@ result held) is tested now on the log's entries (`admission_whose_effect_has_no_
 - `admission_whose_binaries_are_not_the_assertions_admits_nothing_and_records_why` (decision, effect, `failed_for`,
   nothing kept, nothing admitted again at the next start);
 - `each_admission_reaches_the_log_before_the_platform_admits`;
-- `admission_whose_effect_has_no_result_is_held_at_start` (the unit test above).
+- `admission_whose_effect_has_no_result_is_held_at_start`, `release_ended_by_an_effect_with_no_result_is_not_admitted_again`
+  and `release_settles_on_its_last_admission` (the unit tests above);
+- `log_holding_a_done_admission_relists` (core-orch, `src/settings/listing.rs`).
 
 The contracts' fixtures: a decision request to admit a release, a result `failed_for` a digest mismatch, and an effect
 `failed_for` one, invalid: an entry's outcome is one its call can have.
@@ -807,3 +820,6 @@ The contracts' fixtures: a decision request to admit a release, a result `failed
 | the binaries held to the signed assertion | `admission_whose_binaries_are_not_the_assertions_admits_nothing_and_records_why` |
 | a withdrawn, revoked or exploited release not admitted again | `admission_whose_effect_has_no_result_is_held_at_start` |
 | an effect with no result held | the same |
+| an admission skipped by Core's catalogue rebuild | `log_holding_a_done_admission_relists` |
+| a withdrawal, revocation or exploit with no result ending the release | `release_ended_by_an_effect_with_no_result_is_not_admitted_again` |
+| each release settled on its last admission | `release_settles_on_its_last_admission` |
