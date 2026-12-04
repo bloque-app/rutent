@@ -53,6 +53,12 @@
   reversal ceiling is never above its bond". Fixtures: a reserve's terms; terms with a ceiling above the bond (a Rust
   rule) and terms in no category. A shape change inside this unreleased major, no new version. (DEC-4, DEC-20,
   T-030-16)
+- `T-030-09`, the milestone reviewer's ruling of 2026-12-04 (`REQ-PRT-1`): `failed_for`'s `why` gains
+  `of_another_deployment`, a typed reason recorded where the platform refused a release because its signed assertion
+  is a statement of another deployment, so the log tells it apart from any other refusal without a reason in free
+  text. Agreed with `T-030-16`'s builder in `agents/ALERTS.md`. Fixture
+  `verified-entry-of-a-result-failed-for-a-statement-of-another-deployment`. A shape change inside this unreleased
+  major, no new version. (DEC-4, DEC-20, T-030-09)
 
 ## 2.0.0
 - `T-020-69`, what `M3`'s last checks routed to `M4` (`REQ-AUZ-1`, `REQ-OPS-1`, `THR-3`). Breaking: the log admits
