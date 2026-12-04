@@ -226,6 +226,17 @@ impl Catalogue {
             .map(|a| &a.statement)
     }
 
+    /// Each provider's last accepted advertisement, by provider, in the providers' order (`T-030-08`).
+    pub fn accepted_advertisements(
+        &self,
+    ) -> impl Iterator<Item = (&str, &Statement<Advertisement>)> {
+        self.ads.iter().filter_map(|(provider, history)| {
+            history
+                .last()
+                .map(|accepted| (provider.as_str(), &accepted.statement))
+        })
+    }
+
     /// Every advertisement accepted for a provider, oldest first: the key history.
     pub fn advertisement_history(&self, provider: &str) -> Vec<&Statement<Advertisement>> {
         self.ads
