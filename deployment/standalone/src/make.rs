@@ -261,6 +261,10 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 { "acts": "core", "permission": "repeat_operation" },
                 { "acts": CALLERS[0].1, "permission": "grant_read" },
                 { "acts": CALLERS[0].1, "permission": "setting:operator_fee" },
+                // The cutover runner's (`T-030-08`): an older protocol version's cutover, and the versions providers
+                // advertise.
+                { "acts": CALLERS[0].1, "permission": "setting:cutover" },
+                { "acts": CALLERS[0].1, "permission": "read_advertised_versions" },
             ],
             "scopes": [],
             "accounts": {},
@@ -297,6 +301,12 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             "processes": crate::run::PROCESSES,
         },
         "publication": at("publication"),
+        // The protocol cutover runner, built beside the supervisor (`T-030-08`).
+        "cutover": {
+            "program": std::env::current_exe()
+                .map_err(|e| failed("the supervisor's path", e))?
+                .with_file_name("rutent-cutover"),
+        },
     });
     write(&run.path("harness.json"), pretty(&harness)?)?;
     write(
