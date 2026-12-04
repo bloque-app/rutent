@@ -874,17 +874,19 @@ went red. With the pricing pass switched off, all three others went red; the res
   advertisement's key and grants the tuples the advertisement offers, or a verifier's classes. Only once policy
   permitted it and its effects are in the log are the terms kept, as the operator's statement of `core-internal`'s new
   shape `grant-terms` (the ruling's item 6), appended as a stated entry about nothing: a caller policy refuses signs and
-  keeps nothing (the row review of #395, H1). Terms that can't be kept after a permitted grant are answered as such,
-  and on a restart that grant, like one a crash left before its terms were kept, takes the next terms its provider's
-  grants keep (it waits among the provider's grants since its last terms), and is skipped, failing closed, until some
-  are kept (the row review of #395, Low). The commands add no new action (item 5).
+  keeps nothing (the row review of #395, H1). The terms name the grant they are for: the receipts of its effects
+  (`effects`, the review of part 2, M1). Terms that can't be kept after a permitted grant are answered as such, and on
+  a restart that grant, like one a crash left before its terms were kept, has no terms of its own and comes back
+  ungranted, failing closed, until the operator grants it again: never under a later grant's terms. The commands add no
+  new action (item 5).
 - **`advertise`**: a provider's signed advertisement, handed to Core's own entry point (`settings::listing::advertise`),
   kept, stated as its maker's claim, and listed where the log's key register accepts it. It is the provider's word,
   attributed by its signature whoever relays it, and no decision.
 - **On reopen**, the catalogue's rebuild is handed each grant's own terms (`CoreHost::reopen_core`; M1): a `grant-terms`
-  statement the log verified as the operator's, held to the log's commitment, is the terms of every `done` grant of its
-  provider since that provider's last terms, keyed by the provider and the grant effect's time, the `at` the rebuild
-  hands over. A provider granted twice reopens with each grant under its own terms. Before this part the rebuild was handed none,
+  statement the log verified as the operator's, held to the log's commitment, is the terms of the `done` grant effects
+  of its provider it names, and of no other, keyed by the provider and the grant effect's time, the `at` the rebuild
+  hands over (the review of part 2, M1, which replaced "every grant of its provider since its last terms": a grant
+  whose terms were lost took a later grant's party, expiry, categories and capacity). A provider granted twice reopens with each grant under its own terms. Before this part the rebuild was handed none,
   and it skips a grant it has no terms for (`listing::relist`; `T-030-01`'s notes said such a log refused to reopen,
   which is no longer what relist does): the provider came back ungranted. Terms that are altered or missing don't let
   the host start: the evidence store refuses altered bytes as it opens, and the log refuses itself where a verified
@@ -896,16 +898,19 @@ went red. With the pricing pass switched off, all three others went red; the res
   second; one sent within it is stated but not accepted, and is sent again.
 
 - **A reading, from the rebuild's key.** A grant effect's time is a whole second, so two grants of one provider whose
-  effects fall in the same second share a key, and both reopen on the later's terms. The operator's grants are
-  decided one by one on the transport, each with its own advertisement and terms; the tests space them a second
-  apart.
+  effects fall in the same second share a key. Under the same terms that changes nothing; under different terms the
+  rebuild can't tell them apart, and both get none, failing closed, until the operator grants again. The operator's
+  grants are decided one by one on the transport, each with its own advertisement and terms; the tests space them a
+  second apart.
 
 **Part 2's tests** (`tests/grants.rs`): `log_holding_a_grant_reopens_on_the_grants_kept_terms`,
 `grant_whose_kept_terms_are_missing_or_altered_refuses_the_reopen`, `refused_grant_changes_nothing_a_restart_reads`
-(H1) and `each_grant_reopens_on_its_own_terms` (M1). The provider's advertisement is the contract's
+(H1), `each_grant_reopens_on_its_own_terms` (M1) and
+`grant_whose_terms_were_lost_reopens_ungranted_even_after_a_later_grant_of_its_provider` (the review of part 2, M1: the
+evidence store made read-only stops the host between the grant's effects and its terms, as a crash would). The provider's advertisement is the contract's
 reserve fixture, made for the test deployment and signed in the test, with no dependency on the conformance suites. The
-contract's own: a valid `grant-terms` fixture, and two invalid ones (a ceiling above its bond, a Rust rule; no
-category).
+contract's own: a valid `grant-terms` fixture, and three invalid ones (a ceiling above its bond, a Rust rule; no
+category; no effect).
 
 **Part 2's rule-offs.** Each rule was switched off alone and the tests run; the restored tree was green. The first run
 found that the reopen test passed with the terms withheld: the rebuild skips a grant it has no terms for, so the test now
@@ -917,6 +922,7 @@ holds the provider granted again after the restart, under the kept terms' party.
 | the terms kept as the operator's statement after the permitted grant (kept before policy decides instead) | `refused_grant_changes_nothing_a_restart_reads`, `log_holding_a_grant_reopens_on_the_grants_kept_terms`, `each_grant_reopens_on_its_own_terms` |
 | each grant's terms keyed by its provider and effect time (the provider's latest instead) | `each_grant_reopens_on_its_own_terms` |
 | a grant's reversal ceiling never above its bond (`core-internal`) | the contract's fixture tests |
+| terms handed only to the grant effects they name (every grant of the provider since its last terms instead) | `grant_whose_terms_were_lost_reopens_ungranted_even_after_a_later_grant_of_its_provider` |
 
 ### An answer about no order, admitted to its own transaction's question
 

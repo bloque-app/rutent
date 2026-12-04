@@ -330,8 +330,19 @@ impl OrderInputs {
 }
 
 impl GrantTerms {
-    /// Checks its categories (at least one, each once) and its ceiling within its bond (`DEC-11`).
+    /// Checks its categories and ceiling ([`GrantTerms::check_terms`]) and the effects it is the terms of (at least one,
+    /// each once).
     pub fn check(&self) -> Result<(), Violation> {
+        self.check_terms()?;
+        listed(
+            &self.effects,
+            "a grant's terms name the effects of the grant they are for, at least one, each once",
+        )
+    }
+
+    /// Checks what the operator states of a grant before it is made: its categories (at least one, each once) and its
+    /// ceiling within its bond (`DEC-11`). Its effects are Core's, named once the grant is made.
+    pub fn check_terms(&self) -> Result<(), Violation> {
         let mut seen = alloc::vec::Vec::new();
         for category in &self.categories {
             if seen.contains(&category) {

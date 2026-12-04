@@ -285,3 +285,129 @@ fn each_grant_reopens_on_its_own_terms() {
     let host = CoreHost::start(&deployment.settings()).expect("the host reopens");
     assert_eq!(parties(&host), before, "each grant under its own terms");
 }
+
+/// Sets every directory under `dir`, and `dir`, read-only or writable again.
+fn writable(dir: &std::path::Path, yes: bool) {
+    use std::os::unix::fs::PermissionsExt as _;
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.path().is_dir() {
+            writable(&entry.path(), yes);
+        }
+    }
+    let mode = if yes { 0o755 } else { 0o555 };
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).expect("its mode set");
+}
+
+/// Grants the provider by the operator's login, under `terms`, while the evidence store is read-only: the grant's
+/// effects reach the log, then keeping its terms fails, and the host stops (`R-FSYNC`), as a crash between them leaves
+/// it. How serving ended.
+fn grant_lost_to_a_stop(
+    deployment: &Deployment,
+    host: &mut CoreHost,
+    terms: Value,
+) -> rutent_core_host::transport::Served {
+    use rutent_core_host::transport::{Transport, TransportTls, serve};
+    let settings = deployment.settings();
+    let (root, caller) = (
+        deployment.root(),
+        deployment.caller("operator-login", Under::Accepted),
+    );
+    let ad = advertisement(deployment, 0);
+    let tls = TransportTls::from_settings(&settings).expect("the transport's TLS");
+    let (transport, asked) =
+        Transport::start(settings.transport.listen, tls).expect("the transport listens");
+    let address = transport.address();
+    let calls = std::thread::spawn(move || {
+        https(
+            address,
+            &root,
+            &caller,
+            "grant",
+            &json!({ "role": "operator", "advertisement": ad, "terms": terms }),
+        )
+    });
+    let served = serve(host, &asked, || calls.is_finished());
+    drop(transport);
+    let _ = calls.join();
+    served
+}
+
+/// A grant whose terms were lost (the review of part 2, M1): its effects reached the log, then its terms couldn't be
+/// kept and the host stopped, as a crash between them leaves it. A later grant of the same provider, under other terms,
+/// names its own effects, so after a restart the lost one comes back ungranted, never under the later grant's party,
+/// expiry, categories or capacity, which the operator never stated for it.
+// verifies: NFR-6
+#[test]
+fn grant_whose_terms_were_lost_reopens_ungranted_even_after_a_later_grant_of_its_provider() {
+    let deployment = Deployment::new("grant-terms-lost");
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    let evidence = deployment.dir.join("host/evidence");
+    std::fs::create_dir_all(&evidence).expect("the evidence store");
+    writable(&evidence, false);
+    let served = grant_lost_to_a_stop(&deployment, &mut host, terms_of("acme"));
+    writable(&evidence, true);
+    assert!(
+        matches!(served, rutent_core_host::transport::Served::Stopped(_)),
+        "the host stops on the failed keep: {served:?}"
+    );
+    let lost: Vec<Entry> = host
+        .log()
+        .entries()
+        .iter()
+        .map(|(_, e)| e.clone())
+        .collect();
+    assert!(
+        !lost.iter().any(
+            |e| matches!(e, Entry::Stated(s) if s.what.statement.as_str() == GRANT_TERMS_SHAPE)
+        ),
+        "no terms reached the log"
+    );
+    let first = host.catalogue().grants_of_provider(PROVIDER).len();
+    assert!(first > 0, "the first grant's effects reached the log");
+    drop(host);
+    // Reopened, the lost grant has no terms of its own and comes back ungranted.
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host reopens");
+    assert!(parties(&host).is_empty(), "{:?}", parties(&host));
+    // A grant's effect is dated at a whole second: the second grant falls in a later one.
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    let second = grant_by(
+        &deployment,
+        &mut host,
+        "operator-login",
+        terms_of("acme-two"),
+    );
+    assert!(second["done"].is_object(), "{second}");
+    // The provider's advertisement, made after the second grant's effect: the rebuild grants again only tuples an
+    // accepted advertisement offers.
+    let settings = deployment.settings();
+    let (root, operator) = (
+        deployment.root(),
+        deployment.caller("operator-login", Under::Accepted),
+    );
+    let fresh = advertisement(&deployment, 3);
+    let advertised = serve_calls(&mut host, &settings, move |at| {
+        std::thread::sleep(std::time::Duration::from_millis(1_100));
+        https(
+            at,
+            &root,
+            &operator,
+            "advertise",
+            &json!({ "role": "operator", "advertisement": fresh }),
+        )
+        .expect("answered")
+        .1
+    });
+    assert!(advertised["done"].is_object(), "{advertised}");
+    let granted = parties(&host);
+    assert!(
+        !granted.is_empty() && granted.iter().all(|p| p == "acme-two"),
+        "{granted:?}"
+    );
+    drop(host);
+    let host = CoreHost::start(&deployment.settings()).expect("the host reopens");
+    assert_eq!(
+        parties(&host),
+        granted,
+        "the second grant alone, under its own terms: the lost one never under them"
+    );
+}

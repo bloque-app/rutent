@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:rutent:core-internal:grant-terms",
   "title": "A grant's terms",
-  "description": "The deployment's terms of a grant to a provider, as the operator states them when it grants (T-030-16): the party the provider is, until when the grant stands, the categories it is granted in, each once, and the reversal capacity checked for it, its ceiling never above its bond (rules the Rust types check). The body of a statement kept in the evidence store and appended as a stated entry about nothing beside the grant's effects, so a Core that reopens hands them back to its catalogue's rebuild. Core sets the grant's id, who granted it and when, and its tuples, from the log.",
+  "description": "The deployment's terms of a grant to a provider, as the operator states them when it grants (T-030-16): the party the provider is, until when the grant stands, the categories it is granted in, each once, the reversal capacity checked for it, its ceiling never above its bond, and the grant's effects they are for (rules the Rust types check). The body of a statement kept in the evidence store and appended as a stated entry about nothing beside the grant's effects, so a Core that reopens hands them back to its catalogue's rebuild. Core sets the grant's id, who granted it and when, and its tuples, from the log.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -10,7 +10,8 @@
     "party",
     "expires_at",
     "categories",
-    "reversal_capacity"
+    "reversal_capacity",
+    "effects"
   ],
   "properties": {
     "provider": {
@@ -40,6 +41,15 @@
     },
     "reversal_capacity": {
       "$ref": "#/$defs/reversal_capacity"
+    },
+    "effects": {
+      "description": "The grant they are the terms of: the receipt of each of its change_catalogue grant effects, at least one, each once. A Core that reopens hands the terms to those effects alone, never to another grant of the provider.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "urn:rutent:core-internal:receipt"
+      }
     }
   },
   "$defs": {
