@@ -230,6 +230,16 @@ jobs:
             --features outside --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
+      # Kreivo's reader is a workspace of its own too (`readers/kreivo/`, `T-031-02`), with its own lock: it links
+      # `smoldot-light`, which the root lock never holds. This edit is a DEC-20 path.
+      - name: Format, Kreivo reader
+        run: cargo fmt --manifest-path readers/kreivo/Cargo.toml --all -- --check
+      - name: Lint, Kreivo reader
+        run: cargo clippy --manifest-path readers/kreivo/Cargo.toml --all-targets -- -D warnings
+      - name: Documentation check, Kreivo reader
+        run: cargo doc --manifest-path readers/kreivo/Cargo.toml --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
       # EXP-1's purpose-built store (T-007-02) is behind a feature, off by default, so the steps above don't build
       # it. These build, lint, document and test it with the feature on, real-kill and torn-tail tests included.
       - name: Lint, purpose-built store
