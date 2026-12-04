@@ -284,8 +284,15 @@ fn each_admission_reaches_the_log_before_the_platform_admits() {
         deployment.caller("operator-login", Under::Accepted),
     );
     let (sandboxed, outside) = (b"sandboxed part".to_vec(), b"outside part".to_vec());
+    // Made for this deployment, so the platform judges its signature (`T-030-09`: the fixture's own deployment is
+    // another's, which the platform refuses for its context first).
+    let here = serde_json::to_value(host.deployment()).unwrap();
     let answer = serve_admitting(&mut host, &deployment, move |at| {
-        let body = admission(&assertion_of(&sandboxed, &outside), &sandboxed, &outside);
+        let body = admission(
+            &assertion_for(&here, &sandboxed, &outside),
+            &sandboxed,
+            &outside,
+        );
         https(at, &root, &operator, "admit_release", &body)
     });
     let (_, body) = answer.expect("answered");
@@ -315,3 +322,80 @@ fn each_admission_reaches_the_log_before_the_platform_admits() {
 // The rule that an admission whose effect has no result is held at start is held by `releases`'s own test
 // (`admission_whose_effect_has_no_result_is_held_at_start`, `src/releases.rs`): a crash between an effect and its result
 // can't be planted from outside the host.
+
+/// The fixture's assertion made for `deployment`: its envelope naming that deployment's name and operator key, under the
+/// protocol version in force.
+fn assertion_for(deployment: &Value, sandboxed: &[u8], outside: &[u8]) -> Vec<u8> {
+    let mut assertion: Value = serde_json::from_slice(&assertion_of(sandboxed, outside)).unwrap();
+    assertion["deployment"] = deployment.clone();
+    assertion["protocol_version"] = json!(rutent_contracts::provider_role::VERSION);
+    serde_json::to_vec(&assertion).unwrap()
+}
+
+/// A release assertion is a statement of the deployment it names (`REQ-PRT-1`, `T-030-09`): made for another
+/// deployment, the platform refuses it for its context, before its signature or any advertisement is looked at, and the
+/// result records it as `failed_for of_another_deployment`, which the answer gives; made for this deployment, the same
+/// assertion passes that check and is `failed_for refused_by_the_platform`, for want of a provider the catalogue has
+/// granted (the milestone reviewer's rulings of 2026-12-04: a typed reason, never a free-form one).
+// verifies: REQ-PRT-1
+#[test]
+fn release_assertion_made_for_another_deployment_is_refused_for_its_context() {
+    // The assertion made for another deployment than the host's, or for its own, each on a host of its own (one
+    // version of a provider's release is kept once).
+    let admitted = |name: &str, elsewhere: bool| {
+        let deployment = deployment(name);
+        let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+        let mut made_for = serde_json::to_value(host.deployment()).unwrap();
+        if elsewhere {
+            made_for["name"] = json!("rutent-production");
+        }
+        let (root, operator) = (
+            deployment.root(),
+            deployment.caller("operator-login", Under::Accepted),
+        );
+        let (sandboxed, outside) = (b"sandboxed part".to_vec(), b"outside part".to_vec());
+        let answer = serve_admitting(&mut host, &deployment, move |at| {
+            let body = admission(
+                &assertion_for(&made_for, &sandboxed, &outside),
+                &sandboxed,
+                &outside,
+            );
+            https(at, &root, &operator, "admit_release", &body)
+                .expect("answered")
+                .1
+        });
+        let trace = trace(&host);
+        assert_eq!(trace.len(), 3, "{trace:?}");
+        assert!(trace[0].starts_with("decide Permitted"), "{trace:?}");
+        (answer, trace[2].clone())
+    };
+    let other = admitted("release-elsewhere", true);
+    assert_eq!(
+        other.0["not_done"], "of_another_deployment",
+        "{:?}",
+        other.0
+    );
+    assert_eq!(
+        other.1,
+        format!(
+            "result {:?}",
+            Outcome::FailedFor {
+                why: ResultFailure::OfAnotherDeployment
+            }
+        ),
+        "recorded with its reason"
+    );
+    // At its own deployment, past the context's check, it is refused for want of a granted provider: the platform's
+    // exact reason is pinned at the platform's own answer (`prov`'s `module_admission_signed.rs`), never on the wire.
+    let own = admitted("release-here", false);
+    assert_eq!(own.0["not_done"], "refused_by_the_platform", "{:?}", own.0);
+    assert_eq!(
+        own.1,
+        format!(
+            "result {:?}",
+            Outcome::FailedFor {
+                why: ResultFailure::RefusedByThePlatform
+            }
+        )
+    );
+}
