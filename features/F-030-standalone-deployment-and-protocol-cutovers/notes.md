@@ -1462,3 +1462,22 @@ paths do (Q4). Until then the deployment's report names no provider, and each pi
 
 **Rule-off.** With the platform reading no older version, the one-setting test and `T-020-54`'s
 `platform_admits_a_release_assertion_under_an_older_version_only_before_its_cutover` went red.
+
+## T-030-10: the production host's hardening (partial)
+
+Built by builder C, next after T-030-06 (the engineer, 2026-12-04). Its plan and the milestone reviewer's rulings are
+in `agents/builder-c/T-030-10-plan.md`.
+
+### R-FUZZ: accepted for v0 (`m4-fuzz`)
+
+`F-025`'s fuzzing verdict (R-FUZZ) asked for a coverage-guided fuzzer of the admitting compiler, run with `F-030`'s
+hardening. The owner accepted its absence for v0 on the form on 2026-12-01 (`m4-fuzz`). The nightly fuzzing of the
+admitting compiler is written as an `F-013` row with `M5`'s tables. This is the record of that acceptance for the
+release record (`T-034-02`): v0 ships with the admitting compiler fuzzed by `F-025`'s corpus runs and the
+property-based suites, not by a guided fuzzer.
+
+### Still to build
+
+- (1) The cgroup per provider process: memory, CPU and processes, beside `RLIMIT_AS`.
+- (2) The AppArmor profile, with the jail probes run under it on the host image.
+- (3) `T-025-03`'s scan of the deployment's stores after a full run.
