@@ -475,9 +475,13 @@ impl What {
                 Outcome::Permitted {} | Outcome::Refused { .. } | Outcome::NotKnown { .. }
             ),
             What::Effect { .. } => matches!(outcome, Outcome::ToTakeEffect {}),
+            // `failed_for` is a result's alone (`T-030-16`).
             What::Result { .. } => matches!(
                 outcome,
-                Outcome::Done {} | Outcome::Failed {} | Outcome::Unanswered {}
+                Outcome::Done {}
+                    | Outcome::Failed {}
+                    | Outcome::FailedFor { .. }
+                    | Outcome::Unanswered {}
             ),
             What::Raise { .. } | What::Command { .. } | What::Erasure { .. } => {
                 matches!(outcome, Outcome::Done {} | Outcome::Failed {})

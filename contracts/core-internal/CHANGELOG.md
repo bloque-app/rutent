@@ -34,6 +34,16 @@
   one input"). A Core that reopens reads the needs back, holds a repeated request to them, and quotes again with them.
   A valid fixture with needs and no input, and an invalid one with neither. A shape change inside this unreleased
   major, no new version. (DEC-4, DEC-20, T-030-15)
+- `T-030-16`, part 1 (the engineer's rulings of 2026-12-03, `agents/builder-b/RULING-T-030-16.md`; `REQ-MDL-4`,
+  `REQ-AUD-1`): a provider's release admitted on the core host is a decided change of its own,
+  `CatalogueChange::AdmitRelease` (`admit_release`), about one release, so it names its version. And a result may say
+  why it failed: `Outcome::FailedFor {why}`, `why` one of `digest_mismatch` (a binary not the one its signed assertion
+  states, the platform never called) and `refused_by_the_platform`, valid on a result alone (the Rust rule "an entry's
+  outcome is one its call can have"; fixture `verified-entry-of-an-effect-failed-for-a-digest-mismatch`), so a refused
+  admission reads apart from a crash between its effect and its result. A variant rather than a field: a field on
+  `What::Result` or `Outcome::Failed` would touch every one of the 52 and 65 files that build them. Fixtures: a decision
+  request to admit a release, a result failed for a digest mismatch. A shape change inside this unreleased major, no new
+  version. The relation count is unmoved. (DEC-4, DEC-20, T-030-16)
 
 ## 2.0.0
 - `T-020-69`, what `M3`'s last checks routed to `M4` (`REQ-AUZ-1`, `REQ-OPS-1`, `THR-3`). Breaking: the log admits

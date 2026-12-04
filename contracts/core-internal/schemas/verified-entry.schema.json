@@ -2529,6 +2529,7 @@
             "to_take_effect",
             "done",
             "failed",
+            "failed_for",
             "unanswered",
             "observed"
           ]
@@ -2623,6 +2624,21 @@
           },
           "then": {
             "$ref": "#/$defs/outcome_failed"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "failed_for"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/outcome_failed_for"
           }
         },
         {
@@ -3279,6 +3295,27 @@
         "revocations": {
           "description": "The receipt of the revocations entry of the list in force.",
           "$ref": "urn:rutent:core-internal:receipt"
+        }
+      }
+    },
+    "outcome_failed_for": {
+      "description": "It failed, for a reason the result names (T-030-16): a result's alone, which the Rust types check.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "why"
+      ],
+      "properties": {
+        "status": {
+          "const": "failed_for"
+        },
+        "why": {
+          "description": "Why: a binary not the assertion's by digest, or the platform's refusal.",
+          "enum": [
+            "digest_mismatch",
+            "refused_by_the_platform"
+          ]
         }
       }
     }

@@ -46,6 +46,8 @@ pub struct Settings {
     pub operator_ca: OperatorCa,
     /// Core's transport (`T-030-03`): where it listens, its own certificate, and the logins revoked.
     pub transport: Transport,
+    /// The release store and its copy, and the admission call's own bounds (`T-030-16`).
+    pub releases: Releases,
     /// Core's adapter for each public network's reader service (`T-020-60`, `DEC-28`).
     pub readers: Readers,
     /// The notices channel.
@@ -268,6 +270,21 @@ pub struct Transport {
     /// The logins revoked: a JSON array of logins, read again for every call, so a revocation is in force from the
     /// next call. A file that can't be read refuses every call.
     pub revoked: PathBuf,
+}
+
+/// The release store (`T-030-16`): each admitted release's assertion and binaries, kept for the next start, with a
+/// copy as the log's has; and the admission call's own body cap and read deadline, which no other call has.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Releases {
+    /// The store's directory, on the host's volume.
+    pub store: PathBuf,
+    /// Its copy's.
+    pub copy: PathBuf,
+    /// The largest `admit_release` body, in bytes: the assertion and both binaries in base64.
+    pub max_admission_bytes: usize,
+    /// How long an admission's head and body may take to read, together, in seconds.
+    pub admission_read_seconds: u64,
 }
 
 /// Core's reader link, anchored on the operator's root and held to its accepted intermediates

@@ -31,7 +31,7 @@ use rustls::{ServerConnection, StreamOwned};
 pub use tls::{LOGIN_PREFIX, TlsRefused, TransportTls, login_of};
 
 use crate::CoreHost;
-use http::{Request, Unread, read_request, write_answer};
+use http::{MAX_BODY, Request, Unread, read_body, read_head, write_answer};
 
 /// The most connections the transport serves at once; one more is closed unread.
 pub const MAX_CONNECTIONS: usize = 64;
@@ -105,6 +105,42 @@ impl Write for Deadlined {
     }
 }
 
+/// The call that admits a provider's release (`T-030-16`): the one call whose body may be larger than [`MAX_BODY`].
+pub const ADMIT_RELEASE: &str = "admit_release";
+
+/// What the transport holds an admission's call to before it reads a byte of its body (`T-030-16`, the engineer's
+/// ruling (a)): the logins the deployment's register lists for the permission `change:admit_release`, the register
+/// policy reads, so a caller without it is refused at the header with nothing read. This is an early refusal alone,
+/// never a second policy: Core's policy still decides every admission, and may refuse one this lets through. The body
+/// is read under its own hard cap, failing at the cap, within its own read deadline, one admission at a time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Admission {
+    /// The logins the register lists for `change:admit_release`.
+    pub admitters: std::collections::BTreeSet<String>,
+    /// The largest admission body, in bytes.
+    pub cap: usize,
+    /// How long the head and an admission's body may take to read, together, from the accept.
+    pub read: Duration,
+}
+
+impl Admission {
+    /// The admission's bounds the settings name: the logins the register lists for `change:admit_release`, and the
+    /// releases' body cap and read deadline.
+    pub fn from_settings(settings: &crate::Settings) -> Self {
+        Admission {
+            admitters: settings
+                .registers
+                .permissions
+                .iter()
+                .filter(|held| held.permission == "change:admit_release")
+                .map(|held| held.acts.clone())
+                .collect(),
+            cap: settings.releases.max_admission_bytes,
+            read: Duration::from_secs(settings.releases.admission_read_seconds),
+        }
+    }
+}
+
 /// A call the transport authenticated, for Core to answer.
 #[derive(Debug)]
 pub struct Asked {
@@ -153,12 +189,30 @@ impl Transport {
         tls: TransportTls,
         limits: Limits,
     ) -> std::io::Result<(Transport, Receiver<Asked>)> {
+        Self::start_admitting(listen, tls, limits, Admission::default())
+    }
+
+    /// [`Transport::start_with`], an admission's call held to `admission` (`T-030-16`). With the default, no login may
+    /// admit, and every admission is refused at its header.
+    ///
+    /// # Errors
+    ///
+    /// Where it can't listen there.
+    pub fn start_admitting(
+        listen: SocketAddr,
+        tls: TransportTls,
+        limits: Limits,
+        admission: Admission,
+    ) -> std::io::Result<(Transport, Receiver<Asked>)> {
         let listener = TcpListener::bind(listen)?;
         let address = listener.local_addr()?;
         let stopping = Arc::new(AtomicBool::new(false));
         let (asks, asked) = mpsc::channel();
         let stop = Arc::clone(&stopping);
-        let accepting = std::thread::spawn(move || accept(&listener, &tls, &asks, &stop, limits));
+        let admission = Arc::new(admission);
+        let accepting = std::thread::spawn(move || {
+            accept(&listener, &tls, &asks, &stop, limits, &admission);
+        });
         Ok((
             Transport {
                 address,
@@ -192,8 +246,11 @@ fn accept(
     asks: &Sender<Asked>,
     stopping: &AtomicBool,
     limits: Limits,
+    admission: &Arc<Admission>,
 ) {
     let open = Arc::new(AtomicUsize::new(0));
+    // One admission at a time, across every connection.
+    let admitting = Arc::new(AtomicBool::new(false));
     for stream in listener.incoming() {
         if stopping.load(Ordering::SeqCst) {
             return;
@@ -204,8 +261,9 @@ fn accept(
             continue;
         }
         let (config, asks, open) = (Arc::clone(&tls.config), asks.clone(), Arc::clone(&open));
+        let (admission, admitting) = (Arc::clone(admission), Arc::clone(&admitting));
         std::thread::spawn(move || {
-            connection(stream, config, &asks, limits);
+            connection(stream, config, &asks, limits, &admission, &admitting);
             open.fetch_sub(1, Ordering::SeqCst);
         });
     }
@@ -219,6 +277,8 @@ fn connection(
     config: Arc<rustls::ServerConfig>,
     asks: &Sender<Asked>,
     limits: Limits,
+    admission: &Admission,
+    admitting: &AtomicBool,
 ) {
     let mut tcp = Deadlined {
         tcp,
@@ -242,7 +302,32 @@ fn connection(
         return;
     };
     let mut stream = StreamOwned::new(conn, tcp);
-    let (status, body) = match read_request(&mut stream) {
+    let mut holds_the_admission = false;
+    let read = read_head(&mut stream).and_then(|head| {
+        let cap = if head.call == ADMIT_RELEASE {
+            // Held to the register before a byte of the body is read: an early refusal alone, policy decides after.
+            if !admission.admitters.contains(&login) {
+                return Err(Unread(
+                    403,
+                    "the login holds no permission to admit a release",
+                ));
+            }
+            if admitting.swap(true, Ordering::SeqCst) {
+                return Err(Unread(503, "another admission is in flight"));
+            }
+            holds_the_admission = true;
+            stream.sock.deadline = stream.sock.deadline.max(Instant::now() + admission.read);
+            admission.cap
+        } else {
+            MAX_BODY
+        };
+        let body = read_body(&mut stream, &head, cap)?;
+        Ok(Request {
+            call: head.call,
+            body,
+        })
+    });
+    let (status, body) = match read {
         Err(Unread(status, why)) => (status, refusal(why)),
         Ok(request) => {
             let (reply, answer) = mpsc::sync_channel(1);
@@ -265,6 +350,9 @@ fn connection(
     let _ = write_answer(&mut stream, status, &body);
     stream.conn.send_close_notify();
     let _ = Write::flush(&mut stream);
+    if holds_the_admission {
+        admitting.store(false, Ordering::SeqCst);
+    }
 }
 
 /// A refusal's body: `{"refused": why}`.
