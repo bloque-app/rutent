@@ -274,7 +274,7 @@ const RUST_RULES: [(&str, &str); 72] = [
     ),
     (
         "verified-entry-of-the-operators-permitted-read-of-an-order-without-a-permission",
-        "an operator's permitted read without a permission is of an order's state, a filed order's or its own evidence",
+        "an operator's permitted read without a permission is of an order's state, a filed order's, its own evidence or the advertised versions",
     ),
     (
         "verified-entry-of-a-regulators-read-without-its-permission",
@@ -387,7 +387,7 @@ type SchemaRule = (
     &'static str,
 );
 
-const SCHEMA_RULES: [SchemaRule; 166] = [
+const SCHEMA_RULES: [SchemaRule; 167] = [
     (
         "grant-terms-in-no-category",
         &[("/categories", "minItems")],
@@ -1069,6 +1069,11 @@ const SCHEMA_RULES: [SchemaRule; 166] = [
         "read-check-of-a-segment-without-its-provider",
         &[("/reads", "required")],
         "missing field `provider`",
+    ),
+    (
+        "read-check-of-the-advertised-versions-naming-a-provider",
+        &[("/reads", "additionalProperties")],
+        "unknown field `provider`, there are no fields",
     ),
     (
         "read-check-of-nothing",

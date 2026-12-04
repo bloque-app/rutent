@@ -1,6 +1,12 @@
 # core-internal changelog
 
 ## 3.0.0
+- A read check may read the advertised versions: `Reads::AdvertisedVersions {}` (`kind: advertised_versions`), the
+  protocol version each provider's accepted advertisement is at and when it was made, for the operator's cutover
+  runner (`T-030-08`, the milestone reviewer's Q2 ruling of 2026-12-04). An operator's permitted read without a
+  permission may be of it (`ReadCheck`'s rule), and policy allows it to a login the register lists for it. One valid
+  fixture, and one invalid one naming a field the read has none of. Folded into the unreleased 3.0.0: an older
+  reader refuses the new kind. (DEC-20, REQ-PRT-4, T-030-08)
 - Breaking, forced by provider-role 5.0.0 / reader 2.0.0 (the contract guard's major rule; the milestone reviewer, 2026-12-03). This contract's schemas name
   the reader's URNs and its Rust uses `crate::reader` and `crate::provider_role`, so its shapes change with their
   majors. The unreleased 2.0.0 is not folded in, since the guard compares against `m4`, and a version number costs
