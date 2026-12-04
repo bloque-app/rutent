@@ -730,6 +730,7 @@ zeroize 1.9.2 Apache-2.0 OR MIT permitted licence-permissive-standing
 @artifact Cargo.lock rutent-contract-guard MIT
 @artifact deployment/Cargo.lock rutent-standalone MIT
 @artifact deployment/Cargo.lock rutent-deployment-bdd MIT
+@artifact deployment/Cargo.lock rutent-cutover MIT
 @artifact components/prov/guests/plain-wallet/Cargo.lock rutent-plain-wallet MIT
 @artifact components/prov/module-guests/Cargo.lock rutent-wasm-guests MIT
 @artifact components/prov/module-guests/Cargo.lock rutent-wasm-standin MIT
