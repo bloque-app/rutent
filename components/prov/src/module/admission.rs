@@ -122,6 +122,10 @@ pub enum Unverified {
 ///     fn evidence_window(&self, _: &str) -> Option<u64> {
 ///         Some(0)
 ///     }
+///
+///     fn older_versions(&self) -> Vec<(String, String)> {
+///         Vec::new()
+///     }
 /// }
 /// ```
 pub trait ReleaseJudge: sealed::Sealed {
@@ -147,6 +151,10 @@ pub trait ReleaseJudge: sealed::Sealed {
     /// advertisement. The platform keeps the record of an operation it carried out with no segment until this
     /// has passed, and for as long as its record lasts where it is `None` (`T-013-10`).
     fn evidence_window(&self, provider: &str) -> Option<u64>;
+
+    /// Each older protocol version in force, with its cutover date, as the operator's decided setting put it in the
+    /// judge (`REQ-PRT-4`, `T-020-54`): the one copy the platform judges a release assertion by (`T-030-08`).
+    fn older_versions(&self) -> Vec<(String, String)>;
 }
 
 /// The seal: only the catalogue implements it, and it can't be named outside this module.
@@ -192,6 +200,10 @@ impl ReleaseJudge for Catalogue {
             Availability::Bounded(bounded) => Some(bounded.seconds.get()),
             Availability::Unbounded(_) => None,
         }
+    }
+
+    fn older_versions(&self) -> Vec<(String, String)> {
+        Catalogue::older_versions(self)
     }
 }
 
