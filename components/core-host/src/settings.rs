@@ -137,6 +137,22 @@ impl Settings {
 pub struct Identity {
     /// The deployment's name, which every statement made for it names.
     pub name: String,
+    /// The deployments this one is held apart from (`REQ-PRT-1`, `T-030-09`): the test deployment's settings name
+    /// production, and production's the test deployment. The core host refuses to start with a name or a key one of
+    /// them names. Empty for a development run.
+    #[serde(default)]
+    pub apart_from: Vec<Apart>,
+}
+
+/// Another deployment, as this one's settings name it to stay apart from it (`T-030-09`): its name, and the public
+/// halves of its keys, as its own settings and key store hold them. No key's value crosses between deployments.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Apart {
+    /// Its name.
+    pub name: String,
+    /// The public keys of its operator, receipts, checkpoints and notices keys.
+    pub keys: Vec<rutent_contracts::provider_role::PublicKey>,
 }
 
 /// One actor, as the log records it.
