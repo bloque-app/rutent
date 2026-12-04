@@ -1,39 +1,7 @@
 name: Standalone deployment
 
-# T-030-02: the standalone deployment (deployment/standalone/) on one runner: the release binaries as separate
-# processes, the state machine on three VOS replicas served as the core host's child, the reader host, and the
-# development key-store container ci.yml pins by digest; a CA made for the run issues every certificate. The harness
-# (deployment/bdd/) runs its tests against it from outside, through Core's transport alone, and kills and restarts its
-# processes through the supervisor. Every later M4 test that names the deployment runs here.
-# The nodes run on the runner host, never in a container, whose default seccomp profile blocks userfaultfd; every
-# binary is built on the runner that runs it, with no cache, and the release manifest of their digests is written
-# once they are built, for the test that holds each running process to it. The deployment's own workspace's format,
-# lint and documentation (`-D warnings`) are checked here: no other job sees it (T-024-24).
-# It never runs on a pull request. A push starts it on this task's branches, T-032-02's, a milestone branch or develop,
-# when the deployment, a component or the contracts change. This file is a DEC-20 path. A workflow_dispatch runs only
-# for a workflow file on the default branch, so until this file reaches main the run is the push of this task's branch;
-# its run id goes in F-030's notes. T-030-06 adds its branches: the three replicas, their spare and each node's host
-# check (rutent-stm-vos-host-check, built beside the host server and listed in the release manifest). T-030-07's run
-# lists T-031-03's EVM reader (rutent-evm-reader, in the manifest) at a pool that never resolves, so Core's link to the
-# reader host is exercised: make's --listed-reader invalid-evm-pool, passed here alone.
+# Scratch (T-030-07 part 3): why the EVM reader never runs under the deployment's reader host on Linux. Never merged.
 on:
-  push:
-    branches:
-      - "f-030/t-030-02*"
-      - "f-030/t-030-06*"
-      # T-032-02: M3's scenarios against the deployment run here before they merge.
-      - "f-032/t-032-02*"
-      - "f-030/t-030-07*"
-      - "m*"
-      - "develop"
-    paths:
-      - "deployment/**"
-      - "components/**"
-      - "contracts/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      - ".github/workflows/deployment.yml"
   workflow_dispatch:
 
 permissions:
@@ -41,160 +9,50 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # Line tables keep backtraces' file and line numbers at a fraction of full debug info's size (ci.yml's reason).
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
-  NODE_TOOLCHAIN: nightly-2025-07-14
-  GUEST_TOOLCHAIN: nightly-2026-03-20
-  PROGRAM: components/stm/vos-program
-  # The development key-store container ci.yml's live resolver step runs, pinned by the same digest.
   KEY_STORE_IMAGE: hashicorp/vault:2.0.3@sha256:a296a888b118615dc01d5f1a6846e6d4a7277946caaed5b447008fff5fe06b54
 
 jobs:
-  standalone:
+  diagnose:
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-
-      - name: Directories
+      - name: Toolchain and runner
         run: |
-          echo "OUT=$RUNNER_TEMP/out" >> "$GITHUB_ENV"
-          echo "BUILD=$RUNNER_TEMP/b" >> "$GITHUB_ENV"
-          echo "VOS_DIR=$RUNNER_TEMP/vos" >> "$GITHUB_ENV"
-          echo "RUN=$RUNNER_TEMP/run" >> "$GITHUB_ENV"
-          echo "MANIFEST=$RUNNER_TEMP/out/release-manifest.txt" >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/out"
-
-      # The release build of the core host (wasmtime among its crates), VOS's node and its programs fill most of the
-      # runner's disk; the runner's preinstalled toolsets that none of them uses are removed first.
-      - name: Room on the runner's disk
+          rustup toolchain install 1.98.0 --profile minimal
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get install -y strace >/dev/null
+      - name: Build
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h / | tee "$OUT/disk.txt"
-
-      - name: The runner
-        run: |
-          {
-            echo "run id: $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT"
-            echo "commit: $GITHUB_SHA"
-            echo "runner image: $ImageOS $ImageVersion"
-            echo "kernel: $(uname -r)"
-            echo "vCPUs: $(nproc)"
-            grep MemTotal /proc/meminfo
-          } | tee "$OUT/runner.txt"
-
-      # The root workspace's toolchain (rust-toolchain.toml), and VOS's two, as stm-vos.yml installs them.
-      - name: Toolchains
-        run: |
-          rustup toolchain install 1.98.0 --profile minimal --component clippy,rustfmt
-          rustup toolchain install "$NODE_TOOLCHAIN" --profile minimal --component rust-src,rustfmt,clippy --target wasm32-unknown-unknown
-          rustup toolchain install "$GUEST_TOOLCHAIN" --profile minimal --component rust-src,rustfmt,clippy --target wasm32-unknown-unknown
-          {
-            rustup run 1.98.0 rustc --version
-            rustup run "$NODE_TOOLCHAIN" rustc --version
-            rustup run "$GUEST_TOOLCHAIN" rustc --version
-          } | tee "$OUT/toolchains.txt"
-
-      # A runner setting, not part of the platform: the platform starts every provider in user namespaces of its own,
-      # which the runner's image restricts (as in ci.yml). `F-030` and `F-033` carry the operator's obligation.
-      - name: Allow unprivileged user namespaces on this runner
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-
-      - name: VOS at its pinned commit
-        run: $PROGRAM/fetch-vos.sh "$VOS_DIR"
-
-      - name: VOS's node, its agent and the state machine's program, built on this runner
-        run: $PROGRAM/build.sh "$BUILD"
-
-      - name: The production-host check passes on this runner (G-37)
-        run: |
-          set -o pipefail
-          VOS_DIR="$VOS_DIR" $PROGRAM/host-check.sh "$BUILD" 2>&1 | tee "$OUT/host-check.txt"
-
-      # As scenarios.sh builds it: from its own directory, so rustup picks the client's toolchain.
-      - name: The state machine's host server, rutent-stm-vos-serve, and its nodes' host check
-        run: |
-          export SOURCES="$GITHUB_WORKSPACE/$PROGRAM/sources"
-          . "$GITHUB_WORKSPACE/$PROGRAM/sources.sh"
-          sources_git_config "$VOS_DIR"
-          (cd "$PROGRAM/scenarios/serve" && CARGO_TARGET_DIR="$BUILD/client-target" \
-            cargo build --release --locked --features vos \
-              --bin rutent-stm-vos-serve --bin rutent-stm-vos-host-check)
-
-      - name: The release binaries
-        run: cargo build --release --locked -p rutent-core-host -p rutent-reader-host -p rutent-prov --bins
-
-      # The manifest the test `deployments_processes_start_from_the_release_binaries_alone` holds every running
-      # process to: each release binary the deployment may run, by its absolute path, and its SHA-256.
-      - name: The release manifest
-        run: |
-          sha256sum \
-            "$(realpath target/release/rutent-core-host)" \
-            "$(realpath target/release/rutent-core-call)" \
-            "$(realpath target/release/rutent-reader-host)" \
-            "$(realpath target/release/rutent-evm-reader)" \
-            "$(realpath target/release/rutent-wasm-compiler)" \
-            "$(realpath target/release/rutent-wasm-provider)" \
-            "$(realpath "$BUILD/client-target/release/rutent-stm-vos-serve")" \
-            "$(realpath "$BUILD/client-target/release/rutent-stm-vos-host-check")" \
-            "$(realpath "$BUILD/bin/vos")" \
-            | tee "$MANIFEST"
-
-      - name: Format and lint, the deployment's workspace
-        run: |
-          cargo fmt --manifest-path deployment/Cargo.toml --all -- --check
-          cargo clippy --manifest-path deployment/Cargo.toml --locked --all-targets -- -D warnings
-
-      # The deployment's workspace is one of its own, which ci.yml's `cargo doc --workspace` never sees (T-024-24).
-      - name: Documentation check, the deployment's workspace
-        run: cargo doc --manifest-path deployment/Cargo.toml --locked --no-deps
-        env:
-          RUSTDOCFLAGS: -D warnings
-
-      - name: The supervisor and the harness
-        run: |
+          cargo build --release --locked -p rutent-core-host -p rutent-reader-host -p rutent-prov --bins
           cargo build --release --locked --manifest-path deployment/Cargo.toml
-          cargo test --locked --manifest-path deployment/Cargo.toml --no-run
-
-      - name: The deployment, made and up
+      - name: Up, purpose-built, the EVM reader listed
         run: |
-          deployment/target/release/rutent-standalone make "$RUN" \
-            --bin "$GITHUB_WORKSPACE/target/release" \
-            --key-store-image "$KEY_STORE_IMAGE" \
-            --stm-serve "$BUILD/client-target/release/rutent-stm-vos-serve" \
-            --stm-host-check "$BUILD/client-target/release/rutent-stm-vos-host-check" \
-            --vos-bin "$BUILD/bin/vos" \
-            --vos-agent-elf "$BUILD/elf/vos-agent.elf" \
-            --stm-program-elf "$BUILD/elf/stm.elf" \
-            --listed-reader invalid-evm-pool
+          RUN="$RUNNER_TEMP/run"
+          deployment/target/release/rutent-standalone make "$RUN" --bin "$GITHUB_WORKSPACE/target/release" \
+            --key-store-image "$KEY_STORE_IMAGE" --state-machine purpose-built --listed-reader invalid-evm-pool
           deployment/target/release/rutent-standalone up "$RUN"
-          deployment/target/release/rutent-standalone status "$RUN" | tee "$OUT/status.txt"
-          deployment/target/release/rutent-standalone processes "$RUN" | tee "$OUT/processes.txt"
-
-      - name: The tests against the deployment
+          deployment/target/release/rutent-standalone processes "$RUN"
+      - name: Trace the reader host for 15 s
+        shell: bash
         run: |
-          set -o pipefail
-          echo "deployment run ${GITHUB_RUN_ID}, attempt ${GITHUB_RUN_ATTEMPT}" | tee "$OUT/deployment-tests.txt"
-          RUTENT_STANDALONE="$RUN" RUTENT_RELEASE_MANIFEST="$MANIFEST" \
-            cargo test --locked --manifest-path deployment/Cargo.toml -- --test-threads=1 2>&1 | tee -a "$OUT/deployment-tests.txt"
-
-      - name: The deployment, down
+          RUN="$RUNNER_TEMP/run"
+          pid=$(python3 -c "import json,sys; print([p['pid'] for p in json.load(sys.stdin) if p['name']=='reader-host' and p['leads']][0])" \
+                < <(deployment/target/release/rutent-standalone processes "$RUN"))
+          echo "reader host pid $pid"
+          sudo timeout 15 strace -f -tt -s 200 -e trace=execve,exit_group,wait4,openat,write,clone,clone3,vfork,kill \
+            -e signal=all -o "$RUNNER_TEMP/trace" -p "$pid" || true
+          echo "=== execve and exits"
+          grep -E 'execve|exit_group|\+\+\+|SIGSYS|killed|--- SIG' "$RUNNER_TEMP/trace" | head -80
+          echo "=== writes to the reader (first)"
+          grep -E 'write\(' "$RUNNER_TEMP/trace" | head -30
+          echo "=== the reader host's log"
+          cat "$RUN/logs/reader-host.log"
+          echo "=== by hand: the reader, jailed by the host's unshare flags, fed nothing"
+          unshare --user --map-root-user --net --ipc --uts --mount --pid --fork --kill-child \
+            target/release/rutent-evm-reader --confirmations 2 < /dev/null; echo "exit $?"
+      - name: Down
         if: always()
-        run: |
-          [ -x deployment/target/release/rutent-standalone ] && [ -f "$RUN/run.json" ] || exit 0
-          deployment/target/release/rutent-standalone down "$RUN" || true
-
-      # The processes' logs, the run's settings and the nodes' logs; never the run's secrets.
-      - name: Upload the logs
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: standalone-deployment-${{ github.run_id }}
-          path: |
-            ${{ runner.temp }}/out/*.txt
-            ${{ runner.temp }}/run/logs/
-            ${{ runner.temp }}/run/settings.json
-            ${{ runner.temp }}/run/stm/**/node-*.log
-          if-no-files-found: warn
+        run: deployment/target/release/rutent-standalone down "$RUNNER_TEMP/run" || true
