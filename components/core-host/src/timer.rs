@@ -392,6 +392,10 @@ pub fn serve_with(
             host.back_up();
             continue;
         }
+        if host.cold_sweep_due(now) {
+            host.sweep_cold();
+            continue;
+        }
         let wait = host
             .backup_wait(now)
             .map_or(timer.wait(now), |backup| backup.min(timer.wait(now)));
