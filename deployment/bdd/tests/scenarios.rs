@@ -3,7 +3,7 @@
 //! it runs as here, and each one not run yet, with its reason. Runs against a deployment that is up
 //! (`RUTENT_STANDALONE`), and fails without one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use rutent_deployment_bdd::{Deployment, fresh};
@@ -205,9 +205,31 @@ fn tags_of(file: &Path, name: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// `M3`'s scenario files, each with how many scenarios it holds: one for each `#[test]` line.
+fn scenario_files() -> BTreeMap<String, usize> {
+    std::fs::read_dir(repository().join("conformance/scenarios/tests"))
+        .expect("M3's scenarios")
+        .filter_map(|f| f.ok().map(|f| f.path()))
+        .filter(|f| f.extension().is_some_and(|e| e == "rs"))
+        .map(|f| {
+            let text =
+                std::fs::read_to_string(&f).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+            let tests = text.lines().filter(|l| l.trim() == "#[test]").count();
+            let name = f
+                .file_name()
+                .expect("a file")
+                .to_string_lossy()
+                .into_owned();
+            (name, tests)
+        })
+        .collect()
+}
+
 /// `M3`'s scenario suite on the deployment (`DEC-18`): each scenario `F-032`'s notes list as run here has its test in
 /// this crate, run through the deployment's transport, with the `verifies:` tags of the `M3` scenario it stands for;
-/// each one not run yet names its reason. It runs only where a deployment is up, with the suite it lists.
+/// each one not run yet names its reason. The notes' table by file lists every one of `M3`'s scenario files, each with
+/// as many scenarios as the file holds, what they need and why they don't run yet. It runs only where a deployment is
+/// up, with the suite it lists.
 // verifies: DEC-18
 #[test]
 fn scenario_suite_runs_against_the_deployment_through_its_transport() {
@@ -246,4 +268,36 @@ fn scenario_suite_runs_against_the_deployment_through_its_transport() {
         run += 1;
     }
     assert!(run > 0, "the notes list no scenario run on the deployment");
+
+    // The table by file: a file, how many scenarios it holds, what they need, and why they don't run yet.
+    let mut listed = BTreeMap::new();
+    for cells in text
+        .lines()
+        .filter(|l| l.starts_with("| `"))
+        .map(|row| {
+            row.split('|')
+                .map(|c| c.trim().trim_matches('`'))
+                .collect::<Vec<_>>()
+        })
+        .filter(|c| c.len() > 5 && c[1].ends_with(".rs"))
+    {
+        let (file, count, needs, why) = (cells[1], cells[2], cells[3], cells[4]);
+        let count: usize = count
+            .parse()
+            .unwrap_or_else(|_| panic!("{file}: {count} is no count"));
+        assert!(
+            ["order", "sim", "internal"].contains(&needs),
+            "{file} needs {needs}"
+        );
+        assert!(!why.is_empty(), "{file} names no reason");
+        assert!(
+            listed.insert(file.to_owned(), count).is_none(),
+            "{file} listed twice"
+        );
+    }
+    assert_eq!(
+        listed,
+        scenario_files(),
+        "the notes' table by file lists each of M3's scenario files with as many scenarios as it holds"
+    );
 }
