@@ -21,6 +21,14 @@ pub const EVM_READER: &str = "evm-reader";
 pub const EVM_NETWORK: &str = "evm-test";
 /// The reader host's name on its certificate that a listing names: a DNS name of two labels, as Core's listing holds.
 pub const READER_SUBJECT: &str = "reader-host.rutent.internal";
+/// Each reader's memory bound, the address space the reader host's jail bounds it at: `rutent_prov`'s
+/// `PROVIDER_ADDRESS_SPACE` and `rutent_reader_host::config::READER_BOUND`, written here since this workspace links no
+/// crate of rutent's (`T-030-07` (3)). The reader host refuses a reader that doesn't fit, so a figure here that falls
+/// behind theirs is seen at once.
+pub const READER_BOUND: u64 = 4 << 30;
+/// The reader host's own share of its task's memory, in bytes.
+pub const READER_HOST_OWN: u64 = 512 << 20;
+
 /// The setting in Core's `readers.hosts` that names the reader host's address, which a listing's endpoint names.
 pub const READER_HOST_SETTING: &str = "reader-host";
 /// The EVM reader's pool: names under RFC 2606's `.invalid`, which never resolve, so the reader never starts and Core's
@@ -268,6 +276,12 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         json!({
             "deployment": { "name": plan.name, "operator_key": operator_key },
             "protocol_version": PROTOCOL_VERSION,
+            // The task's memory: room for each listed reader at its bound, and the host's own share (`T-030-07` (3));
+            // T-030-12's task definition sets the same figures.
+            "memory": {
+                "task_bytes": READER_HOST_OWN + readers.len().max(1) as u64 * READER_BOUND,
+                "host_bytes": READER_HOST_OWN,
+            },
             "readers": readers,
         })
         .to_string(),

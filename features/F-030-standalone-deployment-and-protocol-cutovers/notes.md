@@ -1253,4 +1253,25 @@ Tests in `deployment/bdd/tests/reader_host.rs`:
 
 The network rule in front of the port and the TCP pass-through are `T-030-12`'s by name.
 
-Part 3, the memory check, is still to build; the milestone reviewer was asked, 2026-12-04.
+### Part 3: the task's memory (the milestone reviewer's rulings of 2026-12-04)
+
+- **The reader host's configuration names the task's memory**: a required
+  `memory: {task_bytes, host_bytes}` (`TaskMemory`).
+- **Each listed reader's bound is `READER_BOUND`**, the address space the jail bounds it at, a provider's process's
+  (4 GiB).
+- **Readers that fit are started; the rest are refused.** The readers that fit in what the host's own share leaves
+  are started, in the configuration's order. Every bound is the same, so the order decides only which readers.
+- **A refused reader is never started**:
+  - its refusal is written once, naming it, its bound and the room left;
+  - each question to it is answered unreadable and signed (`memory_bound_does_not_fit_the_task`), so Core raises
+    its network as not started.
+- **A host whose own share leaves the task no room is refused outright**, with both figures.
+- **The kernel stops a reader before the host**: each reader keeps `oom_score_adj` 1000 (`T-015-05`'s jail).
+- **On the deployment:** `make` writes room for each listed reader and a 512 MiB share for the host. `T-030-12`'s
+  task definition sets the task's own limit.
+- **Tests:**
+  - `reader_whose_memory_bound_does_not_fit_the_task_is_refused_at_start_up` (`reader-host`'s `tests/memory.rs`).
+    It goes red with the fit check switched off.
+  - `every_listed_reader_at_its_memory_bound_fits_the_task_and_the_kernel_stops_a_reader_before_the_host`
+    (`deployment/bdd/tests/reader_host.rs`). It checks that no reader is refused, and reads `/proc` on Linux: the
+    reader at 4 GiB of address space and `oom_score_adj` 1000, and the host not set to be killed first.
