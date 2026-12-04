@@ -257,3 +257,12 @@ pub fn members(pid: u32) -> Vec<u32> {
         })
         .collect()
 }
+
+/// Process `pid`'s command line, as `ps` gives it, or empty where it has ended.
+pub fn command(pid: u32) -> String {
+    Command::new("ps")
+        .args(["-o", "args=", "-p", &pid.to_string()])
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .unwrap_or_default()
+}
