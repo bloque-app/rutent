@@ -136,6 +136,69 @@ fn dry_run_answer_the_log_cant_attribute_to_its_provider_is_not_quoted_from() {
     assert_eq!(stated, 2, "the answer is kept all the same");
 }
 
+/// An answer another granted provider made and signed, with a key the log binds to it, prices nothing for a tuple it
+/// isn't the provider of: the log keeps it as that provider's, and the tuple asked is quoted from nothing.
+// verifies: REQ-QTE-1, REQ-AUD-2
+#[test]
+fn dry_run_answer_signed_by_another_granted_provider_is_not_quoted_from() {
+    let mut env = Env::new(
+        catalogue_with(&[(RESERVE, "acme"), (SIBLING, "acme")], 100_000, |ad| {
+            for tuple in &mut ad.offers.reserve.as_mut().unwrap().tuples {
+                tuple.terms.required_inputs.clear();
+            }
+        }),
+        false,
+        100,
+    );
+    let mut sim = env.sim();
+    sim.answer_as.insert(RESERVE.into(), SIBLING.into());
+    let mut book = PriceBook::new(DAY);
+    let refreshed = refresh(&mut env, &mut sim, &mut book);
+    let of = |provider: &str| {
+        refreshed
+            .iter()
+            .find(|r| r.tuple == deposit_tuple(provider))
+            .unwrap_or_else(|| panic!("{provider} asked: {refreshed:?}"))
+    };
+    assert_eq!(of(RESERVE).outcome, Err(NotRefreshed::NotAttributed));
+    assert!(of(SIBLING).outcome.is_ok(), "{refreshed:?}");
+    let prices = book.current(&now(&env));
+    assert_eq!(prices.len(), 1, "the sibling's own tuple alone: {prices:?}");
+    assert_eq!(prices[0].tuple, deposit_tuple(SIBLING));
+}
+
+/// An answer its provider signed about another of its transactions, the one it was asked before, prices nothing: an
+/// answer prices only the question it answers. The tuple keeps the price its own earlier answer set.
+// verifies: REQ-QTE-1, REQ-AUD-2
+#[test]
+fn dry_run_answer_about_another_transaction_of_its_provider_is_not_quoted_from() {
+    let mut env = env();
+    let mut sim = env.sim();
+    sim.deposit_fees.insert(RESERVE.into(), 7);
+    sim.gross.insert(RESERVE.into());
+    let mut book = PriceBook::new(DAY);
+    assert!(
+        the_deposit(&refresh(&mut env, &mut sim, &mut book))
+            .outcome
+            .is_ok()
+    );
+    let first = book.current(&now(&env));
+    // Answered now about the first refresh's transaction, at another fee.
+    sim.stale_transaction.insert(RESERVE.into());
+    sim.deposit_fees.insert(RESERVE.into(), 9);
+    env.clock.set(START + 600);
+    let refreshed = refresh(&mut env, &mut sim, &mut book);
+    assert_eq!(
+        the_deposit(&refreshed).outcome,
+        Err(NotRefreshed::NotAttributed)
+    );
+    assert_eq!(
+        book.current(&now(&env)),
+        first,
+        "the first answer's price stands"
+    );
+}
+
 /// A tuple whose dry run then fails keeps its last price until that price's answer lapses, then is quoted from nothing.
 // verifies: REQ-QTE-1
 #[test]
