@@ -354,12 +354,10 @@ fn release_assertion_made_for_another_deployment_is_refused_for_its_context() {
             deployment.caller("operator-login", Under::Accepted),
         );
         let (sandboxed, outside) = (b"sandboxed part".to_vec(), b"outside part".to_vec());
+        let assertion = assertion_for(&made_for, &sandboxed, &outside);
+        let sent = assertion.clone();
         let answer = serve_admitting(&mut host, &deployment, move |at| {
-            let body = admission(
-                &assertion_for(&made_for, &sandboxed, &outside),
-                &sandboxed,
-                &outside,
-            );
+            let body = admission(&sent, &sandboxed, &outside);
             https(at, &root, &operator, "admit_release", &body)
                 .expect("answered")
                 .1
@@ -367,7 +365,15 @@ fn release_assertion_made_for_another_deployment_is_refused_for_its_context() {
         let trace = trace(&host);
         assert_eq!(trace.len(), 3, "{trace:?}");
         assert!(trace[0].starts_with("decide Permitted"), "{trace:?}");
-        (answer, trace[2].clone())
+        (answer, trace[2].clone(), host, assertion)
+    };
+    let (now, _) = {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after the epoch")
+            .as_secs();
+        let at = rutent_prov::catalogue::Instant(secs);
+        (at, at.rfc3339().expect("a time"))
     };
     let other = admitted("release-elsewhere", true);
     assert_eq!(
@@ -385,8 +391,11 @@ fn release_assertion_made_for_another_deployment_is_refused_for_its_context() {
         ),
         "recorded with its reason"
     );
-    // At its own deployment, past the context's check, it is refused for want of a granted provider: the platform's
-    // exact reason is pinned at the platform's own answer (`prov`'s `module_admission_signed.rs`), never on the wire.
+    // At its own deployment, past the context's check, it is refused for want of a granted provider. The exact reason
+    // is pinned in-process on the same bytes and the same host (the row review of #408, L2), never on the wire: the
+    // platform's read takes its context, and the judge's first step, the host's own catalogue's check of the
+    // statement, refuses it for no advertisement of its maker then, which the judge answers as
+    // `Unverified::Signature`.
     let own = admitted("release-here", false);
     assert_eq!(own.0["not_done"], "refused_by_the_platform", "{:?}", own.0);
     assert_eq!(
@@ -398,4 +407,24 @@ fn release_assertion_made_for_another_deployment_is_refused_for_its_context() {
             }
         )
     );
+    let (host, assertion) = (own.2, own.3);
+    let at = now.rfc3339().expect("a time");
+    let versions = rutent_contracts::provider_role::ProtocolVersions::only(
+        rutent_contracts::provider_role::VERSION,
+    );
+    assert!(
+        rutent_prov::module::admission::read(&assertion, host.deployment(), &versions, &at).is_ok(),
+        "its context is this deployment's"
+    );
+    assert_eq!(
+        host.catalogue().verify_statement(&assertion, now),
+        Err(rutent_prov::catalogue::StatementRefusal::NoAdvertisementThen)
+    );
+    // The same bytes, read for another deployment, are refused for their context first.
+    let mut elsewhere = host.deployment().clone();
+    elsewhere.name = "rutent-production".parse().expect("a name");
+    assert!(matches!(
+        rutent_prov::module::admission::read(&assertion, &elsewhere, &versions, &at),
+        Err(rutent_prov::module::admission::Unverified::WrongContext(_))
+    ));
 }
