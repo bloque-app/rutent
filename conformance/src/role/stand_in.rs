@@ -1259,6 +1259,11 @@ impl RoleHarness for Reserve {
         true
     }
 
+    fn close_session(&mut self, session: &str) -> bool {
+        self.sessions.remove(session);
+        true
+    }
+
     fn credit_arrival(&mut self, credit: &BankCredit) -> bool {
         let at_its_bank = self
             .advertisement

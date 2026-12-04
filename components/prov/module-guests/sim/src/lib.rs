@@ -173,7 +173,6 @@ mod sandboxed {
             .and_then(|b| b["sessions"].as_str())
             .and_then(|text| serde_json::from_str(text).ok())
             .unwrap_or_default();
-        sim.open_sessions(&sessions);
         let provider = sim.spec().provider.clone();
         let behaviour = begun
             .as_ref()
@@ -198,7 +197,9 @@ mod sandboxed {
         if behaviour.silent {
             spin();
         }
-        let answer = sim.answer(operation, &behaviour);
+        // Told of the world's sessions after any rebuild of its books, which starts a fresh stand-in; where the world
+        // names none, a withdrawal's own session is the holder's for that operation alone (`T-030-16`, item 11).
+        let answer = sim.answer_in(operation, &behaviour, &sessions);
         if behaviour.crash == Some(Crash::BeforeSettle) {
             crash();
         }
