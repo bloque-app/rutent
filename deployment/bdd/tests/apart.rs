@@ -62,8 +62,9 @@ fn core_host_refuses_another_deployments_identity_or_keys() {
         ),
         ("key", format!("is {test_name}'s")),
     ];
+    // Down once: each refused start leaves it down, so the next case starts from there (the row review of #412, M1).
+    production.controlled("kill", &["core-host"]);
     for (what, words) in said {
-        production.controlled("kill", &["core-host"]);
         production.controlled("take-identity", &[&test_run, what]);
         let before = production.controlled("log", &["core-host"]).len();
         let refused = production.control("start", &["core-host"]);
