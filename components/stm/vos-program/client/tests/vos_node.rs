@@ -71,6 +71,7 @@ fn config(replicas: usize, program: &str) -> ClusterConfig {
         wait: Duration::from_secs(60),
         strace: None,
         host_check: None,
+        cold: None,
     }
 }
 
