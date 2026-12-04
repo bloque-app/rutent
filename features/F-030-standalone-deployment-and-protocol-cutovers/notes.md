@@ -1099,8 +1099,15 @@ The milestone reviewer's rulings of 2026-12-04 are in the row. The backup window
   of the last raises a signal, from a thread of its own (`BackupClock`, `watch`), until one completes. The deployment
   backs up every 30 s; none is deleted (keeping them is `T-033-01`'s, off the replicas' hosts `T-030-12`'s).
 - **The restore** (`rutent-core-host restore-stm SETTINGS [BACKUP]`; the supervisor's `restore-stm RUN [BACKUP]`). With
-  the core host down, the machine's directory is moved aside, never removed; the backup (the latest by default) is
-  imported onto an empty one (fresh VOS nodes, new keys) and resumed; the marker `imported` is written there, synced.
+  the core host down, a marker beside the machine's directory (`stm.restore`) first says the restore is importing;
+  the directory is moved aside, never removed; the backup (the latest by default) is imported onto an empty one (fresh
+  VOS nodes, new keys) and resumed; and only then does the marker say it imported. Each write is synced. The core host
+  refuses to start on a marker that says importing, so a restore cut off anywhere is run again, never started on half
+  made, and never loses its holds (the row review of #405, L2).
+- **Backups are required** in the core host's settings, and `rutent-core-host check` refuses settings without them: a
+  deployment that took none would lose every order to a restore, and raise no signal (the row review of #405, M2).
+- **A backup whose resume fails** may leave the state machine halted, taking no submit: the core host stops, and its
+  process exits for the supervisor to start it again (the row review of #405, L3).
 - **The holds** (the milestone reviewer's ruling of 2026-12-04, (1)). The core host's next start, before Core's run
   resumes or anything is fed, compares the orders whose inputs the log holds with the restored store's `orders()`, and
   holds each the store lacks: an `order_held {order, restore}` entry (core-internal, folded into 3.0.0), one fresh
