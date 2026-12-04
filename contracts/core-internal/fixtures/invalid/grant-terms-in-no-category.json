@@ -1,0 +1,16 @@
+{
+  "provider": "bridge-pay",
+  "party": "bridge-pay-ltd",
+  "expires_at": "2027-06-01T00:00:00Z",
+  "categories": [],
+  "reversal_capacity": {
+    "bond": {
+      "asset": "USDC",
+      "amount": 1000000,
+      "held_by": "escrow-holder"
+    },
+    "ceiling": 500000,
+    "checked_by": "op-login-2",
+    "checked_at": "2026-12-04T09:00:00Z"
+  }
+}

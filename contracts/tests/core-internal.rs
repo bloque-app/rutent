@@ -42,7 +42,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 /// The contract's shapes; each has `schemas/<shape>.schema.json` and the `$id` `urn:rutent:core-internal:<shape>`.
-const SHAPES: [&str; 30] = [
+const SHAPES: [&str; 31] = [
     "common",
     "receipt",
     "decision-request",
@@ -73,6 +73,7 @@ const SHAPES: [&str; 30] = [
     "checkpoint-opening",
     "order-inputs",
     "filing-inputs",
+    "grant-terms",
 ];
 
 /// The other contracts whose shapes these schemas refer to by `$id`, directly or through another's.
@@ -86,7 +87,11 @@ const REFERRED: [&str; 5] = [
 
 /// Invalid fixtures the schemas accept and the Rust types refuse, each with the refusal it must give. Every other
 /// invalid fixture is listed in `SCHEMA_RULES`.
-const RUST_RULES: [(&str, &str); 71] = [
+const RUST_RULES: [(&str, &str); 72] = [
+    (
+        "grant-terms-with-a-ceiling-above-its-bond",
+        "a grant's reversal ceiling is never above its bond",
+    ),
     (
         "verified-entry-of-an-effect-failed-for-a-digest-mismatch",
         "an entry's outcome is one its call can have",
@@ -382,7 +387,12 @@ type SchemaRule = (
     &'static str,
 );
 
-const SCHEMA_RULES: [SchemaRule; 165] = [
+const SCHEMA_RULES: [SchemaRule; 166] = [
+    (
+        "grant-terms-in-no-category",
+        &[("/categories", "minItems")],
+        "a grant's terms name at least one category, each once",
+    ),
     (
         "verified-entry-of-a-revoked-call-naming-no-list",
         &[("/what", "required")],
@@ -1358,6 +1368,7 @@ fn through_rust(shape: &str, value: &Value) -> Result<Value, String> {
         "checkpoint" => round_trip::<Checkpoint>(value),
         "checkpoint-opening" => round_trip::<CheckpointOpening>(value),
         "order-inputs" => round_trip::<rutent_contracts::core_internal::OrderInputs>(value),
+        "grant-terms" => round_trip::<rutent_contracts::core_internal::GrantTerms>(value),
         "filing-inputs" => round_trip::<rutent_contracts::core_internal::FilingInputs>(value),
         other => Err(format!("no Rust type for {other}")),
     }

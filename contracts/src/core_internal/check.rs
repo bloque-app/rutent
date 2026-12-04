@@ -329,6 +329,26 @@ impl OrderInputs {
     }
 }
 
+impl GrantTerms {
+    /// Checks its categories (at least one, each once) and its ceiling within its bond (`DEC-11`).
+    pub fn check(&self) -> Result<(), Violation> {
+        let mut seen = alloc::vec::Vec::new();
+        for category in &self.categories {
+            if seen.contains(&category) {
+                broke("a grant's terms name at least one category, each once")?;
+            }
+            seen.push(category);
+        }
+        if seen.is_empty() {
+            broke("a grant's terms name at least one category, each once")?;
+        }
+        if self.reversal_capacity.ceiling.get() > self.reversal_capacity.bond.amount.get() {
+            broke("a grant's reversal ceiling is never above its bond")?;
+        }
+        Ok(())
+    }
+}
+
 impl MeasureRecord {
     /// Checks that the record cites what it rests on.
     pub fn check(&self) -> Result<(), Violation> {
@@ -933,6 +953,7 @@ checked_serde!(
     ReportPair,
     HoldingReading,
     OrderInputs,
+    GrantTerms,
     MeasureRecord,
     HandedOver,
     Raise,
