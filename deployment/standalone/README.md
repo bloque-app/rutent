@@ -85,6 +85,9 @@ host) and 18442 (the key store). `--name` sets the deployment's name (`rutent-st
 | `log RUN PROCESS` | what the core host or the reader host wrote to its standard output and error |
 | `fail-host RUN NODE`, `heal-host RUN` | from the core host's next start, replica `NODE`'s host fails its check (the settings' host check becomes `failing-host` in front of the real one), and puts the real check back |
 | `failing-host RUN NODE CHECK` | `fail-host`'s check, which the state machine's server runs for each node: fails for `NODE`, runs `CHECK` for any other |
+| `identity RUN` | the run's name and the public halves of its keys, as another deployment's settings name it (`T-030-09`) |
+| `hold-apart RUN IDENTITY` | the core host's settings hold the run apart from the deployment `IDENTITY` (another run's `identity`) names |
+| `take-identity RUN OTHER-RUN name\|key`, `own-identity RUN` | the harness's fault: the run wears the other run's name, or its receipts key in this run's key store; and puts its own back |
 
 The host actions (`lose-volume`, `restore`, the copy's tampering) are refused while the core host runs.
 
