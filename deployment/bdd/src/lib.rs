@@ -146,6 +146,36 @@ impl Deployment {
         self.peers.lock().expect("the peers").push(to);
     }
 
+    /// `rutent-cutover ARGS...`, the protocol cutover runner (`T-030-08`), run as the deployment's scheduler runs it:
+    /// with the operator's credentials and the release command line, where `calls` says it calls Core.
+    pub fn cutover(&self, args: &[&str], calls: bool) -> Output {
+        let program = text(&self.file, "/cutover/program");
+        let mut command = Command::new(&program);
+        command.args(args);
+        if calls {
+            let operator = self.caller("operator");
+            self.connected(self.transport);
+            command
+                .arg("--core-call")
+                .arg(&self.call)
+                .arg("--root")
+                .arg(&self.root)
+                .arg("--chain")
+                .arg(&operator.chain)
+                .arg("--key")
+                .arg(&operator.key)
+                .args([
+                    "--host",
+                    &self.host_name,
+                    "--at",
+                    &self.transport.to_string(),
+                ]);
+        }
+        command
+            .output()
+            .unwrap_or_else(|e| panic!("{program}: {e}"))
+    }
+
     /// `call` with `body`, by caller `caller`, through the release command line.
     pub fn call(&self, caller: &str, call: &str, body: &Value) -> Answer {
         let caller = self.caller(caller);

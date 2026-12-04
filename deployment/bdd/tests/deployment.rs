@@ -159,13 +159,32 @@ fn harness_reaches_the_deployment_only_through_its_transport() {
         "the lock gives the harness a crate of rutent's: {ours}"
     );
 
-    // What the run hands the harness: the transport, its callers, process control and the publication point.
+    // What the run hands the harness: the transport, its callers, process control, the publication point, and the
+    // protocol cutover runner (`T-030-08`), which reaches Core only through `rutent-core-call` over the transport.
     let file = &deployment.file;
     let keys =
         |v: &Value| -> Vec<String> { v.as_object().expect("an object").keys().cloned().collect() };
     assert_eq!(
         keys(file),
-        ["callers", "control", "publication", "transport"]
+        ["callers", "control", "cutover", "publication", "transport"]
+    );
+    assert_eq!(keys(&file["cutover"]), ["program"]);
+    // The runner links no crate of rutent's but the contract guard, for its one rule; it calls Core as the harness
+    // does, through the release command line.
+    let runner = lock
+        .split("[[package]]")
+        .find(|p| p.contains("name = \"rutent-cutover\""))
+        .expect("the runner in the lock");
+    let runner_deps = runner
+        .split_once("dependencies = [")
+        .map(|(_, deps)| deps.split(']').next().unwrap_or_default())
+        .unwrap_or_default();
+    assert!(
+        runner_deps
+            .split('"')
+            .filter(|d| d.starts_with("rutent"))
+            .all(|d| d == "rutent-contract-guard"),
+        "the runner's crates of rutent's: {runner_deps}"
     );
     assert_eq!(
         keys(&file["transport"]),
