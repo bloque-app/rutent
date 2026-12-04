@@ -32,9 +32,11 @@ The `M3` originals each start from an accepted order; on the deployment they sta
 
 ### `M3`'s scenarios not run yet, by file
 
-625 scenarios in 58 files. Beyond the three above, none runs through the transport alone today: 25 need an order
-run end to end, 481 need simulated providers, readers, faults or a clock set up from outside, and 119 read or tamper
-with Core's internals. `T-032-05` makes the simulated ones runnable from outside; the order ones run once `T-030-16`'s
+625 scenarios in 58 files: the three above, run here partly, and 622 that don't run through the transport alone
+today. Of those 622, 25 need an order run end to end, 481 need simulated providers, readers, faults or a clock set up
+from outside, and 116 read or tamper with Core's internals (`assembly_policy.rs`'s other 15 among them). The table
+gives each file's whole count, so `assembly_policy.rs`'s 18 include the three run here, and its "Needs" totals come to
+625. The suite's named test holds the table to the files: every file listed, each with as many scenarios as it holds. `T-032-05` makes the simulated ones runnable from outside; the order ones run once `T-030-16`'s
 later parts and `T-030-02`'s end-to-end order land; the internal ones stay in-process, where `M3` runs them.
 
 | File | Scenarios | Needs | Why not run yet |
