@@ -320,3 +320,18 @@ jobs:
           RUTENT_REDERIVE_REFERENCE: ${{ runner.temp }}/rederive/reference.txt
           RUTENT_REDERIVE_OUT: ${{ runner.temp }}/rederive/this-cpu.txt
           RUTENT_REDERIVE_REQUIRED: "1"
+
+  # The settings `rutent-standalone make` writes, read by the core host's own settings type, on every change: a section
+  # the core host comes to require fails the change that adds it, not the deployment's run after it merges (the
+  # deployment's workflow runs only on pushes). The deployment's workspace is its own, so its job is too.
+  deployment-settings:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: 1.98.0
+      - name: The deployment's settings, read by the core host
+        run: cargo test --locked --manifest-path deployment/Cargo.toml -p rutent-standalone --test settings
