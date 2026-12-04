@@ -869,16 +869,20 @@ went red. With the pricing pass switched off, all three others went red; the res
 ### Part 2: a provider's grant and advertisement, and the grant's terms kept
 
 - **`grant`**, by the operator's login (`src/grants.rs`). Its body carries the provider's signed advertisement and
-  the grant's terms. The terms are kept first, as the operator's statement of `core-internal`'s new shape `grant-terms`
-  (the ruling's item 6), and appended as a stated entry about nothing. Then Core's own command grants the provider
-  tuple by tuple (`settings::grant::grant`): policy decides each grant as a catalogue change, the effect comes before
-  the catalogue takes it, and its result after. It trusts the advertisement's key and grants the tuples the
-  advertisement offers, or a verifier's classes. The commands add no new action (item 5).
+  the grant's terms. Core's own command grants the provider tuple by tuple (`settings::grant::grant`): policy decides
+  each grant as a catalogue change, the effect comes before the catalogue takes it, and its result after. It trusts the
+  advertisement's key and grants the tuples the advertisement offers, or a verifier's classes. Only once policy
+  permitted it and its effects are in the log are the terms kept, as the operator's statement of `core-internal`'s new
+  shape `grant-terms` (the ruling's item 6), appended as a stated entry about nothing: a caller policy refuses signs and
+  keeps nothing (the row review of #395, H1). Terms that can't be kept after a permitted grant are answered as such,
+  and that grant reopens on none, failing closed. The commands add no new action (item 5).
 - **`advertise`**: a provider's signed advertisement, handed to Core's own entry point (`settings::listing::advertise`),
   kept, stated as its maker's claim, and listed where the log's key register accepts it. It is the provider's word,
   attributed by its signature whoever relays it, and no decision.
-- **On reopen**, the catalogue's rebuild is handed each provider's terms from its latest kept `grant-terms` statement,
-  held to the log's commitment, and grants the provider again under them. Before this part the rebuild was handed none,
+- **On reopen**, the catalogue's rebuild is handed each grant's own terms (`CoreHost::reopen_core`; M1): a `grant-terms`
+  statement the log verified as the operator's, held to the log's commitment, is the terms of every `done` grant of its
+  provider since that provider's last terms, keyed by the provider and the grant effect's time, the `at` the rebuild
+  hands over. A provider granted twice reopens with each grant under its own terms. Before this part the rebuild was handed none,
   and it skips a grant it has no terms for (`listing::relist`; `T-030-01`'s notes said such a log refused to reopen,
   which is no longer what relist does): the provider came back ungranted. Terms that are altered or missing don't let
   the host start: the evidence store refuses altered bytes as it opens, and the log refuses itself where a verified
@@ -889,8 +893,14 @@ went red. With the pricing pass switched off, all three others went red; the res
   force at its receipt and made after the grant's effect. So the advertisement follows its grant by at least that
   second; one sent within it is stated but not accepted, and is sent again.
 
-**Part 2's tests** (`tests/grants.rs`): `log_holding_a_grant_reopens_on_the_grants_kept_terms` and
-`grant_whose_kept_terms_are_missing_or_altered_refuses_the_reopen`. The provider's advertisement is the contract's
+- **A reading, from the rebuild's key.** A grant effect's time is a whole second, so two grants of one provider whose
+  effects fall in the same second share a key, and both reopen on the later's terms. The operator's grants are
+  decided one by one on the transport, each with its own advertisement and terms; the tests space them a second
+  apart.
+
+**Part 2's tests** (`tests/grants.rs`): `log_holding_a_grant_reopens_on_the_grants_kept_terms`,
+`grant_whose_kept_terms_are_missing_or_altered_refuses_the_reopen`, `refused_grant_changes_nothing_a_restart_reads`
+(H1) and `each_grant_reopens_on_its_own_terms` (M1). The provider's advertisement is the contract's
 reserve fixture, made for the test deployment and signed in the test, with no dependency on the conformance suites. The
 contract's own: a valid `grant-terms` fixture, and two invalid ones (a ceiling above its bond, a Rust rule; no
 category).
@@ -902,7 +912,8 @@ holds the provider granted again after the restart, under the kept terms' party.
 | Rule switched off | Tests that went red |
 |---|---|
 | the kept terms handed back to the rebuild on reopen | `log_holding_a_grant_reopens_on_the_grants_kept_terms` |
-| the terms kept as the operator's statement before the grant | both of part 2's tests |
+| the terms kept as the operator's statement after the permitted grant (kept before policy decides instead) | `refused_grant_changes_nothing_a_restart_reads`, `log_holding_a_grant_reopens_on_the_grants_kept_terms`, `each_grant_reopens_on_its_own_terms` |
+| each grant's terms keyed by its provider and effect time (the provider's latest instead) | `each_grant_reopens_on_its_own_terms` |
 | a grant's reversal ceiling never above its bond (`core-internal`) | the contract's fixture tests |
 
 ## T-030-14: the deployment's live calls and settings

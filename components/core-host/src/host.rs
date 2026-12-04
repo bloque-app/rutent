@@ -587,33 +587,81 @@ impl CoreHost {
                 .accepted_advertisement(maker)
                 .map(|a| a.commitment)
         };
-        // Each provider's grant terms, read back from the operator's kept `grant-terms` statements and held to the log's
-        // commitments (`T-030-16`). Terms missing or altered here hand the rebuild nothing, and it skips the grant: the
-        // provider comes back ungranted, failing closed (the evidence store and the log refuse such terms before this).
-        let mut kept_terms = BTreeMap::new();
-        for (_, entry) in &history {
-            if let Entry::Stated(stated) = entry
-                && stated.what.statement.as_str()
-                    == rutent_contracts::core_internal::GRANT_TERMS_SHAPE
-                && let Some(Some(kept)) =
-                    KeptStatements::kept(&mut self.kept, &stated.commitment).ok()
-                && let Some(bytes) = rutent_core_audit::receipts::store::bearing_out(&kept)
-                && let Ok(statement) = serde_json::from_slice::<
-                    rutent_contracts::provider_role::Statement<
-                        rutent_contracts::core_internal::GrantTerms,
-                    >,
-                >(&bytes)
-                && statement.shape == rutent_contracts::core_internal::GRANT_TERMS_SHAPE
-            {
-                kept_terms.insert(
-                    statement.statement.provider.as_str().to_owned(),
-                    statement.statement,
-                );
+        // Each grant's terms (`T-030-16`; the row review of #395, H1 and M1): a `grant-terms` statement the log verified
+        // as the operator's, read back from the evidence store and held to the log's commitment, is the terms of every
+        // `done` grant of its provider since that provider's last terms. The core host keeps the terms only once policy
+        // permitted the grant, so they follow its effects: each grant reopens on its own terms, keyed by its provider
+        // and its effect's time (the `at` the rebuild hands over). Terms of no grant, a caller's policy refused among
+        // them, never reach the rebuild; terms missing or altered hand it nothing, and it skips the grant: the provider
+        // comes back ungranted, failing closed (the evidence store and the log refuse such terms before this).
+        let done: Vec<&Receipt> = history
+            .iter()
+            .filter_map(|(_, e)| match e {
+                Entry::Verified(v)
+                    if v.outcome == (rutent_contracts::core_internal::Outcome::Done {}) =>
+                {
+                    match &v.what {
+                        rutent_contracts::core_internal::What::Result { effect } => Some(effect),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+            .collect();
+        let operator_acts = self.operator.acts.clone();
+        let mut granted_since: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+        let mut kept_terms: BTreeMap<(String, u64), rutent_contracts::core_internal::GrantTerms> =
+            BTreeMap::new();
+        for (receipt, entry) in &history {
+            match entry {
+                Entry::Verified(v) => {
+                    if let rutent_contracts::core_internal::What::Effect {
+                        action:
+                            rutent_contracts::core_internal::Action::ChangeCatalogue {
+                                change: rutent_contracts::core_internal::CatalogueChange::Grant,
+                                provider,
+                                ..
+                            },
+                        ..
+                    } = &v.what
+                        && done.contains(&receipt)
+                    {
+                        granted_since
+                            .entry(provider.as_str().to_owned())
+                            .or_default()
+                            .push(crate::grants::instant(&v.when.at).0);
+                    }
+                }
+                Entry::Stated(stated) => {
+                    if stated.what.statement.as_str()
+                        == rutent_contracts::core_internal::GRANT_TERMS_SHAPE
+                        && matches!(
+                            &stated.attribution,
+                            rutent_contracts::core_internal::Attribution::Verified { who }
+                                if who.acts == operator_acts
+                        )
+                        && let Some(Some(kept)) =
+                            KeptStatements::kept(&mut self.kept, &stated.commitment).ok()
+                        && let Some(bytes) = rutent_core_audit::receipts::store::bearing_out(&kept)
+                        && let Ok(statement) = serde_json::from_slice::<
+                            rutent_contracts::provider_role::Statement<
+                                rutent_contracts::core_internal::GrantTerms,
+                            >,
+                        >(&bytes)
+                        && statement.shape == rutent_contracts::core_internal::GRANT_TERMS_SHAPE
+                        && statement.maker == operator_acts.as_str()
+                    {
+                        let provider = statement.statement.provider.as_str().to_owned();
+                        for at in granted_since.remove(&provider).unwrap_or_default() {
+                            kept_terms.insert((provider.clone(), at), statement.statement.clone());
+                        }
+                    }
+                }
             }
         }
         let terms = move |provider: &str, decider: &str, at: rutent_prov::catalogue::Instant| {
             kept_terms
-                .get(provider)
+                .get(&(provider.to_owned(), at.0))
                 .and_then(|terms| crate::grants::platform_terms(terms, decider, at))
         };
         let mut joined = |_: &mut Catalogue, _: &[u8]| {};

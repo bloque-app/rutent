@@ -8,10 +8,12 @@
 //! - **`grant`.** The operator's grant of a provider, decided by policy tuple by tuple as Core's own command decides it
 //!   (`settings::grant::grant`, `CatalogueChange::Grant`), trusting the advertisement's key and granting the tuples it
 //!   offers (a verifier's classes, where it offers no reserve). Its terms (the party, the expiry, the categories and the
-//!   reversal capacity, which `core-internal`'s `change_catalogue` doesn't carry) are first kept as the operator's
-//!   statement of shape `grant-terms`, appended as a stated entry about nothing.
-//! - **On reopen** the catalogue's rebuild is handed back each provider's terms, read from its latest kept `grant-terms`
-//!   statement and held to the log's commitment (`CoreHost::reopen_core`). Terms that are altered or missing don't let
+//!   reversal capacity, which `core-internal`'s `change_catalogue` doesn't carry) are kept as the operator's statement
+//!   of shape `grant-terms`, appended as a stated entry about nothing, once policy permitted the grant and its effects
+//!   are in the log: a caller policy refuses signs and keeps nothing (the row review of #395, H1).
+//! - **On reopen** the catalogue's rebuild is handed back each grant's terms: the operator's verified `grant-terms`
+//!   statement that follows its effects, held to the log's commitment, by provider and effect time
+//!   (`CoreHost::reopen_core`), so each grant reopens on its own terms (M1). Terms that are altered or missing don't let
 //!   the host start: the evidence store refuses altered bytes as it opens, and the log refuses itself where a verified
 //!   statement isn't kept. Were either to pass, the rebuild, handed no terms, would skip the grant, and the provider
 //!   would come back ungranted, failing closed.
@@ -64,7 +66,7 @@ fn not_done(why: &str) -> Answered {
 }
 
 /// The catalogue's instant of a timestamp, in whole seconds.
-fn instant(at: &rutent_contracts::router_api::Timestamp) -> Instant {
+pub(crate) fn instant(at: &rutent_contracts::router_api::Timestamp) -> Instant {
     Instant(u64::try_from(at.unix_nanos().div_euclid(1_000_000_000)).unwrap_or(0))
 }
 
@@ -159,18 +161,6 @@ impl CoreHost {
                 refusal("the reversal capacity is not one the platform takes"),
             );
         };
-        // The terms, kept first as the operator's statement, so a Core that reopens holds them.
-        let Some(statement) = self.operator_statement(GRANT_TERMS_SHAPE, &terms) else {
-            return not_done("the terms can't be signed");
-        };
-        let operator = self.operator.clone();
-        let stated = match self
-            .keep_statement(&statement)
-            .and_then(|commitment| self.state_kept(&statement, &commitment, &operator))
-        {
-            Ok(receipt) => receipt,
-            Err(e) => return not_done(&format!("the terms can't be kept: {e:?}")),
-        };
         // A verifier advertises classes, not tuples: its grant names a class, one for each.
         let classes = ad
             .statement
@@ -210,9 +200,28 @@ impl CoreHost {
                 core: &core,
             },
         );
-        match granted {
-            Ok(effects) => done(json!({ "terms": stated, "effects": effects })),
-            Err(e) => not_done(&format!("{e:?}")),
+        let effects = match granted {
+            Ok(effects) if !effects.is_empty() => effects,
+            Ok(_) => return not_done("nothing was granted"),
+            Err(e) => return not_done(&format!("{e:?}")),
+        };
+        // The terms, kept as the operator's statement only once policy permitted the grant and its effects are in the
+        // log (the row review of #395, H1): a caller policy refused signs and keeps nothing, and a Core that reopens
+        // ties these terms to the grant they follow (`CoreHost::reopen_core`).
+        let Some(statement) = self.operator_statement(GRANT_TERMS_SHAPE, &terms) else {
+            return not_done(
+                "granted, but the terms can't be signed: the grant reopens on none, failing closed",
+            );
+        };
+        let operator = self.operator.clone();
+        match self
+            .keep_statement(&statement)
+            .and_then(|commitment| self.state_kept(&statement, &commitment, &operator))
+        {
+            Ok(stated) => done(json!({ "terms": stated, "effects": effects })),
+            Err(e) => not_done(&format!(
+                "granted, but the terms can't be kept ({e:?}): the grant reopens on none, failing closed"
+            )),
         }
     }
 
