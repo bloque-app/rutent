@@ -3633,8 +3633,9 @@ fn private_node_record_listing_a_reversal_is_read() {
 /// What Core takes of an answer is a record of the node it asked about, from the provider it asked: an answer to another
 /// kind of question, another question, another node, another provider, a record of another maker's, or one listing a
 /// segment the question didn't ask about is none, whatever else it carries, and the answer that is to the question is
-/// taken, over a catalogue that holds its maker's advertisement (`REQ-ORD-41`, `T-020-58`, `T-020-67`).
-// verifies: REQ-ORD-41
+/// taken, over a catalogue that holds its maker's advertisement (`REQ-ORD-41`, `T-020-58`, `T-020-67`). An answer made
+/// for another deployment isn't its maker's here, signed though it is (`REQ-PRT-1`, `T-030-09`).
+// verifies: REQ-ORD-41, REQ-PRT-1
 #[test]
 fn answer_to_another_question_is_not_taken_as_a_private_node_record() {
     use rutent_contracts::provider_role::{InnerSegmentsMismatch, Operation as ProviderOperation};
@@ -3691,6 +3692,16 @@ fn answer_to_another_question_is_not_taken_as_a_private_node_record() {
     empty.set_context(deployment.clone(), rutent_contracts::provider_role::VERSION);
     assert!(matches!(
         taken(&empty, at, &question, &good),
+        Err(NotTaken::NotItsMakers(_))
+    ));
+    // The same answer, and its record, made for another deployment: not its maker's here (`REQ-PRT-1`).
+    let other = serde_json::to_value(snapshot_support::other_deployment()).unwrap();
+    let elsewhere = answer(&|p| {
+        p["whole"]["deployment"] = other.clone();
+        p["record"]["deployment"] = other.clone();
+    });
+    assert!(matches!(
+        taken(&catalogue, at, &question, &elsewhere),
         Err(NotTaken::NotItsMakers(_))
     ));
     // An answer to another kind of question, whatever it carries.
