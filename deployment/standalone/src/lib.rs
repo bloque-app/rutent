@@ -62,14 +62,11 @@ fn core_host_environment(plan: &Plan) -> Vec<(&'static str, OsString)> {
     }
 }
 
-/// The reader host as the supervisor starts it, ready once its link listens. Its key store's token is delivered in
-/// its environment, as the binary takes it.
+/// The reader host as the supervisor starts it, ready once its link listens. Its key store's token is its own, which
+/// reads the readers' keys alone (`T-030-07` (1), [`keystore::READER_POLICY`]), delivered in its environment, as the
+/// binary takes it.
 fn reader_host(run: &Run, plan: &Plan) -> Result<Managed, Failed> {
-    let token_path = run.path("secrets/key-store.token");
-    let token = std::fs::read_to_string(&token_path)
-        .map_err(|e| failed(token_path.display(), e))?
-        .trim()
-        .to_owned();
+    let token = keystore::reader_token(run)?;
     let flag = |name: &str, value: OsString| [OsString::from(name), value];
     let mut args = vec![run.path("reader-host.json").into_os_string()];
     for pair in [

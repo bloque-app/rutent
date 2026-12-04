@@ -21,6 +21,7 @@ on:
       - "f-030/t-030-06*"
       # T-032-02: M3's scenarios against the deployment run here before they merge.
       - "f-032/t-032-02*"
+      - "f-030/t-030-07*"
       - "m*"
       - "develop"
     paths:
