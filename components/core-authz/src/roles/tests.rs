@@ -882,6 +882,7 @@ fn every_permission_held() -> Vec<Permission> {
         Permission::CarryOnward,
         Permission::ActForUser,
         Permission::ReadOrderState,
+        Permission::ReadAdvertisedVersions,
         Permission::DecideStuck,
         Permission::MoveStuck,
         Permission::ConfirmOutcome,
@@ -909,6 +910,7 @@ fn every_permission_held() -> Vec<Permission> {
             | Permission::CarryOnward
             | Permission::ActForUser
             | Permission::ReadOrderState
+            | Permission::ReadAdvertisedVersions
             | Permission::DecideStuck
             | Permission::MoveStuck
             | Permission::ConfirmOutcome
@@ -1282,6 +1284,32 @@ fn every_call() -> Vec<Call> {
         }),
     });
 
+    // The operator's read of the protocol versions providers advertise, for the cutover runner (`T-030-08`).
+    calls.push(Call {
+        name: "read the advertised versions".into(),
+        owner: Permission::ReadAdvertisedVersions,
+        caller: operator(),
+        run: Box::new(|holders| {
+            let check: ReadCheck = serde_json::from_value(json!({
+                "request": "req-versions",
+                "reader": operator(),
+                "reads": {"kind": "advertised_versions"},
+                "at": "2026-11-10T09:00:00Z",
+            }))
+            .unwrap();
+            let mut policy = engine(Kept::world(), swept(holders));
+            let read = policy.check_read(&check).unwrap();
+            Ran {
+                answer: match read.outcome {
+                    ReadOutcome::Allowed {} => Answer::Permit {},
+                    ReadOutcome::Refused { class } => Answer::Refuse { class },
+                },
+                who: Some(last_entry(&policy.log).who),
+                ruled: policy.policy.1.ruled == 1,
+            }
+        }),
+    });
+
     // Granting a regulator a read of the trail, and revoking one the granter granted first.
     let grant = |by: &Actor, request: &str| {
         let mut change: PermissionChange =
@@ -1433,9 +1461,9 @@ fn every_call() -> Vec<Call> {
 #[test]
 fn each_permission_alone_allows_only_its_own_action() {
     let all = every_permission_held();
-    assert_eq!(all.len(), 46, "every permission of the register's");
+    assert_eq!(all.len(), 47, "every permission of the register's");
     let calls = every_call();
-    assert_eq!(calls.len(), 49, "every call a permission lets through");
+    assert_eq!(calls.len(), 50, "every call a permission lets through");
     for permission in &all {
         assert!(
             calls.iter().any(|c| &c.owner == permission),
