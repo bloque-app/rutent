@@ -62,6 +62,15 @@ pub trait Machine {
     ///
     /// As the host refuses to halt, export or resume. A failed resume is the error even when the export was taken.
     fn back_up(&mut self) -> Result<Vec<SnapshotEntry>, HostError>;
+    /// Moves the archive rows of ended orders to the state machine's cold store, off the replicas (`T-030-06` (5)):
+    /// how many. A host with no cold store, the purpose-built one, moves none.
+    ///
+    /// # Errors
+    ///
+    /// As the host fails: the rows before the one that failed are moved, and that one is still held.
+    fn sweep_cold(&mut self) -> Result<u64, HostError> {
+        Ok(0)
+    }
 }
 
 /// The directory the machine `settings` name keeps its store under: the served host's first argument, or the
@@ -191,6 +200,7 @@ enum Request<'a> {
     Halt,
     Resume,
     Export,
+    SweepCold,
 }
 
 /// One answer on the wire (`rutent-stm-vos-wire`'s `Answer`).
@@ -203,6 +213,7 @@ enum Answer {
     Orders { orders: Vec<Id> },
     State { state: Option<Order> },
     Entries { entries: Vec<SnapshotEntry> },
+    Swept { dropped: u64 },
     Failed { error: WireError },
 }
 
@@ -362,6 +373,13 @@ impl Machine for Served {
         match self.call(&Request::Resume)? {
             Answer::Done => exported,
             other => Err(unavailable(format!("not a resume's answer: {other:?}"))),
+        }
+    }
+
+    fn sweep_cold(&mut self) -> Result<u64, HostError> {
+        match self.call(&Request::SweepCold)? {
+            Answer::Swept { dropped, .. } => Ok(dropped),
+            other => Err(unavailable(format!("not a sweep's answer: {other:?}"))),
         }
     }
 }
