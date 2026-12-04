@@ -68,4 +68,4 @@ pub mod wire;
 mod worker;
 
 pub use config::{HostConfig, ReaderConfig};
-pub use host::{Host, ReaderState, Services};
+pub use host::{Host, MEMORY_DOES_NOT_FIT, ReaderState, Services};
