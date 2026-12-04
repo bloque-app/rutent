@@ -974,6 +974,12 @@ The engineer's rulings: 2026-12-03 (b), and 2026-12-04 items 7 to 9 and 12(2) (`
 - **The cadence floor.** A live `price_refresh` cadence below `prices.validity_seconds` is refused, as a `failed`
   result (core-orch's cadence setting, `Targets::price_validity_seconds`, which the host passes), and so is a start whose
   cadence, the log's or the default, is below it (`StartRefused::PriceRefresh`).
+
+  The floor allows a cadence equal to the window, the default (an hour each). There a price lapses at the window just
+  as the next refresh is due, and a tick runs that refresh only once its job is due and the tick comes round. So for a
+  few seconds each cycle, from the lapse to the next tick that refreshes, the tuple is quoted from nothing and the
+  router cuts it. That is the trade of item 7: a price never outlives the window. An operator who wants no gap sets the
+  window longer than the cadence (the row review of #431, a remark).
 - **Settings:** `prices { validity_seconds }`. It's optional and defaults to an hour, the job's default cadence, so
   settings that name no window still start. `rutent-standalone make` writes it, an hour (the engineer's rule of
   2026-12-04: a part that adds a core-host setting updates `deployment/standalone/src/make.rs` in the same change; an
@@ -1019,6 +1025,10 @@ tested now on Core's simulated providers.
     own transaction, no order);
   - `tuple_with_no_valid_dry_run_answer_is_quoted_from_nothing`;
   - `dry_run_answer_the_log_cant_attribute_to_its_provider_is_not_quoted_from` (kept all the same);
+  - `dry_run_answer_signed_by_another_granted_provider_is_not_quoted_from` (signed with a key the log binds to that
+    other provider; its own tuple still priced);
+  - `dry_run_answer_about_another_transaction_of_its_provider_is_not_quoted_from` (its provider's answer about the
+    transaction it was asked before; the earlier price stands);
   - `tuple_whose_dry_run_fails_is_quoted_from_its_last_valid_answer_and_then_from_nothing`;
   - `price_lapses_at_the_validity_window_before_its_answers_validity`;
   - `tuple_whose_terms_require_inputs_isnt_refreshed` (item 12(2); the other five run on the reserve fixture with its
@@ -1041,6 +1051,8 @@ tested now on Core's simulated providers.
 | a live cadence below the window refused | `price_refresh_cadence_shorter_than_an_answers_validity_is_refused` |
 | a start on a cadence below the window refused | the same |
 | an answer priced only where its maker's key binds it | `dry_run_answer_the_log_cant_attribute_to_its_provider_is_not_quoted_from` |
+| an answer priced only where its maker is the tuple's provider | `dry_run_answer_signed_by_another_granted_provider_is_not_quoted_from` |
+| an answer priced only where it answers the transaction asked | `dry_run_answer_about_another_transaction_of_its_provider_is_not_quoted_from` |
 | a price lapsing at the window | `price_lapses_at_the_validity_window_before_its_answers_validity` |
 | only the dry runs that take no session asked | all five of core-orch's price tests |
 | the refresh skips a tuple needing inputs | `tuple_whose_terms_require_inputs_isnt_refreshed` |
