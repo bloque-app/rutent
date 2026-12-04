@@ -717,6 +717,7 @@ impl CoreHost {
                 caller,
             },
         );
+        self.log_link_sources();
         Ok(changed.map_or_else(
             |e| not_done(&e),
             |changed| {
