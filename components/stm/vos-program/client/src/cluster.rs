@@ -88,6 +88,12 @@ pub const NODE_VAR: &str = "RUTENT_STM_NODE";
 /// cluster without one replicates on nodes `1..=replicas`.
 pub const REPLICAS: &str = "replicas";
 
+/// The file in a cluster's directory recording a replacement asked and not yet recorded as committed: the replica
+/// leaving and the node coming in. Written, synced, before the replacement is asked, and removed once [`REPLICAS`]
+/// records its outcome; a cluster started again while it is there starts the union of its replicas and the node coming
+/// in, since which of the two sets VOS committed is not known here.
+pub const PENDING: &str = "replicas.pending";
+
 /// A running node, killed (SIGKILL) when dropped.
 pub struct Running {
     child: Child,
@@ -223,37 +229,75 @@ impl Cluster {
             }
         }
         let replicas = cluster.replicas()?;
+        let mut started = 0;
         for &n in &replicas {
+            // A replica whose data directory is gone (a node lost, to be replaced) is not started, and not counted.
             if !cluster.data(n).exists() {
                 continue;
             }
             match cluster.check_host(n) {
-                Ok(()) => cluster.start_checked(n)?,
+                Ok(()) => {
+                    cluster.start_checked(n)?;
+                    started += 1;
+                }
                 Err(refusal) if !fresh => cluster.host_refused.push((n, refusal)),
                 Err(refusal) => return Err(refusal),
             }
         }
-        if !cluster.host_refused.is_empty() {
-            let started = replicas.len() - cluster.host_refused.len();
+        // The nodes actually started must be a majority of the agent's replicas (the row reviewer's L2 on #394).
+        if started * 2 <= cluster.config.replicas {
             let refusals: Vec<String> = cluster
                 .host_refused
                 .iter()
                 .map(|(_, r)| r.clone())
                 .collect();
-            if started * 2 <= replicas.len() {
-                cluster.kill_all();
-                return Err(format!(
-                    "{started} of {} replicas passed their host check, not a majority: {}",
-                    replicas.len(),
+            cluster.kill_all();
+            return Err(format!(
+                "{started} of {} replicas started, not a majority: {}",
+                cluster.config.replicas,
+                if refusals.is_empty() {
+                    "the others' data directories are gone".to_owned()
+                } else {
                     refusals.join("; ")
-                ));
-            }
+                }
+            ));
         }
         Ok(cluster)
     }
 
-    /// The agent's replicas, by node: as the last replacement recorded them ([`REPLICAS`]), or `1..=replicas`.
+    /// The agent's replicas, by node: as the last replacement recorded them ([`REPLICAS`]), or `1..=replicas`; and,
+    /// while a replacement is [`PENDING`], the node coming in too.
     pub fn replicas(&self) -> Result<Vec<usize>, Failed> {
+        let mut replicas = self.recorded_replicas()?;
+        if let Some((_, add)) = self.pending()?
+            && !replicas.contains(&add)
+        {
+            replicas.push(add);
+        }
+        Ok(replicas)
+    }
+
+    /// The replacement asked and not yet recorded as committed, if any: the replica leaving and the node coming in.
+    pub fn pending(&self) -> Result<Option<(usize, usize)>, Failed> {
+        let path = self.dir.join(PENDING);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let nodes: Vec<usize> = text
+                    .split_whitespace()
+                    .filter_map(|n| n.parse().ok())
+                    .filter(|n| (1..=self.count()).contains(n))
+                    .collect();
+                match nodes.as_slice() {
+                    [remove, add] => Ok(Some((*remove, *add))),
+                    _ => Err(format!("{} names no replacement", path.display())),
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    fn recorded_replicas(&self) -> Result<Vec<usize>, Failed> {
         match std::fs::read_to_string(self.dir.join(REPLICAS)) {
             Ok(text) => text
                 .split_whitespace()
@@ -650,12 +694,27 @@ impl Cluster {
         }
     }
 
-    /// Replace replica `remove` by node `add` (started first), at the leader: the replicas once it committed.
+    /// Writes `text` to the file `name` in the cluster's directory, synced, and the directory synced.
+    fn record(&self, name: &str, text: &str) -> Result<(), Failed> {
+        let path = self.dir.join(name);
+        let staged = path.with_extension("new");
+        std::fs::write(&staged, text)
+            .and_then(|()| std::fs::File::open(&staged)?.sync_all())
+            .and_then(|()| std::fs::rename(&staged, &path))
+            .and_then(|()| std::fs::File::open(&self.dir)?.sync_all())
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Replace replica `remove` by node `add` (started first), at the leader: the replicas once it committed. The
+    /// replacement is recorded [`PENDING`] before it is asked, and its outcome in [`REPLICAS`] once VOS committed it, the
+    /// pending record removed only then; a start cut off between the two starts both sets' nodes (the row reviewer's L1
+    /// on #394), and asking the same replacement again completes it.
     pub fn replace(&mut self, remove: usize, add: usize) -> Result<Vec<u8>, Failed> {
         let agent = self.agent.ok_or("no agent")?;
         if !self.is_running(add) {
             self.start(add)?;
         }
+        self.record(PENDING, &format!("{remove} {add}\n"))?;
         let answer = self.operate(
             "replacing a replica",
             |o| o.replace(agent, remove as u8, add as u8).ok(),
@@ -663,15 +722,13 @@ impl Cluster {
         )?;
         match answer {
             Response::Placed(replicas) => {
-                // Recorded before anything else, so a start after this one starts these nodes.
+                // Recorded once VOS committed it, and the pending record removed after, so a start after this one
+                // starts these nodes; one before it starts both sets'.
                 let record: Vec<String> = replicas.iter().map(u8::to_string).collect();
-                let path = self.dir.join(REPLICAS);
-                let staged = path.with_extension("new");
-                std::fs::write(&staged, record.join(" ") + "\n")
-                    .and_then(|()| std::fs::File::open(&staged)?.sync_all())
-                    .and_then(|()| std::fs::rename(&staged, &path))
+                self.record(REPLICAS, &(record.join(" ") + "\n"))?;
+                std::fs::remove_file(self.dir.join(PENDING))
                     .and_then(|()| std::fs::File::open(&self.dir)?.sync_all())
-                    .map_err(|e| format!("recording the replicas {record:?}: {e}"))?;
+                    .map_err(|e| format!("the pending replacement's record: {e}"))?;
                 self.probe(add, self.config.wait);
                 Ok(replicas)
             }

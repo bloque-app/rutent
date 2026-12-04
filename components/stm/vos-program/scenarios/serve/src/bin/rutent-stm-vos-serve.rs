@@ -70,6 +70,12 @@ fn config(replicas: usize, spares: usize, host_check: Option<HostCheck>) -> Clus
 
 /// The replica-health signal: each replica not running, and why where its host failed its check.
 fn replica_health(host: &VosHost) {
+    // A replacement asked and not recorded as committed: which replicas the agent has is not known here.
+    if let Ok(Some((remove, add))) = host.cluster.pending() {
+        eprintln!(
+            "rutent-stm-vos-serve: signal: replica health: the replacement of node {remove} by node {add} is not confirmed; nodes of both sets are started"
+        );
+    }
     let Ok(replicas) = host.cluster.replicas() else {
         return;
     };
@@ -223,7 +229,17 @@ fn main() {
         }),
     };
     let mut host = match opened {
-        Ok(host) => {
+        Ok(mut host) => {
+            // A replacement cut off before its outcome was recorded is asked again, which completes it (the row
+            // reviewer's L1 on #394); one VOS still won't confirm stays pending, and the signal says so.
+            if let Ok(Some((remove, add))) = host.cluster.pending() {
+                match host.cluster.replace(remove, add) {
+                    Ok(_) => host.client = host.cluster.client(),
+                    Err(why) => eprintln!(
+                        "rutent-stm-vos-serve: the pending replacement of node {remove} by node {add} wasn't confirmed: {why}"
+                    ),
+                }
+            }
             replica_health(&host);
             send(&Answer::Done);
             host

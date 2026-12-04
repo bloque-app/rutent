@@ -774,5 +774,98 @@ fn node_whose_host_fails_its_check_is_not_started_and_a_reattach_runs_on_the_maj
     assert!((1..=3).all(|n| host.cluster.is_running(n)));
     every_record_once(&host, &acknowledged);
     caught_up(&host, 2, acknowledged.len() as u64);
+
+    // A replica whose data is gone is not started, and doesn't count toward the majority (the row reviewer's L2 on
+    // #394): node 1 lost and node 2's host failing leave node 3 alone, refused.
+    drop(<VosHarness<Stm> as Harness<Stm>>::kill(&mut healed, host).unwrap());
+    std::fs::remove_dir_all(base.0.join("a1/node-1")).unwrap();
+    mark(2);
+    let mut alone = VosHarness::<Stm>::new(checked(), base.0.clone(), "a");
+    let store = alone.attach().unwrap();
+    let error = <VosHost as Host<Stm>>::open(store)
+        .err()
+        .map(|e| format!("{e:?}"));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("1 of 3 replicas started")),
+        "one node started as a majority: {error:?}"
+    );
+    prove_backend("STM_PROGRAM_ELF");
+}
+
+// A replacement cut off between its ask and the record of its outcome (the row reviewer's L1 on #394): the pending
+// record, written before the ask, makes a reattach start the nodes of both sets, the node coming in among them, so no
+// set VOS may have committed is left without its nodes; asking the same replacement again completes it, records the
+// new set, and removes the pending record.
+// verifies: REQ-OPS-3, NFR-6, INV-7
+#[test]
+fn replacement_cut_off_before_its_outcome_is_recorded_starts_both_sets_and_completes_when_asked_again()
+ {
+    let base = Base::new("pending");
+    let with_spare = || ClusterConfig {
+        spares: 1,
+        ..config(3, "STM_PROGRAM_ELF")
+    };
+    let mut harness = VosHarness::<Stm>::new(with_spare(), base.0.clone(), "a");
+    let store = harness.fresh_store().unwrap();
+    let mut host: VosHost = <VosHarness<Stm> as Harness<Stm>>::start(&mut harness, store).unwrap();
+    let mut acknowledged = Acknowledged::new();
+    record_all(
+        &mut host,
+        probe::order_inputs("ord-before", 0),
+        &mut acknowledged,
+    );
+    let leader = host.cluster.leader().expect("a leader");
+    let lost = (1..=3).find(|n| *n != leader).unwrap();
+    host.cluster.lose(lost).unwrap();
+    // The ask's pending record is written, and the host stops before VOS answers.
+    std::fs::write(
+        base.0.join("a1").join(rutent_stm_vos::cluster::PENDING),
+        format!("{lost} 4\n"),
+    )
+    .unwrap();
+    drop(<VosHarness<Stm> as Harness<Stm>>::kill(&mut harness, host).unwrap());
+
+    let mut again = VosHarness::<Stm>::new(with_spare(), base.0.clone(), "a");
+    let store = again.attach().unwrap();
+    let mut host: VosHost = <VosHost as Host<Stm>>::open(store).unwrap();
+    assert_eq!(host.cluster.pending().unwrap(), Some((lost, 4)));
+    assert!(
+        host.cluster.replicas().unwrap().contains(&4),
+        "the node coming in"
+    );
+    assert!(host.cluster.is_running(4), "started with the others");
+    assert!(!host.cluster.is_running(lost), "its data is gone");
+
+    let mut replicas = host
+        .cluster
+        .replace(lost, 4)
+        .expect("asked again, it completes");
+    replicas.sort_unstable();
+    let mut expected: Vec<u8> = (1..=3u8)
+        .filter(|n| usize::from(*n) != lost)
+        .chain([4])
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(replicas, expected);
+    assert_eq!(
+        host.cluster.pending().unwrap(),
+        None,
+        "the pending record removed"
+    );
+    let mut recorded = host.cluster.replicas().unwrap();
+    recorded.sort_unstable();
+    assert_eq!(
+        recorded,
+        expected.iter().map(|n| usize::from(*n)).collect::<Vec<_>>()
+    );
+    host.client = host.cluster.client();
+    record_all(
+        &mut host,
+        probe::order_inputs("ord-after", 1_000),
+        &mut acknowledged,
+    );
+    every_record_once(&host, &acknowledged);
     prove_backend("STM_PROGRAM_ELF");
 }
