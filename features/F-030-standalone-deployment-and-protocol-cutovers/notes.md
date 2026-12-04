@@ -955,9 +955,9 @@ strict, 0 findings; plan-names in report mode, 0 findings.
 
 ## The deployment's settings, checked on every change (the engineer, 2026-12-04)
 
-`m4`'s deployment run failed from #392's merge until #396: `T-030-16` made the core host's settings require a
-`releases` section that `rutent-standalone make` didn't write, and the deployment's workflow runs only on pushes, so
-no pull request saw it. The engineer ruled a guard through the core host's binary, since nothing of ours links the
+`m4`'s deployment run failed from #392's merge (run 47292675005) until #399's (`61c40972`), whose run on `m4`,
+47322771962, passed: `T-030-16` made the core host's settings require a `releases` section that
+`rutent-standalone make` didn't write, and the deployment's workflow runs only on pushes, so no pull request saw it. The engineer ruled a guard through the core host's binary, since nothing of ours links the
 core host's crate (`T-030-01`, the row review of #396).
 
 - **`rutent-core-host check SETTINGS`** reads the settings and holds them to what the host holds them to before it
