@@ -15,9 +15,10 @@ use rutent_contracts::state_machine::{Id, Order, RecordId, RecordedInput};
 use rutent_stm::Stm;
 use rutent_stm::archive::{CHUNK_BYTES, Entry, replay, unpack};
 use rutent_stm_vos::cluster::{ClusterConfig, NodeBuild};
+use rutent_stm_vos::cold::{ColdFiles, ColdStore};
 use rutent_stm_vos::host::{VosHarness, VosHost};
 use rutent_stm_vos::platform::{Backend, Facts, backend_proof};
-use rutent_stm_vos_program::Rutent;
+use rutent_stm_vos_program::{Refused, Rutent};
 use vos_wire::{Decode, Encode};
 
 fn var(name: &str) -> PathBuf {
@@ -60,6 +61,7 @@ fn config(replicas: usize) -> ClusterConfig {
         wait: Duration::from_secs(60),
         strace: None,
         host_check: None,
+        cold: None,
     }
 }
 
@@ -420,5 +422,231 @@ fn an_export_of_orders_that_each_seal_in_a_row_imports_in_steps_under_the_write_
         assert_eq!(journal.len() as u32, 2 + sealed_at + 1, "{}", name(n));
     }
     drop(imported);
+    prove_backend();
+}
+
+/// A cold store the test makes fail: its writes refused, or its rows read back as other bytes.
+struct Faulty {
+    store: ColdStore,
+    refuse_writes: std::cell::Cell<bool>,
+    garble_reads: std::cell::Cell<bool>,
+}
+
+impl ColdFiles for Faulty {
+    fn write(&self, order: &[u8], chunk: u64, bytes: &[u8]) -> std::io::Result<()> {
+        if self.refuse_writes.get() {
+            return Err(std::io::Error::other(
+                "the cold store's volume refused the write",
+            ));
+        }
+        self.store.write(order, chunk, bytes)
+    }
+
+    fn read(&self, order: &[u8], chunk: u64) -> std::io::Result<Vec<u8>> {
+        let mut bytes = self.store.read(order, chunk)?;
+        if self.garble_reads.get()
+            && let Some(last) = bytes.last_mut()
+        {
+            *last ^= 0xff;
+        }
+        Ok(bytes)
+    }
+}
+
+/// `replicas` nodes with a cold store under the test's directory.
+fn start_cold(name: &str, replicas: usize) -> (Base, VosHost, ColdStore) {
+    let base = Base::new(name);
+    let cold = ColdStore::at(base.0.join("cold"));
+    let config = ClusterConfig {
+        cold: Some(cold.dir.clone()),
+        ..config(replicas)
+    };
+    let mut harness = VosHarness::<Stm>::new(config, base.0.clone(), "c");
+    let store = harness.fresh_store().unwrap();
+    let host = <VosHarness<Stm> as Harness<Stm>>::start(&mut harness, store).unwrap();
+    (base, host, cold)
+}
+
+/// Row `chunk` of `order` as the program answers for it: its bytes, `None` past the last, or its refusal.
+fn archived_row(host: &VosHost, order: &str, chunk: u64) -> Result<Option<Vec<u8>>, Refused> {
+    host.query_refusable::<Option<Vec<u8>>>(
+        host.methods.archived,
+        &[order.as_bytes().to_vec().encode(), chunk.encode()].concat(),
+    )
+    .unwrap()
+}
+
+// The cold store (`T-030-06` (5), the milestone reviewer's ruling of 2026-12-04): a row leaves the actor only once
+// the cold store holds it. A write the cold store refuses, or a row read back as other bytes, stops the sweep with the
+// row still held and nothing counted cold; a drop naming another digest is refused by the program, nothing changed.
+// Then a sweep that writes, syncs and reads back each row drops every row of every ended order, the program keeping
+// each row's digest, and a read of the row answers where it went; a second sweep has nothing left to move.
+// verifies: NFR-4, INV-7
+#[test]
+fn archive_row_is_dropped_only_after_the_cold_store_holds_it() {
+    let (_base, mut host, cold) = start_cold("cold-drop", 3);
+    for n in 0..2 {
+        submit_all(
+            &mut host,
+            &probe::order_inputs(&format!("ord-c{n}"), 1_000 * (n + 1)),
+        );
+    }
+    assert_eq!(host.status().unwrap().archived_orders, 2);
+    let held = archived_row(&host, "ord-c0", 0).unwrap().expect("a row");
+
+    let faulty = Faulty {
+        store: cold.clone(),
+        refuse_writes: std::cell::Cell::new(true),
+        garble_reads: std::cell::Cell::new(false),
+    };
+    assert!(
+        host.sweep_cold(&faulty).is_err(),
+        "a refused write stops it"
+    );
+    assert_eq!(host.status().unwrap().cold_rows, 0);
+    assert_eq!(
+        archived_row(&host, "ord-c0", 0).unwrap(),
+        Some(held.clone())
+    );
+
+    faulty.refuse_writes.set(false);
+    faulty.garble_reads.set(true);
+    let garbled = host.sweep_cold(&faulty).unwrap_err();
+    assert!(
+        format!("{garbled:?}").contains("is not the row written"),
+        "{garbled:?}"
+    );
+    assert_eq!(host.status().unwrap().cold_rows, 0, "nothing dropped");
+    assert_eq!(
+        archived_row(&host, "ord-c0", 0).unwrap(),
+        Some(held.clone())
+    );
+
+    let mut wrong = rutent_stm_vos_program::digest(&held);
+    wrong[0] ^= 1;
+    let refused = host.call::<()>(
+        host.methods.drop_archived,
+        &[b"ord-c0".to_vec().encode(), 0u64.encode(), wrong.encode()].concat(),
+    );
+    assert!(refused.is_err(), "another digest is refused");
+    assert_eq!(
+        archived_row(&host, "ord-c0", 0).unwrap(),
+        Some(held.clone())
+    );
+
+    let swept = host.sweep_cold(&cold).unwrap();
+    assert!(swept.dropped >= 2, "every row of both orders: {swept:?}");
+    assert_eq!(host.status().unwrap().cold_rows, swept.dropped);
+    assert_eq!(
+        cold.read(b"ord-c0", 0).unwrap(),
+        held,
+        "the row as the program packed it"
+    );
+    match archived_row(&host, "ord-c0", 0) {
+        Err(Refused::Cold { chunk, digest, .. }) => {
+            assert_eq!(chunk, 0);
+            assert_eq!(digest, rutent_stm_vos_program::digest(&held));
+        }
+        other => panic!("the row is in the cold store: {other:?}"),
+    }
+    assert_eq!(host.sweep_cold(&cold).unwrap().dropped, 0, "nothing left");
+    prove_backend();
+}
+
+// An archived order replays from the cold store (`T-030-06` (5), the row's test): every row of the ended order gone
+// from the actor, its journal and state read through the cold store are what they were and replay to the same states;
+// a repeat of an input in a cold row is answered with its first record, and a reused record id is still refused; a
+// late input opens a new row, which goes cold in turn; the halted export holds every record, cold or not, and imports
+// onto fresh nodes whole; and a cold row damaged in the store fails the read, never answers a wrong record.
+// verifies: NFR-4, REQ-STM-3, REQ-OPS-3
+#[test]
+fn archived_order_replays_from_the_cold_store() {
+    let (base, mut host, cold) = start_cold("cold-replay", 3);
+    let inputs = probe::order_inputs("ord-r", 0);
+    submit_all(&mut host, &inputs);
+    let order = id("ord-r");
+    let before = Host::<Stm>::journal(&host, &order).unwrap();
+    let state = Host::<Stm>::state(&host, &order).unwrap();
+    let rows = archived_entries(&host, "ord-r");
+    let swept = host.sweep_cold(&cold).unwrap();
+    assert_eq!(
+        swept.dropped,
+        rows.len() as u64,
+        "every row of the ended order"
+    );
+    assert!(matches!(
+        archived_row(&host, "ord-r", 0),
+        Err(Refused::Cold { .. })
+    ));
+
+    // Read through the cold store: the same journal and state, replaying to the same states.
+    assert_eq!(Host::<Stm>::journal(&host, &order).unwrap(), before);
+    assert_eq!(Host::<Stm>::state(&host, &order).unwrap(), state);
+    let entries: Vec<Entry> = rows.into_iter().flatten().collect();
+    let replayed = replay(
+        &entries
+            .iter()
+            .map(|e| serde_json::from_slice(&e.input).unwrap())
+            .collect::<Vec<RecordedInput>>(),
+    );
+    assert_eq!(
+        replayed,
+        before
+            .iter()
+            .map(|r| r.state_after.clone())
+            .collect::<Vec<_>>()
+    );
+
+    // A repeat answered with its first record; a reused record id refused.
+    let repeat = Host::<Stm>::submit(&mut host, inputs[0].clone());
+    assert_eq!(
+        repeat.unwrap(),
+        Delivery::AlreadyRecorded(before[0].clone()),
+        "answered from the cold store"
+    );
+    let mut reused = inputs[1].clone();
+    reused.record_id = inputs[0].record_id.clone();
+    assert!(
+        Host::<Stm>::submit(&mut host, reused).is_err(),
+        "a reused id is refused"
+    );
+
+    // A late input opens a new row, which goes cold in turn.
+    let mut late = probe::order_inputs("ord-r", 100)[1].clone();
+    late.record_id = RecordId::new("late-r").unwrap();
+    assert!(matches!(
+        Host::<Stm>::submit(&mut host, late),
+        Ok(Delivery::Recorded(_))
+    ));
+    let with_late = Host::<Stm>::journal(&host, &order).unwrap();
+    assert_eq!(with_late.len(), before.len() + 1);
+    assert_eq!(&with_late[..before.len()], &before[..]);
+    assert_eq!(host.sweep_cold(&cold).unwrap().dropped, 1, "the new row");
+    assert_eq!(Host::<Stm>::journal(&host, &order).unwrap(), with_late);
+
+    // The halted export holds every record, and imports onto fresh nodes whole.
+    Host::<Stm>::halt(&mut host).unwrap();
+    let exported: Vec<_> = Host::<Stm>::export(&host)
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let mut fresh = VosHarness::<Stm>::new(config(1), base.0.join("imported"), "i");
+    let store = fresh.fresh_store().unwrap();
+    let imported =
+        <VosHost as Host<Stm>>::import(store, Box::new(exported.into_iter().map(Ok))).unwrap();
+    assert_eq!(Host::<Stm>::journal(&imported, &order).unwrap(), with_late);
+    drop(imported);
+
+    // A cold row damaged in the store fails the read.
+    let path = cold.path(b"ord-r", 0);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xff;
+    std::fs::write(&path, bytes).unwrap();
+    let damaged = Host::<Stm>::journal(&host, &order).unwrap_err();
+    assert!(
+        format!("{damaged:?}").contains("is not the archive row"),
+        "{damaged:?}"
+    );
     prove_backend();
 }
