@@ -553,6 +553,47 @@ fn archive_row_is_dropped_only_after_the_cold_store_holds_it() {
     prove_backend();
 }
 
+// A cold sweep moves one page at a time and carries on from its cursor (`T-030-06`, the row review of #406, L1): with
+// a page of one row, each sweep moves one, the next starts where it stopped, and once every row is cold a sweep moves
+// nothing and starts the next from the first place again. Every row is cold at the end, none moved twice.
+// verifies: NFR-4
+#[test]
+fn cold_sweep_moves_one_page_at_a_time_and_carries_on_from_its_cursor() {
+    let (_base, mut host, cold) = start_cold("cold-page", 3);
+    for n in 0..2 {
+        submit_all(
+            &mut host,
+            &probe::order_inputs(&format!("ord-p{n}"), 1_000 * (n + 1)),
+        );
+    }
+    assert_eq!(host.status().unwrap().archived_orders, 2);
+    let mut moved = 0;
+    loop {
+        let swept = host.sweep_cold_page(&cold, 1).unwrap();
+        assert!(swept.dropped <= 1, "one page: {swept:?}");
+        if swept.dropped == 0 {
+            break;
+        }
+        moved += swept.dropped;
+        assert_eq!(
+            host.status().unwrap().cold_rows,
+            moved,
+            "each sweep carries on"
+        );
+    }
+    assert!(moved >= 2, "every row of both orders, one a sweep: {moved}");
+    assert_eq!(
+        host.sweep_cold_page(&cold, 1).unwrap().dropped,
+        0,
+        "nothing left"
+    );
+    assert!(matches!(
+        archived_row(&host, "ord-p1", 0),
+        Err(Refused::Cold { .. })
+    ));
+    prove_backend();
+}
+
 // An archived order replays from the cold store (`T-030-06` (5), the row's test): every row of the ended order gone
 // from the actor, its journal and state read through the cold store are what they were and replay to the same states;
 // a repeat of an input in a cold row is answered with its first record, and a reused record id is still refused; a

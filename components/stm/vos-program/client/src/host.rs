@@ -136,7 +136,13 @@ pub struct VosHost {
     pub cold: Option<ColdStore>,
     crash: Option<CrashPoint>,
     stopped: bool,
+    /// Where the next cold sweep starts: the place of the first row the last one didn't move (`T-030-06`).
+    cold_cursor: u64,
 }
+
+/// The most archive rows one cold sweep moves (`T-030-06`, the row review of #406, L1): a sweep runs on Core's thread,
+/// and after a restore every ended order is pending, so each sweep moves a page and the next carries on from there.
+pub const COLD_PAGE: usize = 64;
 
 impl std::fmt::Debug for VosHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -314,6 +320,7 @@ impl VosHost {
             cold,
             crash: None,
             stopped: false,
+            cold_cursor: 1,
         })
     }
 
@@ -435,50 +442,72 @@ impl VosHost {
         }
     }
 
-    /// Moves every archive row of an ended order the program still holds to the cold store `files` (`T-030-06` (5)):
-    /// each row read, written durably, read back and compared byte for byte, and only then dropped by the program on
-    /// its digest. A write that fails, or a read-back that differs, stops the sweep there, the row still held.
+    /// Moves at most [`COLD_PAGE`] archive rows of ended orders the program still holds to the cold store `files`
+    /// (`T-030-06` (5)), from where the last sweep stopped: each row read, written durably, read back and compared byte
+    /// for byte, and only then dropped by the program on its digest. A write that fails, or a read-back that differs,
+    /// stops the sweep there, the row still held, and the next sweep starts from it. A sweep that finds nothing past its
+    /// cursor starts the next from the first place, for orders ended behind it.
     ///
     /// # Errors
     ///
     /// The first row that couldn't be moved, and why: the rows before it are moved.
     pub fn sweep_cold(&mut self, files: &dyn ColdFiles) -> Result<Swept, HostError> {
+        self.sweep_cold_page(files, COLD_PAGE)
+    }
+
+    /// [`VosHost::sweep_cold`], moving at most `limit` rows.
+    ///
+    /// # Errors
+    ///
+    /// As [`VosHost::sweep_cold`].
+    pub fn sweep_cold_page(
+        &mut self,
+        files: &dyn ColdFiles,
+        limit: usize,
+    ) -> Result<Swept, HostError> {
         self.refuse_if_stopped()?;
         let mut swept = Swept::default();
-        let mut from = 1u64;
-        loop {
-            let page = self
-                .query::<Vec<(u64, Vec<u8>, u64)>>(self.methods.droppable_from, &from.encode())?;
-            let Some((last, _, _)) = page.last() else {
-                return Ok(swept);
-            };
-            from = last + 1;
-            for (_, order, chunk) in page {
-                let packed = self
-                    .query::<Option<Vec<u8>>>(
-                        self.methods.archived,
-                        &[order.encode(), chunk.encode()].concat(),
-                    )?
-                    .ok_or_else(|| unavailable("a droppable archive row is gone"))?;
-                files
-                    .write(&order, chunk, &packed)
-                    .map_err(|e| unavailable(format!("writing a cold archive row: {e}")))?;
-                let back = files
-                    .read(&order, chunk)
-                    .map_err(|e| unavailable(format!("reading a cold archive row back: {e}")))?;
-                if back != packed {
-                    return Err(unavailable(
-                        "a cold archive row read back is not the row written: it is not dropped",
-                    ));
-                }
-                let digest = rutent_stm_vos_program::digest(&packed);
-                self.call::<()>(
-                    self.methods.drop_archived,
-                    &[order.encode(), chunk.encode(), digest.encode()].concat(),
-                )?;
-                swept.dropped += 1;
+        let page = self.query::<Vec<(u64, Vec<u8>, u64)>>(
+            self.methods.droppable_from,
+            &self.cold_cursor.encode(),
+        )?;
+        let Some((last, _, _)) = page.last() else {
+            self.cold_cursor = 1;
+            return Ok(swept);
+        };
+        let mut next = last + 1;
+        for (at, (place, order, chunk)) in page.into_iter().enumerate() {
+            if at == limit {
+                next = place;
+                break;
             }
+            // A row that fails leaves the cursor where it was: the next sweep starts with it.
+            let packed = self
+                .query::<Option<Vec<u8>>>(
+                    self.methods.archived,
+                    &[order.encode(), chunk.encode()].concat(),
+                )?
+                .ok_or_else(|| unavailable("a droppable archive row is gone"))?;
+            files
+                .write(&order, chunk, &packed)
+                .map_err(|e| unavailable(format!("writing a cold archive row: {e}")))?;
+            let back = files
+                .read(&order, chunk)
+                .map_err(|e| unavailable(format!("reading a cold archive row back: {e}")))?;
+            if back != packed {
+                return Err(unavailable(
+                    "a cold archive row read back is not the row written: it is not dropped",
+                ));
+            }
+            let digest = rutent_stm_vos_program::digest(&packed);
+            self.call::<()>(
+                self.methods.drop_archived,
+                &[order.encode(), chunk.encode(), digest.encode()].concat(),
+            )?;
+            swept.dropped += 1;
         }
+        self.cold_cursor = next;
+        Ok(swept)
     }
 
     fn order_row(&self, order: &Id) -> Result<Option<(u64, OrderRow)>, HostError> {
