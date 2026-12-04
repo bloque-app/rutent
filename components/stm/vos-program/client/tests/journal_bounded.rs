@@ -59,6 +59,7 @@ fn config(replicas: usize) -> ClusterConfig {
         settings: String::new(),
         wait: Duration::from_secs(60),
         strace: None,
+        host_check: None,
     }
 }
 

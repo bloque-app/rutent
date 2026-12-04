@@ -35,6 +35,25 @@ pub const CALLERS: [(&str, &str, &str, &str); 2] = [
     ),
 ];
 
+/// The replicas of the state machine's cluster (`T-030-06`): three, and a spare a replacement brings in.
+pub const REPLICAS: &str = "3";
+/// The spares of the state machine's cluster.
+pub const SPARES: &str = "1";
+
+/// The served state machine's arguments: its cluster under `RUN/stm`, three replicas and a spare, each node's host
+/// checked by `host_check` before the node starts.
+pub fn served_args(run: &Run, host_check: &[String]) -> Vec<String> {
+    let mut args = vec![
+        run.path("stm").to_string_lossy().into_owned(),
+        REPLICAS.to_owned(),
+        "--spares".to_owned(),
+        SPARES.to_owned(),
+        "--host-check".to_owned(),
+    ];
+    args.extend_from_slice(host_check);
+    args
+}
+
 /// Makes the run at `run` from `plan`. Refused where the directory holds anything.
 pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     if run.dir.exists()
@@ -151,8 +170,11 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     )?;
 
     let state_machine = match &plan.state_machine {
-        StateMachine::Vos { serve, .. } => {
-            json!({ "served": { "program": serve, "args": [at("stm"), "3"] } })
+        StateMachine::Vos {
+            serve, host_check, ..
+        } => {
+            let check = [host_check.to_string_lossy().into_owned()];
+            json!({ "served": { "program": serve, "args": served_args(run, &check) } })
         }
         StateMachine::PurposeBuilt => json!({ "purpose_built": { "dir": at("stm") } }),
     };

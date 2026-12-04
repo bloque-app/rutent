@@ -12,11 +12,13 @@ name: Standalone deployment
 # It never runs on a pull request. A push starts it on this task's branches, a milestone branch or develop, when the
 # deployment, a component or the contracts change. This file is a DEC-20 path. A workflow_dispatch runs only for a
 # workflow file on the default branch, so until this file reaches main the run is the push of this task's branch;
-# its run id goes in F-030's notes.
+# its run id goes in F-030's notes. T-030-06 adds its branches: the three replicas, their spare and each node's host
+# check (rutent-stm-vos-host-check, built beside the host server and listed in the release manifest).
 on:
   push:
     branches:
       - "f-030/t-030-02*"
+      - "f-030/t-030-06*"
       - "m*"
       - "develop"
     paths:
@@ -107,13 +109,14 @@ jobs:
           VOS_DIR="$VOS_DIR" $PROGRAM/host-check.sh "$BUILD" 2>&1 | tee "$OUT/host-check.txt"
 
       # As scenarios.sh builds it: from its own directory, so rustup picks the client's toolchain.
-      - name: The state machine's host server, rutent-stm-vos-serve
+      - name: The state machine's host server, rutent-stm-vos-serve, and its nodes' host check
         run: |
           export SOURCES="$GITHUB_WORKSPACE/$PROGRAM/sources"
           . "$GITHUB_WORKSPACE/$PROGRAM/sources.sh"
           sources_git_config "$VOS_DIR"
           (cd "$PROGRAM/scenarios/serve" && CARGO_TARGET_DIR="$BUILD/client-target" \
-            cargo build --release --locked --features vos --bin rutent-stm-vos-serve)
+            cargo build --release --locked --features vos \
+              --bin rutent-stm-vos-serve --bin rutent-stm-vos-host-check)
 
       - name: The release binaries
         run: cargo build --release --locked -p rutent-core-host -p rutent-reader-host -p rutent-prov --bins
@@ -129,6 +132,7 @@ jobs:
             "$(realpath target/release/rutent-wasm-compiler)" \
             "$(realpath target/release/rutent-wasm-provider)" \
             "$(realpath "$BUILD/client-target/release/rutent-stm-vos-serve")" \
+            "$(realpath "$BUILD/client-target/release/rutent-stm-vos-host-check")" \
             "$(realpath "$BUILD/bin/vos")" \
             | tee "$MANIFEST"
 
@@ -154,6 +158,7 @@ jobs:
             --bin "$GITHUB_WORKSPACE/target/release" \
             --key-store-image "$KEY_STORE_IMAGE" \
             --stm-serve "$BUILD/client-target/release/rutent-stm-vos-serve" \
+            --stm-host-check "$BUILD/client-target/release/rutent-stm-vos-host-check" \
             --vos-bin "$BUILD/bin/vos" \
             --vos-agent-elf "$BUILD/elf/vos-agent.elf" \
             --stm-program-elf "$BUILD/elf/stm.elf"

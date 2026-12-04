@@ -14,7 +14,7 @@ processes through this command line.
 | Process | Binary | Ready when |
 |---|---|---|
 | `key-store` | the development key-store container `.github/workflows/ci.yml` pins by digest, through `docker`, on loopback, plain HTTP | it answers its health check; the deployment's four keys are then written to it |
-| `core-host` | `rutent-core-host RUN/settings.json`, its state machine `rutent-stm-vos-serve RUN/stm 3` | its transport listens |
+| `core-host` | `rutent-core-host RUN/settings.json`, its state machine `rutent-stm-vos-serve RUN/stm 3 --spares 1 --host-check rutent-stm-vos-host-check` | its transport listens |
 | `reader-host` | `rutent-reader-host`, with no reader | its link listens |
 
 Each runs in a process group of its own, its pid in `RUN/logs/NAME.pid` and its output in `RUN/logs/NAME.log`. The
@@ -24,6 +24,12 @@ host runs no reader yet: readers come with `T-031-02`.
 The state machine's cluster directory, `RUN/stm`, is never cleared. A core host started again starts its server
 again, which reattaches to the cluster there and starts its nodes on their own data; the core host then feeds it
 the whole log again, each input it already holds answered with its first record.
+
+The cluster has three replicas and a spare (`T-030-06`): the spare is in the space but not started, for a replacement
+to bring in when a replica is lost, and a replacement is recorded in the cluster's directory so the next start runs
+the new replicas. Each node's host passes `T-010-08`'s check (`rutent-stm-vos-host-check`) before the node starts; a
+start runs the replicas whose hosts pass if they are a majority, and the server writes the replica-health signal
+(`rutent-stm-vos-serve: signal: replica health: ...`) to the core host's log for each one that doesn't run.
 
 ## Use
 
@@ -35,6 +41,7 @@ cargo build --release --locked --manifest-path deployment/Cargo.toml
 deployment/target/release/rutent-standalone make RUN --bin target/release \
     --key-store-image IMAGE \
     --stm-serve BUILD/client-target/release/rutent-stm-vos-serve \
+    --stm-host-check BUILD/client-target/release/rutent-stm-vos-host-check \
     --vos-bin BUILD/bin/vos --vos-agent-elf BUILD/elf/vos-agent.elf --stm-program-elf BUILD/elf/stm.elf
 deployment/target/release/rutent-standalone up RUN
 RUTENT_STANDALONE=RUN RUTENT_RELEASE_MANIFEST=MANIFEST \
@@ -59,13 +66,16 @@ host) and 18442 (the key store). `--name` sets the deployment's name (`rutent-st
 | `up RUN` | starts each process not running, in order, each ready before the next |
 | `down RUN` | stops every process, the key store last |
 | `status RUN` | each process's pid, or null (the key store: whether its container runs) |
-| `processes RUN` | every live process of each group the supervisor started, the children included |
+| `processes RUN` | every live process of each group the supervisor started, the children included, with its command line |
 | `start`, `restart RUN PROCESS` | starts a process, or stops and starts it, and waits until it is ready; non-zero if it ended first |
 | `kill RUN PROCESS [--signal SIG]` | signals the process's group (`TERM` by default); for a signal that ends it, waits until the group is gone |
 | `lose-volume RUN` | the core host's volume (`RUN/host`) is lost, as a lost disk is: kept under `RUN/lost`, an empty one in its place |
 | `restore RUN` | runs the release `rutent-core-host restore RUN/settings.json` |
 | `tamper-copy RUN alter\|remove`, `untamper-copy RUN` | tampers with the log's copy, keeping it as it was, and puts it back |
 | `digest RUN` | the SHA-256 of the log's store and copy, and of the evidence store and its copy |
+| `log RUN PROCESS` | what the core host or the reader host wrote to its standard output and error |
+| `fail-host RUN NODE`, `heal-host RUN` | from the core host's next start, replica `NODE`'s host fails its check (the settings' host check becomes `failing-host` in front of the real one), and puts the real check back |
+| `failing-host RUN NODE CHECK` | `fail-host`'s check, which the state machine's server runs for each node: fails for `NODE`, runs `CHECK` for any other |
 
 The host actions (`lose-volume`, `restore`, the copy's tampering) are refused while the core host runs.
 

@@ -172,7 +172,12 @@ pub fn processes(run: &Run) -> Value {
     for name in [CORE_HOST, READER_HOST] {
         if let Some(pid) = process::running(run, name) {
             for member in process::members(pid) {
-                out.push(json!({ "name": name, "pid": member, "leads": member == pid }));
+                out.push(json!({
+                    "name": name,
+                    "pid": member,
+                    "leads": member == pid,
+                    "command": process::command(member),
+                }));
             }
         }
     }
@@ -271,6 +276,90 @@ pub fn untamper_copy(run: &Run) -> Result<(), Failed> {
     stopped(run)?;
     let kept = run.path("lost/copy-before-tamper.jsonl");
     std::fs::rename(&kept, run.path("copies/log.jsonl")).map_err(|e| failed(kept.display(), e))
+}
+
+/// What process `name` wrote to its standard output and error, as the supervisor keeps it (`RUN/logs/NAME.log`).
+pub fn log(run: &Run, name: &str) -> Result<String, Failed> {
+    match name {
+        CORE_HOST | READER_HOST => {
+            let path = run.log(name);
+            match std::fs::read(&path) {
+                Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+                Err(e) => Err(failed(path.display(), e)),
+            }
+        }
+        other => Err(format!("no process {other} with a log")),
+    }
+}
+
+/// The variable the state machine's host check names its node in (`rutent_stm_vos::cluster::NODE_VAR`).
+const NODE_VAR: &str = "RUTENT_STM_NODE";
+
+/// The harness's fault (`T-030-06`): from the core host's next start, replica `node`'s host fails its check. The
+/// served state machine's host check becomes [`failing_host`] in front of the real one, which every other node still
+/// runs.
+pub fn fail_host(run: &Run, node: &str) -> Result<(), Failed> {
+    let node: u8 = node
+        .parse()
+        .map_err(|_| format!("{node} is no node: a number"))?;
+    let real = real_host_check(run)?;
+    let me = std::env::current_exe().map_err(|e| failed("rutent-standalone", e))?;
+    set_host_check(
+        run,
+        &[
+            me.to_string_lossy().into_owned(),
+            "failing-host".to_owned(),
+            run.dir.to_string_lossy().into_owned(),
+            node.to_string(),
+            real,
+        ],
+    )
+}
+
+/// Puts back the real host check [`fail_host`] stood in front of.
+pub fn heal_host(run: &Run) -> Result<(), Failed> {
+    let real = real_host_check(run)?;
+    set_host_check(run, &[real])
+}
+
+/// [`fail_host`]'s check, run for one node: it fails for `node`, and runs `check` for any other.
+pub fn failing_host(node: &str, check: &Path) -> std::process::ExitCode {
+    let for_node = std::env::var(NODE_VAR).unwrap_or_default();
+    if for_node == node {
+        eprintln!("node {node}: the host fails: the harness failed it");
+        return std::process::ExitCode::FAILURE;
+    }
+    match std::process::Command::new(check).status() {
+        Ok(status) if status.success() => std::process::ExitCode::SUCCESS,
+        Ok(_) => std::process::ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("{}: {e}", check.display());
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn real_host_check(run: &Run) -> Result<String, Failed> {
+    match run.plan()?.state_machine {
+        StateMachine::Vos { host_check, .. } => Ok(host_check.to_string_lossy().into_owned()),
+        StateMachine::PurposeBuilt => {
+            Err("the purpose-built state machine has no replicas' hosts".to_owned())
+        }
+    }
+}
+
+/// Rewrites the core host's settings so the served state machine checks each node's host with `check`.
+fn set_host_check(run: &Run, check: &[String]) -> Result<(), Failed> {
+    let path = run.path("settings.json");
+    let text = std::fs::read_to_string(&path).map_err(|e| failed(path.display(), e))?;
+    let mut settings: Value = serde_json::from_str(&text).map_err(|e| failed(path.display(), e))?;
+    let args = settings
+        .pointer_mut("/state_machine/served/args")
+        .ok_or_else(|| format!("{} serves no state machine", path.display()))?;
+    *args = json!(make::served_args(run, check));
+    let pretty = serde_json::to_string_pretty(&settings).map_err(|e| failed(path.display(), e))?;
+    util::write(&path, pretty)
 }
 
 /// The SHA-256 digest of each of the log's store and copy, and of the evidence store and its copy (each file's

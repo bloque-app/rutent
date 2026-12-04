@@ -25,7 +25,7 @@ use rutent_contracts::state_machine::host::{Delivery, Host, HostError};
 use rutent_contracts::state_machine::{Id, Order, RecordedInput, StateMachine};
 use rutent_stm::Stm;
 use rutent_stm::reference_host::ReferenceHarness;
-use rutent_stm_vos::cluster::{ClusterConfig, INSTANCE, NodeBuild};
+use rutent_stm_vos::cluster::{ClusterConfig, HostCheck, INSTANCE, NodeBuild};
 use rutent_stm_vos::host::{self, VosHarness, VosHost};
 use rutent_stm_vos::platform::{Backend, Facts, backend_proof};
 use rutent_stm_vos_program::Submitted;
@@ -70,6 +70,7 @@ fn config(replicas: usize, program: &str) -> ClusterConfig {
         settings: String::new(),
         wait: Duration::from_secs(60),
         strace: None,
+        host_check: None,
     }
 }
 
@@ -574,5 +575,297 @@ fn three_vos_nodes_reattached_to_their_directory_keep_every_record_and_a_restart
         seen = own_records(&host, restarted);
     }
     assert_eq!(seen, Some(total), "node {restarted} caught up");
+    prove_backend("STM_PROGRAM_ELF");
+}
+
+/// Waits until node `n`'s own replica holds `total` records.
+fn caught_up(host: &VosHost, n: usize, total: u64) {
+    let until = Instant::now() + Duration::from_secs(60);
+    let mut seen = own_records(host, n);
+    while seen != Some(total) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(200));
+        seen = own_records(host, n);
+    }
+    assert_eq!(seen, Some(total), "node {n} caught up");
+}
+
+/// Every acknowledged record is read back once, in its place.
+fn every_record_once(host: &VosHost, acknowledged: &Acknowledged) {
+    for (record_id, (order, seq)) in acknowledged {
+        let journal = Host::<Stm>::journal(host, order).unwrap();
+        let held: Vec<_> = journal
+            .iter()
+            .filter(|r| r.input.record_id.as_str() == record_id)
+            .collect();
+        assert_eq!(held.len(), 1, "{record_id} is held {} times", held.len());
+        assert_eq!(held[0].seq, *seq, "{record_id} moved");
+    }
+}
+
+// A replica lost with its data is replaced by the spare (`T-030-06`'s (4), `R-02`): the replacement is recorded, so
+// a cluster stopped whole and reattached starts the new replicas, never the lost one.
+// verifies: REQ-OPS-3, NFR-6, INV-7
+#[test]
+fn replica_lost_is_replaced_by_the_spare_and_the_cluster_reattached_runs_on_the_new_replicas() {
+    let base = Base::new("replace");
+    let with_spare = || ClusterConfig {
+        spares: 1,
+        ..config(3, "STM_PROGRAM_ELF")
+    };
+    let mut harness = VosHarness::<Stm>::new(with_spare(), base.0.clone(), "a");
+    let store = harness.fresh_store().unwrap();
+    let mut host: VosHost = <VosHarness<Stm> as Harness<Stm>>::start(&mut harness, store).unwrap();
+    assert!(!host.cluster.is_running(4), "the spare waits, not started");
+    let mut acknowledged = Acknowledged::new();
+    record_all(
+        &mut host,
+        probe::order_inputs("ord-before", 0),
+        &mut acknowledged,
+    );
+
+    // A replica other than the leader loses its host, data and all; the spare comes in at the leader.
+    let leader = host.cluster.leader().expect("a leader");
+    let lost = (1..=3).find(|n| *n != leader).unwrap();
+    host.cluster.lose(lost).unwrap();
+    let mut replicas = host.cluster.replace(lost, 4).expect("the spare comes in");
+    replicas.sort_unstable();
+    let mut expected: Vec<u8> = (1..=3u8)
+        .filter(|n| usize::from(*n) != lost)
+        .chain([4])
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(replicas, expected, "the replicas once the spare came in");
+    host.client = host.cluster.client();
+    record_all(
+        &mut host,
+        probe::order_inputs("ord-after", 1_000),
+        &mut acknowledged,
+    );
+    every_record_once(&host, &acknowledged);
+    caught_up(&host, 4, acknowledged.len() as u64);
+
+    // Stopped whole and reattached: the recorded replicas start, and the lost node doesn't.
+    drop(<VosHarness<Stm> as Harness<Stm>>::kill(&mut harness, host).unwrap());
+    let mut again = VosHarness::<Stm>::new(with_spare(), base.0.clone(), "a");
+    let store = again.attach().unwrap();
+    let host: VosHost = <VosHost as Host<Stm>>::open(store).unwrap();
+    for n in &expected {
+        assert!(host.cluster.is_running(usize::from(*n)), "replica {n} runs");
+    }
+    assert!(
+        !host.cluster.is_running(lost),
+        "the lost node {lost} stays out"
+    );
+    every_record_once(&host, &acknowledged);
+    prove_backend("STM_PROGRAM_ELF");
+}
+
+// `T-010-08`'s host check runs on each node's host before the node starts (`T-030-06`'s (1), `EXP-1`'s `G-37`). A
+// fresh cluster is refused when any host fails, since that node's key can't be made; a reattached one starts the
+// replicas whose hosts pass if they are a majority, and says which didn't; fewer than a majority is refused.
+// verifies: REQ-OPS-3, NFR-6
+#[test]
+fn node_whose_host_fails_its_check_is_not_started_and_a_reattach_runs_on_the_majority() {
+    let base = Base::new("host-check");
+    // The fixture's hosts fail where the test marks them, `fail-N` beside the script.
+    let script = base.0.join("host-check.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nif [ -e '{}/fail-'\"$RUTENT_STM_NODE\" ]; then\n  echo \"node $RUTENT_STM_NODE: the host fails: the test marked it\" >&2\n  exit 1\nfi\n",
+            base.0.display()
+        ),
+    )
+    .unwrap();
+    let mark = |n: usize| std::fs::write(base.0.join(format!("fail-{n}")), "").unwrap();
+    let unmark = |n: usize| std::fs::remove_file(base.0.join(format!("fail-{n}"))).unwrap();
+    let checked = || ClusterConfig {
+        host_check: Some(HostCheck {
+            program: PathBuf::from("/bin/sh"),
+            args: vec![script.display().to_string()],
+        }),
+        ..config(3, "STM_PROGRAM_ELF")
+    };
+
+    // A fresh cluster with a failing host is refused, and names the node.
+    mark(2);
+    let mut refused = VosHarness::<Stm>::new(checked(), base.0.clone(), "f");
+    let store = refused.fresh_store().unwrap();
+    let error = <VosHarness<Stm> as Harness<Stm>>::start(&mut refused, store)
+        .err()
+        .map(|e| format!("{e:?}"));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("node 2's host failed its check")),
+        "a fresh cluster started with a failing host: {error:?}"
+    );
+    unmark(2);
+
+    // A cluster whose hosts all pass, stopped whole.
+    let mut harness = VosHarness::<Stm>::new(checked(), base.0.clone(), "a");
+    let store = harness.fresh_store().unwrap();
+    let mut host: VosHost = <VosHarness<Stm> as Harness<Stm>>::start(&mut harness, store).unwrap();
+    let mut acknowledged = Acknowledged::new();
+    record_all(
+        &mut host,
+        probe::order_inputs("ord-before", 0),
+        &mut acknowledged,
+    );
+    drop(<VosHarness<Stm> as Harness<Stm>>::kill(&mut harness, host).unwrap());
+
+    // Node 2's host now fails: the cluster starts on 1 and 3, node 2's process is never started, and it says why.
+    mark(2);
+    let log_before = std::fs::metadata(base.0.join("a1/node-2.log"))
+        .map(|m| m.len())
+        .ok();
+    let mut again = VosHarness::<Stm>::new(checked(), base.0.clone(), "a");
+    let store = again.attach().unwrap();
+    let mut host: VosHost = <VosHost as Host<Stm>>::open(store).unwrap();
+    assert!(
+        !host.cluster.is_running(2),
+        "node 2 started on a failing host"
+    );
+    assert!(host.cluster.pids().iter().all(|(n, _)| *n != 2));
+    assert_eq!(
+        std::fs::metadata(base.0.join("a1/node-2.log"))
+            .map(|m| m.len())
+            .ok(),
+        log_before,
+        "node 2's process ran"
+    );
+    let refusals: Vec<_> = host.cluster.host_refused.iter().map(|(n, _)| *n).collect();
+    assert_eq!(refusals, vec![2]);
+    assert!(
+        host.cluster.host_refused[0]
+            .1
+            .contains("the test marked it"),
+        "{:?}",
+        host.cluster.host_refused
+    );
+    record_all(
+        &mut host,
+        probe::order_inputs("ord-degraded", 1_000),
+        &mut acknowledged,
+    );
+    every_record_once(&host, &acknowledged);
+    drop(<VosHarness<Stm> as Harness<Stm>>::kill(&mut again, host).unwrap());
+
+    // Two of three failing is not a majority: refused, nothing left running.
+    mark(3);
+    let mut minority = VosHarness::<Stm>::new(checked(), base.0.clone(), "a");
+    let store = minority.attach().unwrap();
+    let error = <VosHost as Host<Stm>>::open(store)
+        .err()
+        .map(|e| format!("{e:?}"));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("not a majority")),
+        "a minority started: {error:?}"
+    );
+
+    // Both hosts pass again: all three start, and node 2 catches up.
+    unmark(2);
+    unmark(3);
+    let mut healed = VosHarness::<Stm>::new(checked(), base.0.clone(), "a");
+    let store = healed.attach().unwrap();
+    let host: VosHost = <VosHost as Host<Stm>>::open(store).unwrap();
+    assert!((1..=3).all(|n| host.cluster.is_running(n)));
+    every_record_once(&host, &acknowledged);
+    caught_up(&host, 2, acknowledged.len() as u64);
+
+    // A replica whose data is gone is not started, and doesn't count toward the majority (the row reviewer's L2 on
+    // #394): node 1 lost and node 2's host failing leave node 3 alone, refused.
+    drop(<VosHarness<Stm> as Harness<Stm>>::kill(&mut healed, host).unwrap());
+    std::fs::remove_dir_all(base.0.join("a1/node-1")).unwrap();
+    mark(2);
+    let mut alone = VosHarness::<Stm>::new(checked(), base.0.clone(), "a");
+    let store = alone.attach().unwrap();
+    let error = <VosHost as Host<Stm>>::open(store)
+        .err()
+        .map(|e| format!("{e:?}"));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("1 of 3 replicas started")),
+        "one node started as a majority: {error:?}"
+    );
+    prove_backend("STM_PROGRAM_ELF");
+}
+
+// A replacement cut off between its ask and the record of its outcome (the row reviewer's L1 on #394): the pending
+// record, written before the ask, makes a reattach start the nodes of both sets, the node coming in among them, so no
+// set VOS may have committed is left without its nodes; asking the same replacement again completes it, records the
+// new set, and removes the pending record.
+// verifies: REQ-OPS-3, NFR-6, INV-7
+#[test]
+fn replacement_cut_off_before_its_outcome_is_recorded_starts_both_sets_and_completes_when_asked_again()
+ {
+    let base = Base::new("pending");
+    let with_spare = || ClusterConfig {
+        spares: 1,
+        ..config(3, "STM_PROGRAM_ELF")
+    };
+    let mut harness = VosHarness::<Stm>::new(with_spare(), base.0.clone(), "a");
+    let store = harness.fresh_store().unwrap();
+    let mut host: VosHost = <VosHarness<Stm> as Harness<Stm>>::start(&mut harness, store).unwrap();
+    let mut acknowledged = Acknowledged::new();
+    record_all(
+        &mut host,
+        probe::order_inputs("ord-before", 0),
+        &mut acknowledged,
+    );
+    let leader = host.cluster.leader().expect("a leader");
+    let lost = (1..=3).find(|n| *n != leader).unwrap();
+    host.cluster.lose(lost).unwrap();
+    // The ask's pending record is written, and the host stops before VOS answers.
+    std::fs::write(
+        base.0.join("a1").join(rutent_stm_vos::cluster::PENDING),
+        format!("{lost} 4\n"),
+    )
+    .unwrap();
+    drop(<VosHarness<Stm> as Harness<Stm>>::kill(&mut harness, host).unwrap());
+
+    let mut again = VosHarness::<Stm>::new(with_spare(), base.0.clone(), "a");
+    let store = again.attach().unwrap();
+    let mut host: VosHost = <VosHost as Host<Stm>>::open(store).unwrap();
+    assert_eq!(host.cluster.pending().unwrap(), Some((lost, 4)));
+    assert!(
+        host.cluster.replicas().unwrap().contains(&4),
+        "the node coming in"
+    );
+    assert!(host.cluster.is_running(4), "started with the others");
+    assert!(!host.cluster.is_running(lost), "its data is gone");
+
+    let mut replicas = host
+        .cluster
+        .replace(lost, 4)
+        .expect("asked again, it completes");
+    replicas.sort_unstable();
+    let mut expected: Vec<u8> = (1..=3u8)
+        .filter(|n| usize::from(*n) != lost)
+        .chain([4])
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(replicas, expected);
+    assert_eq!(
+        host.cluster.pending().unwrap(),
+        None,
+        "the pending record removed"
+    );
+    let mut recorded = host.cluster.replicas().unwrap();
+    recorded.sort_unstable();
+    assert_eq!(
+        recorded,
+        expected.iter().map(|n| usize::from(*n)).collect::<Vec<_>>()
+    );
+    host.client = host.cluster.client();
+    record_all(
+        &mut host,
+        probe::order_inputs("ord-after", 1_000),
+        &mut acknowledged,
+    );
+    every_record_once(&host, &acknowledged);
     prove_backend("STM_PROGRAM_ELF");
 }

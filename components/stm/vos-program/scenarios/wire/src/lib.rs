@@ -46,6 +46,15 @@ pub enum Request {
     Resume,
     /// Everything the host holds, as a snapshot stream's entries.
     Export,
+    /// Replaces replica `remove` by the spare `add`, at the leader (`T-030-06`): the agent's replicas once it committed.
+    Replace {
+        /// The replica leaving, by node.
+        remove: u8,
+        /// The spare coming in, by node.
+        add: u8,
+    },
+    /// The agent's replicas, and which of them run.
+    Replicas,
     /// Stops the server, and its nodes.
     Stop,
 }
@@ -85,6 +94,13 @@ pub enum Answer {
     Entries {
         /// The entries.
         entries: Vec<SnapshotEntry>,
+    },
+    /// The agent's replicas, by node, and the ones running.
+    Replicas {
+        /// The replicas.
+        replicas: Vec<u8>,
+        /// The replicas whose nodes run.
+        running: Vec<u8>,
     },
     /// The host failed or refused.
     Failed {

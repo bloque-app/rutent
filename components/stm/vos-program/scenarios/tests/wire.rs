@@ -24,6 +24,8 @@ fn host_server_wire_carries_each_call_and_answer_unchanged() {
         Request::Halt,
         Request::Resume,
         Request::Export,
+        Request::Replace { remove: 2, add: 4 },
+        Request::Replicas,
         Request::Stop,
     ];
     for request in requests {
@@ -61,6 +63,10 @@ fn host_server_wire_carries_each_call_and_answer_unchanged() {
         },
         Answer::Entries {
             entries: Vec::new(),
+        },
+        Answer::Replicas {
+            replicas: vec![1, 3, 4],
+            running: vec![1, 4],
         },
     ] {
         let line = serde_json::to_string(&answer).unwrap();

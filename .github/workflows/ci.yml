@@ -344,9 +344,10 @@ jobs:
           work="$RUNNER_TEMP/settings"
           stand="$work/stand-ins"
           mkdir -p "$work/bin" "$stand"
-          for f in serve vos agent.elf stm.elf; do : > "$stand/$f"; done
+          for f in serve host-check vos agent.elf stm.elf; do : > "$stand/$f"; done
           standalone_make() { deployment/target/debug/rutent-standalone make "$@" --bin "$work/bin" --key-store-image "key-store:0@sha256:00"; }
-          standalone_make "$work/vos" --stm-serve "$stand/serve" --vos-bin "$stand/vos" --vos-agent-elf "$stand/agent.elf" \
+          standalone_make "$work/vos" --stm-serve "$stand/serve" --stm-host-check "$stand/host-check" \
+            --vos-bin "$stand/vos" --vos-agent-elf "$stand/agent.elf" \
             --stm-program-elf "$stand/stm.elf"
           standalone_make "$work/purpose-built" --state-machine purpose-built
           for run in vos purpose-built; do target/debug/rutent-core-host check "$work/$run/settings.json"; done
