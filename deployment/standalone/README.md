@@ -27,7 +27,9 @@ the whole log again, each input it already holds answered with its first record.
 
 The core host backs the state machine up every 30 s here (`backup` in the settings; 15 minutes at most anywhere,
 `m4-backup-window`): a halted export to `RUN/backups/stm-<ms>.json`, the time it held the machine halted written to
-its log.
+its log. On the same period it moves ended orders' archive rows to the cold store at `RUN/cold`, each dropped from the
+replicas only once it is held there; the store deletes nothing, and past 80% of its volume in use the server writes
+the cold store's volume signal.
 
 The cluster has three replicas and a spare (`T-030-06`): the spare is in the space but not started, for a replacement
 to bring in when a replica is lost, and a replacement is recorded in the cluster's directory so the next start runs

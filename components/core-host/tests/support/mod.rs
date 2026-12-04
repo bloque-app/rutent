@@ -329,6 +329,8 @@ impl Deployment {
             "state_machine": { "purpose_built": { "dir": at("stm") } },
             // Required (`T-030-06`); at the window's length, so a test's host takes none unless it asks.
             "backup": { "dir": at("backups"), "period_ms": 900_000 },
+            // Required too (`T-030-06` (5)); the purpose-built store has no cold store, so a sweep moves nothing.
+            "cold_sweep": { "period_ms": 900_000 },
             "operator_ca": {
                 "root": at("ca.pem"),
                 "intermediates": [accepted.fingerprint()],

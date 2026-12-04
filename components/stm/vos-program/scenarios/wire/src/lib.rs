@@ -55,6 +55,9 @@ pub enum Request {
     },
     /// The agent's replicas, and which of them run.
     Replicas,
+    /// Moves every archive row of an ended order to the cold store, each dropped from the actor only once it is held
+    /// there (`T-030-06`): how many, and the share of the cold store's volume in use.
+    SweepCold,
     /// Stops the server, and its nodes.
     Stop,
 }
@@ -101,6 +104,13 @@ pub enum Answer {
         replicas: Vec<u8>,
         /// The replicas whose nodes run.
         running: Vec<u8>,
+    },
+    /// What a sweep moved to the cold store.
+    Swept {
+        /// The archive rows dropped from the actor, each held in the cold store first.
+        dropped: u64,
+        /// The share of the cold store's volume in use, in percent, as `statvfs` reports it.
+        used_percent: u8,
     },
     /// The host failed or refused.
     Failed {

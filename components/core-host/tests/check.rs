@@ -59,9 +59,10 @@ fn check_refuses_settings_missing_a_required_section_and_writes_nothing() {
     );
     assert_eq!(before, after, "check wrote nothing");
 
-    // `backup` too, since a deployment without backups would lose every order to a restore and raise no signal
-    // (`T-030-06`, the row review of #405, M2).
-    for section in ["releases", "backup"] {
+    // `backup` and `cold_sweep` too, since a deployment without backups would lose every order to a restore and raise
+    // no signal, and one without a sweep would grow its replicas without bound (`T-030-06`, the row reviews of #405,
+    // M2, and #406, L3).
+    for section in ["releases", "backup", "cold_sweep"] {
         let mut missing = deployment.settings.clone();
         missing
             .as_object_mut()

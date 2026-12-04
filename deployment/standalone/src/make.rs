@@ -44,14 +44,23 @@ pub const SPARES: &str = "1";
 /// window a restore may lose is 15 minutes at most (`m4-backup-window`), which the core host holds any period to.
 pub const BACKUP_PERIOD_MS: u64 = 30_000;
 
-/// The served state machine's arguments: its cluster under `RUN/stm`, three replicas and a spare, each node's host
-/// checked by `host_check` before the node starts.
+/// The share of the cold store's volume in use, in percent, past which its signal fires (`T-030-06`, the milestone
+/// reviewer's ruling of 2026-12-04: 80 by default, in `T-033-01`'s runbook).
+pub const COLD_SHARE: &str = "80";
+
+/// The served state machine's arguments: its cluster under `RUN/stm`, three replicas and a spare, its ended orders'
+/// archive rows moved to the cold store at `RUN/cold`, and each node's host checked by `host_check` before the node
+/// starts.
 pub fn served_args(run: &Run, host_check: &[String]) -> Vec<String> {
     let mut args = vec![
         run.path("stm").to_string_lossy().into_owned(),
         REPLICAS.to_owned(),
         "--spares".to_owned(),
         SPARES.to_owned(),
+        "--cold".to_owned(),
+        run.path("cold").to_string_lossy().into_owned(),
+        "--cold-share".to_owned(),
+        COLD_SHARE.to_owned(),
         "--host-check".to_owned(),
     ];
     args.extend_from_slice(host_check);
@@ -213,6 +222,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         },
         "tick": { "period_ms": 1000, "late_after_periods": 10, "failures_in_a_row": 3 },
         "backup": { "dir": at("backups"), "period_ms": BACKUP_PERIOD_MS },
+        "cold_sweep": { "period_ms": BACKUP_PERIOD_MS },
         "platform": {
             "executables": plan.bin,
             "record": at("platform.record"),

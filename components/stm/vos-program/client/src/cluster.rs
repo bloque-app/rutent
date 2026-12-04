@@ -70,6 +70,8 @@ pub struct ClusterConfig {
     pub strace: Option<PathBuf>,
     /// The check a node's host must pass before the node's process starts, if any.
     pub host_check: Option<HostCheck>,
+    /// The cold store ended orders' archive rows go to, off the replicas (`T-030-06`), if any: the directory.
+    pub cold: Option<PathBuf>,
 }
 
 /// `T-010-08`'s host check, run on a node's host before the node starts (`T-030-06`): `program` with `args`, and
