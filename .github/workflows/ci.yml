@@ -75,8 +75,9 @@ jobs:
           RUTENT_RELEASE_PROVIDER: ${{ github.workspace }}/target/release/rutent-wasm-provider
         run: |
           set -o pipefail
-          cargo test --locked -p rutent-prov --features jail-layers --test jail_layers -- --test-threads=1 2>&1 \
-            | tee -a "$RUNNER_TEMP/test-results.txt"
+          # T-030-10: the two tests under the host's AppArmor profile run in `jail-probes.yml`'s profiled job.
+          cargo test --locked -p rutent-prov --features jail-layers --test jail_layers -- --test-threads=1 \
+            --skip under_its_profile 2>&1 | tee -a "$RUNNER_TEMP/test-results.txt"
       # T-030-10: each provider's process in a cgroup of its own. The tests need a cgroup v2 subtree delegated to the
       # runner's user, with the memory, cpu and pids controllers, and the test process in a leaf of its own under it:
       # cgroup v2 lets a process move only where its writer owns the common ancestor's `cgroup.procs`, so each test can

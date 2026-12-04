@@ -1502,8 +1502,47 @@ property-based suites, not by a guided fuzzer.
   at its bound instead of paging it out. Off Linux, and without `RUTENT_TEST_CGROUP`, the tests say they didn't run;
   CI's `RUTENT_TEST_CGROUP_REQUIRED` fails them instead.
 
+### (2) AppArmor (`DEC-27`)
+
+The production host's profiles are in `deployment/apparmor/rutent`, installed as `/etc/apparmor.d/rutent`. They
+keep Ubuntu's restriction on unprivileged user namespaces on, and lift it only for the hosts' jails.
+
+- **What the runner showed.** A scratch run (47416768853, a branch never merged) tried both forms on ubuntu-24.04
+  with `kernel.apparmor_restrict_unprivileged_userns=1`. A host profile with `flags=(unconfined)` ignores the `Cx`
+  transition, so its `unshare` is refused too. An enforcing host profile without `userns` is refused an in-process
+  `unshare(CLONE_NEWUSER)`, while its `unshare`, under a child profile with `userns`, makes the full jail. The child
+  can't execute a program outside its list.
+- **The profiles.**
+  - Each host's own profile is enforcing and has no `userns` rule. It may read and write files, use the network,
+    signal its children and read their `/proc`, and execute only the release's binaries (`@{rutent_bin}/**`).
+  - `unshare` runs only under the child profile `jail` (`Cx`). That child holds `userns` and what the jail does
+    inside its namespaces: its capabilities there, mounts, and the pivot to an empty root.
+  - `jail` executes only the jailed programs. For the core host those are the compiler and the provider; for the
+    reader host, its readers.
+  - The milestone reviewer's conditions on Q3 hold: `userns` is in the child profile alone, the child allows only the
+    jail's exec, and a probe shows the host itself can't make a user namespace.
+- **CI** (`jail-probes.yml`, job `under-profile`):
+  - The sysctl stays at 1. The job loads a copy generated from the shipped file, in which only `@{rutent_bin}` (the
+    build's directory) and the core host's jailed programs (plus the probe binary) change.
+  - The step fails if the substitution changes any other line, so the two can't drift (the milestone reviewer's
+    condition).
+  - Two tests then run under `aa-exec -p rutent-core-host`:
+    - `jail_probes_pass_on_the_production_host_image_under_its_profile` runs every probe whose act can run in the
+      jail as shipped (all layers). Each act is refused or reaches nothing of the host's: network, IPC, hostname,
+      signal, capability, filesystem, system call, and address space. The provider's own `--probe` reports no
+      descriptor and its address space bounded.
+    - `core_host_itself_cannot_create_a_user_namespace_under_its_profile` has a forked child of the host call
+      `unshare(CLONE_NEWUSER)`, which is refused.
+  - Both fail outside an enforcing profile, or with the restriction off.
+- **What stays in the unprofiled job.** The layer-by-layer controls stay in the existing jobs (`--skip
+  under_its_profile`). Some of them execute programs the child profile refuses by design, such as `sudo`.
+  `host-users`, `root` and `privilege` aren't run in the whole jail: their acts need files the empty root doesn't
+  hold.
+- **Not yet probed.** The reader host's profile isn't probed under the profile yet. Its readers' path is a release
+  layout (`@{rutent_bin}/readers/*`) that CI's build doesn't have. The record goes to `T-033-05`.
+
 ### Still to build
 
 - (1) `make --cgroup`, and the deployment workflow's delegated subtree.
-- (2) The AppArmor profile, with the jail probes run under it on the host image.
+- (2) The reader host's jail probed under its own profile.
 - (3) `T-025-03`'s scan of the deployment's stores after a full run.
