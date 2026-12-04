@@ -2202,11 +2202,18 @@ dependencies = [
 name = "rutent-reader-kreivo"
 version = "0.0.0"
 dependencies = [
+ "event-listener",
+ "futures-channel",
+ "futures-lite",
+ "futures-util",
+ "pin-project",
+ "rand",
  "rutent-contracts",
  "rutent-reader-host",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "smol",
  "smoldot-light",
 ]
 

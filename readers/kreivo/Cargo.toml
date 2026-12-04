@@ -23,6 +23,13 @@ smoldot-light = { git = "https://github.com/bloque-app/smoldot", rev = "67ad6c37
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.10"
+futures-channel = "0.3"
+futures-util = "0.3"
+smol = "2"
+pin-project = "1"
+event-listener = "5"
+futures-lite = "2"
+rand = "0.8"
 
 # A workspace of its own, so rutent's root lock never sees smoldot.
 [workspace]
