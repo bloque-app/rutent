@@ -1093,6 +1093,11 @@ The engineer's rulings of 2026-12-04, items 10 and 11 (`agents/builder-b/RULING-
   stand-ins state a fixed `valid_until` (2026-11-13), which a question asked on a deployment's own clock finds already
   passed. Where it ends before the question was made, it ends an hour after it; a scenario's question, made before it,
   keeps the stand-in's own.
+- **The scenarios' fleet names its reserves' holder session** (`conformance/scenarios/src/sim/fleet.rs`, `install`): the
+  suite's own session, seeded as the world's sessions beside its deployment. With item 11 in, a world naming no session
+  let the role suite's "another session" probe through the platform be answered
+  (`each_simulated_provider_passes_its_role_suite_through_the_platform` went red); the ruling's second line holds only
+  where the world names sessions, so the fleet now names them, as the assembly does once a session opens.
 - **`SimWorld::forget_state`** (`conformance/scenarios/src/sim/world.rs`): a scenario's world that names no deployment,
   as a production one names none.
 
@@ -1171,6 +1176,7 @@ The order on a private rail also needs the withdrawal's price at the quote (#393
 | item 11: the withdrawal's session taken where the world names none | `reserve_takes_a_withdrawals_session_for_that_operation_alone_where_the_world_names_none` |
 | item 11: the session forgotten after the operation | the same |
 | item 11: nothing taken where the world names sessions | `foreign_session_is_still_refused_where_the_world_names_sessions`, and the first |
+| the fleet naming its reserves' holder session | `each_simulated_provider_passes_its_role_suite_through_the_platform` (found red before the seeding) |
 | a dry run's validity from its question | `dry_run_asked_after_the_stand_ins_fixed_validity_is_valid_from_its_question` |
 | part 1: releases admitted again in the log's order (reversed) | `restarted_core_host_admits_again_every_accepted_release_in_the_order_accepted`, `older_accepted_version_re_admitted_at_start_is_not_in_force` |
 | part 1: a withdrawn release not admitted again | `a_withdrawn_release_is_not_readmitted_after_a_restart` |
