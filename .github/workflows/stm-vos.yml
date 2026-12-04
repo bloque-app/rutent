@@ -131,6 +131,25 @@ jobs:
       - name: VOS at its pinned commit
         run: $PROGRAM/fetch-vos.sh "$VOS_DIR"
 
+      # VOS's git sources, fetched before the build and tried again with back-off (the engineer, 2026-12-04): codeberg.org
+      # answers 504 at times, and a branch's first run has no cache to restore. The same sources_git_config the build
+      # uses, so the same locked revisions: this builds nothing, and the build that follows fetches nothing new.
+      - name: VOS's git sources, fetched with retries
+        run: |
+          export SOURCES="$GITHUB_WORKSPACE/$PROGRAM/sources"
+          . "$GITHUB_WORKSPACE/$PROGRAM/sources.sh"
+          sources_git_config "$VOS_DIR"
+          for try in 1 2 3 4 5; do
+            if (cd "$VOS_DIR" && cargo fetch --locked) && (cd "$PROGRAM/client" && cargo fetch --locked); then
+              exit 0
+            fi
+            if [ "$try" = 5 ]; then
+              exit 1
+            fi
+            echo "try $try failed: again in $((60 * try)) s"
+            sleep $((60 * try))
+          done
+
       - name: Build on this runner
         run: $PROGRAM/build.sh "$BUILD"
 
