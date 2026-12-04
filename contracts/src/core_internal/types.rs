@@ -4021,6 +4021,9 @@ pub struct GrantTerms {
     pub categories: alloc::vec::Vec<crate::provider_role::Category>,
     /// The reversal capacity checked for it (`DEC-11`, ADR-0010).
     pub reversal_capacity: ReversalCapacityTerms,
+    /// The grant they are the terms of: the receipt of each of its `change_catalogue` grant effects, at least one, each
+    /// once. A Core that reopens hands them to those effects alone, never to another grant of the provider.
+    pub effects: alloc::vec::Vec<Receipt>,
 }
 
 /// A grant's reversal capacity, as checked: the bond, the ceiling sized to it, and who checked it when (`DEC-11`).

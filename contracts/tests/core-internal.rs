@@ -387,7 +387,12 @@ type SchemaRule = (
     &'static str,
 );
 
-const SCHEMA_RULES: [SchemaRule; 166] = [
+const SCHEMA_RULES: [SchemaRule; 167] = [
+    (
+        "grant-terms-for-no-effect",
+        &[("/effects", "minItems")],
+        "a grant's terms name the effects of the grant they are for, at least one, each once",
+    ),
     (
         "grant-terms-in-no-category",
         &[("/categories", "minItems")],

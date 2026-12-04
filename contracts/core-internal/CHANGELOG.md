@@ -56,11 +56,13 @@
 - `T-030-16`, part 2 (the engineer's ruling of 2026-12-04, item 6; `NFR-6`): the operator's statement of a grant's terms,
   `grant-terms` (`GrantTerms`, shape `GRANT_TERMS_SHAPE`): the provider, its party, the grant's expiry, the categories it
   is granted in (provider-role's, at least one, each once) and the reversal capacity checked for it (`DEC-11`: its bond,
-  its ceiling never above the bond, who checked it and when), which `change_catalogue` doesn't carry. Kept in the
-  evidence store and stated about nothing beside the grant's effects, so a Core that reopens hands the terms back to
-  its catalogue's rebuild. The Rust rules "a grant's terms name at least one category, each once" and "a grant's
-  reversal ceiling is never above its bond". Fixtures: a reserve's terms; terms with a ceiling above the bond (a Rust
-  rule) and terms in no category. A shape change inside this unreleased major, no new version. (DEC-4, DEC-20,
+  its ceiling never above the bond, who checked it and when), which `change_catalogue` doesn't carry, and the grant
+  they are the terms of (`effects`: the receipt of each of its grant effects, at least one, each once; the review of
+  part 2, M1). Kept in the evidence store and stated about nothing beside the grant's effects, so a Core that reopens
+  hands the terms back to its catalogue's rebuild, for those effects alone. The Rust rules "a grant's terms name at
+  least one category, each once", "a grant's reversal ceiling is never above its bond" and "a grant's terms name the
+  effects of the grant they are for, at least one, each once". Fixtures: a reserve's terms; terms with a ceiling above
+  the bond (a Rust rule), terms in no category, and terms for no effect. A shape change inside this unreleased major, no new version. (DEC-4, DEC-20,
   T-030-16)
 
 ## 2.0.0
