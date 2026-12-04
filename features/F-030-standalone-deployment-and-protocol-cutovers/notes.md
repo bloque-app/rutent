@@ -826,7 +826,7 @@ The contracts' fixtures: a decision request to admit a release, a result `failed
 
 ## T-030-14: the deployment's live calls and settings
 
-Built by builder A, on `T-030-15`'s head (#386), since both edit `components/core-host/` and `T-030-15` goes first.
+Built by builder A, after `T-030-15` (#386) and `T-030-04` (#385), which also edit `components/core-host/`.
 
 ### What is built
 
@@ -892,7 +892,7 @@ The three named tests are in `components/core-host/tests/live_settings.rs`:
 | the register's edit made inside Core's reopen, before its settings | the reapply test |
 | the setting asked by the settings' login, not by Core | all three |
 
-**Local checks** (on #386's head `04c98d63`, over `m4` `215d32c9`): fmt; clippy `-D warnings` over
+**Local checks** (on `m4` `acfdd718`): fmt; clippy `-D warnings` over
 `rutent-core-host` and `rutent-boundary-check`, every target; every `rutent-core-host` test binary;
 `rutent-boundary-check`; licence-check; `cargo doc -p rutent-core-host` with `-D warnings`; plan-check and tag-check,
 strict, 0 findings; plan-names in report mode, 0 findings.
