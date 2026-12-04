@@ -515,8 +515,6 @@ pub struct Platform<W: World> {
     workdir: PathBuf,
     output_limit: usize,
     envelope: Envelope,
-    /// The older protocol versions still in force, each with its cutover date (`REQ-PRT-4`, `T-020-54`).
-    older_versions: BTreeMap<String, String>,
     /// What the platform reaches beyond its providers' processes.
     pub world: W,
     /// The calls the routes in flight name, by transaction: a cross-module call is made only where one does
@@ -604,7 +602,6 @@ impl<W: World> Platform<W> {
             workdir,
             output_limit: 0,
             envelope,
-            older_versions: BTreeMap::new(),
             world,
             routes: RouteCalls::default(),
             operations_received: BTreeMap::new(),
@@ -637,17 +634,15 @@ impl<W: World> Platform<W> {
         })
     }
 
-    /// Puts an older protocol version in force until `cutover` (an RFC 3339 UTC time in the contract's form): a release
-    /// assertion under it is taken before then and void from then on, judged at the platform's clock when it admits
-    /// the release (`REQ-PRT-4`, `THR-64`, `T-020-54`). The operator's decided setting reaches here.
-    pub fn set_cutover(&mut self, version: &str, cutover: &str) {
-        self.older_versions
-            .insert(version.to_owned(), cutover.to_owned());
-    }
-
-    /// The protocol versions in force: the envelope's, and each older one before its cutover date.
-    pub fn protocol_versions(&self) -> rutent_contracts::provider_role::ProtocolVersions {
-        self.older_versions.iter().fold(
+    /// The protocol versions in force to judge a release assertion by: the envelope's, and each older one before its
+    /// cutover date as `judge` holds it (`REQ-PRT-4`, `T-020-54`). The operator's decided setting reaches the judge, the
+    /// catalogue, alone: the platform keeps no copy of its own, so the two never differ, whatever a caller wires
+    /// (`T-030-08`; `F-020`'s R2-3).
+    pub fn protocol_versions(
+        &self,
+        judge: &impl ReleaseJudge,
+    ) -> rutent_contracts::provider_role::ProtocolVersions {
+        judge.older_versions().iter().fold(
             rutent_contracts::provider_role::ProtocolVersions::only(
                 self.envelope.protocol_version.as_str(),
             ),
@@ -2630,7 +2625,7 @@ impl<W: World> Platform<W> {
             return Admitted::ClockOutOfRange;
         };
         // Judged at the platform's clock, never the assertion's own `made_at` (provider-role 4.0.0).
-        let versions = self.protocol_versions();
+        let versions = self.protocol_versions(judge);
         let assertion = match admission::read(
             received_assertion,
             &self.envelope.deployment,
