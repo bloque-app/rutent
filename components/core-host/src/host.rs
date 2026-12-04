@@ -24,7 +24,8 @@
 //!    state machine and answer.
 //! 8. **The timer's period** is held to the cadences Core reopened with: zero, or longer than the shortest cadence
 //!    above zero of Core's jobs, is refused (`T-030-04`, [`crate::timer::check`]). A live cadence shorter than the
-//!    period is refused when it is set, so no setting taken live refuses a restart.
+//!    period is refused when it is set, so no setting taken live refuses a restart. The state machine's backups'
+//!    period is held to 15 minutes at most (`T-030-06`, [`crate::backup::check`]).
 //!
 //! # A failed write or sync stops the host
 //!
@@ -44,7 +45,7 @@
 //!   row of `F-030`, which `T-033-01`'s drill checks (`F-030`'s notes).
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use rutent_contracts::core_internal::calls::{AppendFailure, GeneralEntry, KeptStatements, Log};
@@ -140,6 +141,11 @@ pub enum StartRefused {
     /// One of the operator's settings the deployment starts with wasn't set: refused by policy or by its target, or
     /// not recorded (`T-030-14`).
     FirstStart(String),
+    /// The backups' settings: a period of zero, or longer than the 15-minute window (`T-030-06`).
+    Backup(crate::backup::BackupRefused),
+    /// The first start on a restored state machine couldn't hold what the restore lost, or clear the restore's marker
+    /// once it had (`T-030-06`).
+    Restore(String),
 }
 
 impl std::fmt::Display for StartRefused {
@@ -241,6 +247,12 @@ pub struct CoreHost {
     pub(crate) checkpoints_pending: usize,
     /// The timer's settings: a live cadence shorter than its period is refused (`T-030-04`).
     pub(crate) tick: crate::settings::Tick,
+    /// The state machine's backups, where the settings name them (`T-030-06`).
+    pub(crate) backups: crate::backup::Backups,
+    /// Where the state machine's host runs, whose directory a restore leaves its marker in (`T-030-06`).
+    pub(crate) state_machine: crate::settings::StateMachine,
+    /// Orders released from their hold since the state machine's restore whose inputs aren't all fed yet (`T-030-06`).
+    pub(crate) released_unfed: BTreeSet<String>,
     pub(crate) schedule: Schedule,
     pub(crate) checkpoints: Checkpointer<LogStore, LogsRead, LogStore>,
     /// The publication point the checkpoints and their openings are written to.
@@ -400,6 +412,15 @@ impl CoreHost {
         for (setting, address) in &settings.readers.hosts {
             readers = readers.with_host(setting, *address);
         }
+        crate::backup::check(&settings.backup).map_err(StartRefused::Backup)?;
+        // A restore cut off before it finished leaves a store that may be half made: it is run again first.
+        if let Some(crate::backup::Marker::Importing(from)) =
+            crate::backup::marker(&settings.state_machine)
+        {
+            return Err(StartRefused::Restore(format!(
+                "the state machine's restore from {from} didn't finish: run restore-stm again"
+            )));
+        }
         let feed =
             Feed::new(machine::open(&settings.state_machine).map_err(StartRefused::StateMachine)?);
         let schedule = CheckpointSchedule::new(
@@ -497,6 +518,12 @@ impl CoreHost {
             feed_stalled: None,
             checkpoints_pending: 0,
             tick: settings.tick,
+            backups: crate::backup::Backups::new(
+                &settings.backup,
+                crate::backup::BackupClock::new(),
+            ),
+            state_machine: settings.state_machine.clone(),
+            released_unfed: BTreeSet::new(),
         };
         // 7. Core reopens from its log, before it takes a call.
         host.reopen_core()?;
@@ -769,10 +796,64 @@ impl CoreHost {
                 );
             }
         }
+        // The state machine restored from a backup (`T-030-06`): what the restore lost is held for the operator before
+        // anything is run or fed.
+        self.hold_what_the_restore_lost()?;
         // What each started order runs on, rebuilt by Core's own resume from the parts, all rebuilt now (`T-020-61`).
         rutent_core_orch::schedule::resume(&mut crate::ports::Due(self));
         self.fed();
         Ok(())
+    }
+
+    /// On the first start after the state machine's restore, where its directory holds the restore's marker
+    /// (`T-030-06`, the milestone reviewer's ruling of 2026-12-04): each order whose inputs the log holds and the restored
+    /// store has no record of is held for the operator, an `order_held` entry each, under one fresh restore id; an order
+    /// the log holds a hold of already isn't held twice. The marker is cleared only once every hold is recorded, so a
+    /// start that stops between the two compares again. Orders the store has are fed from the log as on any start,
+    /// inputs newer than the backup included.
+    fn hold_what_the_restore_lost(&mut self) -> Result<(), StartRefused> {
+        let Some(from) = crate::backup::imported(&self.state_machine) else {
+            return Ok(());
+        };
+        let stored: BTreeSet<String> = self
+            .feed
+            .machine()
+            .orders()
+            .map_err(StartRefused::StateMachine)?
+            .iter()
+            .map(|order| order.as_str().to_owned())
+            .collect();
+        let logged: BTreeSet<String> = machine::inputs_of(self.log.borrow().entries())
+            .iter()
+            .map(|input| input.subject.order.as_str().to_owned())
+            .collect();
+        let restore = rutent_core_orch::rounds::Fresh::id(&mut self.fresh);
+        for order in logged.difference(&stored) {
+            if self.intake.restored_holds().contains_key(order) {
+                continue;
+            }
+            let id = id(order)?;
+            let hold = rutent_core_orch::restored::hold(
+                &mut self.general,
+                &self.core,
+                &self.clock,
+                &id,
+                &restore,
+            )
+            .map_err(|e| StartRefused::Restore(format!("holding {order}: {e:?}")))?;
+            self.intake.hold_restored(&id, hold);
+            eprintln!(
+                "rutent-core-host: order {order} is held for the operator: the state machine restored from {from} has no record of it"
+            );
+        }
+        crate::backup::clear_imported(&self.state_machine).map_err(StartRefused::Restore)
+    }
+
+    /// Feeds an order released from its hold since the state machine's restore its inputs, from the first
+    /// (`T-030-06`); one the host fails is fed again on the next call.
+    pub(crate) fn feed_released(&mut self, order: &str) {
+        self.released_unfed.insert(order.to_owned());
+        self.fed();
     }
 
     /// Feeds the state machine every input the log took that it wasn't fed. A host that fails leaves what follows for the
@@ -781,7 +862,24 @@ impl CoreHost {
     /// starts, so the replicas falling behind the log is seen (`T-033-02` makes it a signal).
     pub(crate) fn fed(&mut self) {
         let inputs = machine::inputs_of(self.log.borrow().entries());
-        match self.feed.feed(&inputs) {
+        let mut released = Ok(());
+        for order in std::mem::take(&mut self.released_unfed) {
+            match self.feed.feed_order(&inputs, &order) {
+                Ok(()) => {}
+                Err(why) => {
+                    released = Err(format!("the inputs of {order}, released: {why:?}"));
+                    self.released_unfed.insert(order);
+                }
+            }
+        }
+        if let Err(why) = released {
+            eprintln!("rutent-core-host: the state machine's host refused {why}");
+        }
+        let held = self.intake.restored_holds().clone();
+        match self
+            .feed
+            .feed(&inputs, &|order: &str| held.contains_key(order))
+        {
             Ok(()) => self.feed_stalled = None,
             Err(why) => {
                 let why = format!("input {} of the log: {why:?}", self.feed.fed());
@@ -869,6 +967,44 @@ impl CoreHost {
             Some(_) => Err(AppendFailure::Unavailable),
             None => Ok(()),
         }
+    }
+
+    /// Whether a backup of the state machine is due at `now` (`T-030-06`): never for a stopped host.
+    pub fn backup_due(&self, now: std::time::Instant) -> bool {
+        self.stopped.is_none() && self.backups.due(now)
+    }
+
+    /// How long until the next backup is due, at `now`.
+    pub fn backup_wait(&self, now: std::time::Instant) -> std::time::Duration {
+        self.backups.wait(now)
+    }
+
+    /// The clock the backups' late signal reads, for a thread of its own to watch ([`crate::backup::watch`]).
+    pub fn backup_clock(&self) -> crate::backup::BackupClock {
+        self.backups.clock().clone()
+    }
+
+    /// Takes a backup of the state machine now (`T-030-06`). It runs on the thread that holds Core, so nothing is fed
+    /// while the host is halted; a backup that fails is written to the standard error, and the late signal comes once
+    /// the window passes with none taken. One whose resume failed may leave the state machine halted, taking no
+    /// submit: the host stops, and its process exits for its supervisor to start it again (the row review of #405,
+    /// L3).
+    ///
+    /// # Errors
+    ///
+    /// As the backup fails.
+    pub fn back_up(&mut self) -> Result<crate::backup::Taken, crate::backup::BackupFailed> {
+        let taken = self.backups.take(self.feed.machine());
+        if let Err(failed) = &taken {
+            eprintln!("rutent-core-host: the state machine's backup failed: {failed}");
+            if failed.halted && self.stopped.is_none() {
+                self.stopped = Some(format!(
+                    "the state machine may be left halted after a backup: {}",
+                    failed.why
+                ));
+            }
+        }
+        taken
     }
 
     /// One tick of Core's schedule: each job due on Core's clock, Core's own body of it over the host's ports. The

@@ -35,6 +35,14 @@
   counted by the core host and not recorded, so a revoked login whose certificate is still valid can't grow the log;
   a list change records the next one again, and a restart doesn't. The shape is unchanged; the type's, schema's and
   README's descriptions say so. (DEC-4, DEC-20, T-030-03)
+- `T-030-06`, the milestone reviewer's ruling of 2026-12-04 on the state machine's restore (`NFR-6`, `INV-8`,
+  `REQ-AUZ-1`): a verified entry Core writes, observed, `order_held {order, restore}`, for each order the log holds and
+  a state machine restored from a backup lacks, written before anything is fed; and a decided action,
+  `release_held {order, hold}`, citing the `order_held` entry's receipt, which policy permits the deployment
+  operator's login holding `release_held` alone, after whose `done` result the order is fed and carries on. Fixtures:
+  `verified-entry-of-an-order-held-since-a-restore`, `decision-request-to-release-a-held-order`, and the invalid
+  `verified-entry-of-an-order-held-naming-no-restore`. A shape change inside this unreleased major, no new version.
+  The relation count is unmoved. (DEC-4, DEC-20, DEC-26, T-030-06)
 - `T-030-15`, the milestone reviewer's ruling of 2026-12-03 on the row and on its contract (`REQ-ORD-19`, `NFR-6`): the
   operator's statement of an order's inputs (`order-inputs`, `OrderInputs`) gains the order's `needs`, as
   `filing-inputs` holds a filing's (`FilingNeed`). It is kept where the order carries an input or a need, never with

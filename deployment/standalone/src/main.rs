@@ -15,6 +15,8 @@
 //! rutent-standalone restore RUN
 //! rutent-standalone tamper-copy RUN alter|remove
 //! rutent-standalone untamper-copy RUN
+//! rutent-standalone restore-stm RUN [BACKUP]
+//! rutent-standalone backups RUN
 //! rutent-standalone log RUN PROCESS
 //! rutent-standalone fail-host RUN NODE
 //! rutent-standalone heal-host RUN
@@ -78,6 +80,23 @@ fn main() -> ExitCode {
             _ => return usage(),
         },
         ("untamper-copy", []) => rutent_standalone::untamper_copy(&run),
+        ("restore-stm", backup) if backup.len() <= 1 => {
+            rutent_standalone::restore_stm(&run, backup.first().map(String::as_str)).and_then(
+                |status| {
+                    if status.success() {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "the state machine's restore ended {status}: see logs/restore-stm.log"
+                        ))
+                    }
+                },
+            )
+        }
+        ("backups", []) => {
+            println!("{}", rutent_standalone::backups(&run));
+            Ok(())
+        }
         ("log", [name]) => rutent_standalone::log(&run, name).map(|text| print!("{text}")),
         ("fail-host", [node]) => rutent_standalone::fail_host(&run, node),
         ("heal-host", []) => rutent_standalone::heal_host(&run),

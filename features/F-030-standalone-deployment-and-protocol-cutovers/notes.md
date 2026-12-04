@@ -1109,3 +1109,64 @@ The milestone reviewer's rulings of 2026-12-04 are in the row. The backup window
 | `order acknowledged inside the backup window is found from the log's copy after a restore and held for the operator` | 2 (holds and `release_held`) | needs an order in flight: after `T-030-16` |
 | `held order released by the operator is fed and carries on` | 2 | needs an order in flight: after `T-030-16` |
 | `archived order replays from the cold store` | 3 (`journal_bounded.rs`, three VOS nodes) | needs an ended order: after `T-030-16` |
+
+### Part 2: the backup, the restore, and the orders held for the operator
+
+- **The backup** (`rutent_core_host::backup`). The core host takes a halted export of the state machine every period of
+  its settings' `backup` (at most 15 minutes, `WINDOW`, fixed: refused at start-up otherwise), on the thread that holds
+  Core, between calls, so no submit meets the halt. Each is written synced to `backup.dir` as `stm-<ms>.json` and its
+  halt measured on the core host's log (`... the state machine halted for N ms`). No backup completed within 15 minutes
+  of the last raises a signal, from a thread of its own (`BackupClock`, `watch`), until one completes. The deployment
+  backs up every 30 s; none is deleted (keeping them is `T-033-01`'s, off the replicas' hosts `T-030-12`'s).
+- **The restore** (`rutent-core-host restore-stm SETTINGS [BACKUP]`; the supervisor's `restore-stm RUN [BACKUP]`). With
+  the core host down, a marker beside the machine's directory (`stm.restore`) first says the restore is importing;
+  the directory is moved aside, never removed; the backup (the latest by default) is imported onto an empty one (fresh
+  VOS nodes, new keys) and resumed; and only then does the marker say it imported. Each write is synced. The core host
+  refuses to start on a marker that says importing, so a restore cut off anywhere is run again, never started on half
+  made, and never loses its holds (the row review of #405, L2).
+- **Backups are required** in the core host's settings, and `rutent-core-host check` refuses settings without them: a
+  deployment that took none would lose every order to a restore, and raise no signal (the row review of #405, M2).
+- **A backup whose resume fails** may leave the state machine halted, taking no submit: the core host stops, and its
+  process exits for the supervisor to start it again (the row review of #405, L3).
+- **The holds** (the milestone reviewer's ruling of 2026-12-04, (1)). The core host's next start, before Core's run
+  resumes or anything is fed, compares the orders whose inputs the log holds with the restored store's `orders()`, and
+  holds each the store lacks: an `order_held {order, restore}` entry (core-internal, folded into 3.0.0), one fresh
+  restore id per start; an order held already isn't held twice; the marker is cleared only once every hold is
+  recorded. Intake holds them as it holds orders whose inputs it can't read back (`T-020-46`), but builds what they
+  run on. The feed passes over their inputs; orders the store has are fed from the log as on any start, inputs newer
+  than the backup included (exactly-once).
+- **The release** (`release_held`, body `order`): a decided action, `Action::ReleaseHeld {order, hold}`, permitted only
+  to the deployment operator's login the register lists for `release_held`; on the permit Core records the effect and
+  its `done` result, intake lets the order run, and its inputs are fed from the first.
+
+### Readings (part 2, reversible)
+
+5. **The log's orders are the orders its inputs name.** An order opened with no input yet has no record in any store,
+   so a restore loses nothing of it, and it isn't held.
+6. **A release cut off between its effect and its result** leaves the order held; the operator asks again, and a new
+   decision, effect and result are recorded.
+7. **No digest on a backup file.** The snapshot stream carries its own counts, and the import checks the whole stream
+   (`StreamCheck`) before the host takes a call.
+
+### What waits (part 2)
+
+- `order acknowledged inside the backup window is found from the log's copy after a restore and held for the
+  operator`, `core reopened on a restored store moves no value twice`, `held order released by the operator is fed and
+  carries on`, `store restored from an export reopens core with every record acknowledged before it` and `replica
+  replaced mid order loses no order in flight` need an order in flight on the deployment: with `T-030-16`, as
+  `T-030-02`'s order paths. Each piece is tested below them: the holds and the release in `core-orch`'s
+  `tests/restored.rs`, the restore and the feed in `core-host`'s `tests/backup.rs`, the export and import of every
+  acknowledged record in `vos_node.rs`'s drill, and the replacement under submits in part 1's test.
+- **Part 3, the cold store**, its own PR.
+
+### Tests (part 2)
+
+- `core-host`'s `tests/backup.rs`: `backup_runs_at_least_every_fifteen_minutes_and_a_late_one_raises_a_signal` (the
+  row's), `state_machine_restored_from_a_backup_holds_what_the_backup_held_and_the_next_start_clears_its_marker`,
+  `feed_passes_over_a_held_orders_inputs_and_feeds_them_from_the_first_once_it_is_released`.
+- `core-orch`'s `tests/restored.rs`: `order_held_since_a_restore_is_released_only_on_a_permitted_decision`,
+  `holds_since_a_restore_are_read_from_the_log_alone`.
+- `core-authz`: `deployment_operator_with_the_release_permission_is_permitted_to_release_a_held_order`,
+  `release_of_a_held_order_is_refused_to_all_but_the_deployment_operators_login_holding_it`.
+- `deployment/bdd/tests/backup.rs`:
+  `state_machine_backed_up_on_the_deployment_is_restored_onto_fresh_nodes_and_the_core_host_comes_up_on_it`.

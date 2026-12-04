@@ -21,6 +21,7 @@
 //! | `erase_statement` | `commitment`, `reason` | `erasure::erase_statement` (`T-020-42`) |
 //! | `grant_permission`, `revoke_permission` | `permission`, `grantee`, `scope` | policy's `grant_permission`, `revoke_permission` (`T-021-14`) |
 //! | `read_trail` | `permission`, where the read rests on one | `trail::hand_trail` (`T-020-55`) |
+//! | `release_held` | `order` | `restored::release_held` (`T-030-06`): an order held since the state machine's restore, fed and carried on once released |
 
 use std::collections::BTreeSet;
 
@@ -34,6 +35,7 @@ use rutent_contracts::provider_role::PublicKey;
 use rutent_contracts::router_api::{Id, Timestamp};
 use rutent_core_audit::measures::trail::{Handed, TrailRequest, hand_trail};
 use rutent_core_orch::erasure::{Erasure, erase_statement};
+use rutent_core_orch::restored::{Release, release_held};
 use rutent_core_orch::rounds::Fresh as _;
 use rutent_core_orch::segments::Promotion;
 use rutent_core_orch::segments::lifecycle::{Judged, ReleaseAsked, ReleaseChange};
@@ -196,6 +198,12 @@ struct MoveStuck {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ReleaseHeld {
+    order: Id,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EraseStatement {
     commitment: Digest,
     reason: Token,
@@ -275,6 +283,7 @@ impl CoreHost {
             "decide_stuck" => self.decide_stuck(&caller, body),
             "move_stuck" => self.move_stuck(&caller, body),
             "erase_statement" => self.erase_statement(&caller, body),
+            "release_held" => self.release_held(&caller, body),
             "grant_permission" => self.permission(&caller, body, true),
             "revoke_permission" => self.permission(&caller, body, false),
             "read_trail" => self.read_trail(&caller, body),
@@ -551,6 +560,39 @@ impl CoreHost {
                 }))
             },
         ))
+    }
+
+    /// Releases an order held since the state machine's restore (`T-030-06`): decided by policy as the caller's act, the
+    /// deployment operator's permission alone; once its result is `done`, intake lets the order run and its inputs are
+    /// fed from the log.
+    fn release_held(&mut self, caller: &Actor, body: Value) -> Result<Answered, Answered> {
+        let ReleaseHeld { order } = fields(body)?;
+        let holds = self.intake.restored_holds().clone();
+        let mut decisions = self.policy.clone();
+        let released = release_held(
+            &mut self.general,
+            &mut decisions,
+            &self.clock,
+            &mut self.fresh,
+            &holds,
+            &Release {
+                order: &order,
+                caller,
+                core: &self.core,
+            },
+        );
+        Ok(match released {
+            Ok(released) => {
+                self.intake.release_restored(&order);
+                self.feed_released(order.as_str());
+                done(&json!({
+                    "decision": released.decision,
+                    "effect": released.effect,
+                    "result": released.result,
+                }))
+            }
+            Err(why) => not_done(&why),
+        })
     }
 
     fn permission(

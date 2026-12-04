@@ -321,6 +321,26 @@ impl Deployment {
         nodes
     }
 
+    /// The state machine's backups the core host wrote, by file name, oldest first (`T-030-06`).
+    pub fn backups(&self) -> Vec<String> {
+        serde_json::from_str(&self.controlled("backups", &[])).expect("JSON")
+    }
+
+    /// Waits up to `within` for a backup the list `seen` doesn't hold, and names it.
+    pub fn a_backup_after(&self, seen: &[String], within: Duration) -> String {
+        let until = std::time::Instant::now() + within;
+        loop {
+            if let Some(new) = self.backups().into_iter().find(|b| !seen.contains(b)) {
+                return new;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "no backup within {within:?}"
+            );
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+
     /// The core host's log, as the supervisor keeps its standard output and error and hands it over.
     pub fn core_host_log(&self) -> String {
         self.controlled("log", &["core-host"])

@@ -924,6 +924,16 @@ pub enum Action {
         )]
         session: Option<Id>,
     },
+    /// Releasing an order Core holds for the operator since the state machine was restored from a backup that lacks it
+    /// (`T-030-06`, the milestone reviewer's ruling of 2026-12-04): only the operator may, and once its effect is done
+    /// the order's inputs are fed to the restored state machine from the log and it carries on. Its `hold` is the
+    /// receipt of the `order_held` entry it releases.
+    ReleaseHeld {
+        /// The order.
+        order: Id,
+        /// The receipt of the `order_held` entry.
+        hold: Receipt,
+    },
     /// Erasing a kept statement's bytes from the evidence store, a decided action like any other (`REQ-AUD-13`): the
     /// operator asks it of policy, the log admits its effect on the permit, and the store erases only on the effect's
     /// `done` result, which the `erasure` entry then records. The commitment stays in the log.
@@ -3451,6 +3461,17 @@ pub enum What {
         /// The logins no longer revoked.
         #[serde(default, skip_serializing_if = "alloc::vec::Vec::is_empty")]
         removed: alloc::vec::Vec<Id>,
+    },
+    /// An order the log holds that the state machine's store lacks once it was restored from a backup (`T-030-06`, the
+    /// milestone reviewer's ruling of 2026-12-04): Core holds it for the operator, never feeding its inputs or running
+    /// it on a state it can't read, until a decided `release_held` releases it. Written when the core host first starts
+    /// on the restored store, before anything is fed; `restore` is fresh for each restore, so an order held again after
+    /// a later restore is a new entry.
+    OrderHeld {
+        /// The order.
+        order: Id,
+        /// The restore that found it missing, fresh from Core's source.
+        restore: Id,
     },
     /// A call the core host's transport refused before any entry point, because the login its caller's certificate
     /// names is on the revocation list in force (`T-030-03`): the login's first refusal under that list. Its later
