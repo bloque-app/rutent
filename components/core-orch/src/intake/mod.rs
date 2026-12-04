@@ -515,6 +515,10 @@ pub struct Intake {
     /// The orders a Core that reopened couldn't read the inputs of (`T-020-46`): the statement `order_opened` names is
     /// gone, unreadable, of another shape or of another order. They are held: never run again with inputs missing.
     held: std::collections::BTreeSet<String>,
+    /// The orders held since the state machine's restore (`T-030-06`), by id, each with its `order_held` entry's receipt:
+    /// their inputs read back, and what they run on is built, but nothing runs until the operator releases them
+    /// ([`crate::restored`]).
+    restored: std::collections::BTreeMap<String, Receipt>,
     /// What each order Core started that intake didn't open runs on (`T-020-61`): an order filed on an automatic
     /// deposit, or a linked order a hand-on started. Core's run builds each from the log as it builds intake's own.
     others: BTreeMap<String, Started>,
@@ -902,7 +906,31 @@ impl Intake {
                 },
             );
         }
+        // The holds since a restore the log holds in force, after what each order runs on is built (`T-030-06`).
+        intake.restored = crate::restored::holds_in(history);
         intake
+    }
+
+    /// Whether `order` is held: its inputs unreadable on reopening (`T-020-46`), or since the state machine's restore
+    /// (`T-030-06`).
+    fn is_held(&self, order: &str) -> bool {
+        self.held.contains(order) || self.restored.contains_key(order)
+    }
+
+    /// The orders held since the state machine's restore, by id, each with its `order_held` entry's receipt (`T-030-06`).
+    pub fn restored_holds(&self) -> &std::collections::BTreeMap<String, Receipt> {
+        &self.restored
+    }
+
+    /// Holds `order` since the state machine's restore, under the `order_held` entry at `hold` (`T-030-06`).
+    pub fn hold_restored(&mut self, order: &Id, hold: Receipt) {
+        self.restored.insert(order.as_str().to_owned(), hold);
+    }
+
+    /// Ends `order`'s hold since the state machine's restore, once its release's result is `done` (`T-030-06`): true
+    /// where it was so held. An order held for unreadable inputs stays held.
+    pub fn release_restored(&mut self, order: &Id) -> bool {
+        self.restored.remove(order.as_str()).is_some()
     }
 
     /// Every order intake holds, by id.
@@ -913,7 +941,7 @@ impl Intake {
     /// The request `order` runs under, as intake runs it: its destination's account set as the deposit's input.
     /// `None` for an order a reopened Core holds because it couldn't read its inputs back (`T-020-46`).
     pub fn request_of(&self, order: &Id) -> Option<&OrderRequest> {
-        if self.held.contains(order.as_str()) {
+        if self.is_held(order.as_str()) {
             return None;
         }
         Some(&self.requests.get(self.orders.get(order.as_str())?)?.request)
@@ -921,14 +949,14 @@ impl Intake {
 
     /// Whether a reopened Core holds `order` because it couldn't read its inputs back (`T-020-46`).
     pub fn held(&self, order: &Id) -> bool {
-        self.held.contains(order.as_str())
+        self.is_held(order.as_str())
     }
 
     /// What `order` runs on, once it started (`T-020-61`): built on its acceptance and held here, or held for an order
     /// intake didn't open ([`Intake::hold_started`]). `None` for an order that didn't start, one a reopened Core holds
     /// ([`Intake::held`]), and one whose record the log doesn't hold to its digest.
     pub fn started(&self, order: &Id) -> Option<&Started> {
-        if self.held.contains(order.as_str()) {
+        if self.is_held(order.as_str()) {
             return None;
         }
         self.orders
@@ -968,7 +996,7 @@ impl Intake {
     /// automatic deposit, or a linked order. An order intake opened, or one already held, is left as it is; an order
     /// a reopened Core holds is never given anything to run on.
     pub fn hold_started(&mut self, order: &Id, started: Started) {
-        if self.held.contains(order.as_str()) || self.started(order).is_some() {
+        if self.is_held(order.as_str()) || self.started(order).is_some() {
             return;
         }
         if let Some(kept) = self
@@ -986,7 +1014,7 @@ impl Intake {
 
     /// What `order` runs on, to change: a fault a scenario plants on what Core holds (`T-020-63`'s unpriced route).
     pub fn started_mut(&mut self, order: &Id) -> Option<&mut Started> {
-        if self.held.contains(order.as_str()) {
+        if self.is_held(order.as_str()) {
             return None;
         }
         if let Some(key) = self.orders.get(order.as_str()) {
@@ -1026,7 +1054,7 @@ impl Intake {
     pub fn record(&self, order: &Id) -> Option<OrderRecord> {
         // An order held because its inputs can't be read back answers nothing to policy's sources, failing closed
         // (`T-020-46`, `T-020-52`).
-        if self.held.contains(order.as_str()) {
+        if self.is_held(order.as_str()) {
             return None;
         }
         let kept = self.requests.get(self.orders.get(order.as_str())?)?;
@@ -1044,7 +1072,7 @@ impl Intake {
     pub fn start(&self, order: &Id) -> Option<&RecordedInput> {
         // A held order never starts: one accepted before a restart whose inputs can't be read back after it is
         // followed by nothing (`T-020-46`, `T-020-52`).
-        if self.held.contains(order.as_str()) {
+        if self.is_held(order.as_str()) {
             return None;
         }
         self.requests
@@ -1165,7 +1193,7 @@ impl Intake {
     ) -> Result<Told, IntakeError> {
         // An order a reopened Core holds, its inputs statement unreadable, is never quoted again with its inputs
         // missing (failing closed, `T-020-46`).
-        let held = self.held.contains(order.as_str());
+        let held = self.is_held(order.as_str());
         let kept = self.kept_for(desk.actors, caller, order)?;
         if let Status::Accepted { .. } = kept.status {
             return Ok(kept.told());
@@ -1376,7 +1404,7 @@ impl Intake {
     ) -> Result<Told, IntakeError> {
         // An order a reopened Core holds, its inputs statement unreadable, is never accepted: what it would run on
         // can't be read back (failing closed, `T-020-46`).
-        let held = self.held.contains(order.as_str());
+        let held = self.is_held(order.as_str());
         let kept = self.kept_for(desk.actors, by, order)?;
         if matches!(kept.status, Status::Accepted { .. }) || kept.ended {
             return Ok(kept.told());

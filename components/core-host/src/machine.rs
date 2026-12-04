@@ -394,15 +394,40 @@ impl Feed {
         Self { machine, fed: 0 }
     }
 
-    /// Feeds every input of `inputs`, the log's in its order, past the ones already fed.
+    /// Feeds every input of `inputs`, the log's in its order, past the ones already fed, but those of an order `held`
+    /// says is held since the state machine's restore (`T-030-06`): they are passed over, and fed only once the order
+    /// is released ([`Feed::feed_order`]).
     ///
     /// # Errors
     ///
     /// The host's first failure: what follows it is fed on the next call.
-    pub fn feed(&mut self, inputs: &[RecordedInput]) -> Result<(), HostError> {
+    pub fn feed(
+        &mut self,
+        inputs: &[RecordedInput],
+        held: &dyn Fn(&str) -> bool,
+    ) -> Result<(), HostError> {
         while let Some(input) = inputs.get(self.fed) {
-            self.machine.submit(input.clone())?;
+            if !held(input.subject.order.as_str()) {
+                self.machine.submit(input.clone())?;
+            }
             self.fed += 1;
+        }
+        Ok(())
+    }
+
+    /// Feeds every input of `inputs` (the log's, in its order) that names `order`, from the first: an order released
+    /// from its hold since the state machine's restore (`T-030-06`). An input the host holds already is answered with
+    /// its first record (`exactly-once`).
+    ///
+    /// # Errors
+    ///
+    /// The host's first failure: the order's inputs are fed again from the first on the next call.
+    pub fn feed_order(&mut self, inputs: &[RecordedInput], order: &str) -> Result<(), HostError> {
+        for input in inputs
+            .iter()
+            .filter(|input| input.subject.order.as_str() == order)
+        {
+            self.machine.submit(input.clone())?;
         }
         Ok(())
     }
