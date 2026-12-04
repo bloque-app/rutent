@@ -1,0 +1,259 @@
+//! The chain specs the reader trusts, and how old their checkpoints may be (`T-031-02` parts 1 and 4).
+//!
+//! The specs are vendored in `specs/` and compiled in. `specs/PINS` names each one's SHA-256, the time its
+//! checkpoint (a `lightSyncState`) was made, and its genesis hash. The reader checks each spec against its pin before
+//! it hands it to the light client, so a spec that was changed without a reviewed change to `PINS` is never used. A
+//! checkpoint older than [`MAX_CHECKPOINT_AGE_DAYS`] days is refused by the check CI runs ([`check_age`]), which is
+//! what makes a bump of the pin a reviewed commit rather than something the reader does by itself.
+
+use sha2::{Digest, Sha256};
+
+/// The oldest a pinned checkpoint may be, in days (`T-031-02` part 4).
+pub const MAX_CHECKPOINT_AGE_DAYS: i64 = 30;
+
+/// The pins file, as committed.
+pub const PINS: &str = include_str!("../specs/PINS");
+/// Kreivo's chain spec (the parachain; it has no checkpoint of its own).
+pub const KREIVO_SPEC: &str = include_str!("../specs/kreivo-light.json");
+/// Kusama's chain spec, the relay chain, with the checkpoint the light client starts from.
+pub const KUSAMA_SPEC: &str = include_str!("../specs/kusama-light.json");
+
+/// One line of the pins file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pin {
+    /// The spec's file name in `specs/`.
+    pub file: String,
+    /// The spec's SHA-256, in lower-case hex.
+    pub sha256: String,
+    /// When its checkpoint was made, as seconds since the Unix epoch; `None` for a spec with no checkpoint.
+    pub checkpoint_at: Option<i64>,
+    /// The genesis hash its chain has, `0x` and 64 lower-case hex characters.
+    pub genesis_hash: String,
+}
+
+/// Why the pins can't be trusted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinError {
+    /// A line of the pins file isn't four fields, or a field isn't what it should be.
+    Malformed(String),
+    /// No line names this file.
+    Missing(String),
+    /// The spec's SHA-256 is not the one its pin names.
+    HashMismatch {
+        /// The file.
+        file: String,
+    },
+    /// The checkpoint is older than the bound allows.
+    Stale {
+        /// The file.
+        file: String,
+        /// How old it is, in whole days.
+        days: i64,
+    },
+}
+
+impl std::fmt::Display for PinError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PinError::Malformed(line) => write!(f, "a malformed line in the pins file: {line}"),
+            PinError::Missing(file) => write!(f, "no pin names {file}"),
+            PinError::HashMismatch { file } => write!(f, "{file} is not the spec its pin names"),
+            PinError::Stale { file, days } => write!(
+                f,
+                "the checkpoint of {file} is {days} days old; the bound is {MAX_CHECKPOINT_AGE_DAYS}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for PinError {}
+
+/// Reads a pins file: blank lines and lines starting with `#` are ignored, every other line is
+/// `<file> <sha256> <checkpoint time or -> <genesis hash>`.
+pub fn parse(text: &str) -> Result<Vec<Pin>, PinError> {
+    let mut pins = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let bad = || PinError::Malformed(line.to_owned());
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let [file, sha256, at, genesis] = fields[..] else {
+            return Err(bad());
+        };
+        let hex = |t: &str, n: usize| {
+            t.len() == n && t.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+        };
+        if !hex(sha256, 64) || !genesis.starts_with("0x") || !hex(&genesis[2..], 64) {
+            return Err(bad());
+        }
+        let checkpoint_at = match at {
+            "-" => None,
+            t => Some(rfc3339_seconds(t).ok_or_else(bad)?),
+        };
+        pins.push(Pin {
+            file: file.to_owned(),
+            sha256: sha256.to_owned(),
+            checkpoint_at,
+            genesis_hash: genesis.to_owned(),
+        });
+    }
+    Ok(pins)
+}
+
+/// Seconds since the Unix epoch of a UTC time written `YYYY-MM-DDTHH:MM:SSZ`.
+pub fn rfc3339_seconds(text: &str) -> Option<i64> {
+    let b = text.as_bytes();
+    if b.len() != 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'Z'
+    {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| text.get(r)?.parse::<i64>().ok();
+    let (y, m, d, hh, mm, ss) = (
+        n(0..4)?,
+        n(5..7)?,
+        n(8..10)?,
+        n(11..13)?,
+        n(14..16)?,
+        n(17..19)?,
+    );
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hh * 3_600 + mm * 60 + ss)
+}
+
+/// The pin for `file`.
+pub fn pin_of<'a>(pins: &'a [Pin], file: &str) -> Result<&'a Pin, PinError> {
+    pins.iter()
+        .find(|p| p.file == file)
+        .ok_or_else(|| PinError::Missing(file.to_owned()))
+}
+
+/// The lower-case hex SHA-256 of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Checks `spec` against its pin.
+pub fn verify(pins: &[Pin], file: &str, spec: &str) -> Result<(), PinError> {
+    let pin = pin_of(pins, file)?;
+    if sha256_hex(spec.as_bytes()) == pin.sha256 {
+        Ok(())
+    } else {
+        Err(PinError::HashMismatch {
+            file: file.to_owned(),
+        })
+    }
+}
+
+/// Fails once a pinned checkpoint is older than [`MAX_CHECKPOINT_AGE_DAYS`] days at `now` (seconds since the Unix
+/// epoch). A spec with no checkpoint has no age. This is the check CI runs, with the clock, against the committed pins.
+pub fn check_age(pins: &[Pin], now: i64) -> Result<(), PinError> {
+    for pin in pins {
+        if let Some(at) = pin.checkpoint_at {
+            let days = (now - at).div_euclid(86_400);
+            if days > MAX_CHECKPOINT_AGE_DAYS {
+                return Err(PinError::Stale {
+                    file: pin.file.clone(),
+                    days,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks the compiled-in specs against the committed pins: what the reader does first.
+pub fn verify_compiled_in() -> Result<(), PinError> {
+    let pins = parse(PINS)?;
+    verify(&pins, "kreivo-light.json", KREIVO_SPEC)?;
+    verify(&pins, "kusama-light.json", KUSAMA_SPEC)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DAY: i64 = 86_400;
+
+    // verifies: DEC-28
+    #[test]
+    fn chain_spec_check_fails_once_the_pinned_checkpoint_is_older_than_thirty_days() {
+        let pins = parse(PINS).expect("the committed pins parse");
+        let made = pin_of(&pins, "kusama-light.json")
+            .unwrap()
+            .checkpoint_at
+            .expect("a checkpoint");
+        // Thirty days on, it still passes; one day more, it fails, naming the file.
+        assert_eq!(check_age(&pins, made + 30 * DAY), Ok(()));
+        let stale = check_age(&pins, made + 31 * DAY);
+        assert_eq!(
+            stale,
+            Err(PinError::Stale {
+                file: "kusama-light.json".to_owned(),
+                days: 31
+            })
+        );
+        // A spec with no checkpoint has no age.
+        let only_parachain: Vec<Pin> = pins
+            .iter()
+            .filter(|p| p.checkpoint_at.is_none())
+            .cloned()
+            .collect();
+        assert_eq!(check_age(&only_parachain, made + 1000 * DAY), Ok(()));
+    }
+
+    /// The check CI runs: the committed checkpoint is within the bound on the clock today. It fails on its own once the
+    /// pinned checkpoint ages out, and the fix is a reviewed bump of `specs/`.
+    #[test]
+    fn the_pinned_checkpoint_is_within_its_bound_today() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        check_age(&parse(PINS).unwrap(), now)
+            .expect("refresh the pinned checkpoint in a reviewed commit");
+    }
+
+    #[test]
+    fn the_compiled_in_specs_are_the_pinned_ones() {
+        verify_compiled_in().expect("specs match their pins");
+        let pins = parse(PINS).unwrap();
+        assert_eq!(
+            verify(&pins, "kreivo-light.json", "{}"),
+            Err(PinError::HashMismatch {
+                file: "kreivo-light.json".to_owned()
+            })
+        );
+        assert_eq!(
+            verify(&pins, "other.json", ""),
+            Err(PinError::Missing("other.json".to_owned()))
+        );
+    }
+
+    #[test]
+    fn times_and_malformed_lines_are_read_strictly() {
+        assert_eq!(rfc3339_seconds("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(rfc3339_seconds("2026-12-03T19:45:05Z"), Some(1_796_327_105));
+        assert_eq!(rfc3339_seconds("2026-12-03 19:45:05"), None);
+        assert!(matches!(parse("a b c"), Err(PinError::Malformed(_))));
+    }
+}
