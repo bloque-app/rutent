@@ -13,7 +13,9 @@ name: Standalone deployment
 # when the deployment, a component or the contracts change. This file is a DEC-20 path. A workflow_dispatch runs only
 # for a workflow file on the default branch, so until this file reaches main the run is the push of this task's branch;
 # its run id goes in F-030's notes. T-030-06 adds its branches: the three replicas, their spare and each node's host
-# check (rutent-stm-vos-host-check, built beside the host server and listed in the release manifest).
+# check (rutent-stm-vos-host-check, built beside the host server and listed in the release manifest). T-030-07's run
+# lists T-031-03's EVM reader (rutent-evm-reader, in the manifest) at a pool that never resolves, so Core's link to the
+# reader host is exercised: make's --listed-reader invalid-evm-pool, passed here alone.
 on:
   push:
     branches:
@@ -132,6 +134,7 @@ jobs:
             "$(realpath target/release/rutent-core-host)" \
             "$(realpath target/release/rutent-core-call)" \
             "$(realpath target/release/rutent-reader-host)" \
+            "$(realpath target/release/rutent-evm-reader)" \
             "$(realpath target/release/rutent-wasm-compiler)" \
             "$(realpath target/release/rutent-wasm-provider)" \
             "$(realpath "$BUILD/client-target/release/rutent-stm-vos-serve")" \
@@ -164,7 +167,8 @@ jobs:
             --stm-host-check "$BUILD/client-target/release/rutent-stm-vos-host-check" \
             --vos-bin "$BUILD/bin/vos" \
             --vos-agent-elf "$BUILD/elf/vos-agent.elf" \
-            --stm-program-elf "$BUILD/elf/stm.elf"
+            --stm-program-elf "$BUILD/elf/stm.elf" \
+            --listed-reader invalid-evm-pool
           deployment/target/release/rutent-standalone up "$RUN"
           deployment/target/release/rutent-standalone status "$RUN" | tee "$OUT/status.txt"
           deployment/target/release/rutent-standalone processes "$RUN" | tee "$OUT/processes.txt"
