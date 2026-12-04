@@ -849,7 +849,8 @@ the order's session was never asked.
   counts only statements made from its shortlist's snapshot on (`is_usable`, `refines.taken_at`). So the shortlisted
   withdrawal is asked again after the shortlist, as every shortlisted tuple is, and that answer confirms the route and
   is the reserve's yes. A routing asks its origin reserve's withdrawal twice, each a balance check of its own, counted
-  against the catalogue's check bound.
+  against the catalogue's check bound (the engineer's item 9). The pricing answer is marked and left out of the
+  offer's search for the reserve's yes, so the acceptance cites the confirming answer (the row review of #393, M1).
 
 **Tests** (`components/core-orch/tests/intake_withdrawal_price.rs`, through intake's quote, on a deployment whose
 standing prices hold none for the withdrawal):
@@ -858,6 +859,9 @@ standing prices hold none for the withdrawal):
 - `insufficient_withdrawal_answer_drops_the_route`;
 - `second_order_in_another_session_asks_again_and_reuses_nothing` (four asks, sessions in order, four transactions, no
   standing price added).
+- `acceptance_cites_the_withdrawal_asked_after_the_shortlist` (the acceptance's yes is about the second ask's
+  transaction).
 
-**Rule-off.** With the pricing pass switched off, all three went red; the restored tree was green, and so was the rest of
+**Rule-off.** With the pricing answers left in the offer's search, `acceptance_cites_the_withdrawal_asked_after_the_shortlist`
+went red. With the pricing pass switched off, all three others went red; the restored tree was green, and so was the rest of
 `core-orch`'s suite, whose deployments hold a standing price for the withdrawal and so ask nothing more.

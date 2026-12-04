@@ -477,6 +477,9 @@ struct Answer {
     ours: bool,
     /// A withdrawal's dry run at the origin reserve the catalogue read as a yes, asked in the user's session.
     yes: bool,
+    /// A withdrawal's dry run asked before the shortlist to price its tuple (`Run::price_withdrawals`): it prices, and
+    /// never confirms nor stands as the reserve's yes, which is the answer asked after the shortlist (item 9).
+    pricing: bool,
     receipt: Option<Receipt>,
     /// Whether a snapshot's refusal of it was recorded: each refusal is recorded once.
     refusal_recorded: bool,
@@ -946,9 +949,10 @@ impl Run<'_, '_> {
             };
             let before = self.answers.len();
             self.ask(&question, &formed.snapshot, 0)?;
-            let Some(answer) = self.answers.get(before) else {
+            let Some(answer) = self.answers.get_mut(before) else {
                 continue;
             };
+            answer.pricing = true;
             if !(answer.ours && answer.yes) {
                 continue;
             }
@@ -1077,6 +1081,7 @@ impl Run<'_, '_> {
                 yes: false,
                 receipt: None,
                 refusal_recorded: false,
+                pricing: false,
             });
         }
         Ok(true)
@@ -1181,6 +1186,7 @@ impl Run<'_, '_> {
             yes,
             receipt: None,
             refusal_recorded: false,
+            pricing: false,
         });
         Ok(())
     }
@@ -1286,8 +1292,10 @@ impl Run<'_, '_> {
             if self.routing.request.follows.is_some() && first.kind != OperationKind::Withdrawal {
                 continue;
             }
+            // The reserve's yes is the answer asked after the shortlist, never the one that priced the step (item 9).
             let yes = self.answers.iter().find(|a| {
                 a.yes
+                    && !a.pricing
                     && a.provider == first.provider
                     && a.tuple.from == first.from
                     && a.tuple.to == first.to
@@ -1778,6 +1786,7 @@ mod tests {
             yes: false,
             receipt,
             refusal_recorded: refused,
+            pricing: false,
         };
         let honest = || {
             answer(

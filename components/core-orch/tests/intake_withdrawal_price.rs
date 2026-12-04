@@ -9,7 +9,7 @@ mod snapshot_support;
 
 use intake_support::*;
 use rounds_support::{Sim, customer};
-use rutent_contracts::core_internal::OrderRefusalClass;
+use rutent_contracts::core_internal::{Entry, OrderRefusalClass, What};
 use rutent_contracts::router_api::Timestamp;
 use rutent_core_orch::intake::{HeldSession, Status, Told};
 use rutent_prov::catalogue::Instant;
@@ -136,4 +136,45 @@ fn second_order_in_another_session_asks_again_and_reuses_nothing() {
     if let Err((place, why)) = env.admitted() {
         panic!("the log refuses entry {place}: {why}");
     }
+}
+
+/// The acceptance rests on the reserve's yes asked after the shortlist, the answer that confirmed the route, never on
+/// the one that priced the step before it (item 9).
+// verifies: REQ-ORD-32, REQ-CAT-4
+#[test]
+fn acceptance_cites_the_withdrawal_asked_after_the_shortlist() {
+    let mut env = unpriced();
+    let mut sim = env.sim();
+    env.accepted(
+        &mut sim,
+        &order_request("client-req-1", customer()),
+        &customer(),
+    );
+    let asked = withdrawals(&sim);
+    assert_eq!(asked.len(), 2, "priced, then confirmed: {asked:?}");
+    let acceptances = env.acceptances();
+    let What::Acceptance { yeses, .. } = &acceptances[0].what else {
+        panic!("an acceptance");
+    };
+    assert_eq!(yeses.len(), 1);
+    let cited = &yeses[0].reserve_yes;
+    let history = env.history();
+    let (_, entry) = history
+        .iter()
+        .find(|(receipt, _)| receipt.index == cited.index)
+        .expect("the cited yes is in the log");
+    let Entry::Stated(stated) = entry else {
+        panic!("the yes is a stated entry: {entry:?}");
+    };
+    let transaction = stated
+        .about
+        .as_ref()
+        .and_then(|about| about.transaction.as_ref())
+        .expect("about its transaction");
+    assert_eq!(
+        transaction.as_str(),
+        asked[1].0,
+        "the confirming ask's, not the pricing ask's ({})",
+        asked[0].0
+    );
 }
