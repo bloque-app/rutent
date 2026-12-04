@@ -57,6 +57,9 @@ pub struct Settings {
     pub transport: Transport,
     /// The release store and its copy, and the admission call's own bounds (`T-030-16`).
     pub releases: Releases,
+    /// The prices Core quotes from: how long a price stays in force (`T-030-16`). Left out, an hour.
+    #[serde(default)]
+    pub prices: Prices,
     /// Core's adapter for each public network's reader service (`T-020-60`, `DEC-28`).
     pub readers: Readers,
     /// The notices channel.
@@ -317,6 +320,26 @@ pub struct Transport {
     /// The logins revoked: a JSON array of logins, read again for every call, so a revocation is in force from the
     /// next call. A file that can't be read refuses every call.
     pub revoked: PathBuf,
+}
+
+/// The prices Core quotes from (`T-030-16`, part 3; the engineer's ruling of 2026-12-04, item 7).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prices {
+    /// The longest a price stays in force after its provider's answer was made, in seconds: a price lapses at the
+    /// earlier of its answer's `valid_until` and this window. The `price_refresh` job's cadence is never shorter: the
+    /// core host refuses a shorter one, as a live setting and at start, so each tuple appends at most one answer a
+    /// window (the engineer's ruling of 2026-12-03).
+    pub validity_seconds: u64,
+}
+
+impl Default for Prices {
+    /// An hour, the `price_refresh` job's own default cadence.
+    fn default() -> Self {
+        Prices {
+            validity_seconds: rutent_core_orch::schedule::Job::PriceRefresh.default_seconds(),
+        }
+    }
 }
 
 /// The release store (`T-030-16`): each admitted release's assertion and binaries, kept for the next start, with a

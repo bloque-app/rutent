@@ -24,8 +24,9 @@
 //!    state machine and answer.
 //! 8. **The timer's period** is held to the cadences Core reopened with: zero, or longer than the shortest cadence
 //!    above zero of Core's jobs, is refused (`T-030-04`, [`crate::timer::check`]). A live cadence shorter than the
-//!    period is refused when it is set, so no setting taken live refuses a restart. The state machine's backups'
-//!    period is held to 15 minutes at most (`T-030-06`, [`crate::backup::check`]).
+//!    period is refused when it is set, so no setting taken live refuses a restart. So is a `price_refresh` cadence
+//!    shorter than a price's validity window (`T-030-16`, `prices.validity_seconds`), live and here. The state
+//!    machine's backups' period is held to 15 minutes at most (`T-030-06`, [`crate::backup::check`]).
 //!
 //! # A failed write or sync stops the host
 //!
@@ -149,6 +150,13 @@ pub enum StartRefused {
     /// The deployment's name, or one of its keys, is another deployment's that the settings hold it apart from
     /// (`REQ-PRT-1`, `T-030-09`): which, and what they share.
     AnotherDeployment(String),
+    /// The `price_refresh` cadence Core reopened with is shorter than a price's validity window (`T-030-16`).
+    PriceRefresh {
+        /// The cadence, in seconds.
+        cadence_seconds: u64,
+        /// The window, in seconds.
+        validity_seconds: u64,
+    },
 }
 
 impl std::fmt::Display for StartRefused {
@@ -240,9 +248,10 @@ pub struct CoreHost {
     pub(crate) bounds: PolicyBounds,
     pub(crate) base_bounds: PolicyBounds,
     pub(crate) settings: rutent_core_orch::settings::Settings,
-    /// The advertised prices Core quotes from. None is sourced in this row: where a corridor's providers' prices come
-    /// from waits on `m4-first-corridor` (`F-031`), so no quote is made until then, failing closed.
-    pub(crate) prices: Vec<Price>,
+    /// The prices Core quotes from (`T-030-16`, part 3): each granted tuple's last price from its provider's own signed
+    /// dry run, refreshed by the `price_refresh` job and in force until it lapses. A tuple with none is quoted from
+    /// nothing, failing closed.
+    pub(crate) prices: rutent_core_orch::rounds::prices::PriceBook,
     pub(crate) feed: Feed,
     /// Why the state machine's host last refused an input, while it refuses it: the feed is stalled there.
     pub(crate) feed_stalled: Option<String>,
@@ -283,6 +292,14 @@ pub struct CoreHost {
 }
 
 impl CoreHost {
+    /// The prices in force now, which Core quotes from: none where Core's clock can't be read, failing closed.
+    pub(crate) fn current_prices(&self) -> Vec<Price> {
+        rutent_core_orch::snapshot::Clock::now(&self.clock)
+            .timestamp()
+            .map(|now| self.prices.current(&now))
+            .unwrap_or_default()
+    }
+
     /// Starts the core host on `settings`: every port opened in its order, and Core reopened from its log.
     ///
     /// # Errors
@@ -525,7 +542,9 @@ impl CoreHost {
             bounds: base_bounds.clone(),
             base_bounds,
             settings: rutent_core_orch::settings::Settings::new(),
-            prices: Vec::new(),
+            prices: rutent_core_orch::rounds::prices::PriceBook::new(
+                settings.prices.validity_seconds,
+            ),
             feed,
             schedule: Schedule::new(),
             checkpoints,
@@ -562,6 +581,17 @@ impl CoreHost {
         // 8. The timer's period, held to the cadences Core reopened with (`T-030-04`).
         crate::timer::check(&settings.tick, host.schedule.cadences())
             .map_err(StartRefused::Tick)?;
+        //    And the price refresh's cadence, held to a price's validity window (`T-030-16`).
+        let cadence = host
+            .schedule
+            .cadences()
+            .of(rutent_core_orch::schedule::Job::PriceRefresh);
+        if cadence < settings.prices.validity_seconds {
+            return Err(StartRefused::PriceRefresh {
+                cadence_seconds: cadence,
+                validity_seconds: settings.prices.validity_seconds,
+            });
+        }
         // 9. Every release the log holds admitted, admitted again from the store in its order, before Core takes a
         //    call; one withdrawn, revoked or declared exploited stays evidence, never compiled again (`T-030-16`).
         host.releases_held = host.readmit();
