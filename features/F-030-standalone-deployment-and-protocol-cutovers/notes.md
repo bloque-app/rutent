@@ -853,6 +853,13 @@ Built by builder A, after `T-030-15` (#386) and `T-030-04` (#385), which also ed
   host (`missing field first_start`). It now writes the section with nothing to set, by the operator's login, so the
   first start sends no call. The row's `Edits` name only `components/core-host/`, since `T-030-02`'s deployment
   merged after the row was planned.
+- **And `T-030-16`'s `releases` section there too** (the engineer, 2026-12-04): `m4`'s deployment run failed on it
+  from #392's merge (run 47292675005, `missing field releases`), so `make` writes it as the core host's test
+  deployment does. A test, `settings_make_writes_are_read_by_the_core_hosts_settings_type` in
+  `deployment/standalone/tests/settings.rs`, reads what `make` writes, on VOS and on the purpose-built store, with
+  `rutent-core-host`'s own settings type (a dev-dependency, its versions the root lock's), and `ci.yml`'s new
+  `deployment-settings` job runs it on every change: a section the core host comes to require fails the change that
+  adds it. With the section taken out the test is red.
 
 ### Readings (reversible)
 

@@ -245,6 +245,14 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             "holding_accounts": [],
             "publisher_accounts": [],
         },
+        // The release store and its copy, on the core host's volume and off it, and the admission call's bounds
+        // (`T-030-16`): the core host's test deployment's.
+        "releases": {
+            "store": at("host/releases"),
+            "copy": at("copies/releases"),
+            "max_admission_bytes": 4_194_304,
+            "admission_read_seconds": 30,
+        },
         // The operator's settings the deployment starts with (`T-030-14`): none here, so the first start sets nothing
         // and the operator sets each one live.
         "first_start": { "by": CALLERS[0].1, "slippage_limits": [], "public_nodes": [] },
