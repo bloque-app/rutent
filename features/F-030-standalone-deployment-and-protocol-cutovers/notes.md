@@ -1176,3 +1176,57 @@ The milestone reviewer's rulings of 2026-12-04 are in the row. The backup window
   `release_of_a_held_order_is_refused_to_all_but_the_deployment_operators_login_holding_it`.
 - `deployment/bdd/tests/backup.rs`:
   `state_machine_backed_up_on_the_deployment_is_restored_onto_fresh_nodes_and_the_core_host_comes_up_on_it`.
+
+## T-030-08: running REQ-PRT-2's and REQ-PRT-4's cutovers in production (partial)
+
+Built by builder C. The milestone reviewer's rulings of 2026-12-04 are in `agents/builder-c/T-030-08-RULING.md`.
+
+### What is built
+
+- **One setting, one copy** (`F-020`'s R2-3). `Platform::admit` judged a release assertion by the platform's own copy
+  of the cutovers, so a caller that wired the operator's setting to the catalogue alone had the two differ. The
+  platform keeps none now. `ReleaseJudge` (sealed, the catalogue alone) gives `older_versions()`, and `admit` judges by
+  its envelope's current version and those. `Platform::set_cutover`, the `Cutovers` trait, `Targets.platform`,
+  `relist`'s `platform` argument and the reopening platform's `cutovers()` are gone.
+- **The runner, `rutent-cutover`** (`deployment/cutover/`, a member of the deployment's workspace):
+  - `check CHANGELOG VERSION` holds the version's entry to the rule that each change says `Ignorable: yes` or
+    `Ignorable: no`, and none that adds a protection says yes. It is the contract guard's own rule
+    (`check_ignorable`, with `bullets` splitting the entry), made public for it: the guard's diff is those two
+    visibility changes alone (Q3).
+  - `set CHANGELOG --to NEW --from OLD --cutover DATE` checks `NEW`'s entry first, and only then sets `OLD`'s cutover
+    through the operator's `set_setting`, over the transport (`rutent-core-call`).
+  - `report --to NEW` reads the advertised versions and writes every provider not yet at `NEW`, with the older
+    versions in force. It is one run (Q5): the deployment's scheduler runs it daily until the date and once after it
+    (`T-030-12` writes the timer, `T-033-01`'s runbook names it).
+- **The advertised versions' read** (Q2). core-internal's `Reads::AdvertisedVersions {}`, folded into the unreleased
+  3.0.0 (the guard took it), which an operator's permitted read without a permission may be of; the register's
+  `read_advertised_versions` permission (`Permission::ReadAdvertisedVersions`); and the core host's
+  `read_advertised_versions` call, which policy decides and records before the catalogue is looked at.
+- **A missed day is a signal** (Q5). The core host watches the reports (`cutover::ReportWatch`): for each older version
+  in force whose date no report has passed, a day and an hour since the last report (or since the cutover was set)
+  raises `rutent-core-host: signal: cutover report missed: ...`, written once and kept for `T-033-02`
+  (`CoreHost::cutover_reports_missed`), until the next report. The last report is read back from the log at start.
+- **On the deployment:** `make` gives the operator's login `setting:cutover` and `read_advertised_versions`, and the
+  harness runs the runner (`harness.json`'s `cutover`).
+
+### Partial, and what it waits on
+
+`holdout's statement is void after the cutover date on the deployment` and `segment begun under the old version on the
+deployment resolves by it after the cutover` need a provider whose advertisement the deployment accepts, a stand-in
+signing under the old version (R2-1), and the second an order in flight. **Follow-up:** they wait on `T-030-16`'s
+part 4 (a release the platform verifies, after part 2's grants, #404) and an order in flight, as `T-030-02`'s order
+paths do (Q4). Until then the deployment's report names no provider, and each piece is tested at its own seam.
+
+### Tests
+
+- `platform_and_catalogue_take_their_versions_in_force_from_one_setting` (`prov`'s `module_admission_signed.rs`): one
+  cutover set on the catalogue flips the catalogue's own check and the platform's admission at the same instant, and
+  again when moved.
+- `cutover_runner_refuses_a_change_whose_entry_does_not_say_whether_it_may_be_ignored` and
+  `cutover_runner_reports_every_provider_not_yet_at_the_new_version` (`deployment/cutover/src/lib.rs`).
+- `operators_read_of_the_advertised_versions_rests_on_its_permission_and_names_the_cutovers` and
+  `missed_daily_cutover_report_raises_a_signal_until_the_next_report` (`core-host`'s `tests/cutover.rs`).
+- On the deployment, `cutover_runner_sets_the_cutover_and_reports_on_the_deployment` (`deployment/bdd/tests/cutover.rs`).
+
+**Rule-off.** With the platform reading no older version, the one-setting test and `T-020-54`'s
+`platform_admits_a_release_assertion_under_an_older_version_only_before_its_cutover` went red.
