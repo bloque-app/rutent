@@ -20,6 +20,7 @@
 //! rutent-standalone heal-host RUN
 //! rutent-standalone failing-host RUN NODE CHECK
 //! rutent-standalone digest RUN
+//! rutent-standalone key-store-as-reader-host RUN GET|POST|PUT|DELETE PATH
 //! ```
 //!
 //! It exits 0 once done, 1 where what it was asked failed (and says why on its standard error), and 2 on a usage
@@ -85,6 +86,10 @@ fn main() -> ExitCode {
             return rutent_standalone::failing_host(node, std::path::Path::new(check));
         }
         ("digest", []) => rutent_standalone::digest(&run).map(|v| println!("{v}")),
+        ("key-store-as-reader-host", [method, target]) => {
+            rutent_standalone::keystore::as_reader_host(&run, method, target)
+                .map(|s| println!("{s}"))
+        }
         _ => return usage(),
     };
     match done {

@@ -4,7 +4,13 @@
 //! `secret/data/rutent/core/keys/<deployment>/<name>`, each `{"value": seed}` (KV version 2).
 //!
 //! Its token is the run's (`secrets/key-store.token`), handed to the container through `docker`'s environment, never
-//! on a command line, and never printed.
+//! on a command line, and never printed. The core host reads its keys with it.
+//!
+//! **The reader host's token is its own** (`T-030-07` (1), `DEC-28`, R-READER-HOST): each start writes the policy
+//! [`READER_POLICY`], which reads the readers' keys under `secret/data/rutent/readers/keys/` and nothing else, no
+//! default policy beside it, and makes the token `secrets/reader-host.token` names under that id with that policy
+//! alone. So the reader host reaches neither the core host's keys, the log's among them, nor a provider's bucket, nor
+//! the key store's own settings: the token's policy is the bound, since the reader host's facade names no secrets path.
 
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
@@ -13,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::make::{CORE_KEYS, MOUNT};
+use crate::make::{CORE_KEYS, MOUNT, READER_KEYS};
 use crate::run::{Plan, Run};
 use crate::util::{Failed, failed};
 
@@ -22,8 +28,20 @@ const ROOT_TOKEN_VARIABLE: &str = "VAULT_DEV_ROOT_TOKEN_ID";
 /// The port the key store listens on inside its container.
 const INSIDE: u16 = 8200;
 
+/// The key store's policy for the reader host's token.
+pub const READER_POLICY: &str = "rutent-reader-host";
+
 fn token(run: &Run) -> Result<String, Failed> {
-    let path = run.path("secrets/key-store.token");
+    secret(run, "secrets/key-store.token")
+}
+
+/// The reader host's token, as the run holds it.
+pub fn reader_token(run: &Run) -> Result<String, Failed> {
+    secret(run, "secrets/reader-host.token")
+}
+
+fn secret(run: &Run, at: &str) -> Result<String, Failed> {
+    let path = run.path(at);
     Ok(std::fs::read_to_string(&path)
         .map_err(|e| failed(path.display(), e))?
         .trim()
@@ -89,7 +107,78 @@ pub fn start(run: &Run, plan: &Plan) -> Result<(), Failed> {
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    seed(run, plan, &token)
+    seed(run, plan, &token)?;
+    confine_reader_host(run, plan, &token)
+}
+
+/// Writes [`READER_POLICY`] and makes the reader host's token under it alone, with the id the run holds.
+fn confine_reader_host(run: &Run, plan: &Plan, root: &str) -> Result<(), Failed> {
+    let policy =
+        format!("path \"{MOUNT}/data/{READER_KEYS}/*\" {{\n  capabilities = [\"read\"]\n}}\n");
+    let body = json!({ "policy": policy }).to_string();
+    match http(
+        plan,
+        "PUT",
+        &format!("/v1/sys/policies/acl/{READER_POLICY}"),
+        Some(root),
+        Some(&body),
+    ) {
+        Ok((200 | 204, _)) => {}
+        Ok((status, _)) => {
+            return Err(format!(
+                "the key store refused the reader host's policy: {status}"
+            ));
+        }
+        Err(e) => {
+            return Err(format!(
+                "the key store, writing the reader host's policy: {e}"
+            ));
+        }
+    }
+    let body = json!({
+        "id": reader_token(run)?,
+        "policies": [READER_POLICY],
+        "no_default_policy": true,
+        "display_name": "reader-host",
+        "renewable": false,
+    })
+    .to_string();
+    match http(
+        plan,
+        "POST",
+        "/v1/auth/token/create",
+        Some(root),
+        Some(&body),
+    ) {
+        Ok((200, _)) => Ok(()),
+        Ok((status, _)) => Err(format!(
+            "the key store refused the reader host's token: {status}"
+        )),
+        Err(e) => Err(format!(
+            "the key store, making the reader host's token: {e}"
+        )),
+    }
+}
+
+/// What the key store answers `method` on `target` (under `/v1/`) with the reader host's token: its status alone,
+/// never the body, so no key is printed (the harness's probe of the token's reach, `T-030-07` (1)).
+///
+/// # Errors
+///
+/// Where the run holds no such token, or the key store answers nothing.
+pub fn as_reader_host(run: &Run, method: &str, target: &str) -> Result<u16, Failed> {
+    if !target.starts_with("/v1/") {
+        return Err(format!("{target} is not under /v1/"));
+    }
+    let body = (method != "GET").then_some(r#"{"data":{"value":"probe"}}"#);
+    http(
+        &run.plan()?,
+        method,
+        target,
+        Some(&reader_token(run)?),
+        body,
+    )
+    .map(|(status, _)| status)
 }
 
 /// Writes each of the deployment's keys to the key store.
