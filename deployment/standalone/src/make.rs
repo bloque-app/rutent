@@ -23,8 +23,8 @@ pub const CHECKPOINT_EVERY_SECONDS: u64 = 5;
 pub const PROTOCOL_VERSION: &str = "5.0.0";
 
 /// The callers the run issues a certificate for: the name the harness knows each by, its login, its party and its
-/// role. The operator's login holds the permissions to grant a read of the trail and to set the operator's fee; the
-/// regulator's examiner reads the trail by a permission granted to it.
+/// role. The operator's login holds the permissions to grant and to revoke a read of the trail and to set the operator's
+/// fee; the regulator's examiner reads the trail by a permission granted to it.
 pub const CALLERS: [(&str, &str, &str, &str); 2] = [
     ("operator", "operator-login", "operator-party", "operator"),
     (
@@ -260,6 +260,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 { "acts": "core", "permission": "read_holding_balance" },
                 { "acts": "core", "permission": "repeat_operation" },
                 { "acts": CALLERS[0].1, "permission": "grant_read" },
+                { "acts": CALLERS[0].1, "permission": "revoke_read" },
                 { "acts": CALLERS[0].1, "permission": "setting:operator_fee" },
             ],
             "scopes": [],
