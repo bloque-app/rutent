@@ -52,15 +52,32 @@ pub fn running(run: &Run, name: &str) -> Option<u32> {
     (alive && !zombie(pid)).then_some(pid)
 }
 
-/// Whether `pid` has ended and waits to be reaped (Linux; elsewhere, never said).
+/// Whether `pid` has ended and waits to be reaped (Linux; elsewhere, never said): its leader is a zombie and so is
+/// every other thread it still has. A process killed outright is a zombie once its leader thread has exited, but its
+/// descriptors, a listening socket among them, go only when its last thread does: one still finishing a write on the
+/// log, say, so the kernel still completes connections into the listener's backlog (`restart.rs`'s "the core host is
+/// down", #427 and #434).
 fn zombie(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|stat| {
-            stat.rsplit_once(')')
-                .map(|(_, rest)| rest.trim_start().starts_with('Z'))
-        })
-        .unwrap_or(false)
+    let state = |path: String| {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|stat| {
+                stat.rsplit_once(')')
+                    .map(|(_, rest)| rest.trim_start().chars().next())
+            })
+            .flatten()
+    };
+    if state(format!("/proc/{pid}/stat")) != Some('Z') {
+        return false;
+    }
+    let Ok(threads) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+        return true;
+    };
+    threads.flatten().all(|thread| {
+        let tid = thread.file_name();
+        // A thread gone by the time it is read has ended.
+        state(format!("/proc/{pid}/task/{}/stat", tid.to_string_lossy())).is_none_or(|s| s == 'Z')
+    })
 }
 
 /// Ends what is left of the process group process `name` led, where its leader has ended: a process it started that
