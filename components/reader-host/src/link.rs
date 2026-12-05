@@ -349,11 +349,19 @@ fn serve_connection(
     slot: Shaking<'_>,
 ) -> io::Result<()> {
     let (source, core) = (slot.source, slot.core);
+    let peer = tcp.peer_addr().ok();
     let shaken = handshake(tcp, tls, limits.handshake);
     slot.release();
     let mut stream = shaken?;
     // The handshake held the client to Core's certificate: its source is one Core authenticates from.
     core.authenticated(source);
+    // The address and port Core's link arrived from, as the deployment's path delivers it (`T-030-07` (2), R-SLOT, L8):
+    // Core's own socket where nothing in front of the host rewrites it, which the slots kept for Core rest on, and which
+    // the core host records from its side.
+    match peer {
+        Some(peer) => eprintln!("rutent-reader-host: link from Core at {peer}"),
+        None => eprintln!("rutent-reader-host: link from Core at {source}"),
+    }
     stream.sock.set_read_timeout(Some(limits.idle))?;
     stream.sock.set_write_timeout(Some(limits.idle))?;
     loop {

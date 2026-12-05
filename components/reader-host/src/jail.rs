@@ -248,15 +248,37 @@ mod linux {
     }
 
     /// Raises the calling process's `oom_score_adj` to the highest, between `fork` and `exec`: the reader inherits it.
+    ///
+    /// The host is undumpable ([`super::harden_host`]), which a forked child inherits until `exec`, and an undumpable
+    /// process's `/proc/self` files belong to root: the open would be refused (`EACCES`), and the reader never started
+    /// (`T-030-07` (3), found on the deployment, where the release binary hardens itself; the tests' host doesn't). So
+    /// the child is made dumpable for the open alone and undumpable again before it writes: its `exec` of the launcher,
+    /// a moment later, makes it dumpable in any case, with nothing of the host's left in it.
+    ///
+    /// While the child is dumpable it holds a copy of the host's memory, keys resolved so far included, for the few
+    /// instructions of the open: a same-user process could attach in that window. Nothing else makes the host
+    /// dumpable, and this runs on the reader's own pre-exec path alone.
     fn kill_me_first() -> std::io::Result<()> {
-        // SAFETY: open, write and close on a NUL-terminated literal path and a byte buffer, each async-signal-safe.
+        // SAFETY: prctl, open, write and close on plain integers, a NUL-terminated literal path and a byte buffer,
+        // each async-signal-safe.
         unsafe {
+            let dumpable = libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0);
+            if dumpable == 0 && libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
             let fd = libc::open(
                 c"/proc/self/oom_score_adj".as_ptr(),
                 libc::O_WRONLY | libc::O_CLOEXEC,
             );
-            if fd < 0 {
+            let opened = std::io::Error::last_os_error();
+            if dumpable == 0 && libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 {
+                if fd >= 0 {
+                    libc::close(fd);
+                }
                 return Err(std::io::Error::last_os_error());
+            }
+            if fd < 0 {
+                return Err(opened);
             }
             let written = libc::write(fd, KILL_ME_FIRST.as_ptr().cast(), KILL_ME_FIRST.len());
             libc::close(fd);

@@ -1308,6 +1308,107 @@ stays partial until that control is an admitted release. **Follow-up: the contro
   `core_host_refuses_a_proxy_set_up_for_another_deployment`,
   `release_assertion_made_for_another_deployment_is_refused_for_its_context`.
 
+### Parts 2 and 4: the link and the certificate's rotation (the engineer's (b′), 2026-12-04)
+
+Core opens its link to the reader host only for a listed network, and the standalone deployment listed none. A
+loopback RPC stand-in can't be reached: the reader host's egress refuses every special-purpose address after
+resolution (`SPECIAL_PURPOSE`: loopback, private and every documentation range), and loosening that rule is out. So
+a CI run lists `T-031-03`'s EVM reader at a pool under RFC 2606's `.invalid`, which never resolves. The reader starts,
+its start-up checks fail at the pool, and it is started again a second later. Core's questions get the reader host's
+own refusal (`checks_not_passed`), signed under the reader's statement key: the host's answer, never one a reader made.
+That exercises Core's link end to end. Until the fix below (part 3), the reader didn't even start on Linux, so every
+answer the link tests saw there was already the host's.
+
+- **The transport lists and delists a public network** (`list_public_network`, `delist_public_network`): Core's own
+  `change_public_network`, under the permissions it already checks, with no new action, permission or shape (the
+  engineer's ruling). Tests in `core-host`'s `tests/networks.rs`: an operator lists and delists; a caller without the
+  permission is refused; a listing survives a restart.
+- **`make --listed-reader invalid-evm-pool`**, passed by `deployment.yml` alone. It writes:
+  - the reader in `reader-host.json`;
+  - its statement key's seed, which the key store holds at `secret/data/rutent/readers/keys/<reader>/<public key>`;
+  - the listing in `harness.json`.
+  A run made without it names no `.invalid` endpoint (`make_without_the_ci_switch_writes_no_invalid_endpoint`, the
+  engineer's condition). `rutent-evm-reader` joins the release manifest. The reader host's certificate also names
+  `reader-host.rutent.internal`, since a listing's subject name has two labels. `T-031-03`'s reader configuration is
+  written here; its code is unchanged.
+- **Both sides record each link.** The reader host records each link from Core with the address and port it came
+  from (`F-015`'s `link.rs`). The core host records the local address and port each of its links left from (Core's
+  `Readers::take_link_sources`). The test matches the two socket for socket, since every process of the standalone
+  deployment shares one address (the row review of #426, L1).
+- **The supervisor:**
+  - `reader-host-cert RUN first|next|other-ca`: the leaves issued at `make`, since nothing is issued once a run is
+    made;
+  - `reader-link-handshake RUN none|stranger|operator|core`: a TLS handshake from outside Core, with Core's own
+    certificate as the control.
+
+Checked locally against a reader host on a run:
+- the handshake is refused for none, stranger and operator, and accepted for core;
+- with the next leaf it is accepted, with the other-CA leaf refused, and with the first put back accepted again.
+
+Tests in `deployment/bdd/tests/reader_host.rs`:
+- `reader_hosts_port_answers_cores_network_and_refuses_any_other`
+- `reader_host_sees_cores_own_address_through_the_deployments_path`
+- `reader_hosts_certificate_rotates_with_no_listing_change`
+
+The network rule in front of the port and the TCP pass-through are `T-030-12`'s by name.
+
+### Part 3: the task's memory (the milestone reviewer's rulings of 2026-12-04)
+
+- **The reader host's configuration names the task's memory**: a required
+  `memory: {task_bytes, host_bytes}` (`TaskMemory`).
+- **Each listed reader's bound is `READER_BOUND`**, the address space the jail bounds it at, a provider's process's
+  (4 GiB).
+- **Readers that fit are started; the rest are refused.** The readers that fit in what the host's own share leaves
+  are started, in the configuration's order. Every bound is the same, so the order decides only which readers.
+- **A refused reader is never started**:
+  - its refusal is written once, naming it, its bound and the room left;
+  - each question to it is answered unreadable and signed (`memory_bound_does_not_fit_the_task`), so Core raises
+    its network as not started.
+- **A host whose own share leaves the task no room is refused outright**, with both figures.
+- **The kernel stops a reader before the host**: each reader keeps `oom_score_adj` 1000 (`T-015-05`'s jail).
+- **On the deployment:** `make` writes room for each listed reader and a 512 MiB share for the host. `T-030-12`'s
+  task definition sets the task's own limit.
+- **Tests:**
+  - `reader_whose_memory_bound_does_not_fit_the_task_is_refused_at_start_up` (`reader-host`'s `tests/memory.rs`).
+    It goes red with the fit check switched off.
+  - `every_listed_reader_at_its_memory_bound_fits_the_task_and_the_kernel_stops_a_reader_before_the_host`
+    (`deployment/bdd/tests/reader_host.rs`). It checks that no reader is refused at start-up, that the EVM reader was
+    started (its start-up requests are in the reader host's records), and on Linux that the reader host is not set to
+    be killed first. That run's reader lives only for its failed checks, a few milliseconds a second, so `reader-host`'s
+    jail probe (`memory_bounded_by_the_host`) holds a reader that stays up to `oom_score_adj` 1000 and its 4 GiB
+    address space.
+
+**Found on the deployment: no reader started under the release binary on Linux.** Every Linux run of the deployment
+test failed: the EVM reader never ran and made no request. A scratch run (47427626438, a branch never merged) traced the
+reader host:
+- The launcher's child aborted a few milliseconds after each fork, before it executed anything.
+- Its `pre_exec` step that raises `oom_score_adj` to 1000 (`T-015-05`, in m4 since 2026-11-27) was refused `EACCES`.
+  The release binary makes the host undumpable at start (`harden_host`). A forked child inherits that until `exec`, and
+  an undumpable process's `/proc/self` files belong to root. The standard library's report of the failed step then hit
+  the descriptor the jail had already closed, and the child aborted.
+- The reader host's tests never saw it, because their host is a dumpable test process.
+
+The fix: the child is made dumpable for the open alone and undumpable again before it writes; its `exec` of the
+launcher, a moment later, makes it dumpable in any case. `memory_bounded_by_the_host` now hardens its host first, as the
+release binary does, so it holds the launcher to the deployment's conditions.
+
+While the child is dumpable, the forked copy holds the host's memory, including any resolved keys, and a process of the
+same user could in principle attach to it. The window is the few instructions between `fork` and `exec` (the open, one
+`prctl`), and the write stays on the reader's own pre-exec path alone. This is the cost of the open, stated here; no
+other path made the host dumpable.
+
+On the deployment the EVM reader's pool never resolves, so `every listed reader at its memory bound fits the task and
+the kernel stops a reader before the host` can check there only the memory figures and the host's `oom_score_adj`, not
+a reader killed first. The in-process jail test (`memory_bounded_by_the_host`) holds the kill. The row stays partial
+on that until a reader that stays up runs on the deployment.
+
+**A restart writes while a listed network's reader is not started** (found by #445's review, where `restart.rs`
+failed on the log's digest). Core raises `reader-not-started` at each start for a listed network whose reader is not
+started, which is a write to the log. That is intended. The reader-host tests that list the run's reader now take it
+off the listing when they end (`Deployment::listing_the_reader`), so the restart test, which holds the log and its
+copies byte for byte, runs on a run with nothing listed. `listing_survives_the_core_hosts_restart` holds that the
+restart's one write is that raise.
+
 ## T-030-08: running REQ-PRT-2's and REQ-PRT-4's cutovers in production (partial)
 
 Built by builder C. The milestone reviewer's rulings of 2026-12-04 are in `agents/builder-c/T-030-08-RULING.md`.

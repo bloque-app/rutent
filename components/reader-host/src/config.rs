@@ -9,6 +9,7 @@ use std::time::Duration;
 use rutent_contracts::provider_role::{Deployment, PublicKey};
 use rutent_contracts::reader::{NetworkIdentity, TrustRule, check_pairing};
 use rutent_contracts::router_api::{Id, ProtocolVersion, Version};
+use rutent_prov::confine::PROVIDER_ADDRESS_SPACE;
 use serde::{Deserialize, Serialize};
 
 /// What the host runs, and for whom.
@@ -21,7 +22,27 @@ pub struct HostConfig {
     pub protocol_version: ProtocolVersion,
     /// The readers, each a child process of its own.
     pub readers: Vec<ReaderConfig>,
+    /// The task's memory, which the readers' bounds and the host's own share (`T-030-07` (3), `DEC-28`).
+    pub memory: TaskMemory,
 }
+
+/// The task's memory (`T-030-07` (3), `DEC-28`; the milestone reviewer's ruling of 2026-12-04): its limit and the
+/// host's own share, in bytes, as the deployment's task definition sets them (`T-030-12`). Each listed reader's bound
+/// is [`READER_BOUND`], at which the jail bounds its address space. The readers that fit in what the host's share
+/// leaves are started, in the configuration's order, and each that doesn't is refused at start-up, its refusal naming
+/// it, its bound and the room left: every bound being the same, the order decides only which. A host whose own share
+/// leaves the task no room is refused outright ([`HostConfig::check`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskMemory {
+    /// The task's memory limit.
+    pub task_bytes: u64,
+    /// The host's own share of it.
+    pub host_bytes: u64,
+}
+
+/// Each reader's memory bound: the address space the jail bounds it at, a provider's process's.
+pub const READER_BOUND: u64 = PROVIDER_ADDRESS_SPACE;
 
 /// One reader: who it is, the network it reads, the program the host starts for it, its statement key by name, its
 /// trust rule and what it may reach.
@@ -224,9 +245,40 @@ impl HostConfig {
         Ok(config)
     }
 
+    /// The readers whose memory bound fits the task, in the configuration's order, and each refused with why: its
+    /// bound and the room the readers before it left (`T-030-07` (3)).
+    pub fn fitting(&self) -> (Vec<&ReaderConfig>, Vec<(&ReaderConfig, String)>) {
+        let mut room = self
+            .memory
+            .task_bytes
+            .saturating_sub(self.memory.host_bytes);
+        let (mut fit, mut refused) = (Vec::new(), Vec::new());
+        for reader in &self.readers {
+            if READER_BOUND <= room {
+                room -= READER_BOUND;
+                fit.push(reader);
+            } else {
+                refused.push((
+                    reader,
+                    format!(
+                        "reader {}: its memory bound, {READER_BOUND} bytes, does not fit the {room} bytes the task has left",
+                        reader.name
+                    ),
+                ));
+            }
+        }
+        (fit, refused)
+    }
+
     /// Checks what JSON can't: each reader named once, its identity paired with its trust rule, a light-client rule
     /// exactly for a light client, and bounds above zero.
     pub fn check(&self) -> Result<(), ConfigError> {
+        if self.memory.host_bytes >= self.memory.task_bytes {
+            return Err(ConfigError(format!(
+                "the host's own memory, {} bytes, leaves none of the task's {} bytes for a reader",
+                self.memory.host_bytes, self.memory.task_bytes
+            )));
+        }
         let bad = |reader: &Id, why: &str| Err(ConfigError(format!("reader {reader}: {why}")));
         for (i, reader) in self.readers.iter().enumerate() {
             if self.readers[..i].iter().any(|r| r.name == reader.name) {

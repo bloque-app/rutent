@@ -90,6 +90,10 @@ pub struct Plan {
     pub key_store_image: String,
     /// The key store's container's name.
     pub key_store_container: String,
+    /// Whether the run lists T-031-03's EVM reader at a pool that never resolves (`T-030-07`): a CI run's alone, which
+    /// exercises Core's link to the reader host. A run made without it lists no reader.
+    #[serde(default)]
+    pub listed_evm_reader: bool,
 }
 
 /// A run's directory.

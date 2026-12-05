@@ -13,6 +13,7 @@
 pub mod ca;
 pub mod keystore;
 pub mod make;
+pub mod probe;
 pub mod process;
 pub mod run;
 pub mod util;
@@ -503,6 +504,39 @@ pub fn own_identity(run: &Run) -> Result<(), Failed> {
         Ok(())
     })?;
     keystore::reseed(run, &plan)
+}
+
+/// Puts the reader host's leaf `which` in place, for its next start (`T-030-07` (4)): `first`, the leaf it was made
+/// with; `next`, another for the same names under the same intermediate, a rotation that changes no listing; or
+/// `other-ca`, one for the same names under another root, which Core refuses.
+///
+/// # Errors
+///
+/// Where `which` names none of them, or a file can't be read or written.
+pub fn reader_host_cert(run: &Run, which: &str) -> Result<(), Failed> {
+    if !["first", "next", "other-ca"].contains(&which) {
+        return Err(format!(
+            "no reader host leaf {which}: first, next or other-ca"
+        ));
+    }
+    for (from, to) in [
+        (
+            format!("certs/reader-host.{which}.pem"),
+            "certs/reader-host.pem",
+        ),
+        (
+            format!("secrets/reader-host.{which}.key.pem"),
+            "secrets/reader-host.key.pem",
+        ),
+    ] {
+        let bytes = std::fs::read(run.path(&from)).map_err(|e| failed(&from, e))?;
+        if to.starts_with("secrets/") {
+            util::write_secret(&run.path(to), &bytes)?;
+        } else {
+            util::write(&run.path(to), bytes)?;
+        }
+    }
+    Ok(())
 }
 
 /// The SHA-256 digest of each of the log's store and copy, and of the evidence store and its copy (each file's

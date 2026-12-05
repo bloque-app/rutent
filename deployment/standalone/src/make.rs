@@ -15,6 +15,26 @@ pub const MOUNT: &str = "secret";
 pub const CORE_KEYS: &str = "rutent/core/keys";
 /// The path under [`MOUNT`] of the readers' keys.
 pub const READER_KEYS: &str = "rutent/readers/keys";
+/// The EVM reader a CI run lists (`T-030-07`, `--listed-reader invalid-evm-pool`): `T-031-03`'s reader, its name.
+pub const EVM_READER: &str = "evm-reader";
+/// The network it reads, which Core lists.
+pub const EVM_NETWORK: &str = "evm-test";
+/// The reader host's name on its certificate that a listing names: a DNS name of two labels, as Core's listing holds.
+pub const READER_SUBJECT: &str = "reader-host.rutent.internal";
+/// Each reader's memory bound, the address space the reader host's jail bounds it at: `rutent_prov`'s
+/// `PROVIDER_ADDRESS_SPACE` and `rutent_reader_host::config::READER_BOUND`, written here since this workspace links no
+/// crate of rutent's (`T-030-07` (3)). The reader host refuses a reader that doesn't fit, so a figure here that falls
+/// behind theirs is seen at once.
+pub const READER_BOUND: u64 = 4 << 30;
+/// The reader host's own share of its task's memory, in bytes.
+pub const READER_HOST_OWN: u64 = 512 << 20;
+
+/// The setting in Core's `readers.hosts` that names the reader host's address, which a listing's endpoint names.
+pub const READER_HOST_SETTING: &str = "reader-host";
+/// The EVM reader's pool: names under RFC 2606's `.invalid`, which never resolve, so the reader never starts and Core's
+/// link to the reader host is exercised by the reader's own signed refusal. No live endpoint, no vendor.
+pub const INVALID_POOL: [&str; 2] = ["https://rpc-a.evm.invalid", "https://rpc-b.evm.invalid"];
+
 /// The core host's four keys, by their names in the key store (`T-030-05` (2)).
 pub const KEYS: [&str; 4] = ["operator", "receipts", "checkpoints", "notices"];
 /// Seconds between two checkpoints: short, so a test sees one published within seconds.
@@ -105,7 +125,10 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     let leaves = [
         ("transport", vec![HOST_NAME]),
         ("core", vec![CORE_NAME]),
-        ("reader-host", vec!["reader-host", "localhost"]),
+        (
+            "reader-host",
+            vec!["reader-host", "localhost", READER_SUBJECT],
+        ),
     ];
     for (name, dns) in leaves {
         let leaf = ca::leaf(&intermediate, &dns, &[])?;
@@ -118,6 +141,46 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             leaf.key_pem().as_bytes(),
         )?;
     }
+    // The reader host's leaves a rotation swaps in (`T-030-07` (4)), issued now, since nothing is issued once the run is
+    // made: its first leaf kept to swap back, a next one under the same intermediate for the same names, and one for
+    // the same names under another root, which Core must refuse. And a caller under that other root, naming the
+    // operator's login, which the reader host must refuse on its link.
+    for at in ["pem", "key.pem"] {
+        let (from, to) = match at {
+            "pem" => ("certs/reader-host.pem", "certs/reader-host.first.pem"),
+            _ => (
+                "secrets/reader-host.key.pem",
+                "secrets/reader-host.first.key.pem",
+            ),
+        };
+        let bytes = std::fs::read(run.path(from)).map_err(|e| failed(from, e))?;
+        write_secret(&run.path(to), &bytes)?;
+    }
+    let other_root = ca::authority("standalone other root", None)?;
+    let other_intermediate = ca::authority("standalone other intermediate", Some(&other_root))?;
+    for (name, issuer) in [
+        ("reader-host.next", &intermediate),
+        ("reader-host.other-ca", &other_intermediate),
+    ] {
+        let leaf = ca::leaf(issuer, &["reader-host", "localhost", READER_SUBJECT], &[])?;
+        write(
+            &run.path(&format!("certs/{name}.pem")),
+            ca::chain(&leaf, issuer),
+        )?;
+        write_secret(
+            &run.path(&format!("secrets/{name}.key.pem")),
+            leaf.key_pem().as_bytes(),
+        )?;
+    }
+    let stranger = ca::caller(&other_intermediate, CALLERS[0].1)?;
+    write(
+        &run.path("callers/stranger.pem"),
+        ca::chain(&stranger, &other_intermediate),
+    )?;
+    write_secret(
+        &run.path("callers/stranger.key.pem"),
+        stranger.key_pem().as_bytes(),
+    )?;
     let mut callers = serde_json::Map::new();
     for (known_as, login, _, _) in CALLERS {
         let leaf = ca::caller(&intermediate, login)?;
@@ -177,13 +240,58 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         })
         .to_string(),
     )?;
-    // The reader host, with no reader: a reader comes with `T-031-02`'s readers.
+    // The reader host: with no reader, but on a CI run (`--listed-reader invalid-evm-pool`, `T-030-07`) T-031-03's EVM
+    // reader at a pool that never resolves, its statement key's seed kept for the key store to hold under the readers'
+    // path, and the listing the harness asks Core for.
+    let (readers, reader_listing) = if plan.listed_evm_reader {
+        let seed = base64url(&random::<32>()?);
+        let statement_key = public_key(&seed)?;
+        write_secret(
+            &run.path("secrets/reader-seeds.json"),
+            json!({ EVM_READER: seed }).to_string().as_bytes(),
+        )?;
+        let identity = json!({ "kind": "chain_id", "id": "424242" });
+        let trust = json!({ "rule": "rpc_pool", "quorum": 2, "endpoints": INVALID_POOL });
+        let reader = json!({
+            "name": EVM_READER,
+            "network": EVM_NETWORK,
+            "version": "0.1.0",
+            "identity": identity,
+            "trust": trust,
+            "program": plan.bin.join("rutent-evm-reader"),
+            "args": ["--confirmations", "2"],
+            "statement_key": statement_key,
+        });
+        let listing = json!({
+            "network": EVM_NETWORK,
+            "listing": {
+                "identity": identity,
+                "endpoint": { "host_setting": READER_HOST_SETTING, "reader": EVM_READER },
+                "reader": {
+                    "ca": { "algorithm": "sha-256", "value": crate::util::sha256(root.certificate.der()) },
+                    "subject_name": READER_SUBJECT,
+                    "statement_key": statement_key,
+                },
+                "version": "0.1.0",
+                "trust": trust,
+            },
+        });
+        (vec![reader], Some(listing))
+    } else {
+        (Vec::new(), None)
+    };
     write(
         &run.path("reader-host.json"),
         json!({
             "deployment": { "name": plan.name, "operator_key": operator_key },
             "protocol_version": PROTOCOL_VERSION,
-            "readers": [],
+            // The task's memory: room for each listed reader at its bound, and the host's own share (`T-030-07` (3));
+            // T-030-12's task definition sets the same figures.
+            "memory": {
+                "task_bytes": READER_HOST_OWN + readers.len().max(1) as u64 * READER_BOUND,
+                "host_bytes": READER_HOST_OWN,
+            },
+            "readers": readers,
         })
         .to_string(),
     )?;
@@ -255,7 +363,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         "readers": {
             "chain": at("certs/core.pem"),
             "key": at("secrets/core.key.pem"),
-            "hosts": { "reader-host": run.reader(plan).to_string() },
+            "hosts": { READER_HOST_SETTING: run.reader(plan).to_string() },
         },
         "notices": { "outbox": at("notices/outbox.jsonl") },
         "routing": {
@@ -283,6 +391,9 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 { "acts": "core", "permission": "repeat_operation" },
                 { "acts": CALLERS[0].1, "permission": "grant_read" },
                 { "acts": CALLERS[0].1, "permission": "revoke_read" },
+                // The operator lists and delists a public network over the transport (`T-030-07`).
+                { "acts": CALLERS[0].1, "permission": "change:list_public_network" },
+                { "acts": CALLERS[0].1, "permission": "change:delist_public_network" },
                 // The operator releases an order held since the state machine's restore (`T-030-06`).
                 { "acts": CALLERS[0].1, "permission": "release_held" },
                 { "acts": CALLERS[0].1, "permission": "setting:operator_fee" },
@@ -338,6 +449,11 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 .with_file_name("rutent-cutover"),
         },
     });
+    // The listing Core is asked for over the transport, on a CI run alone (`T-030-07`).
+    let mut harness = harness;
+    if let Some(listing) = reader_listing {
+        harness["reader_listing"] = listing;
+    }
     write(&run.path("harness.json"), pretty(&harness)?)?;
     write(
         &run.path("run.json"),

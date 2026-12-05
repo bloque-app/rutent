@@ -162,7 +162,8 @@ fn harness_reaches_the_deployment_only_through_its_transport() {
     // What the run hands the harness: the transport, its callers, process control and the publication point; and the
     // deployment's identity and protocol version (`T-030-09`), which the harness only names in the statements it brings
     // to the transport, and which reach nothing; and the protocol cutover runner (`T-030-08`), which reaches Core only through
-    // `rutent-core-call` over the transport.
+    // `rutent-core-call` over the transport; and, on this CI run (`--listed-reader invalid-evm-pool`, `T-030-07`), the listing it asks Core
+    // for over the transport, which reaches nothing itself.
     let file = &deployment.file;
     let keys =
         |v: &Value| -> Vec<String> { v.as_object().expect("an object").keys().cloned().collect() };
@@ -175,6 +176,7 @@ fn harness_reaches_the_deployment_only_through_its_transport() {
             "deployment",
             "protocol_version",
             "publication",
+            "reader_listing",
             "transport"
         ]
     );
@@ -199,6 +201,7 @@ fn harness_reaches_the_deployment_only_through_its_transport() {
     assert!(file["protocol_version"].is_string());
     // Its name and the operator key's public half, never a key.
     assert_eq!(keys(&file["deployment"]), ["name", "operator_key"]);
+    assert_eq!(keys(&file["reader_listing"]), ["listing", "network"]);
     assert_eq!(
         keys(&file["transport"]),
         ["address", "call", "host_name", "root"]
