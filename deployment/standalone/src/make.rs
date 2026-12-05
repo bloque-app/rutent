@@ -288,6 +288,10 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 { "acts": CALLERS[0].1, "permission": "setting:operator_fee" },
                 // A provider's release, as the harness brings one (`T-030-09`'s statements of a deployment).
                 { "acts": CALLERS[0].1, "permission": "change:admit_release" },
+                // The cutover runner's (`T-030-08`): an older protocol version's cutover, and the versions providers
+                // advertise.
+                { "acts": CALLERS[0].1, "permission": "setting:cutover" },
+                { "acts": CALLERS[0].1, "permission": "read_advertised_versions" },
             ],
             "scopes": [],
             "accounts": {},
@@ -327,6 +331,12 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         // The deployment every statement made for it names, and the protocol version in force (`REQ-PRT-1`): public.
         "deployment": { "name": plan.name, "operator_key": operator_key },
         "protocol_version": PROTOCOL_VERSION,
+        // The protocol cutover runner, built beside the supervisor (`T-030-08`).
+        "cutover": {
+            "program": std::env::current_exe()
+                .map_err(|e| failed("the supervisor's path", e))?
+                .with_file_name("rutent-cutover"),
+        },
     });
     write(&run.path("harness.json"), pretty(&harness)?)?;
     write(

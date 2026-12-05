@@ -54,7 +54,7 @@ use crate::rounds::{Fresh, Issued};
 use crate::segments::lifecycle::{Journal, Releases};
 use crate::segments::{Landings, Reopening, Segments};
 use crate::settings::listing::{RelistRefused, Relisting, relist};
-use crate::settings::{Cutovers, Settings, Targets};
+use crate::settings::{Settings, Targets};
 use crate::snapshot::{Clock, Exposures, OrchestrationLog};
 use crate::stuck::{Parts as StuckParts, Stuck};
 
@@ -73,12 +73,9 @@ pub trait Kept {
     fn statements(&mut self) -> &mut dyn KeptStatements;
 }
 
-/// The module platform, as a reopening Core reaches it: the cutovers it admits by, what it holds of each release, and
-/// the holding accounts its wallets run.
+/// The module platform, as a reopening Core reaches it: what it holds of each release, and the holding accounts its
+/// wallets run. The cutovers it admits by are the catalogue's (`T-030-08`).
 pub trait Platform {
-    /// Where the cutovers go.
-    fn cutovers(&mut self) -> &mut dyn Cutovers;
-
     /// Hands `with` what the platform holds of each release.
     fn releases(&mut self, with: &mut dyn FnMut(&dyn Releases));
 
@@ -288,7 +285,6 @@ pub fn reopen(
         relist(
             history,
             deployment.catalogue,
-            Some(deployment.platform.cutovers()),
             &mut Relisting {
                 kept: &mut bytes,
                 accepted: deployment.relisting.accepted,
@@ -402,7 +398,6 @@ pub fn reopen(
         catalogue: Some(deployment.catalogue),
         cadences: Some(schedule.cadences_mut()),
         arrivals: Some(&mut arrivals),
-        platform: Some(deployment.platform.cutovers()),
         segments: None,
         reversals: Some(&mut reversals),
         // The adapter took the confirmations before its start-up check (step 2), which refuses a light client's.

@@ -22,6 +22,7 @@
 //! | `grant_permission`, `revoke_permission` | `permission`, `grantee`, `scope` | policy's `grant_permission`, `revoke_permission` (`T-021-14`) |
 //! | `read_trail` | `permission`, where the read rests on one | `trail::hand_trail` (`T-020-55`) |
 //! | `release_held` | `order` | `restored::release_held` (`T-030-06`): an order held since the state machine's restore, fed and carried on once released |
+//! | `read_advertised_versions` | nothing | policy's `check_read` of `advertised_versions`, then the catalogue (`T-030-08`) |
 
 use std::collections::BTreeSet;
 
@@ -223,6 +224,10 @@ struct ReadTrail {
     permission: Option<Id>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadAdvertisedVersions {}
+
 /// The call's own fields, the role taken out.
 fn fields<T: DeserializeOwned>(body: Value) -> Result<T, Answered> {
     serde_json::from_value(body).map_err(|_| malformed("the body is not the call's"))
@@ -287,6 +292,7 @@ impl CoreHost {
             "grant_permission" => self.permission(&caller, body, true),
             "revoke_permission" => self.permission(&caller, body, false),
             "read_trail" => self.read_trail(&caller, body),
+            "read_advertised_versions" => self.read_advertised_versions(&caller, body),
             crate::transport::ADMIT_RELEASE => Ok(self.admit_release(&caller, body)),
             "grant" => Ok(self.grant_provider(&caller, body)),
             "advertise" => Ok(self.advertise_provider(body)),
@@ -426,7 +432,6 @@ impl CoreHost {
                 catalogue: Some(&mut self.catalogue),
                 cadences: Some(self.schedule.cadences_mut()),
                 arrivals: Some(&mut self.arrivals),
-                platform: Some(&mut self.platform),
                 reversals: Some(&mut self.reversals),
                 readers: Some(&mut self.readers),
                 tick_period_ms: Some(self.tick.period_ms),
@@ -654,5 +659,58 @@ impl CoreHost {
                 ),
             },
         )
+    }
+
+    /// The protocol version each provider's accepted advertisement is at, and when it was made, for the operator's
+    /// cutover runner (`REQ-PRT-4`, `T-030-08`), with the older versions in force and their cutovers. Policy decides
+    /// and records the read first (`check_read`, `Reads::AdvertisedVersions`); nothing of the catalogue is looked at
+    /// unless it allowed it.
+    fn read_advertised_versions(
+        &mut self,
+        caller: &Actor,
+        body: Value,
+    ) -> Result<Answered, Answered> {
+        let ReadAdvertisedVersions {} = fields(body)?;
+        let check = rutent_contracts::core_internal::ReadCheck {
+            request: self.fresh.id(),
+            reader: caller.clone(),
+            reads: Reads::AdvertisedVersions {},
+            permission: None,
+            at: self.now()?,
+        };
+        let mut policy = self.policy.clone();
+        let answer = match policy.check_read(&check) {
+            Ok(answer) if answer.request == check.request => answer,
+            Ok(_) | Err(_) => return Err((503, refusal("the read can't be recorded"))),
+        };
+        if let rutent_contracts::core_internal::ReadOutcome::Refused { class } = answer.outcome {
+            return Ok((
+                200,
+                serde_json::to_vec(&json!({ "not_done": class })).unwrap_or_default(),
+            ));
+        }
+        self.report_watch.read(check.at.unix_nanos());
+        let providers: Vec<Value> = self
+            .catalogue
+            .accepted_advertisements()
+            .map(|(provider, advertisement)| {
+                json!({
+                    "provider": provider,
+                    "protocol_version": advertisement.protocol_version,
+                    "made_at": advertisement.made_at,
+                })
+            })
+            .collect();
+        let older: Vec<Value> = self
+            .catalogue
+            .older_versions()
+            .into_iter()
+            .map(|(version, cutover)| json!({ "version": version, "cutover": cutover }))
+            .collect();
+        Ok(done(&json!({
+            "read": answer.receipt,
+            "older_versions": older,
+            "providers": providers,
+        })))
     }
 }
