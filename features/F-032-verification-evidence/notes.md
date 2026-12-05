@@ -34,72 +34,117 @@ The `M3` originals each start from an accepted order; on the deployment they sta
 ### `M3`'s scenarios not run yet, by file
 
 625 scenarios in 58 files: the three above, run here partly, and 622 that don't run through the transport alone
-today. Of those 622, 25 need an order run end to end, 481 need simulated providers, readers, faults or a clock set up
-from outside, and 116 read or tamper with Core's internals (`assembly_policy.rs`'s other 15 among them). The table
-gives each file's whole count, so `assembly_policy.rs`'s 18 include the three run here, and its "Needs" totals come to
-625. The suite's named test holds the table to the files: every file listed, each with as many scenarios as it holds. `T-032-05` makes the simulated ones runnable from outside; the order ones run once `T-030-16`'s
-later parts and `T-030-02`'s end-to-end order land; the internal ones stay in-process, where `M3` runs them.
+today. Of those 622, 25 need an order run end to end, 401 need simulated providers, readers, faults or a clock set up
+from outside, and 196 read or tamper with Core's internals (`assembly_policy.rs`'s other 15 among them). The table
+gives each file's scenarios by what they need, one row per need, so `assembly_policy.rs`'s 18 include the three run
+here, and its "Needs" totals come to 625. The suite's named test holds the table to the files: every file listed, its
+rows together holding as many scenarios as it does, and each internal one of a file that also has another row named
+below. `T-032-05` makes the simulated ones runnable from outside; the order ones run once `T-030-16`'s later parts and
+`T-030-02`'s end-to-end order land; the internal ones stay in-process, where `M3` runs them.
 
 | File | Scenarios | Needs | Why not run yet |
 |---|---|---|---|
 | `acceptance.rs` | 4 | order | an order quoted and run end to end (`T-030-16`'s later parts, then `T-030-02`'s end-to-end order) |
 | `assembly.rs` | 5 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
-| `assembly_arrivals.rs` | 3 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `assembly_arrivals.rs` | 2 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `assembly_arrivals.rs` | 1 | internal | the one named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `assembly_hand_on.rs` | 2 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `assembly_intake.rs` | 8 | order | an order quoted and run end to end (`T-030-16`'s later parts, then `T-030-02`'s end-to-end order); its three intake refusals need a customer login the deployment's registers don't list |
 | `assembly_policy.rs` | 18 | internal | 15 start from an accepted order and call policy beside the engine; 3 run here partly (above) |
-| `assembly_real_wallet.rs` | 38 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `assembly_real_wallet.rs` | 37 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `assembly_real_wallet.rs` | 1 | internal | the one named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `assembly_stuck.rs` | 2 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `assembly_wiring.rs` | 11 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `audit_scenarios.rs` | 7 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process; its erasure refusals need a cited statement, so an order, first |
 | `authz_scenarios.rs` | 4 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `bulk_measures.rs` | 2 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `charge_check.rs` | 18 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `closing.rs` | 9 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `charge_check.rs` | 14 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `charge_check.rs` | 4 | internal | the 4 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
+| `closing.rs` | 9 | internal | drives `Closing` and the catalogue directly, as components, not through Core: no transport equivalent; covered in-process |
 | `deposit_destination.rs` | 5 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `deposit_waits.rs` | 4 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `ending.rs` | 4 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `execution.rs` | 6 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `execution_routes.rs` | 7 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `execution_routes.rs` | 6 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `execution_routes.rs` | 1 | internal | the one named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `failure.rs` | 9 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `gross_charged.rs` | 8 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `hand_on.rs` | 30 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `hand_on.rs` | 29 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `hand_on.rs` | 1 | internal | the one named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `hand_on_record.rs` | 7 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `holds.rs` | 7 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `invariants.rs` | 19 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `landing.rs` | 5 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `invariants.rs` | 18 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `invariants.rs` | 1 | internal | the one named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
+| `landing.rs` | 4 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `landing.rs` | 1 | internal | the one named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `log-handles.rs` | 2 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `log_oracle_property.rs` | 2 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `measures_called.rs` | 5 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `module_scenarios.rs` | 9 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`); `promote`, `roll_back` and `change_release` need provider releases and orders |
+| `module_scenarios.rs` | 8 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`); `promote`, `roll_back` and `change_release` need provider releases and orders |
+| `module_scenarios.rs` | 1 | internal | the one named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `notices.rs` | 1 | order | an order quoted and run end to end (`T-030-16`'s later parts, then `T-030-02`'s end-to-end order) |
 | `order_run.rs` | 6 | order | an order quoted and run end to end (`T-030-16`'s later parts, then `T-030-02`'s end-to-end order) |
-| `person_records.rs` | 4 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `person_records.rs` | 2 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `person_records.rs` | 2 | internal | the 2 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `presence.rs` | 3 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `private_nodes.rs` | 18 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `protocol_cutover.rs` | 5 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `publishers_binding.rs` | 5 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `publishers_record.rs` | 21 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `publishers_record_retry.rs` | 1 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `publishers_record.rs` | 19 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `publishers_record.rs` | 2 | internal | the 2 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
+| `publishers_record_retry.rs` | 1 | internal | injects its own grading into the segments' kit and reads the kit's log: no transport equivalent; covered in-process |
 | `quoting.rs` | 2 | order | an order quoted and run end to end (`T-030-16`'s later parts, then `T-030-02`'s end-to-end order) |
-| `reader_adapter.rs` | 20 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`); the reader host runs no reader |
-| `recalc.rs` | 25 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `reader_adapter.rs` | 16 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`); the reader host runs no reader |
+| `reader_adapter.rs` | 4 | internal | the 4 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
+| `recalc.rs` | 25 | internal | drives `core_orch::recalc` with hand-built ports, and forges entries for the log's admission: no transport equivalent; covered in-process |
 | `recorded_ends.rs` | 5 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `reliance.rs` | 6 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
-| `reopened.rs` | 12 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `reopened.rs` | 7 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `reopened.rs` | 5 | internal | the 5 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `repeat_joined.rs` | 1 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `report_pairs.rs` | 7 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `reversing.rs` | 7 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `report_pairs.rs` | 3 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `report_pairs.rs` | 4 | internal | the 4 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
+| `reversing.rs` | 5 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `reversing.rs` | 2 | internal | the 2 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `routing.rs` | 4 | order | an order quoted and run end to end (`T-030-16`'s later parts, then `T-030-02`'s end-to-end order) |
 | `secrets_scan.rs` | 17 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `segments.rs` | 33 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `sim_providers.rs` | 15 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `sim_readers.rs` | 12 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `simulated_faults.rs` | 28 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `stuck.rs` | 50 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `stuck_hand_on.rs` | 22 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `stuck_mover.rs` | 27 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`); `decide_stuck` and `move_stuck` need a stuck part first |
+| `stuck.rs` | 40 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `stuck.rs` | 10 | internal | the 10 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
+| `stuck_hand_on.rs` | 21 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `stuck_hand_on.rs` | 1 | internal | the one named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
+| `stuck_mover.rs` | 23 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`); `decide_stuck` and `move_stuck` need a stuck part first |
+| `stuck_mover.rs` | 4 | internal | the 4 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `verifier.rs` | 8 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+
+#### Moved to internal by `T-032-05`
+
+`T-032-05`'s triage (the engineer's ruling of 2026-12-04) found 80 of the scenarios listed as simulated reading or
+tampering with Core's internals, or none of Core at all: all of `closing.rs`, `recalc.rs` and
+`publishers_record_retry.rs`, and in the other files these, each keeping its `verifies:` tags in place:
+
+- `assembly_arrivals.rs`: `the_operators_login_files_a_differing_arrival_anew_on_the_real_log`
+- `assembly_real_wallet.rs`: `confirmation_rebuilt_as_zero_leaves_a_part_the_stuck_check_names`
+- `charge_check.rs`: `terms_whose_kept_statement_does_not_match_the_entrys_commitment_are_not_kept`, `each_segments_charge_is_checked_once_also_after_a_restart`, `the_assembly_no_longer_checks_charges_itself`, `terms_whose_kept_statement_names_another_commitment_are_not_kept`
+- `execution_routes.rs`: `module_with_internal_steps_leaves_the_routes_segments_unchanged`
+- `hand_on.rs`: `operators_hand_on_needs_a_resolution_of_the_whole_value`
+- `invariants.rs`: `history_rewritten_with_operator_access_is_detected`
+- `landing.rs`: `reversed_segments_landing_is_not_restored_after_core_reopens`
+- `module_scenarios.rs`: `stale_mark_taken_unrecorded_is_taken_again_when_a_release_is_published_while_its_provider_waits`
+- `person_records.rs`: `records_after_a_third_party_payment_hold_a_reference_at_most`, `record_names_whose_judgement_was_relied_on_and_by_whom`
+- `publishers_record.rs`: `closing_books_drop_an_orders_records_once_its_segments_have_settled`, `production_platform_answers_the_question_of_a_private_nodes_record`
+- `reader_adapter.rs`: `reader_request_ids_are_drawn_from_cores_random_source_and_never_repeat`, `one_grading_reads_each_movement_once_from_its_reader`, `public_records_stay_cores_seam_and_the_deployment_hands_core_no_reader_of_its_own`, `leaf_handed_as_the_ca_or_listed_by_its_digest_fails_closed`
+- `reopened.rs`: `in_flight_segment_whose_decision_record_is_unreadable_is_held_at_its_stated_value`, `stuck_parts_kept_decision_and_move_are_rebuilt_from_the_log`, `done_move_is_counted_as_moved_after_a_restart`, `transactions_the_log_names_are_held_as_used_after_a_restart`, `order_whose_inputs_statement_names_another_order_is_held_on_reopening`
+- `report_pairs.rs`: `reports_differing_by_less_than_one_increment_on_the_running_platform_raise_nothing`, `reports_differing_by_one_increment_or_more_on_the_running_platform_raise_the_difference`, `pair_that_cant_be_built_leaves_the_segment_settled_and_the_part_running_to_its_end`, `pairs_a_restart_dropped_are_surfaced_unbuilt_after_core_reopens`
+- `reversing.rs`: `core_reopened_through_its_own_entry_point_holds_what_the_core_that_ran_held`, `reversal_state_dropped_from_memory_is_rebuilt_by_cores_reopen_and_nothing_is_asked_again`
+- `stuck.rs`: `resolution_ends_come_from_cores_records`, `restart_keeps_a_stuck_part_from_moving`, `ends_followed_at_take_up_survive_a_recalculation`, `real_logs_receipt_passes_the_receipt_rule`, `a_parts_new_destination_replaces_its_ends_and_keeps_the_others`, `decision_made_before_its_parts_ends_were_replaced_moves_nothing`, `stalled_move_taken_on_after_its_parts_ends_were_replaced_moves_nothing`, `stuck_decision_needs_one_digest_naming_a_verified_statement_by_a_party_to_the_order`, `second_world_with_other_ends_is_refused_while_the_first_lives`, `worlds_of_the_same_ends_live_together_and_others_follow_once_dropped`
+- `stuck_hand_on.rs`: `a_mover_without_the_hand_on_ports_fails_a_hand_on`
+- `stuck_mover.rs`: `stalled_move_before_any_hand_over_is_dropped_when_the_customer_replaced_the_destination`, `stuck_delivery_of_an_input_resting_on_a_judgement_leaves_a_reliance_before_the_send`, `stuck_delivery_whose_reliance_the_log_refuses_sends_nothing`, `stuck_resolved_cites_an_evidence_entry_the_log_holds`
+
+Of the requirements these 80 verify, no test run against the deployment verifies `AC-12`, `AC-30`, `REQ-AUD-2`, `REQ-AUD-6`, `REQ-AUD-11`, `REQ-AUZ-3`, `REQ-AUZ-4`, `REQ-CAT-11`, `REQ-CPL-11`, `REQ-CPL-12`, `REQ-MDL-4`, `REQ-MOD-3`, `REQ-ORD-2`, `REQ-ORD-3`, `REQ-ORD-4`, `REQ-ORD-8`, `REQ-ORD-9`, `REQ-ORD-22`, `REQ-ORD-23`, `REQ-ORD-27`, `REQ-ORD-28`, `REQ-ORD-33`, `REQ-ORD-39`, `REQ-ORD-41`, `REQ-ORD-43`, `REQ-QTE-5`, `REQ-QTE-6` yet: `T-032-01`'s table keeps them short of the deployment's evidence until another test does.
 
 ### The row's named tests that wait
 
