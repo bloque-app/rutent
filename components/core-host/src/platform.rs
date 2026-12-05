@@ -165,6 +165,19 @@ pub fn open(
     .map_err(PlatformRefused)?;
     platform.set_staging(staging(settings.staging)?);
     platform.set_deadline(Duration::from_millis(settings.deadline_ms));
+    // Before any process starts (opening the platform starts none): each provider's process in a cgroup of its own
+    // (`T-030-10`).
+    if let settings::Cgroup::Delegated(delegated) = &settings.cgroup {
+        let cgroups =
+            rutent_prov::module::cgroup::Cgroups::open(&delegated.root, delegated.bounds())
+                .map_err(|e| {
+                    PlatformRefused(format!(
+                        "the cgroup subtree {}: {e}",
+                        delegated.root.display()
+                    ))
+                })?;
+        platform.set_cgroups(cgroups);
+    }
     let providers: Vec<String> = platform
         .lifecycle()
         .providers()

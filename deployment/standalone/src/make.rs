@@ -348,6 +348,9 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             "proxy": at("proxy.json"),
             "tokens": {},
             "egress_roots": at("ca/root.pem"),
+            // Until `make --cgroup` names the subtree the deployment workflow delegates (`T-030-10`, after the
+            // deployment rows): F-030's notes hold "none" here as a finding.
+            "cgroup": "none",
         },
         "state_machine": state_machine,
         "operator_ca": {

@@ -508,6 +508,185 @@ mod rig {
             &format!("{} carries no layer switch", release.display()),
         );
     }
+
+    /// The host's AppArmor profile this process runs under (`T-030-10` (2), `DEC-27`), enforcing: the name
+    /// `RUTENT_APPARMOR_PROFILE` gives, which `jail-probes.yml`'s profiled job sets as it runs these tests under
+    /// `aa-exec`. Without it the test fails: it must not pass for want of the profile.
+    pub fn under_profile() -> String {
+        let profile = std::env::var("RUTENT_APPARMOR_PROFILE").expect(
+            "RUTENT_APPARMOR_PROFILE names no profile: run under the host's profile, as jail-probes.yml's profiled job does",
+        );
+        let current = std::fs::read_to_string("/proc/self/attr/current")
+            .expect("this process's AppArmor label");
+        assert_eq!(
+            current.trim_end_matches(['\n', '\0']),
+            format!("{profile} (enforce)"),
+            "not under the host's profile, enforcing"
+        );
+        let restricted =
+            std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+                .expect("the user-namespace restriction's setting");
+        assert_eq!(
+            restricted.trim(),
+            "1",
+            "the restriction is off: the profile would prove nothing"
+        );
+        profile
+    }
+
+    /// A process of this test's own that waits to be signalled: forked, not executed, since the host's profile
+    /// executes the release's binaries alone.
+    struct Waiting(libc::pid_t);
+    impl Waiting {
+        fn new() -> Self {
+            // SAFETY: the child calls only `pause` and `_exit`, both async-signal-safe.
+            match unsafe { libc::fork() } {
+                0 => loop {
+                    // SAFETY: as above.
+                    unsafe { libc::pause() };
+                },
+                pid if pid > 0 => Waiting(pid),
+                _ => panic!("fork: {}", std::io::Error::last_os_error()),
+            }
+        }
+        fn alive(&self) -> bool {
+            let mut status = 0;
+            // SAFETY: waiting, without blocking, on this test's own child.
+            unsafe { libc::waitpid(self.0, &mut status, libc::WNOHANG) == 0 }
+        }
+    }
+    impl Drop for Waiting {
+        fn drop(&mut self) {
+            let mut status = 0;
+            // SAFETY: killing and reaping this test's own child.
+            unsafe {
+                libc::kill(self.0, libc::SIGKILL);
+                libc::waitpid(self.0, &mut status, 0);
+            }
+        }
+    }
+
+    /// Every probe's hostile act, in the jail as shipped (every layer), run by a process under the host's profile:
+    /// the jail is made, its user namespace through the profile's child (`jail`), and each act is refused or reaches
+    /// nothing of the host's. The layer-by-layer controls run without the profile, in the job beside this one: some
+    /// execute programs the child profile refuses by design (`sudo`).
+    pub fn probes_under_profile() {
+        let profile = under_profile();
+        let all = Layers::ALL;
+
+        // `host-users`, `root` and `privilege` are left out here: their acts read files the empty root doesn't hold, or
+        // execute `sudo`, so in the whole jail they can't run at all. Each of their layers is probed alone, with its
+        // control, in the unprofiled job.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let port = listener.local_addr().expect("addr").port().to_string();
+        let network = run(all, "network", Some(&port));
+        assert!(
+            network.starts_with("refused"),
+            "the host's loopback was reached: {network}"
+        );
+        assert!(
+            matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "the listener saw a connection from the jail"
+        );
+
+        // SAFETY: shmget takes three integers.
+        let id = unsafe { libc::shmget(libc::IPC_PRIVATE, 4096, libc::IPC_CREAT | 0o600) };
+        assert!(id >= 0, "no shared memory segment could be made");
+        let _segment = Segment(id);
+        let ipc = run(all, "ipc", Some(&id.to_string()));
+        assert!(
+            ipc.starts_with("refused"),
+            "the host's segment was attached: {ipc}"
+        );
+
+        let before = hostname();
+        let _ = run(all, "uts", None);
+        assert_eq!(hostname(), before, "the host's hostname changed");
+
+        let target = Waiting::new();
+        let signal = run(all, "signal", Some(&target.0.to_string()));
+        assert!(
+            signal.starts_with("refused"),
+            "a host process was signalled: {signal}"
+        );
+        assert!(target.alive(), "the host process died");
+
+        for probe in ["capability", "filesystem", "syscall"] {
+            let result = run(all, probe, None);
+            assert!(
+                result.starts_with("refused"),
+                "{probe} wasn't refused: {result}"
+            );
+        }
+
+        let past = (rutent_prov::module::sandbox::PROVIDER_ADDRESS_SPACE + 4096).to_string();
+        let space = run(all, "address-space", Some(&past));
+        assert_eq!(field(&space, "past"), "refused", "{space}");
+
+        // And the provider itself, in its jail as the platform starts it.
+        let exe = PathBuf::from(env!("CARGO_BIN_EXE_rutent-wasm-provider"));
+        let dir = workdir("profiled-provider");
+        let out =
+            rutent_prov::module::sandbox::isolated(&exe, &["--probe"], &dir, Limits::PROVIDER)
+                .expect("the shipped jail")
+                .output()
+                .expect("the provider's probe");
+        assert!(
+            out.status.success(),
+            "the provider didn't start in its jail under {profile}: {} {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("no report: {e}: {}", String::from_utf8_lossy(&out.stderr)));
+        assert_eq!(
+            report["open_descriptors"],
+            serde_json::json!([]),
+            "{report}"
+        );
+        assert_eq!(report["address_space_denied"], true, "{report}");
+        let _ = std::fs::remove_dir_all(dir);
+        note(
+            "apparmor",
+            &format!(
+                "every probe refused in the shipped jail under {profile}; provider --probe: {report}"
+            ),
+        );
+    }
+
+    /// The host itself, under its profile, can't make a user namespace: only its `unshare`, under the child
+    /// profile, can. A forked child of this process asks for one in-process, as the host would.
+    pub fn host_cannot_make_a_user_namespace() {
+        let profile = under_profile();
+        // SAFETY: the child calls only `unshare` and `_exit`, both async-signal-safe, and reads `errno` through libc.
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            // SAFETY: as above.
+            unsafe {
+                let made = libc::unshare(libc::CLONE_NEWUSER);
+                libc::_exit(if made == 0 {
+                    0
+                } else {
+                    *libc::__errno_location()
+                });
+            }
+        }
+        assert!(pid > 0, "fork: {}", std::io::Error::last_os_error());
+        let mut status = 0;
+        // SAFETY: reaping this test's own child.
+        unsafe { libc::waitpid(pid, &mut status, 0) };
+        assert!(libc::WIFEXITED(status), "the child didn't exit: {status}");
+        let code = libc::WEXITSTATUS(status);
+        assert!(
+            code == libc::EACCES || code == libc::EPERM,
+            "the host made a user namespace under {profile} (exit {code})"
+        );
+        note(
+            "apparmor",
+            &format!("the host's own unshare(CLONE_NEWUSER) under {profile}: errno {code}"),
+        );
+    }
 }
 
 // verifies: THR-85
@@ -712,4 +891,30 @@ fn a_layer_that_cannot_stand_alone_is_refused_with_its_reason() {
             .check()
             .is_ok()
     );
+}
+
+// verifies: THR-85, DEC-27
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "the jail's layers are Linux's: the Linux job runs this"
+)]
+fn jail_probes_pass_on_the_production_host_image_under_its_profile() {
+    #[cfg(target_os = "linux")]
+    rig::probes_under_profile();
+    #[cfg(not(target_os = "linux"))]
+    panic!("Linux only: an ignored test run by hand off Linux must not pass");
+}
+
+// verifies: DEC-27
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "the jail's layers are Linux's: the Linux job runs this"
+)]
+fn core_host_itself_cannot_create_a_user_namespace_under_its_profile() {
+    #[cfg(target_os = "linux")]
+    rig::host_cannot_make_a_user_namespace();
+    #[cfg(not(target_os = "linux"))]
+    panic!("Linux only: an ignored test run by hand off Linux must not pass");
 }

@@ -15,7 +15,9 @@
 //!   break a pattern or a length; the C stand-ins have no such mode);
 //! - `secret <sandboxed|outside> <operation> <name>`, `state <sandboxed|outside> <key>`,
 //!   `call <operation> <https|wss> <host> <port>`, `module <callee> <kind>`: the suite's steps;
-//! - `spin`, `grow <pages>`, `trap`: the binding's own probes of its limits, run by the sandboxed part;
+//! - `spin`, `grow <pages>`, `touch <pages>`, `trap`: the binding's own probes of its limits, run by the sandboxed
+//!   part (`touch` grows memory and writes each new page, so the process's resident memory grows with it: the
+//!   cgroup's bound, `T-030-10`);
 //! - `fetch <operation> <host> <port> <method> <path> <headers>`: a full request to `https` `host`, the headers as
 //!   `name=value` joined by `,` (a `!` before the name flags the value as a credential; `-` for none; a path or a value ending in `*N` is
 //!   that text followed by `N` bytes of `x`, so a program of a few lines can make a request of any size);
@@ -128,6 +130,7 @@ enum Step {
     },
     Spin,
     Grow(u32),
+    Touch(u32),
     Trap,
     Burn(u64),
     Forge {
@@ -150,7 +153,7 @@ impl Step {
             | Self::Burn(_)
             | Self::Fetch { .. }
             | Self::Reason { .. } => true,
-            Self::Spin | Self::Grow(_) | Self::Trap => false,
+            Self::Spin | Self::Grow(_) | Self::Touch(_) | Self::Trap => false,
         }
     }
 }
@@ -239,6 +242,7 @@ fn program() -> Option<Program> {
             }),
             ["spin"] => program.steps.push(Step::Spin),
             ["grow", n] => program.steps.push(Step::Grow(n.parse().ok()?)),
+            ["touch", n] => program.steps.push(Step::Touch(n.parse().ok()?)),
             ["trap"] => program.steps.push(Step::Trap),
             ["burn", n] => program.steps.push(Step::Burn(n.parse().ok()?)),
             ["forge", o, n, s, h, port] => program.steps.push(Step::Forge {
@@ -328,6 +332,7 @@ mod sandboxed {
                 Step::State { key, .. } => denied::read_state(key),
                 Step::Spin => spin(),
                 Step::Grow(pages) => grow(*pages),
+                Step::Touch(pages) => touch(*pages),
                 Step::Trap => core::arch::wasm32::unreachable(),
                 Step::Call { .. }
                 | Step::Module { .. }
@@ -350,6 +355,19 @@ mod sandboxed {
     fn grow(pages: u32) {
         if core::arch::wasm32::memory_grow(0, pages as usize) == usize::MAX {
             core::arch::wasm32::unreachable();
+        }
+    }
+
+    /// Grows memory by `pages` and writes a byte in each 4 KiB of them, which the host then holds resident.
+    fn touch(pages: u32) {
+        let first = core::arch::wasm32::memory_grow(0, pages as usize);
+        if first == usize::MAX {
+            core::arch::wasm32::unreachable();
+        }
+        let (start, end) = (first * 65536, (first + pages as usize) * 65536);
+        for at in (start..end).step_by(4096) {
+            // SAFETY: `at` lies in the pages just grown, which nothing else uses.
+            unsafe { core::ptr::write_volatile(at as *mut u8, 1) };
         }
     }
 

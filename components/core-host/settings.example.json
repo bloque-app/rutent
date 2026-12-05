@@ -39,7 +39,8 @@
     "staging": { "staged": { "share_percent": 10, "window_seconds": 86400, "minimum_operations": 100 } },
     "proxy": "/etc/rutent/proxy.json",
     "tokens": {},
-    "egress_roots": "/etc/rutent/egress-roots.pem"
+    "egress_roots": "/etc/rutent/egress-roots.pem",
+    "cgroup": { "root": "/sys/fs/cgroup/rutent.slice/core-host", "memory_bytes": 1073741824, "cpu_quota_us": 50000, "cpu_period_us": 100000, "pids": 64 }
   },
   "state_machine": {
     "served": { "program": "/usr/lib/rutent/rutent-stm-vos-serve", "args": ["/var/lib/rutent/stm", "3"] }

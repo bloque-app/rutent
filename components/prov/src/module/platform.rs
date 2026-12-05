@@ -529,6 +529,8 @@ pub struct Platform<W: World> {
     start_deadline: Duration,
     clock: Arc<dyn OperationClock>,
     stderrs: Stderrs,
+    /// The subtree each provider's process gets a cgroup of its own under, where the host has one (`T-030-10`).
+    cgroups: Option<crate::module::cgroup::Cgroups>,
     bounds: Bounds,
     /// What each provider has used inside the top-level operation in flight, which ends with it.
     tree: BTreeMap<String, Usage>,
@@ -612,6 +614,7 @@ impl<W: World> Platform<W> {
             start_deadline: START_DEADLINE,
             clock: Arc::new(Monotonic),
             stderrs: Stderrs::default(),
+            cgroups: None,
             bounds: Bounds::DEFAULT,
             tree: BTreeMap::new(),
             call_budget: MIN_CALL_BUDGET,
@@ -1114,6 +1117,12 @@ impl<W: World> Platform<W> {
         self.measurement_cap = cap;
     }
 
+    /// Puts each provider's process started from now on in a cgroup of its own under `cgroups` (`T-030-10` (1)):
+    /// its memory, CPU over time and processes bounded, so a provider at its bound is slowed or stopped alone.
+    pub fn set_cgroups(&mut self, cgroups: crate::module::cgroup::Cgroups) {
+        self.cgroups = Some(cgroups);
+    }
+
     /// Sets how many children's standard errors the platform keeps, the newest.
     pub fn set_stderr_capacity(&mut self, capacity: usize) {
         if let Ok(mut log) = self.stderrs.lock() {
@@ -1229,7 +1238,7 @@ impl<W: World> Platform<W> {
             code.outside.value.as_str().to_owned(),
         ];
         // A process that fails to start is dropped, which kills it.
-        let process = ProviderProcess::spawn(
+        let process = ProviderProcess::spawn_in(
             &self.paths,
             &self.workdir,
             provider,
@@ -1237,6 +1246,7 @@ impl<W: World> Platform<W> {
             [&admitted[0], &admitted[1]],
             &self.stderrs,
             self.start_deadline,
+            self.cgroups.as_ref(),
         )
         .ok()?;
         keep_last(

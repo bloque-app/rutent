@@ -1462,3 +1462,87 @@ paths do (Q4). Until then the deployment's report names no provider, and each pi
 
 **Rule-off.** With the platform reading no older version, the one-setting test and `T-020-54`'s
 `platform_admits_a_release_assertion_under_an_older_version_only_before_its_cutover` went red.
+
+## T-030-10: the production host's hardening (partial)
+
+Built by builder C, next after T-030-06 (the engineer, 2026-12-04). Its plan and the milestone reviewer's rulings are
+in `agents/builder-c/T-030-10-plan.md`.
+
+### R-FUZZ: accepted for v0 (`m4-fuzz`)
+
+`F-025`'s fuzzing verdict (R-FUZZ) asked for a coverage-guided fuzzer of the admitting compiler, run with `F-030`'s
+hardening. The owner accepted its absence for v0 on the form on 2026-12-01 (`m4-fuzz`). The nightly fuzzing of the
+admitting compiler is written as an `F-013` row with `M5`'s tables. This is the record of that acceptance for the
+release record (`T-034-02`): v0 ships with the admitting compiler fuzzed by `F-025`'s corpus runs and the
+property-based suites, not by a guided fuzzer.
+
+### (1) The cgroup per provider process
+
+- `rutent-prov`'s `module::cgroup` opens a cgroup v2 subtree delegated to the host. The host moves itself into a leaf
+  of its own, `host`, and turns the memory, cpu and pids controllers on for the root's children.
+- Each provider's process gets a child cgroup with `memory.max`, `memory.oom.group`, `cpu.max` and `pids.max`. It
+  joins that cgroup between `fork` and `exec`, so its program never runs outside it, and the cgroup is removed once
+  the process has ended. A process whose cgroup can't be made or joined isn't started.
+- The core host's settings require `platform.cgroup`: either `"none"` or `{root, memory_bytes, cpu_quota_us,
+  cpu_period_us, pids}`. The bounds default to 1 GiB, 50 ms in each 100 ms, and 64 tasks (the milestone reviewer's
+  ruling, Q2); `T-033-01`'s runbook names them. A host never runs its providers unbounded by omission: a missing
+  field is refused on every platform, so on Linux the host doesn't start without a subtree unless the settings say
+  `"none"` (ruling Q1).
+- **`"none"` in a test or production deployment's settings is a finding**, as with `apart_from` (ruling Q1). The core
+  host's test support says `"none"`: its providers' cgroups are tested in `rutent-prov` under a delegated subtree.
+  Until `make --cgroup` lands, the standalone deployment's `make` also writes `"none"`. That is this row's open finding,
+  closed when the deployment workflow delegates a subtree and `make` names it.
+- The row's two tests are in `components/prov/tests/module_cgroup.rs`. They run on Linux under a subtree that a
+  `ci.yml` step delegates to the runner's user, with the step's shell in a leaf of its own under it. The memory test
+  lowers the provider's `memory.max` to 4 MiB above what it holds once started, and its stand-in writes 12 MiB
+  (`touch`, the Rust stand-in's new step). The kernel's kill shows in the subtree's `memory.events`, and the other
+  provider answers before and after. The CPU test spins a provider at the default quota on a clock that stands still:
+  the kernel counts its periods throttled, its share of a CPU stays within the quota, and the other provider's next
+  operation is throttled in none. Children get no swap (`memory.swap.max` 0), so a runner with swap stops the process
+  at its bound instead of paging it out. Off Linux, and without `RUTENT_TEST_CGROUP`, the tests say they didn't run;
+  CI's `RUTENT_TEST_CGROUP_REQUIRED` fails them instead.
+
+### (2) AppArmor (`DEC-27`)
+
+The production host's profiles are in `deployment/apparmor/rutent`, installed as `/etc/apparmor.d/rutent`. They
+keep Ubuntu's restriction on unprivileged user namespaces on, and lift it only for the hosts' jails.
+
+- **What the runner showed.** A scratch run (47416768853, a branch never merged) tried both forms on ubuntu-24.04
+  with `kernel.apparmor_restrict_unprivileged_userns=1`. A host profile with `flags=(unconfined)` ignores the `Cx`
+  transition, so its `unshare` is refused too. An enforcing host profile without `userns` is refused an in-process
+  `unshare(CLONE_NEWUSER)`, while its `unshare`, under a child profile with `userns`, makes the full jail. The child
+  can't execute a program outside its list.
+- **The profiles.**
+  - Each host's own profile is enforcing and has no `userns` rule. It may read and write files, use the network,
+    signal its children and read their `/proc`, and execute only the release's binaries (`@{rutent_bin}/**`).
+  - `unshare` runs only under the child profile `jail` (`Cx`). That child holds `userns` and what the jail does
+    inside its namespaces: its capabilities there, mounts, and the pivot to an empty root.
+  - `jail` executes only the jailed programs. For the core host those are the compiler and the provider; for the
+    reader host, its readers.
+  - The milestone reviewer's conditions on Q3 hold: `userns` is in the child profile alone, the child allows only the
+    jail's exec, and a probe shows the host itself can't make a user namespace.
+- **CI** (`jail-probes.yml`, job `under-profile`):
+  - The sysctl stays at 1. The job loads a copy generated from the shipped file, in which only `@{rutent_bin}` (the
+    build's directory) and the core host's jailed programs (plus the probe binary) change.
+  - The step fails if the substitution changes any other line, so the two can't drift (the milestone reviewer's
+    condition).
+  - Two tests then run under `aa-exec -p rutent-core-host`:
+    - `jail_probes_pass_on_the_production_host_image_under_its_profile` runs every probe whose act can run in the
+      jail as shipped (all layers). Each act is refused or reaches nothing of the host's: network, IPC, hostname,
+      signal, capability, filesystem, system call, and address space. The provider's own `--probe` reports no
+      descriptor and its address space bounded.
+    - `core_host_itself_cannot_create_a_user_namespace_under_its_profile` has a forked child of the host call
+      `unshare(CLONE_NEWUSER)`, which is refused.
+  - Both fail outside an enforcing profile, or with the restriction off.
+- **What stays in the unprofiled job.** The layer-by-layer controls stay in the existing jobs (`--skip
+  under_its_profile`). Some of them execute programs the child profile refuses by design, such as `sudo`.
+  `host-users`, `root` and `privilege` aren't run in the whole jail: their acts need files the empty root doesn't
+  hold.
+- **Not yet probed.** The reader host's profile isn't probed under the profile yet. Its readers' path is a release
+  layout (`@{rutent_bin}/readers/*`) that CI's build doesn't have. The record goes to `T-033-05`.
+
+### Still to build
+
+- (1) `make --cgroup`, and the deployment workflow's delegated subtree.
+- (2) The reader host's jail probed under its own profile.
+- (3) `T-025-03`'s scan of the deployment's stores after a full run.

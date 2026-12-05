@@ -84,6 +84,47 @@ fn core_host_refuses_a_settings_file_with_an_unknown_field() {
         }),
         "the staging left out: there is no default"
     );
+    // The providers' cgroup (`T-030-10`): required, so a host never runs them unbounded by omission; "none" said
+    // explicitly, or a delegated subtree, its bounds defaulting.
+    assert!(
+        refused(&|s| {
+            s["platform"]
+                .as_object_mut()
+                .expect("an object")
+                .remove("cgroup");
+        }),
+        "the cgroup left out: \"none\" is said, never assumed"
+    );
+    assert!(
+        refused(&|s| s["platform"]["cgroup"] = json!("off")),
+        "a word other than none"
+    );
+    assert!(
+        refused(&|s| s["platform"]["cgroup"] = json!({ "root": "/c", "swap": 0 })),
+        "a field of the cgroup's"
+    );
+    assert!(
+        refused(&|s| s["platform"]["cgroup"] = json!({ "root": "/c", "pids": 0 })),
+        "a bound of zero"
+    );
+    let mut delegated = valid.clone();
+    delegated["platform"]["cgroup"] = json!({ "root": "/c", "memory_bytes": 1024 });
+    match Settings::from_json(&delegated.to_string())
+        .expect("a delegated subtree reads")
+        .platform
+        .cgroup
+    {
+        rutent_core_host::settings::Cgroup::Delegated(d) => {
+            let bounds = d.bounds();
+            assert_eq!(bounds.memory_bytes, 1024);
+            assert_eq!(
+                (bounds.cpu_quota_us, bounds.cpu_period_us, bounds.pids),
+                (50_000, 100_000, 64),
+                "the others default"
+            );
+        }
+        other => panic!("not the delegated subtree: {other:?}"),
+    }
     // The host reads its settings from the file, and refuses the file as the parse does.
     let path = deployment.dir.join("unknown.json");
     let mut unknown = valid.clone();
