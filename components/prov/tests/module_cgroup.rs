@@ -159,9 +159,14 @@ fn provider_at_its_cpu_bound_over_time_is_slowed_alone() {
     let Some(root) = subtree("cpu") else {
         return;
     };
+    // A tight quota, 5 ms in each 100 ms: the spinner's fuel runs out after some milliseconds of CPU (13 ms on CI's
+    // runner, under the default's 50 ms), so the default's quota would never throttle a spinner that fast.
+    let bounds = Bounds {
+        cpu_quota_us: 5_000,
+        ..Bounds::DEFAULT
+    };
     let mut binding = binding("reserve");
-    binding
-        .set_cgroups(Cgroups::open(&root, Bounds::DEFAULT).expect("the delegated subtree opens"));
+    binding.set_cgroups(Cgroups::open(&root, bounds).expect("the delegated subtree opens"));
     let (steady, spinner) = ("steady-cgroup", "spinner-cgroup");
     install(
         &mut binding,
@@ -206,7 +211,7 @@ fn provider_at_its_cpu_bound_over_time_is_slowed_alone() {
         "the spinner was never throttled, over {took:?}"
     );
     let share = used as f64 / took.as_micros().max(1) as f64;
-    let quota = Bounds::DEFAULT.cpu_quota_us as f64 / Bounds::DEFAULT.cpu_period_us as f64;
+    let quota = bounds.cpu_quota_us as f64 / bounds.cpu_period_us as f64;
     assert!(
         share <= quota + 0.1,
         "the spinner used {share:.2} of a CPU over {took:?}, past its quota of {quota:.2}"
