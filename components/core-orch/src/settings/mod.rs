@@ -145,6 +145,11 @@ pub struct Targets<'a> {
     /// Left out, as `Targets::default()` leaves it, no cadence is refused here: a caller applying live settings passes
     /// it.
     pub tick_period_ms: Option<u64>,
+    /// The deployment's validity window for a price, in seconds (`T-030-16`): a live `price_refresh` cadence shorter than
+    /// it is refused, so each tuple appends at most one answer a window and the log can't grow without bound (the
+    /// engineer's ruling of 2026-12-03), and since the deployment refuses to start on such a cadence. Left out, as
+    /// `Targets::default()` leaves it, none is refused here: a caller applying live settings passes it.
+    pub price_validity_seconds: Option<u64>,
 }
 
 /// The catalogue's key for the router's tuple: an exchange where both ends are one node in two assets, a reserve where
@@ -752,6 +757,17 @@ fn apply_one(setting: &OperatorSetting, targets: &mut Targets<'_>) -> Result<(),
                 return Err(format!(
                     "the {} cadence of {} s is shorter than the timer's period of {period_ms} ms: lower the period in the core host's settings first",
                     named.name(),
+                    seconds.get()
+                ));
+            }
+            // The price refresh's cadence is never shorter than a price's validity window (`T-030-16`).
+            if provider.is_none()
+                && Job::named(job.as_str()) == Some(Job::PriceRefresh)
+                && let Some(window) = targets.price_validity_seconds
+                && seconds.get() < window
+            {
+                return Err(format!(
+                    "the price_refresh cadence of {} s is shorter than a price's validity window of {window} s",
                     seconds.get()
                 ));
             }
