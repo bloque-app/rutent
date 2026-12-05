@@ -13,7 +13,7 @@
 //! never holds, and checks the seal on resume ([`Sealer`]). That stops a forged peer list from steering the reader to
 //! an attacker's peers. A state whose seal fails, or whose genesis isn't the pinned one, is discarded whole.
 //!
-//! The state sits in a directory of the reader's own, which only the reader may write ([`Role::STATE_DIRECTORY`] in
+//! The state sits in a directory of the reader's own, which only the reader may write (`Role::STATE_DIRECTORY` in
 //! the host's jail).
 
 use std::fs;
