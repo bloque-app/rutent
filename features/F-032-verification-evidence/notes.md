@@ -105,9 +105,11 @@ later parts and `T-030-02`'s end-to-end order land; the internal ones stay in-pr
 
 - `core killed mid order on the deployment carries the order on after its restart` and `provider process killed mid
   segment on the deployment leaves no effect without its record`: an order, and a provider process, which starts with a
-  release the platform admits (`T-030-16`). The supervisor kills only the core host, the reader host and the key store;
-  a provider process, a child of the core host's platform, and a VOS replica, a child of the core host, need a verb of
-  their own.
+  release the platform admits (`T-030-16`). The supervisor ends either alone, the core host running on: a VOS
+  replica by `kill-replica`, and a provider's process by `kill-provider`, each a child in the core host's process
+  group (the engineer's go-ahead of 2026-12-04). `kills.rs` kills replica 3 on the deployment and finds the core host
+  on the other two taking a call; `kill-provider` refuses there, since no provider's process runs until the platform
+  admits a release.
 - `reader host killed mid question leaves the segment unread and grades nothing down`: a segment in flight and a reader
   the reader host runs (`T-030-07`, `T-031-02`); the reader host runs none.
 - `evm reader answers final at its depth against a live evm test network through the deployments reader host`: the
