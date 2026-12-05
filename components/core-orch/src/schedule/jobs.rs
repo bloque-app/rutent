@@ -221,6 +221,12 @@ pub trait Ports {
     ///
     /// Why it stopped.
     fn run_checkpoints(&mut self) -> Result<usize, String>;
+    /// Refreshes the prices Core quotes from ([`crate::rounds::prices::refresh`]); each tuple's refresh. A deployment
+    /// that sources no prices this way (the scenario assembly, which builds its prices from its stand-ins) refreshes
+    /// none.
+    fn refresh_prices(&mut self) -> Vec<crate::rounds::prices::Refreshed> {
+        Vec::new()
+    }
     /// What the log took reaches the state machine.
     fn fed(&mut self);
 
@@ -1469,6 +1475,10 @@ impl Duties for Jobs<'_> {
 
     fn checkpoints(&mut self) -> Result<usize, String> {
         self.ports.run_checkpoints()
+    }
+
+    fn refresh_prices(&mut self) -> Vec<crate::rounds::prices::Refreshed> {
+        self.ports.refresh_prices()
     }
 }
 

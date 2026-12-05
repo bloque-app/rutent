@@ -404,6 +404,7 @@ pub fn reopen(
         readers: None,
         // A cadence taken earlier is the operator's: the deployment's own start-up check holds its timer to it.
         tick_period_ms: None,
+        price_validity_seconds: None,
     });
     segments.set_record_retry_seconds(schedule.cadences().of(super::Job::PublishersRecords));
     // 7. A lifecycle effect's missing result, and the erasures decided and done.

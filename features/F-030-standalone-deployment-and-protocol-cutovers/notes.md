@@ -944,6 +944,122 @@ Fixtures (`contracts/core-internal/fixtures/admission/`):
 The README's row and the 3.0.0 changelog say the same. **Rule-off:** with an order-free question answered by nothing,
 the admitted fixture went red (`every_relation_of_the_citation_table_holds_and_breaks_as_its_cases_say`).
 
+### Part 3: the prices Core quotes from
+
+The engineer's rulings: 2026-12-03 (b), and 2026-12-04 items 7 to 9 and 12(2) (`agents/builder-b/RULING-T-030-16.md`).
+
+- **`price_refresh`**, a new job on Core's schedule (`Job::PriceRefresh`; default cadence an hour, the operator's
+  `cadence` setting as for any other job). It runs before the order run, whose recalculations quote from the prices. It
+  counts as run whatever its answers came to: a tuple that wasn't refreshed keeps its last price until it lapses, and is
+  asked again at the next cadence, never every tick, so each tuple appends at most one answer a cadence.
+- **The refresh is Core's** (`components/core-orch/src/rounds/prices.rs`, `refresh`; `T-020-06`'s module, which the
+  PLAN hunk names). It asks each tuple the snapshot advertises whose dry run needs neither a session nor an input: a
+  reserve's deposit, a ramp's transfer, an exchange's conversion, whose terms require no input. A withdrawal's dry run
+  carries the holder's session, and a tuple whose terms require inputs needs an order's own: both are priced at the
+  quote instead (items 8 and 12(2), below). Each question:
+  - is its own transaction, drawn fresh and never one Core asked under;
+  - is asked at the tuple's smallest band;
+  - is signed with the operator key and appended about that transaction alone, with no order (the ruling's (b));
+  - has its answer appended about the same transaction, before Core quotes from it.
+
+  An answer prices its tuple only where it is the answer to Core's own question, its maker's key binds it now
+  (`bind_statement`: a key of the provider's accepted advertisement, under a grant in force), its maker is the tuple's
+  own provider, it is an accepted dry run, and it is still valid. Every other answer is kept as the log records it and
+  prices nothing. The price is the answer's fee formula from its signed terms (else its fee at the amount asked, flat),
+  its rate where it is an exchange's, and its declared settlement time.
+- **`PriceBook`** (same file) holds each tuple's last such price until the earlier of its answer's `valid_until` and its
+  `made_at` plus `prices.validity_seconds`, then quotes from nothing for it. The core host holds one
+  (`CoreHost::prices`) and hands intake and the recalculations the prices in force now (`current_prices`); none, where
+  Core's clock can't be read. No price comes from the settings or a constant.
+- **The cadence floor.** A live `price_refresh` cadence below `prices.validity_seconds` is refused, as a `failed`
+  result (core-orch's cadence setting, `Targets::price_validity_seconds`, which the host passes), and so is a start whose
+  cadence, the log's or the default, is below it (`StartRefused::PriceRefresh`).
+
+  The floor allows a cadence equal to the window, the default (an hour each). There a price lapses at the window just
+  as the next refresh is due, and a tick runs that refresh only once its job is due and the tick comes round. So for a
+  few seconds each cycle, from the lapse to the next tick that refreshes, the tuple is quoted from nothing and the
+  router cuts it. That is the trade of item 7: a price never outlives the window. No setting closes the gap under that
+  floor: closing it would need a cadence shorter than the window, which the floor refuses, live and at start (the row
+  review of #431, a remark; the wording corrected by its second L1).
+- **Settings:** `prices { validity_seconds }`. It's optional and defaults to an hour, the job's default cadence, so
+  settings that name no window still start. `rutent-standalone make` writes it, an hour (the engineer's rule of
+  2026-12-04: a part that adds a core-host setting updates `deployment/standalone/src/make.rs` in the same change; an
+  edit outside the row's `Edits`, in `T-030-02`'s code), and CI's `deployment-settings` job checks what it writes.
+- **A tuple whose terms require inputs, priced at the quote** (item 12(2), item 8 generalised;
+  `components/core-orch/src/rounds/mod.rs`, `Run::price_at_quote`, which #393's `Run::price_withdrawals` became). A
+  standing dry run carries no order's inputs, so the refresh asks no such tuple. In the same pass as the origin reserve's
+  withdrawal, before the shortlist, the order asks each such tuple the snapshot advertises, where it holds every input
+  the tuple's terms require, its dry run with the order's own inputs, at the tuple's smallest band, under item 8's
+  conditions:
+  - only once the order has opened, past intake's checks;
+  - charged first as fanned-out work, together with the withdrawal's, within the caller's bound;
+  - each its own fresh transaction, signed and logged about the order before it is sent;
+  - priced from an answer as the refresh prices (`prices::price_of`, which #393's `withdrawal_price` folded into: a
+    withdrawal is priced only from the catalogue's yes, as before), for this routing alone, never kept or reused.
+
+  The answer prices the step and doesn't confirm it: a shortlisted tuple is asked again after the shortlist, as every
+  shortlisted tuple is. A tuple whose required inputs the order doesn't hold isn't asked and stays unpriced, and the
+  router cuts it as before. A routing with no user present (a part recalculated) asks no withdrawal here, as before,
+  but does ask a tuple needing its order's inputs: the inputs are the order's, not the session's.
+
+**Readings (reversible).**
+- **Which tuples are asked at the quote:** every tuple of the snapshot needing inputs the order holds, not only those
+  the route could use: Core doesn't know the route before the shortlist. The fan-out charge bounds them. Intake sets the
+  beneficiary's address from the destination (`DESTINATION_INPUT`), so a tuple requiring only that is asked for every
+  order.
+- **Asked at the tuple's smallest band**, as the refresh asks, and not at the order's amount: the amount entering a
+  step past the first isn't known before the route is. A price is a fee formula, the same at any amount within the
+  bands.
+- The book isn't rebuilt from the log on reopen. The first tick after a start refreshes; until then, the tuples are
+  quoted from nothing. A restart within a window can add one answer to that window.
+- A failed refresh is the operator's to see in the round (`Round::prices`, each tuple's `Refreshed`). Raising it as a
+  signal after a bound is `T-033-02`'s.
+
+**What part 3 doesn't test on the core host yet, and why.** A provider's module answers a dry run only once a release
+of it is admitted, and the catalogue leaves out of the snapshot a tuple whose provider has none. So the core host's own
+run of a refresh that prices waits for part 4's stand-in release, as part 1's success-path tests do. Core's refresh is
+tested now on Core's simulated providers.
+
+**Part 3's tests.**
+- `components/core-orch/tests/prices.rs`:
+  - `granted_tuple_is_priced_from_its_providers_signed_dry_run` (no withdrawal asked; question and answer about their
+    own transaction, no order);
+  - `tuple_with_no_valid_dry_run_answer_is_quoted_from_nothing`;
+  - `dry_run_answer_the_log_cant_attribute_to_its_provider_is_not_quoted_from` (kept all the same);
+  - `dry_run_answer_signed_by_another_granted_provider_is_not_quoted_from` (signed with a key the log binds to that
+    other provider; its own tuple still priced);
+  - `dry_run_answer_about_another_transaction_of_its_provider_is_not_quoted_from` (its provider's answer about the
+    transaction it was asked before; the earlier price stands);
+  - `tuple_whose_dry_run_fails_is_quoted_from_its_last_valid_answer_and_then_from_nothing`;
+  - `price_lapses_at_the_validity_window_before_its_answers_validity`;
+  - `tuple_whose_terms_require_inputs_isnt_refreshed` (item 12(2); the other five run on the reserve fixture with its
+    deposit's required input cleared).
+- `components/core-orch/tests/intake_input_price.rs` (item 12(2), through intake's quote, on a deployment whose deposit
+  also requires a `memo` and with no standing price):
+  - `tuple_needing_the_orders_inputs_is_priced_with_them_and_the_route_quoted` (asked with the order's memo, then
+    again after the shortlist; a second order asked again under its own transactions; no price kept);
+  - `tuple_whose_inputs_the_order_lacks_stays_unpriced` (never asked; the order isn't quoted).
+  - #393's four tests in `intake_withdrawal_price.rs` still pass on the shared pass.
+- `components/core-host/tests/prices.rs`: `price_refresh_cadence_shorter_than_an_answers_validity_is_refused` (live, a
+  restart, at start on the log's cadence and on the default).
+- `components/core-host/tests/grants.rs`: `granted_tuple_whose_module_answers_nothing_is_quoted_from_nothing` (the
+  tick runs the refresh; nothing priced).
+
+**Part 3's rule-offs.** Each rule was switched off alone and the tests run; the restored tree was green.
+
+| Rule switched off | Tests that went red |
+|---|---|
+| a live cadence below the window refused | `price_refresh_cadence_shorter_than_an_answers_validity_is_refused` |
+| a start on a cadence below the window refused | the same |
+| an answer priced only where its maker's key binds it | `dry_run_answer_the_log_cant_attribute_to_its_provider_is_not_quoted_from` |
+| an answer priced only where its maker is the tuple's provider | `dry_run_answer_signed_by_another_granted_provider_is_not_quoted_from` |
+| an answer priced only where it answers the transaction asked | `dry_run_answer_about_another_transaction_of_its_provider_is_not_quoted_from` |
+| a price lapsing at the window | `price_lapses_at_the_validity_window_before_its_answers_validity` |
+| only the dry runs that take no session asked | all five of core-orch's price tests |
+| the refresh skips a tuple needing inputs | `tuple_whose_terms_require_inputs_isnt_refreshed` |
+| a tuple needing inputs priced at the quote | `tuple_needing_the_orders_inputs_is_priced_with_them_and_the_route_quoted` |
+| only where the order holds every input the tuple requires | `tuple_whose_inputs_the_order_lacks_stays_unpriced` |
+
 ## T-030-14: the deployment's live calls and settings
 
 Built by builder A, after `T-030-15` (#386) and `T-030-04` (#385), which also edit `components/core-host/`.
