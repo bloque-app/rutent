@@ -240,6 +240,10 @@ jobs:
         run: cargo doc --manifest-path readers/kreivo/Cargo.toml --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
+      # The reader's own tests are in its workspace, which the root's `cargo test --workspace` never runs (the review
+      # agent's M1 on #446): without this step its tests, including the saved-state ones, run nowhere in CI.
+      - name: Test, Kreivo reader
+        run: cargo test --manifest-path readers/kreivo/Cargo.toml --locked
       # EXP-1's purpose-built store (T-007-02) is behind a feature, off by default, so the steps above don't build
       # it. These build, lint, document and test it with the feature on, real-kill and torn-tail tests included.
       - name: Lint, purpose-built store
