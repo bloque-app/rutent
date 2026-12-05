@@ -254,6 +254,10 @@ mod linux {
     /// (`T-030-07` (3), found on the deployment, where the release binary hardens itself; the tests' host doesn't). So
     /// the child is made dumpable for the open alone and undumpable again before it writes: its `exec` of the launcher,
     /// a moment later, makes it dumpable in any case, with nothing of the host's left in it.
+    ///
+    /// While the child is dumpable it holds a copy of the host's memory, keys resolved so far included, for the few
+    /// instructions of the open: a same-user process could attach in that window. Nothing else makes the host
+    /// dumpable, and this runs on the reader's own pre-exec path alone.
     fn kill_me_first() -> std::io::Result<()> {
         // SAFETY: prctl, open, write and close on plain integers, a NUL-terminated literal path and a byte buffer,
         // each async-signal-safe.

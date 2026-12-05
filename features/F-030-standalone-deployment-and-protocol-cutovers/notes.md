@@ -1392,6 +1392,23 @@ The fix: the child is made dumpable for the open alone and undumpable again befo
 launcher, a moment later, makes it dumpable in any case. `memory_bounded_by_the_host` now hardens its host first, as the
 release binary does, so it holds the launcher to the deployment's conditions.
 
+While the child is dumpable, the forked copy holds the host's memory, including any resolved keys, and a process of the
+same user could in principle attach to it. The window is the few instructions between `fork` and `exec` (the open, one
+`prctl`), and the write stays on the reader's own pre-exec path alone. This is the cost of the open, stated here; no
+other path made the host dumpable.
+
+On the deployment the EVM reader's pool never resolves, so `every listed reader at its memory bound fits the task and
+the kernel stops a reader before the host` can check there only the memory figures and the host's `oom_score_adj`, not
+a reader killed first. The in-process jail test (`memory_bounded_by_the_host`) holds the kill. The row stays partial
+on that until a reader that stays up runs on the deployment.
+
+**A restart writes while a listed network's reader is not started** (found by #445's review, where `restart.rs`
+failed on the log's digest). Core raises `reader-not-started` at each start for a listed network whose reader is not
+started, which is a write to the log. That is intended. The reader-host tests that list the run's reader now take it
+off the listing when they end (`Deployment::listing_the_reader`), so the restart test, which holds the log and its
+copies byte for byte, runs on a run with nothing listed. `listing_survives_the_core_hosts_restart` holds that the
+restart's one write is that raise.
+
 ## T-030-08: running REQ-PRT-2's and REQ-PRT-4's cutovers in production (partial)
 
 Built by builder C. The milestone reviewer's rulings of 2026-12-04 are in `agents/builder-c/T-030-08-RULING.md`.

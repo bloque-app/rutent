@@ -138,9 +138,22 @@ fn listing_survives_the_core_hosts_restart() {
     list["network"] = listed();
     let listed_answer = call(&mut host, "operator-login", "list_public_network", &list);
     assert!(listed_answer["done"].is_object(), "{listed_answer}");
+    let before = host.log().entries().len();
     drop(host);
 
     let mut host = CoreHost::start(&settings).expect("the second start");
+    // A start with a listed network whose reader is not started raises it (`reader-not-started`), once per start:
+    // that raise is the restart's one write, and a network not listed writes none (the deployment's restart test
+    // holds the log byte for byte, on a run with nothing listed).
+    assert_eq!(
+        host.log().entries().len(),
+        before + 1,
+        "the restart's writes"
+    );
+    assert!(
+        format!("{:?}", host.log().entries().last()).contains("ReaderNotStarted"),
+        "the restart's write is the raise of the reader not started"
+    );
     let mut delist = json!({ "role": "operator" });
     delist["network"] = json!({ "network": "evm-test" });
     let delisted = call(

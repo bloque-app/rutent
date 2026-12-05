@@ -115,7 +115,7 @@ fn reader_hosts_port_answers_cores_network_and_refuses_any_other() {
     let deployment = Deployment::from_env();
     deployment.up();
     let before = deployment.links_from_core().len();
-    let listed = deployment.list_the_reader();
+    let (listed, _unlist) = deployment.listing_the_reader();
     assert_eq!(
         listed["standing"], "not_started",
         "its pool never resolves: {listed}"
@@ -152,7 +152,7 @@ fn reader_host_sees_cores_own_address_through_the_deployments_path() {
     // Only the links this test's listing made: another test's probe with Core's own certificate is logged as a link
     // from Core that Core never opened (the row review of #426's remark).
     let before = deployment.links_from_core().len();
-    deployment.list_the_reader();
+    let _unlist = deployment.listing_the_reader();
     let links = deployment.links_from_core().split_off(before);
     assert!(!links.is_empty(), "Core's link reached the reader host");
     let opened: Vec<String> = deployment
@@ -183,7 +183,7 @@ fn reader_host_sees_cores_own_address_through_the_deployments_path() {
 fn reader_hosts_certificate_rotates_with_no_listing_change() {
     let deployment = Deployment::from_env();
     deployment.up();
-    deployment.list_the_reader();
+    let _unlist = deployment.listing_the_reader();
     let restart = |leaf: &str| {
         deployment.controlled("reader-host-cert", &[leaf]);
         deployment.controlled("restart", &["reader-host"]);
