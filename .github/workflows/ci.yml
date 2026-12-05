@@ -13,6 +13,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The one `ci` job builds the whole workspace, its tests and the purpose-built store's in one debug target, and full
+  # debug info filled the runner's disk at the last step (T-031-03, PR 374). Line tables keep backtraces' file and line
+  # numbers at a fraction of the size.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   ci:
@@ -71,7 +75,29 @@ jobs:
           RUTENT_RELEASE_PROVIDER: ${{ github.workspace }}/target/release/rutent-wasm-provider
         run: |
           set -o pipefail
-          cargo test --locked -p rutent-prov --features jail-layers --test jail_layers -- --test-threads=1 2>&1 \
+          # T-030-10: the two tests under the host's AppArmor profile run in `jail-probes.yml`'s profiled job.
+          cargo test --locked -p rutent-prov --features jail-layers --test jail_layers -- --test-threads=1 \
+            --skip under_its_profile 2>&1 | tee -a "$RUNNER_TEMP/test-results.txt"
+      # T-030-10: each provider's process in a cgroup of its own. The tests need a cgroup v2 subtree delegated to the
+      # runner's user, with the memory, cpu and pids controllers, and the test process in a leaf of its own under it:
+      # cgroup v2 lets a process move only where its writer owns the common ancestor's `cgroup.procs`, so each test can
+      # then move itself into a subtree of its own beside the leaf. `RUTENT_TEST_CGROUP_REQUIRED` makes a missing
+      # subtree fail the tests instead of skipping them.
+      - name: The providers' cgroups (T-030-10)
+        shell: bash
+        env:
+          RUTENT_TEST_CGROUP: /sys/fs/cgroup/rutent-test
+          RUTENT_TEST_CGROUP_REQUIRED: "1"
+        run: |
+          set -o pipefail
+          root="$RUTENT_TEST_CGROUP"
+          echo "+memory +cpu +pids" | sudo tee /sys/fs/cgroup/cgroup.subtree_control > /dev/null
+          sudo mkdir -p "$root"
+          echo "+memory +cpu +pids" | sudo tee "$root/cgroup.subtree_control" > /dev/null
+          sudo mkdir -p "$root/ci"
+          sudo chown -R "$(id -u):$(id -g)" "$root"
+          echo $$ | sudo tee "$root/ci/cgroup.procs" > /dev/null
+          cargo test --locked -p rutent-prov --test module_cgroup -- --test-threads=1 2>&1 \
             | tee -a "$RUNNER_TEMP/test-results.txt"
       # T-024-09: the requirement-to-evidence table (`conformance/evidence/v0-scope`), from the tags on the tests and
       # the results the Test step kept. `develop`, checked out beside the head, is what the scope file is compared
@@ -226,6 +252,20 @@ jobs:
             --features outside --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
+      # Kreivo's reader is a workspace of its own too (`readers/kreivo/`, `T-031-02`), with its own lock: it links
+      # `smoldot-light`, which the root lock never holds. This edit is a DEC-20 path.
+      - name: Format, Kreivo reader
+        run: cargo fmt --manifest-path readers/kreivo/Cargo.toml --all -- --check
+      - name: Lint, Kreivo reader
+        run: cargo clippy --manifest-path readers/kreivo/Cargo.toml --all-targets -- -D warnings
+      - name: Documentation check, Kreivo reader
+        run: cargo doc --manifest-path readers/kreivo/Cargo.toml --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+      # The reader's own tests are in its workspace, which the root's `cargo test --workspace` never runs (the review
+      # agent's M1 on #446): without this step its tests, including the saved-state ones, run nowhere in CI.
+      - name: Test, Kreivo reader
+        run: cargo test --manifest-path readers/kreivo/Cargo.toml --locked
       # EXP-1's purpose-built store (T-007-02) is behind a feature, off by default, so the steps above don't build
       # it. These build, lint, document and test it with the feature on, real-kill and torn-tail tests included.
       - name: Lint, purpose-built store
@@ -306,3 +346,34 @@ jobs:
           RUTENT_REDERIVE_REFERENCE: ${{ runner.temp }}/rederive/reference.txt
           RUTENT_REDERIVE_OUT: ${{ runner.temp }}/rederive/this-cpu.txt
           RUTENT_REDERIVE_REQUIRED: "1"
+
+  # The settings `rutent-standalone make` writes, held by the core host's own `check` on every change: a section the
+  # core host comes to require fails the change that adds it, not the deployment's run after it merges (the
+  # deployment's workflow runs only on pushes). `check` reads the settings and writes nothing; nothing of ours links
+  # the core host's crate (`T-030-01`), so the job runs both binaries.
+  deployment-settings:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: 1.98.0
+      - name: The core host and the deployment's command line
+        run: |
+          cargo build --locked -p rutent-core-host --bin rutent-core-host
+          cargo build --locked --manifest-path deployment/Cargo.toml -p rutent-standalone
+      - name: The settings make writes, on VOS and on the purpose-built store, checked by the core host
+        run: |
+          set -eu
+          work="$RUNNER_TEMP/settings"
+          stand="$work/stand-ins"
+          mkdir -p "$work/bin" "$stand"
+          for f in serve host-check vos agent.elf stm.elf; do : > "$stand/$f"; done
+          standalone_make() { deployment/target/debug/rutent-standalone make "$@" --bin "$work/bin" --key-store-image "key-store:0@sha256:00"; }
+          standalone_make "$work/vos" --stm-serve "$stand/serve" --stm-host-check "$stand/host-check" \
+            --vos-bin "$stand/vos" --vos-agent-elf "$stand/agent.elf" \
+            --stm-program-elf "$stand/stm.elf"
+          standalone_make "$work/purpose-built" --state-machine purpose-built
+          for run in vos purpose-built; do target/debug/rutent-core-host check "$work/$run/settings.json"; done

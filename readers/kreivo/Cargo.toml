@@ -1,0 +1,36 @@
+# Kreivo's reader (`T-031-02`, `DEC-28`): the Substrate network's reader service, one binary that the reader host
+# (`components/reader-host/`) spawns as a child process. It embeds a light client.
+#
+# LICENCE. This package links `smoldot-light`, from the `bloque-app/smoldot` fork, which is
+# GPL-3.0-or-later WITH Classpath-exception-2.0, so this package carries the same licence, and so do the binary and
+# image built from it. The owner ruled this on 2026-11-26 (item `smoldot-licence`): "as long as our core code keeps
+# permissive, we don't mind that the deployment model on top is copyleft". It is a workspace of its own with its own
+# lock, outside the root lock: no crate of the root workspace links smoldot, and `rutent-stm` and Core never do.
+# `licences/RECORD` names the exception.
+[package]
+name = "rutent-reader-kreivo"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later WITH Classpath-exception-2.0"
+publish = false
+
+[dependencies]
+rutent-contracts = { path = "../../contracts" }
+rutent-reader-host = { path = "../../components/reader-host" }
+# The light client, from the public fork at a pinned commit; `std` without `wasmtime`: the reader runs no runtime
+# of its own beyond what smoldot's interpreter does.
+smoldot-light = { git = "https://github.com/bloque-app/smoldot", rev = "67ad6c379d271be27b5cdd841dcf0d321668d30d", default-features = false, features = ["std"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.10"
+futures-channel = "0.3"
+futures-util = "0.3"
+smol = "2"
+pin-project = "1"
+event-listener = "5"
+futures-lite = "2"
+rand = "0.8"
+
+# A workspace of its own, so rutent's root lock never sees smoldot.
+[workspace]
+resolver = "3"

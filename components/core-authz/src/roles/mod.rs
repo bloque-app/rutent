@@ -151,6 +151,10 @@ pub enum Permission {
     /// An operator's login reading an order's recorded state and age, and nothing else of it, without a read
     /// permission (`REQ-ORD-5`). Asked by `T-021-02`'s read rule.
     ReadOrderState,
+    /// An operator's login reading the protocol version each provider's accepted advertisement is at, and when it was
+    /// made (core-internal's `Reads::AdvertisedVersions`), for the cutover runner's report (`REQ-PRT-4`, `T-030-08`), a
+    /// permission of its own. Asked by `T-021-02`'s read rule.
+    ReadAdvertisedVersions,
     /// An operator's login deciding a stuck order's outcome, delivered or handed on, naming its evidence: the decide
     /// step, a permission apart from the move's (`REQ-AUZ-4`, ADR-0011, `DEC-14`). Asked by `T-021-06`'s rule.
     DecideStuck,
@@ -202,6 +206,10 @@ pub enum Permission {
     /// [`Permission::EraseStatement`], never in its place, so it erases nothing alone (`REQ-AUZ-6`, `REQ-AUD-13`).
     /// Asked by `T-021-13`'s rule.
     EraseOverridingCitations,
+    /// An operator's login, the deployment operator's by the register, releasing an order Core holds since the state
+    /// machine was restored from a backup that lacks it (`T-030-06`, the milestone reviewer's ruling of 2026-12-04), a
+    /// permission of its own. Core's own actors never hold it.
+    ReleaseHeld,
     /// An operator's login granting a regulator or a checker a read permission (`REQ-AUZ-7`, `REQ-AUD-12`), a
     /// permission of its own. Asked by `T-021-14`'s rule.
     GrantRead,
@@ -316,6 +324,10 @@ fn needs_of(asked: Asked<'_>) -> Option<Needs> {
                 Action::EraseStatement { .. } => {
                     operator_holds(caller, Permission::EraseStatement).map(Needs::from)
                 }
+                // Releasing an order Core holds since the state machine's restore (`T-030-06`, the milestone reviewer's
+                // ruling of 2026-12-04): the operator's authority alone, a login the register lists for it and the
+                // deployment operator's. Core's own actors never release one, nor does any other role.
+                Action::ReleaseHeld { .. } => of_operator_holds(caller, Permission::ReleaseHeld),
                 // Asking a segment's provider for a late status (core-internal's `T-020-21` round, `T-021-09`), as
                 // a reversal is asked: an operator's login the register lists for it, a permission of its own, or
                 // one of Core's own actors carrying the order on. Nobody else, and an unknown role fails closed.

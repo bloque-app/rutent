@@ -19,7 +19,8 @@ use rutent_contracts::provider_role::{
 };
 use rutent_contracts::router_api::{Amount, FeeFormula, Id, Operation, Timestamp};
 use rutent_core_orch::closing::{
-    Books, Closing, Evidenced, Moved, PublicRecords, Recorded, Unadmitted, Unreadable, admits,
+    Books, Closing, Evidenced, Matching, Moved, PublicRecords, Recorded, Unadmitted, Unreadable,
+    admits,
 };
 use rutent_core_orch::rounds::Fresh;
 use rutent_core_orch::segments::{Graded, Grading, ProvidersWord, RaiseDesk, Short, ToGrade};
@@ -159,6 +160,10 @@ struct Networks {
     moved: BTreeMap<(String, String), Moved>,
     /// The networks whose reader is unreadable now (`T-020-60`).
     unreadable: std::collections::BTreeSet<String>,
+    /// Each `movement_of` Core asked, with its network, in the order asked (`T-031-09`).
+    asked: std::cell::RefCell<Vec<(String, Matching)>>,
+    /// The networks whose reader answers every `movement_of` ambiguous, with these candidates (`T-031-09`).
+    ambiguous: BTreeMap<String, rutent_contracts::reader::Ambiguous>,
 }
 
 impl Networks {
@@ -240,11 +245,17 @@ impl PublicRecords for Networks {
             .map_or(Status::Unknown, |net| net.status(id)))
     }
 
-    fn movement(&self, network: &str, transaction: &Id) -> Result<Option<Moved>, Unreadable> {
+    fn movement(&self, network: &str, matching: &Matching) -> Result<Option<Moved>, Unreadable> {
         self.readable(network)?;
+        self.asked
+            .borrow_mut()
+            .push((network.to_owned(), matching.clone()));
+        if let Some(candidates) = self.ambiguous.get(network) {
+            return Err(Unreadable::Ambiguous(candidates.clone()));
+        }
         Ok(self
             .moved
-            .get(&(network.to_owned(), transaction.as_str().to_owned()))
+            .get(&(network.to_owned(), matching.transaction.as_str().to_owned()))
             .cloned())
     }
 }
@@ -2472,7 +2483,7 @@ fn exchange_and_ramp_operations_are_held_to_their_own_tuples_floors() {
     catalogue.add_public_node("polygon").unwrap();
     catalogue.publish_operator_module("wallet-module").unwrap();
     catalogue
-        .register_public_holding("polygon", "wallet-module")
+        .register_public_holding("polygon", "wallet-module", "polygon-holding")
         .unwrap();
     join_fixture(
         &mut catalogue,
@@ -3622,8 +3633,9 @@ fn private_node_record_listing_a_reversal_is_read() {
 /// What Core takes of an answer is a record of the node it asked about, from the provider it asked: an answer to another
 /// kind of question, another question, another node, another provider, a record of another maker's, or one listing a
 /// segment the question didn't ask about is none, whatever else it carries, and the answer that is to the question is
-/// taken, over a catalogue that holds its maker's advertisement (`REQ-ORD-41`, `T-020-58`, `T-020-67`).
-// verifies: REQ-ORD-41
+/// taken, over a catalogue that holds its maker's advertisement (`REQ-ORD-41`, `T-020-58`, `T-020-67`). An answer made
+/// for another deployment isn't its maker's here, signed though it is (`REQ-PRT-1`, `T-030-09`).
+// verifies: REQ-ORD-41, REQ-PRT-1
 #[test]
 fn answer_to_another_question_is_not_taken_as_a_private_node_record() {
     use rutent_contracts::provider_role::{InnerSegmentsMismatch, Operation as ProviderOperation};
@@ -3682,6 +3694,16 @@ fn answer_to_another_question_is_not_taken_as_a_private_node_record() {
         taken(&empty, at, &question, &good),
         Err(NotTaken::NotItsMakers(_))
     ));
+    // The same answer, and its record, made for another deployment: not its maker's here (`REQ-PRT-1`).
+    let other = serde_json::to_value(snapshot_support::other_deployment()).unwrap();
+    let elsewhere = answer(&|p| {
+        p["whole"]["deployment"] = other.clone();
+        p["record"]["deployment"] = other.clone();
+    });
+    assert!(matches!(
+        taken(&catalogue, at, &question, &elsewhere),
+        Err(NotTaken::NotItsMakers(_))
+    ));
     // An answer to another kind of question, whatever it carries.
     for other in [
         "result-status-query-not-known",
@@ -3730,5 +3752,350 @@ fn answer_to_another_question_is_not_taken_as_a_private_node_record() {
     refused(
         &|p| p["record"]["statement"]["segments"][0]["transaction"] = "tx-not-asked".into(),
         InnerSegmentsMismatch::SegmentNotAsked,
+    );
+}
+
+/// A route through a public node, `polygon`, whose holding account the operator registered at `0x…a1`: a withdrawal
+/// from `co-ach` leaves the value there, and a deposit from it reaches the route's destination on `base`.
+fn through_a_public_node() -> (Vec<Operation>, Catalogue) {
+    let usdc = json!({ "id": "USDC", "decimals": 6 });
+    let at = |node: Value| json!({ "node": node, "asset": usdc });
+    let op = |kind: &str, provider: &str, from: Value, to: Value| {
+        json!({ "kind": kind, "provider": provider, "from": at(from), "to": at(to), "amount_in": "1000",
+                "fee": { "asset": "USDC", "amount": "0" }, "amount_out": "1000", "figures": ["f-1"] })
+    };
+    let route = route(Some(json!([
+        op(
+            "withdrawal",
+            "reserve-bank-co",
+            json!({ "network": "co-ach" }),
+            json!("polygon")
+        ),
+        op(
+            "deposit",
+            "reserve-wallet",
+            json!("polygon"),
+            json!({ "network": "base" })
+        ),
+    ])));
+    let mut catalogue = catalogue(&[
+        ("reserve-bank-co", "bank-co", 3, &[]),
+        ("reserve-wallet", "wallet-co", 3, &[]),
+    ]);
+    catalogue.publish_operator_module("wallet-module").unwrap();
+    catalogue
+        .register_public_holding("polygon", "wallet-module", HOLDING)
+        .unwrap();
+    (route, catalogue)
+}
+
+/// The holding account's address at `polygon`.
+const HOLDING: &str = "0x00000000000000000000000000000000000000a1";
+
+/// A transaction hash in its canonical spelling.
+const HASH: &str = "0x4b1e0c9d7a2f3e8b6c5d4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d";
+
+/// `bytes`, a signed result, naming `hash` as its public transaction, signed again by `maker`.
+fn naming_its_public_transaction(maker: &str, bytes: &[u8], hash: &str) -> Vec<u8> {
+    let mut value: Value = serde_json::from_slice(bytes).unwrap();
+    value["statement"]["outcome"]["public_transaction"] =
+        json!({ "hash": hash, "log_position": 0 });
+    let envelope = snapshot_support::envelope(
+        &snapshot_support::deployment(),
+        RESULT_SHAPE,
+        maker,
+        2_000,
+        value["statement"].clone(),
+    );
+    snapshot_support::sign(envelope, &snapshot_support::statements_key(maker, 1))
+}
+
+/// Core asks a public network's reader for a segment's movement by what singles it out (`T-031-09`): the transaction
+/// its provider reported, the asset and the amount, and the address at its public end Core knows. The withdrawal leaves
+/// the value at the public `polygon`, so the address is the holding account's, which the operator registered; the
+/// deposit is the part's last, so it is the route's destination. Neither names an address it leaves: Core knows none.
+// verifies: REQ-ORD-39, DEC-28
+#[test]
+fn core_asks_a_movement_of_with_its_segments_reported_transaction_and_holding_account() {
+    let (route, catalogue) = through_a_public_node();
+    let nets = Networks::default();
+    let books = Kept::default();
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("base", "acct-9", ("USDC", 6), "1000"),
+        &log,
+    );
+    let mut closing = Closing::new();
+    for (place, (kind, provider)) in [
+        ("withdrawal", "reserve-bank-co"),
+        ("deposit", "reserve-wallet"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let tx = format!("tx-{place}");
+        let bytes = naming_its_public_transaction(
+            provider,
+            &result(
+                kind,
+                provider,
+                &tx,
+                ("1000", "1000"),
+                ("USDC", "0"),
+                json!([piece(3, "book", provider)]),
+            ),
+            HASH,
+        );
+        let _ = part.try_grade(
+            &mut grading(&catalogue, &nets, &books, &mut closing),
+            place,
+            provider,
+            &tx,
+            &bytes,
+            "1000",
+        );
+        part.settled.borrow_mut().insert(place);
+    }
+    let reported = rutent_contracts::provider_role::PublicTransaction {
+        hash: HASH.to_owned(),
+        log_position: Some(0),
+    };
+    let asked = nets.asked.borrow();
+    let of = |tx: &str| {
+        asked
+            .iter()
+            .find(|(_, m)| m.transaction.as_str() == tx)
+            .cloned()
+            .unwrap_or_else(|| panic!("{tx} asked"))
+    };
+    assert_eq!(
+        of("tx-0"),
+        (
+            "polygon".to_owned(),
+            Matching {
+                transaction: id("tx-0"),
+                asset: id("USDC"),
+                amount: Amount::new("1000").unwrap(),
+                to: Some(id(HOLDING)),
+                from: None,
+                reported: Some(reported.clone()),
+            }
+        )
+    );
+    assert_eq!(
+        of("tx-1"),
+        (
+            "base".to_owned(),
+            Matching {
+                transaction: id("tx-1"),
+                asset: id("USDC"),
+                amount: Amount::new("1000").unwrap(),
+                to: Some(id("acct-9")),
+                from: None,
+                reported: Some(reported),
+            }
+        )
+    );
+    // Each is a question a reader can match by: an address, and the reported transaction.
+    assert!(asked.iter().all(|(_, m)| m.asked().is_some()));
+    // Without the reported transaction, the deposit names one address alone: no question a reader can match by, so
+    // Core asks none and the segment has no public match.
+    let mut without = of("tx-1").1;
+    without.reported = None;
+    assert_eq!(without.asked(), None);
+}
+
+/// Where several of a network's movements match a segment's question equally, its reader names them and ties none
+/// (`T-031-09` (7)): only that segment waits, as it does on an unreadable reader, settling nothing and graded nothing
+/// down, and Core raises it to the operator once, citing the segment's result, however often the segment is graded
+/// again, and not after a restart that lost Core's record. A segment on another network settles on.
+// verifies: REQ-ORD-39, DEC-13
+#[test]
+fn ambiguous_match_leaves_only_its_own_segment_waiting_and_raised() {
+    let (route, catalogue) = through_a_public_node();
+    let candidates = rutent_contracts::reader::Ambiguous {
+        candidates: vec![id(&format!("{HASH}:0")), id(&format!("{HASH}:2"))],
+        more: false,
+    };
+    let mut nets = Networks::default();
+    nets.ambiguous
+        .insert("polygon".to_owned(), candidates.clone());
+    nets.moved("co-ach", "tx-w", "ach-77", "ledger-in-holding", "COP", W.0);
+    let books = Kept::default();
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("base", "acct-9", ("USDC", 6), "1000"),
+        &log,
+    );
+    let mut closing = Closing::new();
+    let mut ev = grading(&catalogue, &nets, &books, &mut closing);
+    let bytes = naming_its_public_transaction(
+        "reserve-bank-co",
+        &result(
+            "withdrawal",
+            "reserve-bank-co",
+            "tx-0",
+            ("1000", "1000"),
+            ("USDC", "0"),
+            json!([piece(3, "book", "reserve-bank-co")]),
+        ),
+        HASH,
+    );
+    let (mut channel, mut ids) = (
+        Channel {
+            raised: Vec::new(),
+            reaches: true,
+        },
+        Counter(0),
+    );
+    for _ in 0..2 {
+        let (graded, _) = part.try_grade(&mut ev, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
+        assert!(
+            matches!(
+                graded,
+                Graded::Waits(Short::ReaderUnreadable(Unreadable::Ambiguous(ref named))) if *named == candidates
+            ),
+            "{graded:?}"
+        );
+        raise_now(&mut ev, &log, &mut channel, &mut ids, 0).unwrap();
+    }
+    assert_eq!(channel.raised.len(), 1, "raised once");
+    let raise = &channel.raised[0];
+    assert_eq!(
+        raise.difference,
+        Difference::AmbiguousMovement {
+            order: id("ord-1"),
+            segment: id("p1-s1"),
+            network: id("polygon"),
+            candidates,
+        }
+    );
+    assert_eq!(
+        raise.cites,
+        [result_of(&log, "p1-s1")],
+        "it cites the segment's result"
+    );
+    assert_eq!(raises_in(&log), [(raise.clone(), Outcome::Done {})]);
+    // Nothing settled on it.
+    assert!(!part.settled.borrow().contains(&0));
+
+    // A restart that lost Core's record: the log holds the raise, so grading again raises nothing more.
+    let mut rebuilt = Closing::recorded(&log.entries());
+    let mut again = grading(&catalogue, &nets, &books, &mut rebuilt);
+    let _ = part.try_grade(&mut again, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
+    raise_now(&mut again, &log, &mut channel, &mut ids, 0).unwrap();
+    assert_eq!(channel.raised.len(), 1);
+
+    // Another order's segment on another network is graded as ever: its own movement settles it.
+    let other_log = Log::default();
+    let fixture = route_fixture();
+    let other = Part::new(
+        "ord-2",
+        &fixture,
+        end("polygon", "acct-9", ("USDC", 6), D.1),
+        &other_log,
+    );
+    let mut other_closing = Closing::new();
+    let w = withdrawal("tx-w", json!([piece(3, "book-w", "reserve-bank-co")]));
+    let (fixture_catalogue, _, fixture_books) = fixture_world();
+    settles(other.grade(
+        &mut grading(
+            &fixture_catalogue,
+            &nets,
+            &fixture_books,
+            &mut other_closing,
+        ),
+        0,
+        "reserve-bank-co",
+        "tx-w",
+        &w,
+        W.1,
+    ));
+}
+
+/// The fixture's route, as [`route`] reads it.
+fn route_fixture() -> Vec<Operation> {
+    route(None)
+}
+
+/// A customer's withdrawal from an outside network leaves the customer's own account, never the holding account of the
+/// operator's public node of the same name (the row review of #379, M1): Core names no address it leaves, so the
+/// question rests on the transaction the reserve reported, and the reader keeps the customer's transfer in it.
+// verifies: REQ-ORD-39, DEC-13
+#[test]
+fn customers_withdrawal_from_an_outside_network_is_asked_without_the_holding_address() {
+    let usdc = json!({ "id": "USDC", "decimals": 6 });
+    let at = |node: Value| json!({ "node": node, "asset": usdc });
+    let op = |kind: &str, provider: &str, from: Value, to: Value| {
+        json!({ "kind": kind, "provider": provider, "from": at(from), "to": at(to), "amount_in": "1000",
+                "fee": { "asset": "USDC", "amount": "0" }, "amount_out": "1000", "figures": ["f-1"] })
+    };
+    let route = route(Some(json!([
+        op(
+            "withdrawal",
+            "reserve-bank-co",
+            json!({ "network": "polygon" }),
+            json!("ledger-in")
+        ),
+        op(
+            "deposit",
+            "reserve-wallet",
+            json!("ledger-in"),
+            json!({ "network": "base" })
+        ),
+    ])));
+    // The operator's public node `polygon` holds value at its own address, and shares its name with the outside
+    // network the customer withdraws from.
+    let (_, catalogue) = through_a_public_node();
+    let nets = Networks::default();
+    let books = Kept::default();
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("base", "acct-9", ("USDC", 6), "1000"),
+        &log,
+    );
+    let mut closing = Closing::new();
+    let bytes = naming_its_public_transaction(
+        "reserve-bank-co",
+        &result(
+            "withdrawal",
+            "reserve-bank-co",
+            "tx-0",
+            ("1000", "1000"),
+            ("USDC", "0"),
+            json!([piece(3, "book", "reserve-bank-co")]),
+        ),
+        HASH,
+    );
+    let _ = part.try_grade(
+        &mut grading(&catalogue, &nets, &books, &mut closing),
+        0,
+        "reserve-bank-co",
+        "tx-0",
+        &bytes,
+        "1000",
+    );
+    let asked = nets.asked.borrow();
+    let (network, matching) = asked
+        .iter()
+        .find(|(_, m)| m.transaction.as_str() == "tx-0")
+        .cloned()
+        .expect("the withdrawal asked");
+    assert_eq!(network, "polygon");
+    assert_eq!(
+        (matching.to.as_ref(), matching.from.as_ref()),
+        (None, None),
+        "the customer's account, not the holding account, sends a withdrawal"
+    );
+    assert!(matching.reported.is_some());
+    assert!(
+        matching.asked().is_some(),
+        "asked on the reported transaction alone"
     );
 }

@@ -56,19 +56,20 @@ use rutent_contracts::core_internal::{
 use rutent_contracts::module_interface::DigestAlgorithm;
 use rutent_contracts::provider_role::{Deployment, NoDetail, ProtocolVersions, Statement};
 use rutent_contracts::reader::{
-    Answered, Asked, Expected, Finality, ReaderAnswer, ReaderMismatch, ReaderQuestion, Reason,
-    ReorgRule, RequestId, Standing as Stood, check_pairing, check_reader_answer,
+    Answered, Asked, Expected, Finality, NetworkIdentity, ReaderAnswer, ReaderMismatch,
+    ReaderQuestion, Reason, ReorgRule, RequestId, Standing as Stood, check_pairing,
+    check_reader_answer,
 };
 use rutent_contracts::router_api::{Id, Timestamp};
 use rutent_evidence::{MovementId, NetworkRules, Status};
 use rutent_prov::catalogue::Catalogue;
 
-use super::{Moved, PublicRecords};
+use super::{Matching, Moved, PublicRecords};
 use crate::segments::RaiseDesk;
 use crate::snapshot::{Clock, Reading};
 
 pub use raise::Raised;
-pub use tls::{ReaderTls, TlsRefusal};
+pub use tls::{Intermediates, ReaderTls, TlsRefusal, is_ca};
 
 /// How long, on Core's clock, Core waits for an answer: its deadline is the time it asked plus this. It also bounds the
 /// whole of one exchange on the operating system's clock, connection, handshake, question and answer together, so a
@@ -113,6 +114,14 @@ pub enum Unreadable {
     /// The answer, though signed and held to the question, doesn't read as Core reads it (a movement's figures the
     /// evidence checker can't hold).
     Unstated,
+    /// Several of the network's movements match the segment's `movement_of` equally, so the reader tied none
+    /// (`T-031-09`): the segment settles nothing on any of them and waits, and Core raises it once
+    /// (`AmbiguousMovement`). The candidates are the reader's, at most its contract's number.
+    Ambiguous(rutent_contracts::reader::Ambiguous),
+    /// The reader tied a movement whose id isn't its network's one canonical spelling (`T-031-09`; the review agent's
+    /// review of `T-031-03`, M1): another spelling of one movement would be a second movement to the log, so Core takes
+    /// no evidence from it, whatever the reader holds.
+    NotCanonical,
 }
 
 /// Why a listed network did not start.
@@ -129,6 +138,14 @@ pub enum NotStarted {
     OtherTrust,
     /// Not checked since it was listed, or since Core opened.
     Unchecked,
+    /// Its listing's trust rule is a light client's, and the operator set `confirmations` on its public node
+    /// (`T-031-02` part 8, `F-020`'s gap on `confirmations`): its finality is its relay chain's, which no count of
+    /// confirmations stands for, so a setting that says otherwise is refused before its reader is asked anything.
+    ConfirmationsOnALightClient,
+    /// Its listing's trust rule is an RPC pool's, and its reader declared another finality than the `confirmations`
+    /// the operator set on its public node (`T-031-03` part 2): that setting is the reader's finality depth, so a reader
+    /// that would answer final at another depth doesn't start.
+    OtherDepth,
 }
 
 /// Where a network stands with Core's adapter.
@@ -182,11 +199,22 @@ pub struct Readers {
     versions: ProtocolVersions,
     listed: BTreeMap<String, NetworkListing>,
     standing: BTreeMap<String, NotStarted>,
+    /// The operator's `confirmations` on each public node that has them, as Core's settings hold them.
+    confirmations: BTreeMap<String, u64>,
+    /// The depth each network read through an RPC pool declared at its last passed start-up check (`T-031-03` part 2):
+    /// what a live `confirmations` on a started network is held to.
+    declared: BTreeMap<String, u64>,
     random: Box<dyn RandomSource>,
     clock: Box<dyn Clock>,
     put: RefCell<VecDeque<Put>>,
     raised: Raised,
+    /// The local address each recent link to a reader host left from, for the deployment to record (`T-030-07` (2)),
+    /// at most [`LINK_SOURCES`].
+    sources: RefCell<VecDeque<SocketAddr>>,
 }
+
+/// How many links' local addresses [`Readers`] keeps until they are taken ([`Readers::take_link_sources`]).
+pub const LINK_SOURCES: usize = 64;
 
 impl core::fmt::Debug for Readers {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -214,9 +242,12 @@ impl Readers {
             versions,
             listed: BTreeMap::new(),
             standing: BTreeMap::new(),
+            confirmations: BTreeMap::new(),
+            declared: BTreeMap::new(),
             random: Box::new(SystemRandom),
             clock,
             put: RefCell::new(VecDeque::new()),
+            sources: RefCell::new(VecDeque::new()),
             raised: Raised::default(),
         }
     }
@@ -301,6 +332,39 @@ impl Readers {
         }
     }
 
+    /// The operator's `confirmations` on `network`'s public node, as Core's settings hold them, or none: what Core's
+    /// next start-up check holds a light client's listing to ([`NotStarted::ConfirmationsOnALightClient`]).
+    pub fn set_confirmations(&mut self, network: &str, confirmations: Option<u64>) {
+        match confirmations {
+            Some(count) => self.confirmations.insert(network.to_owned(), count),
+            None => self.confirmations.remove(network),
+        };
+    }
+
+    /// Whether a listing in force names `network`'s reader a light client.
+    pub fn lists_a_light_client(&self, network: &str) -> bool {
+        self.listed.get(network).is_some_and(|listing| {
+            matches!(
+                listing.trust,
+                rutent_contracts::reader::TrustRule::LightClient(_)
+            )
+        })
+    }
+
+    /// The depth `network`'s started reader declared, where it is read through an RPC pool and that depth isn't
+    /// `confirmations`: a live `confirmations` it then refuses, as the reader would answer final at its own depth until
+    /// the next start-up check, which would then hold the network off every route (`T-031-03` part 2). Nothing for a
+    /// network that hasn't started, which Core's next start-up check holds to the setting.
+    pub fn runs_at_another_depth(&self, network: &str, confirmations: u64) -> Option<u64> {
+        if !self.listed.contains_key(network) || self.standing.contains_key(network) {
+            return None;
+        }
+        self.declared
+            .get(network)
+            .copied()
+            .filter(|depth| *depth != confirmations)
+    }
+
     /// The listings in force, by network.
     pub fn listed(&self) -> &BTreeMap<String, NetworkListing> {
         &self.listed
@@ -315,6 +379,12 @@ impl Readers {
             None => Standing::Started,
             Some(why) => Standing::NotStarted(why.clone()),
         }
+    }
+
+    /// The local addresses Core's recent links to a reader host left from, oldest first, taken: the address and port
+    /// of Core's own socket, which a reader host that sees Core's own address names in turn (`T-030-07` (2), L8).
+    pub fn take_link_sources(&self) -> Vec<SocketAddr> {
+        self.sources.borrow_mut().drain(..).collect()
     }
 
     /// The networks whose reader passed its start-up check, in name order.
@@ -350,25 +420,67 @@ impl Readers {
         if self.standing.get(network) == Some(&NotStarted::ListingBreaksItsRules) {
             return self.standing(network);
         }
+        if matches!(
+            listing.trust,
+            rutent_contracts::reader::TrustRule::LightClient(_)
+        ) && self.confirmations.contains_key(network)
+        {
+            self.standing
+                .insert(network.to_owned(), NotStarted::ConfirmationsOnALightClient);
+            return self.standing(network);
+        }
         let answered = self.ask_listed(network, listing, Asked::NetworkRules(NoDetail {}), clock);
+        let mut declared = None;
         let outcome = match answered {
             Err(why) => Some(NotStarted::Unread(why)),
             Ok(Answered::NetworkRules { rules }) => {
+                if let (
+                    rutent_contracts::reader::TrustRule::RpcPool { .. },
+                    Finality::Confirmations { count },
+                ) = (&listing.trust, &rules.finality)
+                {
+                    declared = Some(u64::from(count.get()));
+                }
                 if rules.identity != listing.identity {
                     Some(NotStarted::OtherIdentity)
                 } else if rules.trust != listing.trust {
                     Some(NotStarted::OtherTrust)
+                } else if self.declares_another_depth(network, &listing.trust, &rules.finality) {
+                    Some(NotStarted::OtherDepth)
                 } else {
                     None
                 }
             }
             Ok(_) => Some(NotStarted::Unread(Unreadable::Malformed)),
         };
+        match (&outcome, declared) {
+            (None, Some(depth)) => {
+                self.declared.insert(network.to_owned(), depth);
+            }
+            _ => {
+                self.declared.remove(network);
+            }
+        }
         match outcome {
             Some(why) => self.standing.insert(network.to_owned(), why),
             None => self.standing.remove(network),
         };
         self.standing(network)
+    }
+
+    /// Whether `network`'s reader, read through an RPC pool, declares a finality other than the `confirmations` the
+    /// operator set on its public node (`T-031-03` part 2). Nothing to hold it to where none are set.
+    fn declares_another_depth(
+        &self,
+        network: &str,
+        trust: &rutent_contracts::reader::TrustRule,
+        finality: &Finality,
+    ) -> bool {
+        let Some(count) = self.confirmations.get(network) else {
+            return false;
+        };
+        matches!(trust, rutent_contracts::reader::TrustRule::RpcPool { .. })
+            && !matches!(finality, Finality::Confirmations { count: depth } if u64::from(depth.get()) == *count)
     }
 
     /// Core's start-up check (`T-020-60` (2), (7)), as it runs when Core opens or reopens (`schedule::reopen`) and
@@ -455,6 +567,14 @@ impl Readers {
             readers: self,
             kept: RefCell::new(BTreeMap::new()),
         }
+    }
+
+    /// Whether `network`'s listing names it by a chain id: an EVM network, whose movement ids take one canonical
+    /// spelling ([`is_canonical_evm_movement`]).
+    pub fn listed_by_chain_id(&self, network: &str) -> bool {
+        self.listed
+            .get(network)
+            .is_some_and(|listing| matches!(listing.identity, NetworkIdentity::ChainId { .. }))
     }
 
     /// The reader that reads `network`, as its listing names it, and its version: what an `evidence` entry names.
@@ -587,6 +707,13 @@ impl Readers {
         let until = Instant::now() + ANSWER_WINDOW;
         let tcp = TcpStream::connect_timeout(&address, Duration::from_secs(10))
             .map_err(|_| Unreadable::Unreachable)?;
+        if let Ok(local) = tcp.local_addr() {
+            let mut sources = self.sources.borrow_mut();
+            if sources.len() == LINK_SOURCES {
+                sources.pop_front();
+            }
+            sources.push_back(local);
+        }
         let connection = ClientConnection::new(Arc::clone(&self.tls.client), name)
             .map_err(|_| Unreadable::Unreachable)?;
         let mut stream = StreamOwned::new(connection, Bounded { tcp, until });
@@ -747,28 +874,61 @@ impl PublicRecords for Pass<'_> {
         }
     }
 
-    fn movement(&self, network: &str, transaction: &Id) -> Result<Option<Moved>, Unreadable> {
+    fn movement(&self, network: &str, matching: &Matching) -> Result<Option<Moved>, Unreadable> {
         let read_by = self
             .readers
             .reader_of(network)
             .ok_or(Unreadable::NotListed)?;
-        match self.answer(
-            network,
-            Asked::MovementOf {
-                transaction: transaction.clone(),
-            },
-        )? {
-            Answered::MovementOf { movement: None } => Ok(None),
+        // A question no reader can match by (no reported transaction and not both addresses) isn't asked: the segment
+        // has no public match (`T-031-09`).
+        let Some(asked) = matching.asked() else {
+            return Ok(None);
+        };
+        match self.answer(network, asked)? {
+            Answered::MovementOf {
+                movement: None,
+                ambiguous: None,
+            } => Ok(None),
+            Answered::MovementOf {
+                movement: None,
+                ambiguous: Some(candidates),
+            } => Err(Unreadable::Ambiguous(candidates)),
             Answered::MovementOf {
                 movement: Some(tied),
-            } => Ok(Some(Moved {
-                id: MovementId::new(tied.id.as_str()).ok_or(Unreadable::Unstated)?,
-                destination: tied.destination.as_str().to_owned(),
-                read_by,
-            })),
+                ambiguous: None,
+            } => {
+                if self.readers.listed_by_chain_id(network)
+                    && !is_canonical_evm_movement(tied.id.as_str())
+                {
+                    return Err(Unreadable::NotCanonical);
+                }
+                Ok(Some(Moved {
+                    id: MovementId::new(tied.id.as_str()).ok_or(Unreadable::Unstated)?,
+                    destination: tied.destination.as_str().to_owned(),
+                    read_by,
+                }))
+            }
             _ => Err(Unreadable::Malformed),
         }
     }
+}
+
+/// Whether `id` is an EVM movement's one canonical spelling (`T-031-03`, `T-031-09`): the transaction's hash as `0x`
+/// and 64 lower-case hexadecimal characters, `:`, then the transfer's position among its transaction's own logs in
+/// decimal with no leading zeros.
+pub fn is_canonical_evm_movement(id: &str) -> bool {
+    let Some((hash, index)) = id.split_once(':') else {
+        return false;
+    };
+    let Some(hex) = hash.strip_prefix("0x") else {
+        return false;
+    };
+    hex.len() == 64
+        && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && !index.is_empty()
+        && index.bytes().all(|b| b.is_ascii_digit())
+        && (index == "0" || !index.starts_with('0'))
+        && index.parse::<u64>().is_ok()
 }
 
 /// Every public network the log lists now, in the order first listed: each decided `list_public_network` carried out,

@@ -415,6 +415,21 @@ fn schema_rule_fixtures() -> Vec<(&'static str, Vec<(&'static str, &'static str)
             vec![("/statement/outcome/fault", "enum")],
         ),
         (
+            "result-deposit-naming-its-public-transaction-without-its-hash",
+            vec![("/statement/outcome/public_transaction", "required")],
+        ),
+        (
+            "result-deposit-naming-its-public-transaction-in-upper-case",
+            vec![("/statement/outcome/public_transaction/hash", "pattern")],
+        ),
+        (
+            "result-deposit-naming-a-negative-log-position",
+            vec![(
+                "/statement/outcome/public_transaction/log_position",
+                "minimum",
+            )],
+        ),
+        (
             "advertisement-key-without-a-purpose",
             vec![("/statement/keys/0", "required")],
         ),
@@ -1318,6 +1333,10 @@ fn context_rule(e: &ContextMismatch) -> String {
 /// reject it. Every other schema-rejected fixture must fail to deserialise.
 fn rust_accepts() -> Vec<(&'static str, &'static str)> {
     vec![
+        (
+            "result-deposit-naming-its-public-transaction-in-upper-case",
+            "pattern: a hash is a string in Rust, held to its spelling by PublicTransaction::is_canonical",
+        ),
         (
             "arrival-notice-of-a-zero-amount",
             "pattern: amounts are strings in Rust",
@@ -2721,19 +2740,68 @@ fn deposit_tuple_declaring_batched_payouts_is_valid() {
 
 /// A provider re-signs under 4.0.0 before 3.0.0's cutover: until then a reader holding 3.0.0 in force takes a
 /// statement under it, a nested one included; one holding 4.0.0 alone, or reading a version it holds nowhere, refuses
-/// it (finding 9 of `M3`'s milestone review; `REQ-PRT-1`'s exact binding kept).
+/// it (finding 9 of `M3`'s milestone review, kept as `T-020-45` named it; the rule doesn't depend on which version is
+/// current, so it names 4.0.0 as the current one itself, and the test below holds it for 5.0.0).
 // verifies: REQ-PRT-1, REQ-PRT-4
 #[test]
 fn statement_under_provider_role_3_0_0_is_taken_under_4_0_0_only_while_3_0_0_is_in_force() {
-    assert_eq!(provider_role::VERSION, "4.0.0");
+    const CURRENT: &str = "4.0.0";
     let cutover = "2026-12-01T00:00:00Z";
     let before = "2026-11-30T23:59:59.999Z";
-    let in_force = ProtocolVersions::only(provider_role::VERSION).with_older("3.0.0", cutover);
+    let in_force = ProtocolVersions::only(CURRENT).with_older("3.0.0", cutover);
     for name in ["result-transfer-failed", "result-judgement-yes"] {
         let mut value = fixture("valid", name);
         value["protocol_version"] = "3.0.0".into();
         if let Some(nested) = value.pointer_mut("/statement/outcome/judgement") {
             nested["protocol_version"] = "3.0.0".into();
+        }
+        let statement: Statement<ResultBody> = serde_json::from_value(value).expect("deserialises");
+        let here = statement.deployment.clone();
+        assert_eq!(
+            statement.check_context(&here, &in_force, before),
+            Ok(()),
+            "{name}"
+        );
+        assert!(
+            matches!(
+                statement.check_context(&here, &ProtocolVersions::only(CURRENT), before),
+                Err(ContextMismatch::ProtocolVersion { .. })
+            ),
+            "{name}: 4.0.0 alone takes nothing under 3.0.0"
+        );
+        let other = ProtocolVersions::only(CURRENT).with_older("3.1.0", cutover);
+        assert!(
+            matches!(
+                statement.check_context(&here, &other, before),
+                Err(ContextMismatch::ProtocolVersion { .. })
+            ),
+            "{name}: a version in force is named exactly"
+        );
+    }
+    // The current version is never an older one, and a version named twice keeps its first cutover.
+    let twice = in_force
+        .clone()
+        .with_older(CURRENT, cutover)
+        .with_older("3.0.0", "2027-01-01T00:00:00Z");
+    assert_eq!(twice, in_force);
+}
+
+/// A provider re-signs under 5.0.0 before 4.0.0's cutover: until then a reader holding 4.0.0 in force takes a
+/// statement under it, a nested one included; one holding 5.0.0 alone, or reading a version it holds nowhere, refuses
+/// it (finding 9 of `M3`'s milestone review, first written for 3.0.0 and 4.0.0; `T-031-09` moved it on with
+/// 5.0.0; `REQ-PRT-1`'s exact binding kept).
+// verifies: REQ-PRT-1, REQ-PRT-4
+#[test]
+fn statement_under_provider_role_4_0_0_is_taken_under_5_0_0_only_while_4_0_0_is_in_force() {
+    assert_eq!(provider_role::VERSION, "5.0.0");
+    let cutover = "2026-12-01T00:00:00Z";
+    let before = "2026-11-30T23:59:59.999Z";
+    let in_force = ProtocolVersions::only(provider_role::VERSION).with_older("4.0.0", cutover);
+    for name in ["result-transfer-failed", "result-judgement-yes"] {
+        let mut value = fixture("valid", name);
+        value["protocol_version"] = "4.0.0".into();
+        if let Some(nested) = value.pointer_mut("/statement/outcome/judgement") {
+            nested["protocol_version"] = "4.0.0".into();
         }
         let statement: Statement<ResultBody> = serde_json::from_value(value).expect("deserialises");
         let here = statement.deployment.clone();
@@ -2751,9 +2819,9 @@ fn statement_under_provider_role_3_0_0_is_taken_under_4_0_0_only_while_3_0_0_is_
                 ),
                 Err(ContextMismatch::ProtocolVersion { .. })
             ),
-            "{name}: 4.0.0 alone takes nothing under 3.0.0"
+            "{name}: 5.0.0 alone takes nothing under 4.0.0"
         );
-        let other = ProtocolVersions::only(provider_role::VERSION).with_older("3.1.0", cutover);
+        let other = ProtocolVersions::only(provider_role::VERSION).with_older("4.1.0", cutover);
         assert!(
             matches!(
                 statement.check_context(&here, &other, before),
@@ -2775,7 +2843,7 @@ fn statement_under_provider_role_3_0_0_is_taken_under_4_0_0_only_while_3_0_0_is_
     let twice = in_force
         .clone()
         .with_older(provider_role::VERSION, cutover)
-        .with_older("3.0.0", "2027-01-01T00:00:00Z");
+        .with_older("4.0.0", "2027-01-01T00:00:00Z");
     assert_eq!(twice, in_force);
 }
 
@@ -3106,4 +3174,52 @@ fn reserve_declaration_admits_a_field_a_later_version_adds() {
             .as_ref()
             .is_some_and(|reserve| reserve.declaration.answers_hold_requests())
     );
+}
+
+/// A succeeded movement's settlement names the on-chain transaction at its public end (provider-role 5.0.0,
+/// `T-031-09`): typed, its hash in the one canonical spelling and its log position among its transaction's own logs,
+/// read back unchanged; a settlement that moved nothing on a public network names none. The hash in another spelling is
+/// refused by the schema, and `PublicTransaction::is_canonical` holds it in Rust.
+// verifies: REQ-ORD-1, DEC-13
+#[test]
+fn succeeded_movement_names_its_on_chain_transaction() {
+    let named: Statement<ResultBody> = serde_json::from_value(fixture(
+        "valid",
+        "result-deposit-naming-its-public-transaction",
+    ))
+    .expect("deserialises");
+    let ResultBody::Deposit(deposit) = &named.statement else {
+        panic!("a deposit");
+    };
+    let provider_role::ReserveMovementOutcome::Succeeded(settled) = &deposit.outcome else {
+        panic!("succeeded");
+    };
+    let public = settled
+        .public_transaction
+        .as_ref()
+        .expect("its public transaction");
+    assert_eq!(
+        public.hash,
+        "0x9f3c2a7b4e1d0c5f8a6b3e2d1c0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a29"
+    );
+    assert_eq!(public.log_position, Some(0));
+    assert!(public.is_canonical());
+    assert_eq!(
+        serde_json::to_value(&named).unwrap(),
+        fixture("valid", "result-deposit-naming-its-public-transaction")
+    );
+    let mut upper = public.clone();
+    upper.hash = upper.hash.to_uppercase().replacen("0X", "0x", 1);
+    assert!(!upper.is_canonical());
+
+    let plain: Statement<ResultBody> =
+        serde_json::from_value(fixture("valid", "result-withdrawal-succeeded"))
+            .expect("deserialises");
+    let ResultBody::Withdrawal(withdrawal) = &plain.statement else {
+        panic!("a withdrawal");
+    };
+    let provider_role::ReserveMovementOutcome::Succeeded(settled) = &withdrawal.outcome else {
+        panic!("succeeded");
+    };
+    assert_eq!(settled.public_transaction, None);
 }

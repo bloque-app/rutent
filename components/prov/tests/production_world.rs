@@ -1354,6 +1354,7 @@ fn operator_wallets_results_are_signed_on_the_production_world() {
             "polygon",
             POLYGON_WALLET,
             "USDC",
+            "polygon-holding",
         )
         .expect("the operator registers its wallet");
     holdings

@@ -1,0 +1,87 @@
+# The intake contract
+
+Core's order intake on the core host's transport (`T-030-15`): the surface an integrator's SDK pins to. An integrator
+opens a session, files an order under its own key and follows it through five calls, each a JSON body sent as
+`POST /v1/<call>` on the core host's authenticated transport (`T-030-03`). The contract is the eighth, versioned under
+`DEC-4` from 1.0.0 on its own: it names none of Core's internal types or URNs, so Core's internal contract changes
+without moving an integrator. It names provider-role's, router-api's and module-interface's shapes.
+
+Rust: `contracts/src/intake/` (`rutent_contracts::intake`).
+
+## The shapes
+
+| Shape | Schema | Rust |
+|---|---|---|
+| An `open_session` call | `urn:rutent:intake:open-session-request` | `OpenSessionRequest` |
+| What `open_session` is told | `urn:rutent:intake:session-told` | `SessionTold`, `SessionRefusal` |
+| An `open` call | `urn:rutent:intake:open-request` | `OpenRequest` |
+| A `quote` call | `urn:rutent:intake:quote-request` | `QuoteRequest` |
+| An `accept` call | `urn:rutent:intake:accept-request` | `AcceptRequest` |
+| A `told` call | `urn:rutent:intake:told-request` | `ToldRequest` |
+| What an order call is told | `urn:rutent:intake:told` | `Told`, `Status`, `Wait` |
+| Why nothing is told | `urn:rutent:intake:not-told` | `NotTold` |
+| The shared atoms, the quote and its price | `urn:rutent:intake:common` | `Parties`, `Destination`, `RouteAsked`, `Need`, `RefusalClass`, `ShownAs`, `Quote`, `Price`, `SegmentPrice`, `HeldTo`, `ReportedWithin`, `OperatorFee`, `SlowSegment` |
+
+## The calls
+
+No body names its caller. The transport takes the caller from its certificate, as `T-030-03` maps it, and holds every
+key under the party the caller acts for: one caller's keys say nothing of another's.
+
+- `open_session` opens, through policy, the session an order names: the caller's id for it, the account, the
+  account's holder where it isn't the caller's party (a delegate opens on its holder's account), and the latest it may
+  end. It is told `opened`, with when it ends by Core's clock, or `refused`, with policy's class.
+- `open` files an order under the caller's own key: its parties, origin reserve, session, destination, the route asked
+  for (router-api's endpoints, amount, objective and floor; Core sets the route's request id and round itself), and
+  any inputs and needs. The key is required. The same body again under the same key opens nothing and is told the
+  first order and its status; another body under it is told `conflicting`, with nothing recorded (`REQ-ORD-19`).
+- `quote` shows a quote for the order `open` gave. A repeat may route again and show a new quote; it opens no order.
+- `accept` accepts the quote shown, by the digest it was told with, naming the destination's new owner where the order
+  waits on its confirmation, and a reserve's hold where the acceptance redeems one (`REQ-QTE-15`). A repeat after a
+  lost answer records nothing more and starts the order once.
+- `told` asks what became of the order filed under a key, for a caller that lost its answer.
+
+## The answers
+
+An order call is told a `Told` or a `NotTold`, told apart by their tag. `Told` is `refused`, with no order and its
+class, or `exists`, with the order and its status: `outcome_to_come`, `quoted` (the quote, its digest and, where
+anything bounds it, until when it is valid), `waiting` (why), `cant_proceed` (its class) or `accepted` (the
+acceptance). `NotTold` says why nothing is told, and nothing after the failing step was recorded: `conflicting`,
+`no_such_order`, `not_the_requester`, `read_refused`, `other_actor`, `refused` (its class), `not_the_quote_shown`,
+`not_now`, `unofferable`, `hold_not_redeemed`, or `unavailable` (send the same call again).
+
+A quote's digest is Core's. A caller sends it back unchanged in `accept` and never computes it from the JSON it read.
+
+`RefusalClass` and `ShownAs` are intake's own copies of Core's lists, in the same order and spelling, and
+`SessionRefusal` is policy's refusal classes copied, with `not_known` of intake's own: policy couldn't decide, so no
+session opened. A class Core adds reaches an integrator only under a version of intake's own.
+
+## Rules, and where each is enforced
+
+| Rule | Schema | Rust |
+|---|---|---|
+| No body names its caller | `additionalProperties: false` | `deny_unknown_fields` |
+| An open names its key, the caller's own | `open-request`'s `required` | `OpenRequest` |
+| A key, an order, a party, a session, a need's subject and class are provider-role's identifiers: 1 to 128 of `A-Z a-z 0-9 . _ : -`, starting with a letter or digit. A need's subject and class take the grammar provider-role's judgement names them in | `identifier` | `Id` |
+| An input is named by lower-case words joined by `.`, up to 128 characters, and carries 1 to 1024 characters, as provider-role's operations hold an input | `inputs`' `propertyNames` and `additionalProperties` | `OpenRequest::check` (`is_input_name`, `is_input_value`) |
+| Inputs and needs are absent where there are none, never present and empty | `minProperties`, `minItems` | `PRESENT_AND_EMPTY` |
+| An optional field is absent, never `null` | no `null` type | `some` |
+| A destination is at an outer node | provider-role's `outer_node` | `OuterNode` |
+| An accept names a digest: `sha-256` and 64 lower-case hexadecimal characters | module-interface's `digest` | `Digest` |
+| A quoted status names its quote and its digest; an order told of names its status | `required` | `Status`, `Told` |
+| A declared time is at most 2^53 - 1 seconds | provider-role's `safe_integer` | `Price::check` (`SECONDS_RULE`) |
+| An index is a `u32`, a count of basis points a `u16` | `index`, `basis_points` | `u32`, `u16` |
+| A quote is shown as its price is | none | `Quote::check` (`SHOWN_AS_ITS_PRICE`) |
+| A quote delivers what its price says arrives | none | `Quote::check` (`DELIVERS_WHAT_ARRIVES`) |
+| A quote told of an order is that order's | none | `Told::check` (`QUOTE_OF_THE_ORDER`) |
+| A class, a label, a wait and each tag are from their closed lists | `enum`, `const` | the enums |
+
+Deserialising an `OpenRequest`, a `Quote` or a `Told` runs its `check`. The checks the schema can't state go through
+the contracts' rule switch, so a contract test sees each invalid fixture break its one rule alone.
+
+## Fixtures
+
+`fixtures/valid/<shape>-<case>.json` each validate and read back unchanged through Rust; `fixtures/invalid/` each is
+one change from a valid fixture, and is refused by the schema and by Rust, save the three the test names that only
+Rust refuses (`told-exists-quoted-shown-otherwise-than-its-price`,
+`told-exists-quoted-delivering-other-than-its-price-says-arrives` and `told-exists-quoted-with-another-orders-quote`).
+`tests/intake.rs` lists each invalid fixture with the valid one it is made from and the refusal that names its rule.

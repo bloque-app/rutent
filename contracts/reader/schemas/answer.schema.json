@@ -201,6 +201,45 @@
         }
       }
     },
+    "ambiguous": {
+      "description": "The movements that match a movement_of question equally, so none is the segment's (2.0.0, T-031-09): at least two and at most eight, each once, and whether more matched than it names, only when it names eight.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "candidates",
+        "more"
+      ],
+      "properties": {
+        "candidates": {
+          "description": "The candidates, by their ids on the network, in the network's order.",
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+          }
+        },
+        "more": {
+          "description": "Whether more movements matched than it names.",
+          "type": "boolean"
+        }
+      },
+      "if": {
+        "properties": {
+          "more": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "candidates": {
+            "minItems": 8
+          }
+        }
+      }
+    },
     "answered": {
       "description": "What the reader answers: the kind of the question asked, or unreadable, for any question, which settles nothing and grades nothing down.",
       "oneOf": [
@@ -249,7 +288,18 @@
             "movement": {
               "description": "The movement tied to the transaction asked about: absent where the network ties none.",
               "$ref": "#/$defs/tied"
+            },
+            "ambiguous": {
+              "description": "The candidates, where several match and none is the segment's: never beside a movement.",
+              "$ref": "#/$defs/ambiguous"
             }
+          },
+          "description": "The movement tied to the transaction asked about: absent where the network ties none; where several match equally, none tied and the candidates named, which settles nothing and grades nothing down.",
+          "not": {
+            "required": [
+              "movement",
+              "ambiguous"
+            ]
           }
         },
         {

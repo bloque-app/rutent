@@ -10,21 +10,26 @@
 //!   destination, every redirect checked, the name resolved once per connection and every address it gives held to
 //!   the public ranges (`B-17`), TLS verified for the declared name and never downgraded (`B-18`), and one record per
 //!   call, refused ones included. The host hands the reader a body only where at least the pool's quorum of the
-//!   endpoints asked answered it and no other body reached the quorum ([`rutent_contracts::reader::LEAST_QUORUM`] at
-//!   least).
+//!   endpoints asked agreed on it and no other body reached the quorum ([`rutent_contracts::reader::LEAST_QUORUM`] at
+//!   least). They agree on the fields the reader reads, each in its canonical form, not on their whole answers, and
+//!   the body is those fields alone (the private `agreement` module, `T-031-10`).
 //! - **A light client**: its peers are discovered, so its rule is per protocol and port, not
 //!   per address, with a cap on the connections it holds. The egress layer has no session interface (its
 //!   [`rutent_prov::egress::Connector`] makes one request and one answer), so the host opens the connection itself
 //!   with the layer's parts: the name resolved once through its [`rutent_prov::egress::NameResolver`], every address
 //!   held to the public ranges, and the TCP connection opened by its [`rutent_prov::egress::Dialer`] to the address
-//!   checked. It relays bytes; the light client speaks its own protocol, and its own handshake authenticates its peers.
+//!   checked. It relays bytes both ways, as a stream (`T-031-02` part 6): what the reader sends is written as it
+//!   comes, and what a peer gives is handed to the reader as it arrives, by a thread of the connection's own, with no
+//!   more than [`RELAY_WINDOW`] bytes of a connection waiting for the reader at once, so a reader that falls behind
+//!   holds its peers back through TCP's own flow control rather than the host's memory. The light client speaks its
+//!   own protocol, and its own handshake authenticates its peers.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
 use std::num::NonZeroU16;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
 
 use rutent_contracts::module_interface::{
     Addresses, Declaration, Destination, Host, Identifier, Name, Outside, OutsideOperation,
@@ -37,6 +42,7 @@ use rutent_prov::egress::{
     ThreadedResolver, TlsConnector,
 };
 
+use crate::agreement::{Compared, compared};
 use crate::config::{Protocol, ReaderConfig};
 use crate::records::{CallRecord, CallRecords, ConnectionOutcome, ConnectionRecord, ToRecords};
 use crate::time::now_rfc3339;
@@ -45,11 +51,96 @@ use crate::wire::{OpenResult, ReceiveResult, RpcResult};
 /// The one outside operation of a reader's running declaration: reading its network.
 const READ: &str = "read";
 
-/// How long the host waits for the first byte a connection gives after a send.
-const RECEIVE_WAIT: Duration = Duration::from_millis(2_000);
-
-/// The most bytes one receive hands the reader.
+/// The most bytes one [`crate::wire::ToReader::Received`] hands the reader.
 const RECEIVE_MAX: usize = 64 * 1024;
+
+/// The most bytes of one connection relayed towards the reader and not yet handed to its writer: past it, the
+/// connection's thread stops reading its peer until the worker catches up.
+pub const RELAY_WINDOW: usize = 4 * RECEIVE_MAX;
+
+/// Where a connection's thread hands what its peer gave: the connection's number, and the bytes or its end.
+pub(crate) type Relay = Arc<dyn Fn(u64, ReceiveResult) + Send + Sync>;
+
+/// The bytes of one connection relayed and not yet handed to the reader's writer, and whether it is closed.
+#[derive(Default)]
+struct Window {
+    state: Mutex<(usize, bool)>,
+    moved: Condvar,
+}
+
+impl Window {
+    /// Counts `n` bytes in, once fewer than [`RELAY_WINDOW`] wait: false if the connection was closed meanwhile.
+    fn take(&self, n: usize) -> bool {
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        while state.0 >= RELAY_WINDOW && !state.1 {
+            state = match self.moved.wait(state) {
+                Ok(state) => state,
+                Err(_) => return false,
+            };
+        }
+        state.0 += n;
+        !state.1
+    }
+
+    /// Counts `n` bytes out: the worker has handed them to the reader's writer.
+    fn give(&self, n: usize) {
+        if let Ok(mut state) = self.state.lock() {
+            state.0 = state.0.saturating_sub(n);
+            self.moved.notify_all();
+        }
+    }
+
+    /// Marks it closed, and wakes its thread.
+    fn close(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.1 = true;
+            self.moved.notify_all();
+        }
+    }
+}
+
+/// An open connection: the stream the host writes to, and the window its thread reads under.
+struct Connection {
+    stream: TcpStream,
+    window: Arc<Window>,
+}
+
+impl Connection {
+    /// Ends it both ways: its thread's read returns, and the thread ends without relaying anything more.
+    fn end(&self) {
+        self.window.close();
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+/// What a connection's thread runs: reads its peer and relays what it gives, until the peer closes, the read fails or
+/// the host closes it.
+fn relay_from(mut stream: TcpStream, conn: u64, window: &Window, relay: &Relay) {
+    let mut buffer = vec![0u8; RECEIVE_MAX];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) | Err(_) => {
+                if window.take(0) {
+                    relay(conn, ReceiveResult::Closed);
+                }
+                return;
+            }
+            Ok(n) => {
+                if !window.take(n) {
+                    return;
+                }
+                relay(
+                    conn,
+                    ReceiveResult::Bytes {
+                        bytes: buffer[..n].to_vec(),
+                    },
+                );
+            }
+        }
+    }
+}
 
 /// The network the host reaches for its readers: the egress layer's name resolver and connector, and the dialer a
 /// light client's connections are opened through. Each is shared by every reader; each reader's own rule is held by
@@ -101,7 +192,7 @@ pub(crate) struct ReaderEgress {
     egress: Egress<Arc<dyn NameResolver + Send + Sync>, Arc<dyn Connector + Send + Sync>>,
     network: Network,
     records: Arc<dyn CallRecords>,
-    connections: BTreeMap<u64, TcpStream>,
+    connections: BTreeMap<u64, Connection>,
     next_connection: u64,
 }
 
@@ -203,9 +294,11 @@ impl ReaderEgress {
         })
     }
 
-    /// Drops every connection the reader held: its process is gone.
+    /// Ends every connection the reader held: its process is gone.
     pub(crate) fn reset(&mut self) {
-        self.connections.clear();
+        for connection in std::mem::take(&mut self.connections).into_values() {
+            connection.end();
+        }
     }
 
     /// When a call for `serving` is given up: its own bound, or the end of the phase it serves, whichever is first.
@@ -214,7 +307,8 @@ impl ReaderEgress {
         Some(serving.until.map_or(own, |until| until.min(own)))
     }
 
-    /// Sends `body` to each endpoint named, through the egress layer, and gives what at least the quorum agreed on.
+    /// Sends `body` to each endpoint named, through the egress layer, and gives what at least the quorum agreed on: the
+    /// fields the reader reads from the answer, each in its canonical form ([`crate::agreement`]).
     /// The second value is true when the reader named a destination it did not declare: the host then answers the
     /// question it is on as unreadable, whatever the pool agreed, since a reader's own code is not trusted to keep to
     /// its list.
@@ -233,7 +327,8 @@ impl ReaderEgress {
             return (unreadable("no_time"), false);
         };
         let mut undeclared = false;
-        let mut answers: Vec<(String, serde_json::Value)> = Vec::new();
+        let asking = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
+        let mut answers: Vec<Compared> = Vec::new();
         let mut asked: Vec<String> = Vec::new();
         for text in endpoints {
             let endpoint = endpoint_of(text).unwrap_or(Endpoint {
@@ -263,14 +358,13 @@ impl ReaderEgress {
                 started_at: &started_at,
                 due: self.due(serving),
             };
-            let host = endpoint.host.clone();
             let mut log = ToRecords(&*self.records);
             match self.egress.send(&call, endpoint, request, &mut log) {
                 Outcome::Completed(response) => {
                     let value = serde_json::from_slice(&response.body).unwrap_or_else(|_| {
                         serde_json::Value::String(String::from_utf8_lossy(&response.body).into())
                     });
-                    answers.push((host, value));
+                    answers.push(compared(&asking, &value));
                 }
                 Outcome::Refused(Refusal::UndeclaredDestination | Refusal::UndeclaredOperation) => {
                     undeclared = true;
@@ -283,17 +377,27 @@ impl ReaderEgress {
         if undeclared {
             return (unreadable("undeclared_destination"), true);
         }
-        let mut groups: Vec<(&serde_json::Value, usize)> = Vec::new();
-        for (_, value) in &answers {
-            match groups.iter_mut().find(|(v, _)| *v == value) {
-                Some((_, n)) => *n += 1,
-                None => groups.push((value, 1)),
+        // An answer missing a field the reader reads, or holding one in no form of its own, is a group of its own: it
+        // agrees with no other, another like it included.
+        let mut groups: Vec<(Option<&serde_json::Value>, usize)> = Vec::new();
+        for answer in &answers {
+            match answer {
+                Compared::Fields(value) => {
+                    match groups.iter_mut().find(|(v, _)| *v == Some(value)) {
+                        Some((_, n)) => *n += 1,
+                        None => groups.push((Some(value), 1)),
+                    }
+                }
+                Compared::Disagreeing => groups.push((None, 1)),
             }
         }
-        let reaching: Vec<&(&serde_json::Value, usize)> =
-            groups.iter().filter(|(_, n)| *n >= quorum).collect();
+        let reaching: Vec<&serde_json::Value> = groups
+            .iter()
+            .filter(|(_, n)| *n >= quorum)
+            .filter_map(|(value, _)| *value)
+            .collect();
         let result = match reaching.as_slice() {
-            [(value, _)] => RpcResult::Agreed {
+            [value] => RpcResult::Agreed {
                 body: match value {
                     serde_json::Value::String(text) => text.clone(),
                     other => other.to_string(),
@@ -330,14 +434,16 @@ impl ReaderEgress {
     }
 
     /// Opens a light client's connection to `host` and `port` over `protocol`, if the reader's rule declares that
-    /// protocol and port and it holds fewer connections than its cap, to an address that is a public one. Every
-    /// opening is recorded, refused ones included.
+    /// protocol and port and it holds fewer connections than its cap, to an address that is a public one. What its
+    /// peer gives goes to `relay`, from a thread of the connection's own, as it arrives. Every opening is recorded,
+    /// refused ones included.
     pub(crate) fn open(
         &mut self,
         serving: &Serving,
         protocol: Protocol,
         host: &str,
         port: u16,
+        relay: Relay,
     ) -> OpenResult {
         let refused = |egress: &Self, outcome, why: &str| {
             egress.record(serving, protocol, host, port, None, outcome);
@@ -433,6 +539,20 @@ impl ReaderEgress {
             };
         };
         let _ = stream.set_write_timeout(Some(self.config.limits.egress_give_up_after()));
+        let Ok(reading) = stream.try_clone() else {
+            let _ = stream.shutdown(Shutdown::Both);
+            self.record(
+                serving,
+                protocol,
+                host,
+                port,
+                Some(to),
+                ConnectionOutcome::Unreachable,
+            );
+            return OpenResult::Refused {
+                why: "unreachable".to_owned(),
+            };
+        };
         self.record(
             serving,
             protocol,
@@ -443,58 +563,46 @@ impl ReaderEgress {
         );
         let conn = self.next_connection;
         self.next_connection += 1;
-        self.connections.insert(conn, stream);
+        let window = Arc::new(Window::default());
+        let reads = window.clone();
+        std::thread::spawn(move || relay_from(reading, conn, &reads, &relay));
+        self.connections.insert(conn, Connection { stream, window });
         OpenResult::Open { conn }
     }
 
-    /// Sends `bytes` on a connection, and gives what comes back within the host's wait, which ends with the phase the
-    /// send serves.
-    pub(crate) fn send(&mut self, serving: &Serving, conn: u64, bytes: &[u8]) -> ReceiveResult {
-        // The wait for what comes back ends with the phase it serves, as every call's does.
-        let wait = serving.until.map_or(RECEIVE_WAIT, |until| {
-            until
-                .saturating_duration_since(Instant::now())
-                .min(RECEIVE_WAIT)
-        });
-        let Some(stream) = self.connections.get_mut(&conn) else {
-            return ReceiveResult::Closed;
+    /// Writes `bytes` on a connection, and waits for nothing: what its peer gives comes to the reader as it arrives.
+    /// `Some(Closed)` if the connection is gone, or the write failed and ended it.
+    pub(crate) fn send(&mut self, conn: u64, bytes: &[u8]) -> Option<ReceiveResult> {
+        let Some(connection) = self.connections.get_mut(&conn) else {
+            return Some(ReceiveResult::Closed);
         };
-        if stream.write_all(bytes).is_err() {
-            self.connections.remove(&conn);
-            return ReceiveResult::Closed;
+        if connection.stream.write_all(bytes).is_err() {
+            self.close(conn);
+            return Some(ReceiveResult::Closed);
         }
-        if wait.is_zero() {
-            return ReceiveResult::Bytes { bytes: Vec::new() };
+        None
+    }
+
+    /// Counts `n` bytes of a connection out of its window: the worker has handed them to the reader's writer.
+    pub(crate) fn relayed(&self, conn: u64, n: usize) {
+        if let Some(connection) = self.connections.get(&conn) {
+            connection.window.give(n);
         }
-        let _ = stream.set_read_timeout(Some(wait));
-        let mut buffer = vec![0u8; RECEIVE_MAX];
-        match stream.read(&mut buffer) {
-            Ok(0) => {
-                self.connections.remove(&conn);
-                ReceiveResult::Closed
-            }
-            Ok(n) => {
-                buffer.truncate(n);
-                ReceiveResult::Bytes { bytes: buffer }
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                ReceiveResult::Bytes { bytes: Vec::new() }
-            }
-            Err(_) => {
-                self.connections.remove(&conn);
-                ReceiveResult::Closed
-            }
-        }
+    }
+
+    /// Forgets a connection its peer closed: whether it was still open, so its end is the reader's news.
+    pub(crate) fn ended(&mut self, conn: u64) -> bool {
+        self.connections
+            .remove(&conn)
+            .inspect(Connection::end)
+            .is_some()
     }
 
     /// Closes a connection.
     pub(crate) fn close(&mut self, conn: u64) {
-        self.connections.remove(&conn);
+        if let Some(connection) = self.connections.remove(&conn) {
+            connection.end();
+        }
     }
 }
 

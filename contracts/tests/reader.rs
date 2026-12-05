@@ -225,7 +225,7 @@ fn reader_version_matches_the_changelog() {
         .find_map(|l| l.strip_prefix("## "))
         .expect("the changelog has no version heading");
     assert_eq!(heading.trim(), VERSION);
-    assert_eq!(VERSION, "1.0.0");
+    assert_eq!(VERSION, "2.0.0");
 }
 
 // verifies: DEC-4
@@ -280,7 +280,7 @@ fn listed() -> Listed {
             fixture("valid", "answer-of-a-final-movement")["deployment"].clone(),
         )
         .unwrap(),
-        versions: ProtocolVersions::only("4.0.0"),
+        versions: ProtocolVersions::only(rutent_contracts::provider_role::VERSION),
         key: PublicKey::new("oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8").unwrap(),
         version: Version::new("0.1.0").unwrap(),
         now: Timestamp::new("2026-11-27T10:00:02Z").unwrap(),
@@ -293,6 +293,64 @@ fn held(
 ) -> Result<(), Vec<ReaderMismatch>> {
     let listed = listed();
     check_reader_answer(question, answer, &listed.expected(), &listed.now)
+}
+
+/// A `movement_of` question carries what a reader matches a segment's movement by (2.0.0, `T-031-09`): beside Core's
+/// transaction, the asset, the amount, the address at the segment's public end, here the holding account's the segment
+/// leaves value at, and the on-chain transaction its provider reported. With no reported transaction it names both
+/// addresses, so the fallback never ties a stranger's transfer to the shared holding address alone, which the schema
+/// and the Rust types both refuse; with one, its addresses are optional.
+// verifies: DEC-28
+#[test]
+fn movement_of_carries_the_holding_address_the_asset_the_amount_and_the_reported_transaction() {
+    let of = question("question-for-the-movement-of-a-transaction");
+    let Asked::MovementOf {
+        transaction,
+        asset,
+        amount,
+        to,
+        from,
+        reported,
+    } = &of.asked
+    else {
+        panic!("a movement_of question");
+    };
+    assert_eq!(transaction.as_str(), "tx-seg-2");
+    assert_eq!(asset.as_str(), "dusd");
+    assert_eq!(amount.as_str(), "1000000");
+    assert_eq!(
+        to.as_ref().map(|to| to.as_str()),
+        Some("5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY")
+    );
+    assert_eq!(from, &None);
+    let reported = reported.as_ref().expect("the reported transaction");
+    assert!(reported.hash.starts_with("0x4b1e"));
+    assert_eq!(reported.log_position, Some(0));
+    assert_eq!(of.asked.check(), Ok(()));
+
+    let fallback = question("question-for-the-movement-of-a-transfer-between-two-addresses");
+    assert_eq!(fallback.asked.check(), Ok(()));
+    // With a reported transaction, its addresses are optional: a withdrawal from a customer's account names neither,
+    // since Core knows neither (the milestone reviewer, 2026-12-03).
+    let mut withdrawal = of.clone();
+    if let Asked::MovementOf { to, .. } = &mut withdrawal.asked {
+        *to = None;
+    }
+    assert_eq!(withdrawal.asked.check(), Ok(()));
+    assert!(validator("question").is_valid(&serde_json::to_value(&withdrawal).unwrap()));
+    let name = "question-for-a-movement-with-no-reported-transaction-naming-one-address";
+    let value = fixture("invalid", name);
+    assert!(
+        !validator("question").is_valid(&value),
+        "{name}: the schema refuses it"
+    );
+    let refused = serde_json::from_value::<ReaderQuestion>(value).expect_err(name);
+    assert!(
+        refused
+            .to_string()
+            .contains("a movement_of question with no reported transaction names both addresses"),
+        "{name}: {refused}"
+    );
 }
 
 /// An answer is held to the question Core sent: the same request, the same network, the same kind of question, and
@@ -333,13 +391,41 @@ fn reader_answer_to_another_request_or_movement_than_the_one_asked_is_refused() 
     );
     // Another transaction.
     let mut other = answer("answer-of-the-movement-tied-to-a-transaction");
-    other.statement.asked = Asked::MovementOf {
-        transaction: "tx-seg-3".parse_id(),
-    };
+    if let Asked::MovementOf { transaction, .. } = &mut other.statement.asked {
+        *transaction = "tx-seg-3".parse_id();
+    }
     assert_eq!(
         held(&of, &other),
         Err(vec![ReaderMismatch::AboutAnotherTransaction])
     );
+    // The same transaction, matched by other fields than the ones asked: another amount, address or reported
+    // transaction (2.0.0).
+    for change in [
+        |asked: &mut Asked| {
+            if let Asked::MovementOf { amount, .. } = asked {
+                *amount = rutent_contracts::router_api::Amount::new("1").unwrap();
+            }
+        },
+        |asked: &mut Asked| {
+            if let Asked::MovementOf { to, .. } = asked {
+                *to = Some("5Other".parse_id());
+            }
+        },
+        |asked: &mut Asked| {
+            if let Asked::MovementOf { reported, .. } = asked
+                && let Some(reported) = reported
+            {
+                reported.log_position = Some(1);
+            }
+        },
+    ] {
+        let mut other = answer("answer-of-the-movement-tied-to-a-transaction");
+        change(&mut other.statement.asked);
+        assert_eq!(
+            held(&of, &other),
+            Err(vec![ReaderMismatch::MatchesByOtherFields])
+        );
+    }
     // Another network.
     let mut other = final_movement.clone();
     other.statement.network = "kusama".parse_id();

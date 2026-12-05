@@ -186,9 +186,6 @@ impl Core {
             clock: &'a SharedClock,
         }
         impl Platform for Platformed<'_> {
-            fn cutovers(&mut self) -> &mut dyn rutent_core_orch::settings::Cutovers {
-                &mut self.fleet.platform
-            }
             fn releases(
                 &mut self,
                 with: &mut dyn FnMut(&dyn rutent_core_orch::segments::lifecycle::Releases),
@@ -274,7 +271,11 @@ impl Core {
                 };
                 let _ = catalogue.publish_operator_module(&provider);
                 let _ = catalogue.add_public_node(&node);
-                let _ = catalogue.register_public_holding(&node, &provider);
+                let _ = catalogue.register_public_holding(
+                    &node,
+                    &provider,
+                    &rutent_conformance::sim::holding_address(&node),
+                );
             }
             for account in registers.borrow().publisher_accounts.values() {
                 let _ = catalogue.register_private_holding(

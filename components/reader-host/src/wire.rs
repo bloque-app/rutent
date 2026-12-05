@@ -9,7 +9,9 @@
 //! The reader's process has no network of its own. To read its network it asks the host: an [`FromReader::Rpc`] for a
 //! pool of RPC endpoints, which the host sends to each endpoint named and answers only where the quorum agree, or
 //! [`FromReader::Open`], [`FromReader::Send`] and [`FromReader::Close`] for a light client's connections, which the
-//! host opens only by the reader's protocol and port rule and its cap.
+//! host opens only by the reader's protocol and port rule and its cap. A connection is a stream both ways
+//! (`T-031-02` part 6): a send is written and waits for nothing, and what the peer gives reaches the reader as
+//! [`ToReader::Received`] frames as it arrives, in order, ending with [`ReceiveResult::Closed`] if the peer ends it.
 
 use std::io::{self, Read, Write};
 
@@ -85,7 +87,23 @@ pub enum ToReader {
         /// The connection, or why there is none.
         result: OpenResult,
     },
-    /// What a connection gave after an [`FromReader::Send`]: what arrived within the host's wait, which may be nothing.
+    /// The host's answer to an [`FromReader::Seal`].
+    Sealed {
+        /// The call it answers.
+        call: u64,
+        /// The seal, or why there is none.
+        result: SealResult,
+    },
+    /// The host's answer to an [`FromReader::CheckSeal`]: whether the seal is the host's, for this reader, its network
+    /// and that digest.
+    SealChecked {
+        /// The call it answers.
+        call: u64,
+        /// Whether it holds.
+        holds: bool,
+    },
+    /// What a connection's peer gave, as it arrived; or, once, that the connection is gone, whether the peer ended it
+    /// or a send on it failed. A connection the reader closed itself gives nothing more.
     Received {
         /// The connection.
         conn: u64,
@@ -98,7 +116,9 @@ pub enum ToReader {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "rpc", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RpcResult {
-    /// At least the quorum of the endpoints named answered this body, and no other answer reached the quorum.
+    /// At least the quorum of the endpoints named agreed on this body, and no other answer reached the quorum: for a
+    /// call the host knows, the fields the reader reads, each in its canonical form, and nothing else of what the
+    /// endpoints said (`T-031-10`); for any other, the whole answer.
     Agreed {
         /// The body, as text.
         body: String,
@@ -120,6 +140,22 @@ pub enum OpenResult {
         conn: u64,
     },
     /// Refused or unreachable.
+    Refused {
+        /// Why, as a label.
+        why: String,
+    },
+}
+
+/// A saved state's seal, or why there is none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "sealing", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SealResult {
+    /// The seal: base64url text, for the reader to keep beside the state.
+    Sealed {
+        /// The seal.
+        seal: String,
+    },
+    /// None: no sealing key configured or resolved, or a digest that isn't one.
     Refused {
         /// Why, as a label.
         why: String,
@@ -169,7 +205,7 @@ pub enum FromReader {
         /// The port.
         port: u16,
     },
-    /// Sends bytes on a connection, and asks for what comes back.
+    /// Writes bytes on a connection. Nothing answers it but the peer, through [`ToReader::Received`].
     Send {
         /// The connection.
         conn: u64,
@@ -180,6 +216,24 @@ pub enum FromReader {
     Close {
         /// The connection.
         conn: u64,
+    },
+    /// Asks the host to seal a saved state, by the lowercase hex of its SHA-256 digest (`T-031-02` part 4). The host
+    /// seals it with a key the reader never holds.
+    Seal {
+        /// The call's number, the reader's.
+        call: u64,
+        /// The state's digest.
+        digest: String,
+    },
+    /// Asks the host whether `seal` is its seal of the saved state whose digest is `digest`: what a reader asks before
+    /// it resumes from a state.
+    CheckSeal {
+        /// The call's number, the reader's.
+        call: u64,
+        /// The state's digest.
+        digest: String,
+        /// The seal kept beside it.
+        seal: String,
     },
     /// Its answer to the question it is on: a `reader` answer's body, unsigned (`urn:rutent:reader:answer#/$defs/answer`).
     /// The host reads it as a value, and signs it only if it names the question asked and holds to its shape.

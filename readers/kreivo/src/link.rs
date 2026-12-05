@@ -1,0 +1,312 @@
+//! The reader's one channel to the reader host (`rutent_reader_host::wire`), shared by every thread of the reader.
+//!
+//! The reader has no network of its own: every connection its light client makes is the host's to open, under the
+//! host's rule by protocol and port and its cap on connections. A connection is a stream both ways: a send is
+//! written and waits for nothing, and what the peer gives arrives as `Received` frames, which [`Link::handle`] puts in
+//! the connection's own buffer and wakes whoever waits to read it.
+//!
+//! One thread reads the host's frames ([`Link::dispatch`]) and hands each to [`Link::handle`]; anything may write
+//! ([`Link::send`]), one frame at a time.
+
+use std::collections::{HashMap, VecDeque};
+use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Poll, Waker};
+
+use futures_channel::oneshot;
+use rutent_contracts::reader::ReaderQuestion;
+use rutent_reader_host::config::Protocol;
+use rutent_reader_host::wire::{
+    FromReader, OpenResult, ReceiveResult, SealResult, ToReader, read_frame, write_frame,
+};
+
+/// The most bytes of a connection's inbound buffer: a peer that outpaces the light client is closed on, so the buffer
+/// stays bounded.
+pub const MAX_BUFFERED: usize = 8 << 20;
+
+/// The most bytes of one `Send` frame. Longer writes are split.
+pub const MAX_SEND: usize = 64 << 10;
+
+/// The longest frame the host may send the reader.
+const MAX_FRAME: usize = 1 << 24;
+
+/// One open connection's inbound side.
+#[derive(Debug, Default)]
+pub struct Conn {
+    inner: Mutex<ConnInner>,
+}
+
+#[derive(Debug, Default)]
+struct ConnInner {
+    buffer: VecDeque<u8>,
+    closed: bool,
+    waker: Option<Waker>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    // A thread that panicked while holding a lock can't make the state it guards worse than the panic did: carry on.
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Conn {
+    /// Reads what has arrived, up to `out.len()`; `Pending` until something has, `Ready(0)` once the connection is
+    /// closed and drained.
+    pub fn poll_read(&self, cx: &mut Context<'_>, out: &mut [u8]) -> Poll<usize> {
+        let mut inner = lock(&self.inner);
+        if inner.buffer.is_empty() {
+            if inner.closed {
+                return Poll::Ready(0);
+            }
+            inner.waker = Some(cx.waker().clone());
+            return Poll::Pending;
+        }
+        let n = out.len().min(inner.buffer.len());
+        for (slot, byte) in out.iter_mut().zip(inner.buffer.drain(..n)) {
+            *slot = byte;
+        }
+        Poll::Ready(n)
+    }
+
+    /// Whether the connection is gone: the peer ended it, a send on it failed, or it outpaced its buffer.
+    pub fn is_closed(&self) -> bool {
+        lock(&self.inner).closed
+    }
+
+    fn push(&self, bytes: &[u8]) {
+        let mut inner = lock(&self.inner);
+        if inner.closed {
+            return;
+        }
+        if inner.buffer.len() + bytes.len() > MAX_BUFFERED {
+            // A peer faster than the reader can read: end the connection rather than grow without bound.
+            inner.closed = true;
+            inner.buffer.clear();
+        } else {
+            inner.buffer.extend(bytes);
+        }
+        if let Some(waker) = inner.waker.take() {
+            waker.wake();
+        }
+    }
+
+    fn close(&self) {
+        let mut inner = lock(&self.inner);
+        inner.closed = true;
+        if let Some(waker) = inner.waker.take() {
+            waker.wake();
+        }
+    }
+}
+
+type Output = Box<dyn Write + Send>;
+
+/// What opening a connection comes to: its number and inbound side, or the host's reason for refusing.
+pub type Opened = Result<(u64, Arc<Conn>), String>;
+
+/// The reader's side of the wire.
+pub struct Link {
+    output: Mutex<Output>,
+    next_call: AtomicU64,
+    shared: Mutex<Shared>,
+}
+
+#[derive(Default)]
+struct Shared {
+    opens: HashMap<u64, oneshot::Sender<Opened>>,
+    seals: HashMap<u64, oneshot::Sender<Result<String, String>>>,
+    checks: HashMap<u64, oneshot::Sender<bool>>,
+    conns: HashMap<u64, Arc<Conn>>,
+}
+
+impl Link {
+    /// A link writing to `output`.
+    pub fn new(output: impl Write + Send + 'static) -> Arc<Self> {
+        Arc::new(Link {
+            output: Mutex::new(Box::new(output)),
+            next_call: AtomicU64::new(1),
+            shared: Mutex::new(Shared::default()),
+        })
+    }
+
+    /// Writes one frame. An error is the host's end of the wire gone: the reader has nothing left to serve.
+    pub fn send(&self, frame: &FromReader) -> io::Result<()> {
+        let bytes = serde_json::to_vec(frame).map_err(io::Error::other)?;
+        write_frame(&mut *lock(&self.output), &bytes)
+    }
+
+    fn call(&self) -> u64 {
+        self.next_call.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Writes a line for the host's log of this reader. A failed write is ignored: logging is not worth stopping for.
+    pub fn log(&self, line: impl Into<String>) {
+        let _ = self.send(&FromReader::Log { line: line.into() });
+    }
+
+    /// Asks the host to open a connection. It resolves to the connection's number and its inbound side, or the host's
+    /// reason for refusing.
+    pub fn open(
+        &self,
+        protocol: Protocol,
+        host: String,
+        port: u16,
+    ) -> impl std::future::Future<Output = Opened> + Send + use<> {
+        let call = self.call();
+        let (tx, rx) = oneshot::channel();
+        lock(&self.shared).opens.insert(call, tx);
+        let sent = self.send(&FromReader::Open {
+            call,
+            protocol,
+            host,
+            port,
+        });
+        if sent.is_err() {
+            lock(&self.shared).opens.remove(&call);
+        }
+        async move {
+            sent.map_err(|e| e.to_string())?;
+            rx.await.unwrap_or_else(|_| Err("link_closed".to_owned()))
+        }
+    }
+
+    /// Writes bytes on connection `conn`, in frames of at most [`MAX_SEND`].
+    pub fn write(&self, conn: u64, bytes: &[u8]) -> io::Result<()> {
+        for chunk in bytes.chunks(MAX_SEND) {
+            self.send(&FromReader::Send {
+                conn,
+                bytes: chunk.to_vec(),
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Closes connection `conn`: the host closes it, and nothing more arrives on it.
+    pub fn close(&self, conn: u64) {
+        if let Some(c) = lock(&self.shared).conns.remove(&conn) {
+            c.close();
+            let _ = self.send(&FromReader::Close { conn });
+        }
+    }
+
+    /// Asks the host to seal the saved state whose SHA-256 digest is `digest` (lower-case hex).
+    pub fn seal(
+        &self,
+        digest: &str,
+    ) -> impl std::future::Future<Output = Result<String, String>> + Send + use<> {
+        let call = self.call();
+        let (tx, rx) = oneshot::channel();
+        lock(&self.shared).seals.insert(call, tx);
+        let sent = self.send(&FromReader::Seal {
+            call,
+            digest: digest.to_owned(),
+        });
+        if sent.is_err() {
+            lock(&self.shared).seals.remove(&call);
+        }
+        async move {
+            sent.map_err(|e| e.to_string())?;
+            rx.await.unwrap_or_else(|_| Err("link_closed".to_owned()))
+        }
+    }
+
+    /// Asks the host whether `seal` is its seal of the state whose digest is `digest`.
+    pub fn check_seal(
+        &self,
+        digest: &str,
+        seal: &str,
+    ) -> impl std::future::Future<Output = bool> + Send + use<> {
+        let call = self.call();
+        let (tx, rx) = oneshot::channel();
+        lock(&self.shared).checks.insert(call, tx);
+        let sent = self.send(&FromReader::CheckSeal {
+            call,
+            digest: digest.to_owned(),
+            seal: seal.to_owned(),
+        });
+        if sent.is_err() {
+            lock(&self.shared).checks.remove(&call);
+        }
+        async move { sent.is_ok() && rx.await.unwrap_or(false) }
+    }
+
+    /// Takes one frame from the host. A question goes to `questions`; everything else completes what waits for it.
+    pub fn handle(&self, frame: ToReader, questions: &Sender<ReaderQuestion>) {
+        let mut shared = lock(&self.shared);
+        match frame {
+            ToReader::Question { question } => {
+                let _ = questions.send(question);
+            }
+            ToReader::Opened { call, result } => {
+                let Some(waiting) = shared.opens.remove(&call) else {
+                    return;
+                };
+                let answer = match result {
+                    OpenResult::Open { conn } => {
+                        let c = Arc::new(Conn::default());
+                        shared.conns.insert(conn, c.clone());
+                        Ok((conn, c))
+                    }
+                    OpenResult::Refused { why } => Err(why),
+                };
+                let _ = waiting.send(answer);
+            }
+            ToReader::Sealed { call, result } => {
+                if let Some(waiting) = shared.seals.remove(&call) {
+                    let _ = waiting.send(match result {
+                        SealResult::Sealed { seal } => Ok(seal),
+                        SealResult::Refused { why } => Err(why),
+                    });
+                }
+            }
+            ToReader::SealChecked { call, holds } => {
+                if let Some(waiting) = shared.checks.remove(&call) {
+                    let _ = waiting.send(holds);
+                }
+            }
+            ToReader::Received { conn, result } => match result {
+                ReceiveResult::Bytes { bytes } => {
+                    if let Some(c) = shared.conns.get(&conn) {
+                        c.push(&bytes);
+                        // A peer that outpaced its buffer is closed: tell the host too.
+                        if c.is_closed() {
+                            shared.conns.remove(&conn);
+                            drop(shared);
+                            let _ = self.send(&FromReader::Close { conn });
+                        }
+                    }
+                }
+                ReceiveResult::Closed => {
+                    if let Some(c) = shared.conns.remove(&conn) {
+                        c.close();
+                    }
+                }
+            },
+            // A second Start is not on this wire: ignore it.
+            ToReader::Start { .. } | ToReader::Rpc { .. } => {}
+        }
+    }
+
+    /// The host's end of the wire is gone: every connection is, and nothing that waits for the host will be answered.
+    pub fn shut(&self) {
+        let mut shared = lock(&self.shared);
+        for (_, c) in shared.conns.drain() {
+            c.close();
+        }
+        shared.opens.clear();
+        shared.seals.clear();
+        shared.checks.clear();
+    }
+
+    /// Reads the host's frames until its end of the wire closes or breaks, handing each to [`Link::handle`].
+    pub fn dispatch(&self, mut input: impl Read, questions: &Sender<ReaderQuestion>) {
+        while let Ok(Some(bytes)) = read_frame(&mut input, MAX_FRAME) {
+            match serde_json::from_slice::<ToReader>(&bytes) {
+                Ok(frame) => self.handle(frame, questions),
+                Err(_) => break,
+            }
+        }
+        self.shut();
+    }
+}

@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:core-internal:grant-terms",
+  "title": "A grant's terms",
+  "description": "The deployment's terms of a grant to a provider, as the operator states them when it grants (T-030-16): the party the provider is, until when the grant stands, the categories it is granted in, each once, the reversal capacity checked for it, its ceiling never above its bond, and the grant's effects they are for (rules the Rust types check). The body of a statement kept in the evidence store and appended as a stated entry about nothing beside the grant's effects, so a Core that reopens hands them back to its catalogue's rebuild. Core sets the grant's id, who granted it and when, and its tuples, from the log.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "provider",
+    "party",
+    "expires_at",
+    "categories",
+    "reversal_capacity",
+    "effects"
+  ],
+  "properties": {
+    "provider": {
+      "description": "The provider granted.",
+      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+    },
+    "party": {
+      "description": "The party it is, by reference.",
+      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+    },
+    "expires_at": {
+      "description": "Until when the grant stands.",
+      "$ref": "urn:rutent:provider-role:common#/$defs/timestamp"
+    },
+    "categories": {
+      "description": "The categories it is granted in, each once, at least one.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "enum": [
+          "reserve",
+          "exchange",
+          "ramp",
+          "verifier"
+        ]
+      }
+    },
+    "reversal_capacity": {
+      "$ref": "#/$defs/reversal_capacity"
+    },
+    "effects": {
+      "description": "The grant they are the terms of: the receipt of each of its change_catalogue grant effects, at least one, each once. A Core that reopens hands the terms to those effects alone, never to another grant of the provider.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "urn:rutent:core-internal:receipt"
+      }
+    }
+  },
+  "$defs": {
+    "reversal_capacity": {
+      "description": "The reversal capacity checked for the grant (DEC-11, ADR-0010): the bond, the ceiling sized to it, and who checked it when.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bond",
+        "ceiling",
+        "checked_by",
+        "checked_at"
+      ],
+      "properties": {
+        "bond": {
+          "$ref": "#/$defs/bond"
+        },
+        "ceiling": {
+          "description": "The ceiling, in the bond's asset's smallest unit: never above the bond.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/safe_integer"
+        },
+        "checked_by": {
+          "description": "Who checked it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "checked_at": {
+          "description": "When.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/timestamp"
+        }
+      }
+    },
+    "bond": {
+      "description": "A bond held by a third party (ADR-0010).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "asset",
+        "amount",
+        "held_by"
+      ],
+      "properties": {
+        "asset": {
+          "description": "The asset the bond and the ceiling are counted in.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "amount": {
+          "description": "The bond's size, in the asset's smallest unit.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/safe_integer"
+        },
+        "held_by": {
+          "description": "The third party holding it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    }
+  }
+}

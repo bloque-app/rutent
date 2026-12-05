@@ -1,0 +1,91 @@
+{
+  "deployment": { "name": "rutent-example" },
+  "actors": {
+    "core": { "party": "rutent-core", "acts": "rutent-core-host" },
+    "operator": { "party": "rutent-operator", "acts": "rutent-operator-signer" }
+  },
+  "keys": {
+    "store": {
+      "server": "vault",
+      "store": { "scheme": "https", "host": "vault.internal", "port": 8200 },
+      "ca_file": "/etc/rutent/vault-ca.pem",
+      "mount": "secret",
+      "keys": "rutent/core/keys"
+    },
+    "token": "/etc/rutent/secrets/key-store.token",
+    "operator": "operator",
+    "receipts": "receipts",
+    "checkpoints": "checkpoints",
+    "notices": "notices"
+  },
+  "log": {
+    "name": "rutent-example-log",
+    "store": "/var/lib/rutent/log/log.jsonl",
+    "copy": "/mnt/rutent-copies/log/log.jsonl"
+  },
+  "evidence": { "dir": "/var/lib/rutent/evidence", "copy": "/mnt/rutent-copies/evidence" },
+  "checkpoints": {
+    "store": "/var/lib/rutent/checkpoints/checkpoints.jsonl",
+    "copy": "/mnt/rutent-copies/checkpoints/checkpoints.jsonl",
+    "publication": "/mnt/rutent-publication",
+    "first": "2027-01-01T00:00:00Z",
+    "every_seconds": 3600
+  },
+  "tick": { "period_ms": 1000, "late_after_periods": 10, "failures_in_a_row": 3 },
+  "platform": {
+    "executables": "/usr/lib/rutent",
+    "record": "/var/lib/rutent/platform/platform.record",
+    "deadline_ms": 30000,
+    "staging": { "staged": { "share_percent": 10, "window_seconds": 86400, "minimum_operations": 100 } },
+    "proxy": "/etc/rutent/proxy.json",
+    "tokens": {},
+    "egress_roots": "/etc/rutent/egress-roots.pem",
+    "cgroup": { "root": "/sys/fs/cgroup/rutent.slice/core-host", "memory_bytes": 1073741824, "cpu_quota_us": 50000, "cpu_period_us": 100000, "pids": 64 }
+  },
+  "state_machine": {
+    "served": { "program": "/usr/lib/rutent/rutent-stm-vos-serve", "args": ["/var/lib/rutent/stm", "3"] }
+  },
+  "backup": { "dir": "/var/lib/rutent/backups", "period_ms": 300000 },
+  "cold_sweep": { "period_ms": 30000 },
+  "operator_ca": {
+    "root": "/etc/rutent/operator-root.pem",
+    "intermediates": ["0000000000000000000000000000000000000000000000000000000000000000"]
+  },
+  "transport": {
+    "listen": "0.0.0.0:8443",
+    "chain": "/etc/rutent/core-host-transport.pem",
+    "key": "/etc/rutent/secrets/core-host-transport.key.pem",
+    "revoked": "/etc/rutent/revoked-logins.json"
+  },
+  "releases": {
+    "store": "/var/lib/rutent/releases",
+    "copy": "/mnt/rutent-copies/releases",
+    "max_admission_bytes": 33554432,
+    "admission_read_seconds": 120
+  },
+  "readers": {
+    "chain": "/etc/rutent/core-host.pem",
+    "key": "/etc/rutent/core-host.key.pem",
+    "hosts": { "reader-host": "10.0.0.20:7443" }
+  },
+  "notices": { "outbox": "/var/lib/rutent/notices/outbox.jsonl" },
+  "routing": { "policy_version": "policy-1", "max_hops": 4, "max_parts": 1, "excluded_providers": [] },
+  "catalogue": { "checks_per_window": 10, "window_seconds": 86400, "check_answered_within_seconds": 60 },
+  "registers": {
+    "actors": [
+      { "acts": "rutent-core-host", "party": "rutent-core", "kind": "component", "roles": ["core"] },
+      { "acts": "rutent-operator-signer", "party": "rutent-operator", "kind": "component", "roles": ["operator"] }
+    ],
+    "permissions": [
+      { "acts": "rutent-core-host", "permission": "carry_onward" },
+      { "acts": "rutent-core-host", "permission": "read_node_record" },
+      { "acts": "rutent-core-host", "permission": "read_holding_balance" },
+      { "acts": "rutent-core-host", "permission": "repeat_operation" }
+    ],
+    "scopes": [],
+    "accounts": {},
+    "holding_accounts": [],
+    "publisher_accounts": []
+  },
+  "first_start": { "by": "rutent-operator-signer", "slippage_limits": [], "public_nodes": [] }
+}

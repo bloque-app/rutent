@@ -794,17 +794,18 @@ pub fn verifier_ad(provider: &str) -> Advertisement {
 impl Env {
     /// Joins a verifier to the catalogue, granted judgements until 100 000, with an accepted release.
     pub fn add_verifier(&mut self, provider: &str) {
-        let ad = verifier_ad(provider);
-        join(
-            &mut self.catalogue,
-            &format!("g-{provider}"),
-            &ad,
-            Category::Verifier,
-        );
-        self.releases
-            .record(&accepted_release(provider, json!([])))
-            .unwrap();
+        add_verifier_to(&mut self.catalogue, &mut self.releases, provider);
     }
+}
+
+/// Joins a verifier to `catalogue`, granted judgements until 100 000, with an accepted release in `releases`: what
+/// [`Env::add_verifier`] does, for another test's environment (intake's, `T-030-15`).
+pub fn add_verifier_to(catalogue: &mut Catalogue, releases: &mut Releases, provider: &str) {
+    let ad = verifier_ad(provider);
+    join(catalogue, &format!("g-{provider}"), &ad, Category::Verifier);
+    releases
+        .record(&accepted_release(provider, json!([])))
+        .unwrap();
 }
 
 /// A catalogue of a reserve on `polygon`, one on `base`, two ramps from `polygon` to `mid` and one from `mid` to
@@ -816,7 +817,7 @@ pub fn ramp_catalogue() -> Catalogue {
     for node in ["polygon", "mid", "base"] {
         catalogue.add_public_node(node).unwrap();
         catalogue
-            .register_public_holding(node, "wallet-module")
+            .register_public_holding(node, "wallet-module", &format!("{}-holding", node))
             .unwrap();
     }
     let mut base = reserve(BASE_RESERVE, "acme");

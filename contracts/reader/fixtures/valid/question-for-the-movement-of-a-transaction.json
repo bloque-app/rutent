@@ -5,6 +5,13 @@
   "deadline": "2026-11-27T10:00:05Z",
   "asked": {
     "question": "movement_of",
-    "transaction": "tx-seg-2"
+    "transaction": "tx-seg-2",
+    "asset": "dusd",
+    "amount": "1000000",
+    "to": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
+    "reported": {
+      "hash": "0x4b1e0c9d7a2f3e8b6c5d4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d",
+      "log_position": 0
+    }
   }
 }

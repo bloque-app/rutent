@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use rutent_contracts::reader::{Answered, NetworkIdentity, Standing};
 use rutent_contracts::router_api::Version;
-use rutent_reader_host::{Host, HostConfig, ReaderState, Services};
+use rutent_reader_host::{Host, HostConfig, ReaderConfig, ReaderState, Services};
 
 const READY: Duration = Duration::from_secs(30);
 
@@ -698,4 +698,230 @@ fn reader_host_refuses_more_questions_waiting_than_its_cap() {
     reader.limits.pending = MAX_PENDING + 1;
     let refused = host_config(vec![reader]).check().unwrap_err();
     assert!(refused.0.contains("MAX_PENDING"), "{refused}");
+}
+
+// verifies: DEC-28, NFR-3
+#[test]
+fn light_clients_background_traffic_is_held_to_its_own_budget_and_never_stops_a_question_at_its_cap()
+ {
+    // `T-031-02` part 7. The light client sends its peers ten lines on each question, its own traffic, and then asks its
+    // one question's worth. A question's cap of two counts none of the ten: every question is answered.
+    let peer = Peer::serve(GENESIS, true);
+    let mut quiet_cap = light_reader(
+        "kreivo",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(2),
+        &["chatty"],
+    );
+    quiet_cap.limits.calls_per_question = 2;
+    // And one whose background budget is smaller than what it sends in a window: held to it, stopped as a limit hit.
+    let mut over_budget = light_reader(
+        "kreivo-b",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(2),
+        &["chatty"],
+    );
+    over_budget.limits.background_calls_per_window = 15;
+    over_budget.limits.background_window_ms = 600_000;
+    let rig = Rig::start(
+        vec![quiet_cap.clone(), over_budget.clone()],
+        Arc::new(StubConnector::default()),
+        &[("peer-a.kreivo.example", &peer)],
+    );
+    for reader in [&quiet_cap, &over_budget] {
+        assert!(
+            rig.host.wait_ready(&reader.name, READY),
+            "{}: {:?}",
+            reader.name,
+            rig.host.log(&reader.name)
+        );
+    }
+    for _ in 0..3 {
+        let answer = ask(&rig.host, &quiet_cap, status_of("0xmove"));
+        assert!(
+            is_final_to(&answer, "dest-1"),
+            "a question's cap counts only its own calls: {answer:?} {:?}",
+            rig.host.log(&quiet_cap.name)
+        );
+    }
+    assert_eq!(rig.host.starts(&quiet_cap.name), 1, "never stopped");
+    // Its checks took two sends (genesis and the open), each question eleven more: the budget of fifteen is passed on
+    // the second question.
+    let first = ask(&rig.host, &over_budget, status_of("0xmove"));
+    assert!(is_final_to(&first, "dest-1"), "{first:?}");
+    let second = ask(&rig.host, &over_budget, status_of("0xmove"));
+    assert_eq!(
+        unreadable(&second),
+        Some("reader_hit_a_limit"),
+        "{:?}",
+        rig.host.log(&over_budget.name)
+    );
+    assert!(
+        rig.host
+            .log(&over_budget.name)
+            .iter()
+            .any(|l| l.contains("background traffic went over its budget")),
+        "{:?}",
+        rig.host.log(&over_budget.name)
+    );
+}
+
+// verifies: DEC-28, REQ-MDL-6
+#[test]
+fn host_seals_a_light_clients_saved_state_with_a_key_the_reader_never_holds() {
+    // `T-031-02` part 4, the host's half. The reader has its saved state's digest sealed by the host, with a key the
+    // host resolves from the store under the reader's name, and checks it: the seal holds for that digest alone, and a
+    // seal changed by one character holds for none. Every frame the reader reads is logged (`inspect`): the key is in
+    // none of them.
+    let peer = Peer::serve(GENESIS, true);
+    let mut sealed = light_reader(
+        "kreivo",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(2),
+        &["seal", "inspect"],
+    );
+    sealed.state_seal_key = Some("state-seal".to_owned());
+    // One with no sealing key: its state is never sealed, so it never resumes from one.
+    let unsealed = light_reader(
+        "kreivo-b",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(2),
+        &["seal"],
+    );
+    let rig = Rig::start(
+        vec![sealed.clone(), unsealed.clone()],
+        Arc::new(StubConnector::default()),
+        &[("peer-a.kreivo.example", &peer)],
+    );
+    for reader in [&sealed, &unsealed] {
+        assert!(
+            rig.host.wait_ready(&reader.name, READY),
+            "{:?}",
+            rig.host.log(&reader.name)
+        );
+    }
+    let seen = |reader: &ReaderConfig, what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let log = rig.host.log(&reader.name);
+            if let Some(line) = log.iter().find(|l| l.starts_with("seal: ")) {
+                return line.clone();
+            }
+            assert!(Instant::now() < deadline, "{what}: {log:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    assert_eq!(
+        seen(&sealed, "sealed"),
+        "seal: holds=true other_digest=false tampered=false"
+    );
+    assert_eq!(seen(&unsealed, "unsealed"), "seal: refused no_seal_key");
+    let key = seal_secret_of("kreivo");
+    let log = rig.host.log(&sealed.name);
+    assert!(
+        log.iter().any(|l| l.starts_with("frame "))
+            && !log.iter().any(|l| l.contains(key.as_str())),
+        "no frame the reader read carries its sealing key"
+    );
+
+    // A configuration that names the statement key as the sealing key, or seals an RPC pool's reader, is refused.
+    let mut across = sealed.clone();
+    across.state_seal_key = Some(across.statement_key.as_str().to_owned());
+    assert!(host_config(vec![across]).check().is_err());
+    let mut pool = rpc_reader("base", &[]);
+    pool.state_seal_key = Some("state-seal".to_owned());
+    assert!(host_config(vec![pool]).check().is_err());
+}
+
+// verifies: DEC-28, REQ-MDL-7
+#[test]
+fn light_client_reader_runs_with_threads_sleeps_and_its_own_state_directory_and_no_more() {
+    // `T-031-02` part 5: a light client's jail role. In its jail (on Linux, the empty root with its state directory
+    // bound in, held by the host's check before it is served anything), it may start a thread, sleep, and keep a file
+    // in its state directory across a restart; it may start no process, and write nothing outside that directory. On
+    // Linux it may make nothing but regular files in it (no directory, link or FIFO) and no socket, refused by
+    // `seccomp` (`EPERM`), and Landlock refuses it the root's listing (`EACCES`), which nothing else in its jail
+    // refuses: Landlock's rule is reached, not only the read-only root.
+    let dir = std::env::temp_dir().join(format!("rutent-light-state-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let peer = Peer::serve(GENESIS, true);
+    let mut reader = light_reader(
+        "kreivo",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(2),
+        &["light-jail", "crash"],
+    );
+    reader.state_dir = Some(dir.clone());
+    let rig = Rig::start(
+        vec![reader.clone()],
+        Arc::new(StubConnector::default()),
+        &[("peer-a.kreivo.example", &peer)],
+    );
+    let jailed = |before: u32| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut wanted = format!(
+            "light-jail: thread=true sleep=true saved=true before={before} fork_denied=true outside_denied=true"
+        );
+        // On Linux the whole line. On macOS its profile lets the reader make what it likes beneath its state directory,
+        // and holds its network at the connection, not the socket, so what it made there isn't checked.
+        if cfg!(target_os = "linux") {
+            wanted.push_str(" dir=EPERM link=EPERM fifo=EPERM socket=EPERM root_listing=EACCES");
+        }
+        let held = |line: &String| {
+            if cfg!(target_os = "linux") {
+                *line == wanted
+            } else {
+                line.strip_prefix(wanted.as_str())
+                    .is_some_and(|rest| rest.starts_with(" dir="))
+            }
+        };
+        loop {
+            let log = rig.host.log(&reader.name);
+            if log.iter().any(held) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{wanted}: {log:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    assert!(
+        rig.host.wait_ready(&reader.name, READY),
+        "{:?}",
+        rig.host.log(&reader.name)
+    );
+    jailed(0);
+    // A question makes it crash; the host starts it again, in the same state directory, which it kept.
+    let _ = ask(&rig.host, &reader, status_of("0xmove"));
+    jailed(1);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("starts")).unwrap().trim(),
+        "2",
+        "the state directory holds what each start saved, and the host removed none of it"
+    );
+    assert!(!dir.parent().unwrap().join("escaped").exists());
+
+    // A state directory another user could write, or a link standing for one, is refused.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let open = std::env::temp_dir().join(format!("rutent-light-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&open);
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(rutent_reader_host::jail::state_dir(&open).is_err());
+        let link = std::env::temp_dir().join(format!("rutent-light-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(rutent_reader_host::jail::state_dir(&link).is_err());
+        let _ = std::fs::remove_dir_all(&open);
+        let _ = std::fs::remove_file(&link);
+    }
+    drop(rig);
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -36,6 +36,7 @@
 //! This module admits modules, so a change to it is on a `DEC-20` path.
 
 pub mod admission;
+pub mod cgroup;
 pub mod children;
 pub mod engine;
 pub mod host;

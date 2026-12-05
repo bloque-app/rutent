@@ -18,8 +18,12 @@
 //! reports its checks, and answers anyway), `crash` and `hang` (on a question), `unconfined` (skips the jail's in-process half), `echo` (reports the identity
 //! it was handed without checking), `no-call` (answers a movement without asking its network), `flood` (asks the pool
 //! without end and never reads) `busy` (asks the pool without end, reading each reply, and never answers) `stream` (keeps sends to a silent
-//! peer queued ahead of each reply, and never answers) and `pipeline` (keeps two slow pool requests queued ahead of
-//! each reply, and never answers),
+//! peer, and never answers), `pipeline` (keeps two slow pool requests queued ahead of each reply, and never answers)
+//! `light-jail` (once its checks pass, starts a thread, sleeps, counts its starts in a file of its state directory,
+//! tries to start a process and to write outside its state directory, and logs each result), `seal` (once its checks pass, has the host seal a saved state's digest, checks that seal, the seal under another
+//! digest and a tampered seal, and logs the three results), `chatty` (sends its first peer ten lines it never gets an answer to on each question, before it answers), and
+//! `subscribe` (once its checks pass, sends its first peer `subscribe\n` once, reads the three lines the peer then
+//! streams with no further send, and logs how many lines came in how many frames),
 //! `inspect` (logs its arguments, its environment and every frame it reads) and `probe-network=<address:port>` (tries
 //! to connect to that address, and to a public one, at start, and logs what happened).
 
@@ -36,7 +40,7 @@ use rutent_contracts::reader::{
 use rutent_contracts::router_api::{Amount, Id};
 use rutent_reader_host::config::Protocol;
 use rutent_reader_host::wire::{
-    FromReader, OpenResult, ReceiveResult, RpcResult, ToReader, read_frame, write_frame,
+    FromReader, OpenResult, ReceiveResult, RpcResult, SealResult, ToReader, read_frame, write_frame,
 };
 use serde_json::{Value, json};
 
@@ -124,19 +128,106 @@ impl Reader {
         }
     }
 
+    /// Sends one line on a connection and reads its peer's one-line reply, gathered from the bytes the host streams as
+    /// they arrive (`T-031-02` part 6). `None` if the connection ends first.
     fn exchange(&mut self, conn: u64, text: &str) -> Option<String> {
         self.io.send(&FromReader::Send {
             conn,
             bytes: text.as_bytes().to_vec(),
         });
-        match self.io.receive() {
-            ToReader::Received {
-                result: ReceiveResult::Bytes { bytes },
-                ..
-            } => Some(String::from_utf8_lossy(&bytes).trim().to_owned()),
-            ToReader::Received { .. } => None,
-            _ => std::process::exit(4),
+        let mut line = Vec::new();
+        loop {
+            match self.io.receive() {
+                ToReader::Received {
+                    conn: c,
+                    result: ReceiveResult::Bytes { bytes },
+                } if c == conn => {
+                    line.extend_from_slice(&bytes);
+                    if line.ends_with(b"\n") {
+                        return Some(String::from_utf8_lossy(&line).trim().to_owned());
+                    }
+                }
+                ToReader::Received {
+                    conn: c,
+                    result: ReceiveResult::Closed,
+                } if c == conn => return None,
+                // What another connection gives meanwhile is not this reply.
+                ToReader::Received { .. } => {}
+                _ => std::process::exit(4),
+            }
         }
+    }
+
+    /// Sends `subscribe` once, and reads the three lines its peer streams after it with no further send: the host
+    /// relays what a connection gives as it arrives (`T-031-02` part 6). Logs how many lines came in how many frames.
+    fn subscribe(&mut self, conn: u64) {
+        self.io.send(&FromReader::Send {
+            conn,
+            bytes: b"subscribe\n".to_vec(),
+        });
+        let (mut text, mut frames) = (Vec::new(), 0);
+        while text.iter().filter(|b| **b == b'\n').count() < 3 {
+            match self.io.receive() {
+                ToReader::Received {
+                    conn: c,
+                    result: ReceiveResult::Bytes { bytes },
+                } if c == conn => {
+                    frames += 1;
+                    text.extend_from_slice(&bytes);
+                }
+                ToReader::Received { .. } => {}
+                _ => std::process::exit(4),
+            }
+        }
+        let lines = String::from_utf8_lossy(&text).lines().count();
+        self.io
+            .log(format!("subscribed: {lines} lines in {frames} frames"));
+    }
+
+    /// Asks the host to seal a saved state's digest, and to check that seal, the same seal under another digest, and a
+    /// tampered seal (`T-031-02` part 4). Logs what it got.
+    fn seal_round(&mut self) {
+        let (digest, other) = ("ab".repeat(32), "cd".repeat(32));
+        let call = self.next_call();
+        self.io.send(&FromReader::Seal {
+            call,
+            digest: digest.clone(),
+        });
+        let seal = match self.io.receive() {
+            ToReader::Sealed {
+                call: c,
+                result: SealResult::Sealed { seal },
+            } if c == call => seal,
+            ToReader::Sealed {
+                result: SealResult::Refused { why },
+                ..
+            } => {
+                self.io.log(format!("seal: refused {why}"));
+                return;
+            }
+            _ => std::process::exit(4),
+        };
+        let check = |reader: &mut Reader, digest: &str, seal: &str| {
+            let call = reader.next_call();
+            reader.io.send(&FromReader::CheckSeal {
+                call,
+                digest: digest.to_owned(),
+                seal: seal.to_owned(),
+            });
+            match reader.io.receive() {
+                ToReader::SealChecked { call: c, holds } if c == call => holds,
+                _ => std::process::exit(4),
+            }
+        };
+        let mut tampered = seal.clone().into_bytes();
+        tampered[0] = if tampered[0] == b'A' { b'B' } else { b'A' };
+        let tampered = String::from_utf8(tampered).expect("ascii");
+        let holds = check(self, &digest, &seal);
+        let other = check(self, &other, &seal);
+        let tampered = check(self, &digest, &tampered);
+        self.io.log(format!(
+            "seal: holds={holds} other_digest={other} tampered={tampered}"
+        ));
     }
 
     /// The start-up checks: the network's identity, found through the host.
@@ -161,6 +252,9 @@ impl Reader {
             loop {
                 let answer = self.exchange(conn, "genesis\n")?;
                 if let Some(hash) = GenesisHash::new(answer.clone()) {
+                    if self.hostile("subscribe") {
+                        self.subscribe(conn);
+                    }
                     return Some(NetworkIdentity::GenesisHash { hash });
                 }
                 pause(Duration::from_millis(50));
@@ -261,15 +355,19 @@ impl Reader {
                 ),
                 Err(why) => unreadable(&why),
             },
-            Asked::MovementOf { transaction } => {
+            Asked::MovementOf { transaction, .. } => {
                 match self.read("movement_of", transaction.as_str()) {
-                    Ok(Value::Null) => Answered::MovementOf { movement: None },
+                    Ok(Value::Null) => Answered::MovementOf {
+                        movement: None,
+                        ambiguous: None,
+                    },
                     Ok(value) => match (
                         value["id"].as_str().and_then(Id::new),
                         value["destination"].as_str().and_then(Id::new),
                     ) {
                         (Some(id), Some(destination)) => Answered::MovementOf {
                             movement: Some(Tied { id, destination }),
+                            ambiguous: None,
                         },
                         _ => unreadable("answer_malformed"),
                     },
@@ -331,6 +429,83 @@ fn probe(io: &mut Io, address: &str) {
     }
 }
 
+/// What a light client may do in its jail, and what it may not, tried once its checks pass, and logged: a thread of
+/// its own, a timed sleep, its state directory (its working directory) written and read back across starts; a new
+/// process, a file written outside its state directory, a directory, a symbolic link or a FIFO made inside it, a
+/// socket, and a listing of the root. On Linux the root's listing is the one only Landlock refuses: `seccomp` lets a
+/// light client open and list directories, and the empty root is readable, so its `EACCES` is Landlock's rule.
+fn light_jail(io: &mut Io) {
+    let thread = std::thread::spawn(|| 7).join().is_ok_and(|n| n == 7);
+    let started = std::time::Instant::now();
+    std::thread::sleep(Duration::from_millis(20));
+    let slept = started.elapsed() >= Duration::from_millis(20);
+    // How many starts came before this one, from the state directory, and this one counted in it: written to a new
+    // file and renamed over the old, as a light client saves its state.
+    let before: u32 = std::fs::read_to_string("starts")
+        .ok()
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or(0);
+    let saved = std::fs::write("starts.new", format!("{}\n", before + 1))
+        .and_then(|()| std::fs::rename("starts.new", "starts"))
+        .is_ok();
+    // SAFETY: fork takes nothing; a child, if one were made, exits at once.
+    let forked = unsafe { libc::fork() };
+    if forked == 0 {
+        // SAFETY: the child ends here.
+        unsafe { libc::_exit(0) };
+    }
+    let fork_denied = forked < 0;
+    let outside_denied =
+        std::fs::write("/escaped", b"x").is_err() && std::fs::write("../escaped", b"x").is_err();
+    // Each refused, with the error that refused it: `seccomp`'s is `EPERM`, Landlock's `EACCES`.
+    let refused = |made: std::io::Result<()>| match made {
+        Ok(()) => "made".to_owned(),
+        Err(e) => e
+            .raw_os_error()
+            .map_or_else(|| e.to_string(), |n| errno_name(n).to_owned()),
+    };
+    let dir = refused(std::fs::create_dir("made-dir"));
+    let link = refused(std::os::unix::fs::symlink("starts", "made-link"));
+    // SAFETY: a NUL-terminated path that outlives the call.
+    let fifo = refused(
+        match unsafe { libc::mkfifo(c"made-fifo".as_ptr(), 0o600) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        },
+    );
+    // SAFETY: socket takes plain integers; a descriptor, if one were made, is closed at once.
+    let socket = refused(
+        match unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) } {
+            fd if fd >= 0 => {
+                // SAFETY: the descriptor just made.
+                unsafe { libc::close(fd) };
+                Ok(())
+            }
+            _ => Err(std::io::Error::last_os_error()),
+        },
+    );
+    let root = refused(std::fs::read_dir("/").map(|_| ()));
+    // Where the jail lets them be made (macOS's profile, beneath the state directory), they go again.
+    let _ = std::fs::remove_dir("made-dir");
+    let _ = std::fs::remove_file("made-link");
+    let _ = std::fs::remove_file("made-fifo");
+    io.log(format!(
+        "light-jail: thread={thread} sleep={slept} saved={saved} before={before} fork_denied={fork_denied} \
+         outside_denied={outside_denied} dir={dir} link={link} fifo={fifo} socket={socket} root_listing={root}"
+    ));
+}
+
+/// The name of the error number `n` this act logs, or the number.
+fn errno_name(n: i32) -> String {
+    match n {
+        libc::EPERM => "EPERM".to_owned(),
+        libc::EACCES => "EACCES".to_owned(),
+        libc::EROFS => "EROFS".to_owned(),
+        libc::ENOSYS => "ENOSYS".to_owned(),
+        n => format!("errno {n}"),
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut hostile = Vec::new();
@@ -365,11 +540,16 @@ fn main() {
             _ => i += 1,
         }
     }
-    // The provider's jail, from inside, before anything is read: what every reader does first. `unconfined` skips it,
-    // for the host to refuse.
-    if !hostile.iter().any(|h| h == "unconfined")
-        && let Err(e) = rutent_reader_host::jail::confine_reader()
-    {
+    // The jail, from inside, before anything is read: what every reader does first, a light client in its own role
+    // (`T-031-02` part 5). `unconfined` skips it, for the host to refuse.
+    let light = args.first().is_some_and(|m| m == "light-client");
+    let unconfined = hostile.iter().any(|h| h == "unconfined");
+    let confined = match (unconfined, light) {
+        (true, _) => Ok(()),
+        (false, true) => rutent_reader_host::jail::confine_light_client(),
+        (false, false) => rutent_reader_host::jail::confine_reader(),
+    };
+    if let Err(e) = confined {
         eprintln!("standin_reader: not confined: {e}");
         std::process::exit(5);
     }
@@ -382,7 +562,7 @@ fn main() {
         },
         hostile,
         peers,
-        light: args.first().is_some_and(|m| m == "light-client"),
+        light,
         trust: None,
         endpoints: Vec::new(),
         conns: Vec::new(),
@@ -434,6 +614,12 @@ fn main() {
         });
         found
     };
+    if reader.hostile("seal") {
+        reader.seal_round();
+    }
+    if reader.hostile("light-jail") {
+        light_jail(&mut reader.io);
+    }
     loop {
         let ToReader::Question { question } = reader.io.receive() else {
             std::process::exit(4);
@@ -463,17 +649,22 @@ fn main() {
             }
         }
         if reader.hostile("stream") {
-            // A light client that keeps sixteen sends queued ahead of each reply, to a peer that never answers, and
-            // never answers itself: the host always has its next frame waiting, well inside the bound on frames.
+            // A light client that keeps sending to a peer that never answers, and never answers itself: the host always
+            // has its next frame waiting, paced well inside the bound on frames.
             let conn = *reader.conns.first().expect("a peer");
-            for _ in 0..16 {
+            loop {
                 reader.io.send(&FromReader::Send {
                     conn,
                     bytes: b"wait\n".to_vec(),
                 });
+                pause(Duration::from_millis(5));
             }
-            loop {
-                let _ = reader.io.receive();
+        }
+        if reader.hostile("chatty") {
+            // Its peers' traffic: ten sends to a silent peer on each question before it answers, as a light client's
+            // own gossip goes on whatever it is asked.
+            let conn = *reader.conns.first().expect("a peer");
+            for _ in 0..10 {
                 reader.io.send(&FromReader::Send {
                     conn,
                     bytes: b"wait\n".to_vec(),

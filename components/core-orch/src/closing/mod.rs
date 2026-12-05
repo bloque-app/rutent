@@ -104,8 +104,8 @@ impl PublicRecords for Public<'_> {
         self.records().status(network, id)
     }
 
-    fn movement(&self, network: &str, transaction: &Id) -> Result<Option<Moved>, Unreadable> {
-        self.records().movement(network, transaction)
+    fn movement(&self, network: &str, matching: &Matching) -> Result<Option<Moved>, Unreadable> {
+        self.records().movement(network, matching)
     }
 }
 
@@ -116,8 +116,8 @@ use rutent_contracts::core_internal::{
 };
 use rutent_contracts::provider_role::{
     ConversionOutcome, Denomination, EvidenceGrade, EvidencePiece, InnerSegments, NodeRef,
-    Operation as ProviderOperation, Payouts, ReserveMovementOutcome, ResultBody, Statement,
-    TransferOutcome,
+    Operation as ProviderOperation, Payouts, PublicTransaction, ReserveMovementOutcome, ResultBody,
+    Statement, TransferOutcome,
 };
 use rutent_contracts::router_api::{Amount, Id, Operation, OperationKind, Timestamp};
 use rutent_evidence::replay::{
@@ -143,6 +143,45 @@ pub struct Moved {
     /// The reader that read it, and its version, as the network's listing names them (`REQ-AUD-4`, `T-020-60`): what
     /// every entry naming the movement names.
     pub read_by: MovementReader,
+}
+
+/// What Core matches a segment's movement by on a public network (`T-031-09`, `DEC-13`): the reader contract's
+/// `movement_of` question, less its network. A holding account at a public node is shared by every order that rests
+/// there, so its address alone never singles out a segment's movement: the reader verifies the transaction the provider
+/// reported, or, where none was, finds the one transfer of the asset and exact amount between both addresses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Matching {
+    /// The segment's transaction, Core's own.
+    pub transaction: Id,
+    /// The asset, by its id on the network.
+    pub asset: Id,
+    /// The amount the segment moved there.
+    pub amount: Amount,
+    /// The address the movement reaches, where Core knows it: the route's destination at a part's final deposit, or
+    /// the holding account's where the segment leaves value at a public node.
+    pub to: Option<Id>,
+    /// The address it leaves, where Core knows it: the holding account's where the segment takes value from one.
+    pub from: Option<Id>,
+    /// The on-chain transaction the segment's provider reported, as its result names it.
+    pub reported: Option<PublicTransaction>,
+}
+
+impl Matching {
+    /// The question a reader is asked, where it is one a reader can match by: a reported transaction, or both
+    /// addresses (`Asked::check`). `None` otherwise, and the segment has no public match. Core names every address it
+    /// knows, so a question with neither, a withdrawal from a customer's account, rests on the reported transaction
+    /// alone: a residual until reserves register their receiving addresses (the milestone reviewer, 2026-12-03).
+    pub fn asked(&self) -> Option<rutent_contracts::reader::Asked> {
+        let asked = rutent_contracts::reader::Asked::MovementOf {
+            transaction: self.transaction.clone(),
+            asset: self.asset.clone(),
+            amount: self.amount.clone(),
+            to: self.to.clone(),
+            from: self.from.clone(),
+            reported: self.reported.clone(),
+        };
+        asked.check().ok().map(|()| asked)
+    }
 }
 
 /// The public networks Core reads, and how each ties a movement to a segment: each network's finality, reorg rule and
@@ -173,13 +212,14 @@ pub trait PublicRecords {
     /// Where its reader is unreadable now.
     fn status(&self, network: &str, id: &MovementId) -> Result<Status, Unreadable>;
 
-    /// The movement on `network` that the segment run under `transaction` made, by the network's own matching;
-    /// `None` where it ties none to it.
+    /// The movement on `network` that the segment `matching` describes made, matched as [`Matching`] says (`T-031-09`);
+    /// `None` where the network ties none to it, or where `matching` names nothing a reader can match by.
     ///
     /// # Errors
     ///
-    /// Where its reader is unreadable now.
-    fn movement(&self, network: &str, transaction: &Id) -> Result<Option<Moved>, Unreadable>;
+    /// Where its reader is unreadable now, where several movements match equally ([`Unreadable::Ambiguous`]), or where
+    /// the movement tied isn't its network's canonical spelling ([`Unreadable::NotCanonical`]).
+    fn movement(&self, network: &str, matching: &Matching) -> Result<Option<Moved>, Unreadable>;
 }
 
 /// One public network, as `CMP-EVIDENCE` reads it, through [`PublicRecords`]: its rules, and where each movement the
@@ -677,21 +717,27 @@ struct Settlement {
     fee_asset: String,
     billed_separately: Option<bool>,
     pieces: Vec<EvidencePiece>,
+    /// The on-chain transaction at the segment's public end, as its provider reported it (`T-031-09`).
+    public_transaction: Option<PublicTransaction>,
 }
 
 fn settlement_of(bytes: &[u8]) -> Option<Settlement> {
     let result: Statement<ResultBody> = serde_json::from_slice(bytes).ok()?;
-    let (amount_in, fee, pieces) = match result.statement {
+    let (amount_in, fee, pieces, public_transaction) = match result.statement {
         ResultBody::Withdrawal(r) | ResultBody::Deposit(r) => match r.outcome {
-            ReserveMovementOutcome::Succeeded(s) => (s.amount_in, s.fee, s.evidence),
+            ReserveMovementOutcome::Succeeded(s) => {
+                (s.amount_in, s.fee, s.evidence, s.public_transaction)
+            }
             _ => return None,
         },
         ResultBody::Transfer(r) => match r.outcome {
-            TransferOutcome::Succeeded(s) => (s.amount_in, s.fee, s.evidence),
+            TransferOutcome::Succeeded(s) => (s.amount_in, s.fee, s.evidence, s.public_transaction),
             _ => return None,
         },
         ResultBody::Conversion(r) => match r.outcome {
-            ConversionOutcome::Succeeded(s) => (s.amount_in, s.fee, s.evidence),
+            ConversionOutcome::Succeeded(s) => {
+                (s.amount_in, s.fee, s.evidence, s.public_transaction)
+            }
             _ => return None,
         },
         _ => return None,
@@ -702,6 +748,7 @@ fn settlement_of(bytes: &[u8]) -> Option<Settlement> {
         fee_asset: fee.asset,
         billed_separately: fee.billed_separately,
         pieces,
+        public_transaction,
     })
 }
 
@@ -795,6 +842,52 @@ impl Evidenced<'_> {
         }
     }
 
+    /// What the segment's movement at its public end `side` is matched by (`T-031-09`): the asset and the amount Core
+    /// holds it to, the addresses there it knows, and the transaction its provider reported. Value leaving onto the
+    /// public node (`leaves`) reaches the route's destination at a part's final deposit (`to_destination`), or the
+    /// node's holding account; value taken from one leaves its holding account. Only an inner node has one: value from
+    /// an outside node leaves a customer's account, and Core names no address for it.
+    fn matching(
+        &self,
+        settled: &ToGrade<'_>,
+        settlement: &Settlement,
+        (side, leaves, to_destination): (&rutent_contracts::router_api::Endpoint, bool, bool),
+    ) -> Result<Matching, Short> {
+        // A holding account is an inner node's, the operator's (`REQ-CAT-23`): an outside node, though it may share its
+        // network's name with a public node, is a customer's account, whose address Core doesn't know (the row review
+        // of #379, M1).
+        let holding = || match &side.node {
+            NodeRef::Inner(node) => self
+                .catalogue
+                .nodes()
+                .holding(node)
+                .and_then(|account| account.address.as_deref())
+                .and_then(Id::new),
+            NodeRef::Outer(_) => None,
+        };
+        let (asset, amount) = if to_destination {
+            (settled.end.to_asset.id.as_str(), settled.arrives)
+        } else if leaves {
+            (side.asset.id.as_str(), settled.arrives)
+        } else {
+            (side.asset.id.as_str(), settlement.amount_in.as_str())
+        };
+        Ok(Matching {
+            transaction: settled.transaction.clone(),
+            asset: id(asset)?,
+            amount: Amount::new(amount.to_owned()).ok_or(Short::Unreadable)?,
+            to: if to_destination {
+                Id::new(settled.end.destination.account.as_str())
+            } else if leaves {
+                holding()
+            } else {
+                None
+            },
+            from: if leaves { None } else { holding() },
+            reported: settlement.public_transaction.clone(),
+        })
+    }
+
     fn graded(&mut self, settled: &ToGrade<'_>) -> Result<Graded, Short> {
         let operations = settled.operations;
         let operation = operations.get(settled.place).ok_or(Short::Unreadable)?;
@@ -825,10 +918,21 @@ impl Evidenced<'_> {
         let mut contradicted: Option<Contradicted> = None;
         if let Some(side) = side {
             let network = node_name(&side.node).to_owned();
-            let moved = self
-                .records
-                .movement(&network, settled.transaction)
-                .map_err(Short::ReaderUnreadable)?;
+            let matching = self.matching(settled, &settlement, (side, leaves, to_destination))?;
+            let moved = match self.records.movement(&network, &matching) {
+                Ok(moved) => moved,
+                Err(Unreadable::Ambiguous(candidates)) => {
+                    // Only this segment waits, and the operator is told once (`T-031-09` (7)).
+                    self.closing.unraised.ambiguous(
+                        (settled.order.clone(), settled.segment.clone()),
+                        id(&network)?,
+                        candidates.clone(),
+                        settled.result.clone(),
+                    );
+                    return Err(Short::ReaderUnreadable(Unreadable::Ambiguous(candidates)));
+                }
+                Err(unreadable) => return Err(Short::ReaderUnreadable(unreadable)),
+            };
             let ids: Vec<&MovementId> = moved.iter().map(|m| &m.id).collect();
             match (network_of(&self.records, &network, &ids)?, moved) {
                 (Some(net), Some(moved)) => {
@@ -1437,9 +1541,22 @@ impl Evidenced<'_> {
                 _ => silent.push(id(node)?),
             }
         }
+        // The value leaves the private nodes onto `operation.to`'s network, matched as grading matches a movement there
+        // (`T-031-09`).
+        let settlement = settlement_of(settled.bytes).ok_or(Short::Unreadable)?;
+        let into_private_rail = is_final_deposit(settled) && self.private(&operation.to.node);
+        let matching = self.matching(
+            settled,
+            &settlement,
+            (
+                &operation.to,
+                true,
+                is_final_deposit(settled) && !into_private_rail,
+            ),
+        )?;
         let moved = self
             .records
-            .movement(&network, settled.transaction)
+            .movement(&network, &matching)
             .map_err(Short::ReaderUnreadable)?;
         let exit_movement = match (movement, &moved) {
             (Some((n, id_, _, by)), _) => Some(public_movement(n, id_, None, by)?),

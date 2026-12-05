@@ -147,7 +147,10 @@
             "public_mismatch",
             "part_evidence",
             "wait_ended",
-            "order_opened"
+            "order_opened",
+            "revocations",
+            "revoked_call",
+            "order_held"
           ]
         }
       },
@@ -825,6 +828,51 @@
           },
           "then": {
             "$ref": "#/$defs/what_order_opened"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "call"
+            ],
+            "properties": {
+              "call": {
+                "const": "revocations"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/what_revocations"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "call"
+            ],
+            "properties": {
+              "call": {
+                "const": "revoked_call"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/what_revoked_call"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "call"
+            ],
+            "properties": {
+              "call": {
+                "const": "order_held"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/what_order_held"
           }
         }
       ]
@@ -2497,6 +2545,7 @@
             "to_take_effect",
             "done",
             "failed",
+            "failed_for",
             "unanswered",
             "observed"
           ]
@@ -2591,6 +2640,21 @@
           },
           "then": {
             "$ref": "#/$defs/outcome_failed"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "failed_for"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/outcome_failed_for"
           }
         },
         {
@@ -3173,6 +3237,124 @@
           "const": "wait_ended"
         },
         "order": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "what_revocations": {
+      "description": "The core host's revocation list as Core read it (T-030-03, the milestone reviewer's ruling of 2026-12-03): the SHA-256 digest of the list's file, the list it follows, and the logins it adds and removes against that list, each once and none in both (a rule the Rust types hold). Written when the host starts and whenever the digest changes; the list changes only through the deployment's reviewed path.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call",
+        "digest"
+      ],
+      "properties": {
+        "call": {
+          "const": "revocations"
+        },
+        "digest": {
+          "description": "The digest of the list's file.",
+          "$ref": "urn:rutent:module-interface:common#/$defs/digest"
+        },
+        "follows": {
+          "description": "The receipt of the revocations entry of the list before it; absent for the first. A list put back as it once was is a change of its own.",
+          "$ref": "urn:rutent:core-internal:receipt"
+        },
+        "added": {
+          "description": "The logins revoked since the list before it, each once.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+          }
+        },
+        "removed": {
+          "description": "The logins no longer revoked, each once.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+          }
+        }
+      }
+    },
+    "what_revoked_call": {
+      "description": "A call the core host's transport refused before any entry point, because the login its caller's certificate names is on the revocation list in force (T-030-03): the login's first refusal under that list; its later ones under the same list are counted, not recorded.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call",
+        "refusal",
+        "login",
+        "asked",
+        "revocations"
+      ],
+      "properties": {
+        "call": {
+          "const": "revoked_call"
+        },
+        "refusal": {
+          "description": "The refusal's id, fresh from Core's source: two refusals of the same call are two entries.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "login": {
+          "description": "The login.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "asked": {
+          "description": "The call it asked for.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/token"
+        },
+        "revocations": {
+          "description": "The receipt of the revocations entry of the list in force.",
+          "$ref": "urn:rutent:core-internal:receipt"
+        }
+      }
+    },
+    "outcome_failed_for": {
+      "description": "It failed, for a reason the result names (T-030-16): a result's alone, which the Rust types check.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "why"
+      ],
+      "properties": {
+        "status": {
+          "const": "failed_for"
+        },
+        "why": {
+          "description": "Why: a binary not the assertion's by digest, the platform's refusal, or the platform's refusal of a statement of another deployment (REQ-PRT-1).",
+          "enum": [
+            "digest_mismatch",
+            "refused_by_the_platform",
+            "of_another_deployment"
+          ]
+        }
+      }
+    },
+    "what_order_held": {
+      "description": "An order the log holds that the state machine's store lacks once it was restored from a backup (T-030-06): Core holds it for the operator, never feeding its inputs or running it, until a decided release_held releases it. Written when the core host first starts on the restored store, before anything is fed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call",
+        "order",
+        "restore"
+      ],
+      "properties": {
+        "call": {
+          "const": "order_held"
+        },
+        "order": {
+          "description": "The order.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "restore": {
+          "description": "The restore that found it missing, fresh from Core's source: an order held again after a later restore is a new entry.",
           "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
         }
       }

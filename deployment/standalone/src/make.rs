@@ -1,0 +1,500 @@
+//! `make`: a run's directory, its CA, the core host's settings, the reader host's configuration, the deployment's keys
+//! and the harness's file. Nothing starts.
+
+use serde_json::{Value, json};
+
+use crate::ca;
+use crate::run::{CORE_NAME, HOST_NAME, Plan, Run, StateMachine};
+use crate::util::{
+    Failed, base64url, failed, now, private_dir, random, rfc3339, write, write_secret,
+};
+
+/// The key store's KV version 2 mount, and the paths under it of the core host's keys and of the readers'.
+pub const MOUNT: &str = "secret";
+/// The path under [`MOUNT`] of the core host's keys, each under the deployment's name.
+pub const CORE_KEYS: &str = "rutent/core/keys";
+/// The path under [`MOUNT`] of the readers' keys.
+pub const READER_KEYS: &str = "rutent/readers/keys";
+/// The EVM reader a CI run lists (`T-030-07`, `--listed-reader invalid-evm-pool`): `T-031-03`'s reader, its name.
+pub const EVM_READER: &str = "evm-reader";
+/// The network it reads, which Core lists.
+pub const EVM_NETWORK: &str = "evm-test";
+/// The reader host's name on its certificate that a listing names: a DNS name of two labels, as Core's listing holds.
+pub const READER_SUBJECT: &str = "reader-host.rutent.internal";
+/// Each reader's memory bound, the address space the reader host's jail bounds it at: `rutent_prov`'s
+/// `PROVIDER_ADDRESS_SPACE` and `rutent_reader_host::config::READER_BOUND`, written here since this workspace links no
+/// crate of rutent's (`T-030-07` (3)). The reader host refuses a reader that doesn't fit, so a figure here that falls
+/// behind theirs is seen at once.
+pub const READER_BOUND: u64 = 4 << 30;
+/// The reader host's own share of its task's memory, in bytes.
+pub const READER_HOST_OWN: u64 = 512 << 20;
+
+/// The setting in Core's `readers.hosts` that names the reader host's address, which a listing's endpoint names.
+pub const READER_HOST_SETTING: &str = "reader-host";
+/// The EVM reader's pool: names under RFC 2606's `.invalid`, which never resolve, so the reader never starts and Core's
+/// link to the reader host is exercised by the reader's own signed refusal. No live endpoint, no vendor.
+pub const INVALID_POOL: [&str; 2] = ["https://rpc-a.evm.invalid", "https://rpc-b.evm.invalid"];
+
+/// The core host's four keys, by their names in the key store (`T-030-05` (2)).
+pub const KEYS: [&str; 4] = ["operator", "receipts", "checkpoints", "notices"];
+/// Seconds between two checkpoints: short, so a test sees one published within seconds.
+pub const CHECKPOINT_EVERY_SECONDS: u64 = 5;
+/// The protocol version the reader host's answers name: the provider role's, which each envelope carries.
+pub const PROTOCOL_VERSION: &str = "5.0.0";
+
+/// The callers the run issues a certificate for: the name the harness knows each by, its login, its party and its
+/// role. The operator's login holds the permissions to grant and to revoke a read of the trail and to set the operator's
+/// fee; the regulator's examiner reads the trail by a permission granted to it.
+pub const CALLERS: [(&str, &str, &str, &str); 2] = [
+    ("operator", "operator-login", "operator-party", "operator"),
+    (
+        "regulator",
+        "examiner-login",
+        "regulator-party",
+        "regulator",
+    ),
+];
+
+/// The replicas of the state machine's cluster (`T-030-06`): three, and a spare a replacement brings in.
+pub const REPLICAS: &str = "3";
+/// The spares of the state machine's cluster.
+pub const SPARES: &str = "1";
+
+/// How often the run backs its state machine up, in milliseconds: every 30 s, so a test sees one within its wait. The
+/// window a restore may lose is 15 minutes at most (`m4-backup-window`), which the core host holds any period to.
+pub const BACKUP_PERIOD_MS: u64 = 30_000;
+
+/// The share of the cold store's volume in use, in percent, past which its signal fires (`T-030-06`, the milestone
+/// reviewer's ruling of 2026-12-04: 80 by default, in `T-033-01`'s runbook).
+pub const COLD_SHARE: &str = "80";
+
+/// The served state machine's arguments: its cluster under `RUN/stm`, three replicas and a spare, its ended orders'
+/// archive rows moved to the cold store at `RUN/cold`, and each node's host checked by `host_check` before the node
+/// starts.
+pub fn served_args(run: &Run, host_check: &[String]) -> Vec<String> {
+    let mut args = vec![
+        run.path("stm").to_string_lossy().into_owned(),
+        REPLICAS.to_owned(),
+        "--spares".to_owned(),
+        SPARES.to_owned(),
+        "--cold".to_owned(),
+        run.path("cold").to_string_lossy().into_owned(),
+        "--cold-share".to_owned(),
+        COLD_SHARE.to_owned(),
+        "--host-check".to_owned(),
+    ];
+    args.extend_from_slice(host_check);
+    args
+}
+
+/// Makes the run at `run` from `plan`. Refused where the directory holds anything.
+pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
+    if run.dir.exists()
+        && std::fs::read_dir(&run.dir)
+            .map_err(|e| failed(run.dir.display(), e))?
+            .next()
+            .is_some()
+    {
+        return Err(format!("{} is not empty", run.dir.display()));
+    }
+    for dir in [
+        "ca",
+        "certs",
+        "callers",
+        "host",
+        "copies",
+        "publication",
+        "stm",
+        "logs",
+        "lost",
+        "notices",
+    ] {
+        std::fs::create_dir_all(run.path(dir)).map_err(|e| failed(dir, e))?;
+    }
+    private_dir(&run.path("secrets"))?;
+    let at = |p: &str| run.path(p).to_string_lossy().into_owned();
+
+    // The CA made for the run.
+    let root = ca::authority("standalone root", None)?;
+    let intermediate = ca::authority("standalone intermediate", Some(&root))?;
+    write(&run.path("ca/root.pem"), root.certificate.pem())?;
+    write(
+        &run.path("ca/intermediate.pem"),
+        intermediate.certificate.pem(),
+    )?;
+    let leaves = [
+        ("transport", vec![HOST_NAME]),
+        ("core", vec![CORE_NAME]),
+        (
+            "reader-host",
+            vec!["reader-host", "localhost", READER_SUBJECT],
+        ),
+    ];
+    for (name, dns) in leaves {
+        let leaf = ca::leaf(&intermediate, &dns, &[])?;
+        write(
+            &run.path(&format!("certs/{name}.pem")),
+            ca::chain(&leaf, &intermediate),
+        )?;
+        write_secret(
+            &run.path(&format!("secrets/{name}.key.pem")),
+            leaf.key_pem().as_bytes(),
+        )?;
+    }
+    // The reader host's leaves a rotation swaps in (`T-030-07` (4)), issued now, since nothing is issued once the run is
+    // made: its first leaf kept to swap back, a next one under the same intermediate for the same names, and one for
+    // the same names under another root, which Core must refuse. And a caller under that other root, naming the
+    // operator's login, which the reader host must refuse on its link.
+    for at in ["pem", "key.pem"] {
+        let (from, to) = match at {
+            "pem" => ("certs/reader-host.pem", "certs/reader-host.first.pem"),
+            _ => (
+                "secrets/reader-host.key.pem",
+                "secrets/reader-host.first.key.pem",
+            ),
+        };
+        let bytes = std::fs::read(run.path(from)).map_err(|e| failed(from, e))?;
+        write_secret(&run.path(to), &bytes)?;
+    }
+    let other_root = ca::authority("standalone other root", None)?;
+    let other_intermediate = ca::authority("standalone other intermediate", Some(&other_root))?;
+    for (name, issuer) in [
+        ("reader-host.next", &intermediate),
+        ("reader-host.other-ca", &other_intermediate),
+    ] {
+        let leaf = ca::leaf(issuer, &["reader-host", "localhost", READER_SUBJECT], &[])?;
+        write(
+            &run.path(&format!("certs/{name}.pem")),
+            ca::chain(&leaf, issuer),
+        )?;
+        write_secret(
+            &run.path(&format!("secrets/{name}.key.pem")),
+            leaf.key_pem().as_bytes(),
+        )?;
+    }
+    let stranger = ca::caller(&other_intermediate, CALLERS[0].1)?;
+    write(
+        &run.path("callers/stranger.pem"),
+        ca::chain(&stranger, &other_intermediate),
+    )?;
+    write_secret(
+        &run.path("callers/stranger.key.pem"),
+        stranger.key_pem().as_bytes(),
+    )?;
+    let mut callers = serde_json::Map::new();
+    for (known_as, login, _, _) in CALLERS {
+        let leaf = ca::caller(&intermediate, login)?;
+        let (chain, key) = (
+            run.path(&format!("callers/{login}.pem")),
+            run.path(&format!("callers/{login}.key.pem")),
+        );
+        write(&chain, ca::chain(&leaf, &intermediate))?;
+        write_secret(&key, leaf.key_pem().as_bytes())?;
+        callers.insert(
+            known_as.to_owned(),
+            json!({ "login": login, "chain": chain, "key": key }),
+        );
+    }
+
+    // The deployment's keys, each a fresh Ed25519 seed the key store will hold, and the key store's token.
+    let mut seeds = serde_json::Map::new();
+    for key in KEYS {
+        seeds.insert(key.to_owned(), Value::String(base64url(&random::<32>()?)));
+    }
+    let operator_key = public_key(seeds["operator"].as_str().unwrap_or_default())?;
+    write_secret(
+        &run.path("secrets/seeds.json"),
+        Value::Object(seeds).to_string().as_bytes(),
+    )?;
+    write_secret(
+        &run.path("secrets/key-store.token"),
+        format!("{}\n", base64url(&random::<24>()?)).as_bytes(),
+    )?;
+    // The reader host's own token, which the key store makes under this id at each start, confined to the readers'
+    // keys (`T-030-07` (1)).
+    write_secret(
+        &run.path("secrets/reader-host.token"),
+        format!("{}\n", base64url(&random::<24>()?)).as_bytes(),
+    )?;
+    write(&run.path("revoked.json"), "[]")?;
+    let key_store = json!({
+        "server": "vault",
+        "store": { "scheme": "http", "host": "127.0.0.1", "port": plan.ports.key_store },
+        "mount": MOUNT,
+        "keys": CORE_KEYS,
+    });
+    let mut reader_key_store = key_store.clone();
+    reader_key_store["keys"] = json!(READER_KEYS);
+    write(
+        &run.path("reader-key-store.json"),
+        reader_key_store.to_string(),
+    )?;
+
+    // The proxy's settings: this deployment, and no role or provider: the platform admits no release yet.
+    write(
+        &run.path("proxy.json"),
+        json!({
+            "deployment": { "name": plan.name, "operator_key": operator_key },
+            "roles": {},
+            "providers": {},
+        })
+        .to_string(),
+    )?;
+    // The reader host: with no reader, but on a CI run (`--listed-reader invalid-evm-pool`, `T-030-07`) T-031-03's EVM
+    // reader at a pool that never resolves, its statement key's seed kept for the key store to hold under the readers'
+    // path, and the listing the harness asks Core for.
+    let (readers, reader_listing) = if plan.listed_evm_reader {
+        let seed = base64url(&random::<32>()?);
+        let statement_key = public_key(&seed)?;
+        write_secret(
+            &run.path("secrets/reader-seeds.json"),
+            json!({ EVM_READER: seed }).to_string().as_bytes(),
+        )?;
+        let identity = json!({ "kind": "chain_id", "id": "424242" });
+        let trust = json!({ "rule": "rpc_pool", "quorum": 2, "endpoints": INVALID_POOL });
+        let reader = json!({
+            "name": EVM_READER,
+            "network": EVM_NETWORK,
+            "version": "0.1.0",
+            "identity": identity,
+            "trust": trust,
+            "program": plan.bin.join("rutent-evm-reader"),
+            "args": ["--confirmations", "2"],
+            "statement_key": statement_key,
+        });
+        let listing = json!({
+            "network": EVM_NETWORK,
+            "listing": {
+                "identity": identity,
+                "endpoint": { "host_setting": READER_HOST_SETTING, "reader": EVM_READER },
+                "reader": {
+                    "ca": { "algorithm": "sha-256", "value": crate::util::sha256(root.certificate.der()) },
+                    "subject_name": READER_SUBJECT,
+                    "statement_key": statement_key,
+                },
+                "version": "0.1.0",
+                "trust": trust,
+            },
+        });
+        (vec![reader], Some(listing))
+    } else {
+        (Vec::new(), None)
+    };
+    write(
+        &run.path("reader-host.json"),
+        json!({
+            "deployment": { "name": plan.name, "operator_key": operator_key },
+            "protocol_version": PROTOCOL_VERSION,
+            // The task's memory: room for each listed reader at its bound, and the host's own share (`T-030-07` (3));
+            // T-030-12's task definition sets the same figures.
+            "memory": {
+                "task_bytes": READER_HOST_OWN + readers.len().max(1) as u64 * READER_BOUND,
+                "host_bytes": READER_HOST_OWN,
+            },
+            "readers": readers,
+        })
+        .to_string(),
+    )?;
+
+    let state_machine = match &plan.state_machine {
+        StateMachine::Vos {
+            serve, host_check, ..
+        } => {
+            let check = [host_check.to_string_lossy().into_owned()];
+            json!({ "served": { "program": serve, "args": served_args(run, &check) } })
+        }
+        StateMachine::PurposeBuilt => json!({ "purpose_built": { "dir": at("stm") } }),
+    };
+    let settings = json!({
+        // The deployments this one is held apart from (`REQ-PRT-1`, `T-030-09`): none until `hold-apart` names one.
+        "deployment": { "name": plan.name, "apart_from": [] },
+        "actors": {
+            "core": { "party": "core-party", "acts": "core" },
+            "operator": { "party": "operator-party", "acts": "operator" },
+        },
+        "keys": {
+            "store": key_store,
+            "token": at("secrets/key-store.token"),
+            "operator": "operator",
+            "receipts": "receipts",
+            "checkpoints": "checkpoints",
+            "notices": "notices",
+        },
+        "log": {
+            "name": format!("{}-log", plan.name),
+            "store": at("host/log.jsonl"),
+            "copy": at("copies/log.jsonl"),
+        },
+        "evidence": { "dir": at("host/evidence"), "copy": at("copies/evidence") },
+        "checkpoints": {
+            "store": at("host/checkpoints.jsonl"),
+            "copy": at("copies/checkpoints.jsonl"),
+            "publication": at("publication"),
+            // The run's start: a schedule begun far before it would be caught up 64 checkpoints a tick, each tick
+            // long (`F-030`'s notes, `T-030-04`).
+            "first": rfc3339(now()),
+            "every_seconds": CHECKPOINT_EVERY_SECONDS,
+        },
+        "tick": { "period_ms": 1000, "late_after_periods": 10, "failures_in_a_row": 3 },
+        "backup": { "dir": at("backups"), "period_ms": BACKUP_PERIOD_MS },
+        "cold_sweep": { "period_ms": BACKUP_PERIOD_MS },
+        "platform": {
+            "executables": plan.bin,
+            "record": at("platform.record"),
+            "deadline_ms": 5000,
+            "staging": { "staged": {
+                "share_percent": 25, "window_seconds": 3600, "minimum_operations": 20,
+            } },
+            "proxy": at("proxy.json"),
+            "tokens": {},
+            "egress_roots": at("ca/root.pem"),
+            // Until `make --cgroup` names the subtree the deployment workflow delegates (`T-030-10`, after the
+            // deployment rows): F-030's notes hold "none" here as a finding.
+            "cgroup": "none",
+        },
+        "state_machine": state_machine,
+        "operator_ca": {
+            "root": at("ca/root.pem"),
+            "intermediates": [intermediate.fingerprint()],
+        },
+        "transport": {
+            "listen": run.transport(plan).to_string(),
+            "chain": at("certs/transport.pem"),
+            "key": at("secrets/transport.key.pem"),
+            "revoked": at("revoked.json"),
+        },
+        "readers": {
+            "chain": at("certs/core.pem"),
+            "key": at("secrets/core.key.pem"),
+            "hosts": { READER_HOST_SETTING: run.reader(plan).to_string() },
+        },
+        "notices": { "outbox": at("notices/outbox.jsonl") },
+        "routing": {
+            "policy_version": "policy-1",
+            "max_hops": 4,
+            "max_parts": 1,
+            "excluded_providers": [],
+        },
+        "catalogue": {
+            "checks_per_window": 10,
+            "window_seconds": 86400,
+            "check_answered_within_seconds": 60,
+        },
+        "registers": {
+            "actors": [
+                { "acts": "core", "party": "core-party", "kind": "component", "roles": ["core"] },
+                { "acts": "operator", "party": "operator-party", "kind": "component", "roles": ["operator"] },
+                { "acts": CALLERS[0].1, "party": CALLERS[0].2, "kind": "person", "roles": [CALLERS[0].3] },
+                { "acts": CALLERS[1].1, "party": CALLERS[1].2, "kind": "person", "roles": [CALLERS[1].3] },
+            ],
+            "permissions": [
+                { "acts": "core", "permission": "carry_onward" },
+                { "acts": "core", "permission": "read_node_record" },
+                { "acts": "core", "permission": "read_holding_balance" },
+                { "acts": "core", "permission": "repeat_operation" },
+                { "acts": CALLERS[0].1, "permission": "grant_read" },
+                { "acts": CALLERS[0].1, "permission": "revoke_read" },
+                // The operator lists and delists a public network over the transport (`T-030-07`).
+                { "acts": CALLERS[0].1, "permission": "change:list_public_network" },
+                { "acts": CALLERS[0].1, "permission": "change:delist_public_network" },
+                // The operator releases an order held since the state machine's restore (`T-030-06`).
+                { "acts": CALLERS[0].1, "permission": "release_held" },
+                { "acts": CALLERS[0].1, "permission": "setting:operator_fee" },
+                // A provider's release, as the harness brings one (`T-030-09`'s statements of a deployment).
+                { "acts": CALLERS[0].1, "permission": "change:admit_release" },
+                // The cutover runner's (`T-030-08`): an older protocol version's cutover, and the versions providers
+                // advertise.
+                { "acts": CALLERS[0].1, "permission": "setting:cutover" },
+                { "acts": CALLERS[0].1, "permission": "read_advertised_versions" },
+            ],
+            "scopes": [],
+            "accounts": {},
+            "holding_accounts": [],
+            "publisher_accounts": [],
+        },
+        // The release store and its copy, on the core host's volume and off it, and the admission call's bounds
+        // (`T-030-16`): the core host's test deployment's.
+        "releases": {
+            "store": at("host/releases"),
+            "copy": at("copies/releases"),
+            "max_admission_bytes": 4_194_304,
+            "admission_read_seconds": 30,
+        },
+        // The operator's settings the deployment starts with (`T-030-14`): none here, so the first start sets nothing
+        // and the operator sets each one live.
+        "first_start": { "by": CALLERS[0].1, "slippage_limits": [], "public_nodes": [] },
+    });
+    write(&run.path("settings.json"), pretty(&settings)?)?;
+
+    // What the harness is handed: the transport, the callers, process control, and the publication point, a public
+    // artefact. Nothing else of the run.
+    let harness = json!({
+        "transport": {
+            "address": run.transport(plan).to_string(),
+            "host_name": HOST_NAME,
+            "root": at("ca/root.pem"),
+            "call": plan.bin.join("rutent-core-call"),
+        },
+        "callers": callers,
+        "control": {
+            "program": std::env::current_exe().map_err(|e| failed("the supervisor's path", e))?,
+            "run": run.dir,
+            "processes": crate::run::PROCESSES,
+        },
+        "publication": at("publication"),
+        // The deployment every statement made for it names, and the protocol version in force (`REQ-PRT-1`): public.
+        "deployment": { "name": plan.name, "operator_key": operator_key },
+        "protocol_version": PROTOCOL_VERSION,
+        // The protocol cutover runner, built beside the supervisor (`T-030-08`).
+        "cutover": {
+            "program": std::env::current_exe()
+                .map_err(|e| failed("the supervisor's path", e))?
+                .with_file_name("rutent-cutover"),
+        },
+    });
+    // The listing Core is asked for over the transport, on a CI run alone (`T-030-07`).
+    let mut harness = harness;
+    if let Some(listing) = reader_listing {
+        harness["reader_listing"] = listing;
+    }
+    write(&run.path("harness.json"), pretty(&harness)?)?;
+    write(
+        &run.path("run.json"),
+        pretty(&serde_json::to_value(plan).map_err(|e| failed("run.json", e))?)?,
+    )
+}
+
+/// `value` as indented JSON.
+fn pretty(value: &Value) -> Result<String, Failed> {
+    serde_json::to_string_pretty(value).map_err(|e| failed("JSON", e))
+}
+
+/// The public half of the Ed25519 seed `seed` (unpadded base64url), as the contracts write a key.
+pub fn public_key(seed: &str) -> Result<String, Failed> {
+    let bytes = from_base64url(seed).ok_or("a seed that is not base64url")?;
+    let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(&bytes)
+        .map_err(|_| "a seed that is not 32 bytes".to_owned())?;
+    use ring::signature::KeyPair as _;
+    Ok(base64url(pair.public_key().as_ref()))
+}
+
+fn from_base64url(text: &str) -> Option<Vec<u8>> {
+    let value = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'-' => Some(62),
+        b'_' => Some(63),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    for chunk in text.as_bytes().chunks(4) {
+        let n = chunk.iter().enumerate().try_fold(0u32, |n, (i, c)| {
+            Some(n | u32::from(value(*c)?) << (18 - 6 * i))
+        })?;
+        for i in 0..chunk.len().saturating_sub(1) {
+            out.push((n >> (16 - 8 * i)) as u8);
+        }
+    }
+    Some(out)
+}

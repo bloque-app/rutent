@@ -513,7 +513,7 @@ fn one_grading_reads_each_movement_once_from_its_reader() {
         for _ in 0..3 {
             pass.rules(&bank).expect("readable");
             pass.status(&bank, &movement).expect("readable");
-            pass.movement(&bank, &id("a-transaction"))
+            pass.movement(&bank, &askable("a-transaction"))
                 .expect("readable");
         }
     }
@@ -854,7 +854,8 @@ fn reader_whose_rules_differ_from_its_listing_does_not_start() {
         let movement = MovementId::new("any-movement").expect("an id");
         assert_eq!(pass.status(&bank, &movement), Err(Unreadable::NotStarted));
         assert_eq!(
-            pass.movement(&bank, &id("any-transaction")).map(|_| ()),
+            pass.movement(&bank, &askable("any-transaction"))
+                .map(|_| ()),
             Err(Unreadable::NotStarted)
         );
         assert_eq!(pass.rules(&bank), Err(Unreadable::NotStarted));
@@ -892,4 +893,19 @@ fn reader_whose_rules_differ_from_its_listing_does_not_start() {
     );
     adapter.list(&listed[0]);
     assert_eq!(adapter.check_at(&bank, &SystemClock), Standing::Started);
+}
+
+/// A segment's question a reader can match by (`T-031-09`): a reported transaction and the address it reached.
+fn askable(transaction: &str) -> rutent_core_orch::closing::Matching {
+    rutent_core_orch::closing::Matching {
+        transaction: rutent_contracts::router_api::Id::new(transaction).expect("an id"),
+        asset: rutent_contracts::router_api::Id::new("USDC").expect("an id"),
+        amount: rutent_contracts::router_api::Amount::new("1000".to_owned()).expect("an amount"),
+        to: rutent_contracts::router_api::Id::new("acct-9"),
+        from: None,
+        reported: Some(rutent_contracts::provider_role::PublicTransaction {
+            hash: rutent_conformance::sim::public_hash(transaction),
+            log_position: None,
+        }),
+    }
 }

@@ -20,6 +20,11 @@ vos = ["dep:rutent-stm", "dep:rutent-stm-vos", "rutent-stm-vos/vos"]
 name = "rutent-stm-vos-serve"
 required-features = ["vos"]
 
+# T-010-08's host check for one node's host, run there before the node starts (T-030-06).
+[[bin]]
+name = "rutent-stm-vos-host-check"
+required-features = ["vos"]
+
 [dependencies]
 rutent-contracts = { path = "../../../../../contracts" }
 rutent-stm = { path = "../../..", optional = true }

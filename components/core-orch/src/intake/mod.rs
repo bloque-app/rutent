@@ -515,6 +515,10 @@ pub struct Intake {
     /// The orders a Core that reopened couldn't read the inputs of (`T-020-46`): the statement `order_opened` names is
     /// gone, unreadable, of another shape or of another order. They are held: never run again with inputs missing.
     held: std::collections::BTreeSet<String>,
+    /// The orders held since the state machine's restore (`T-030-06`), by id, each with its `order_held` entry's receipt:
+    /// their inputs read back, and what they run on is built, but nothing runs until the operator releases them
+    /// ([`crate::restored`]).
+    restored: std::collections::BTreeMap<String, Receipt>,
     /// What each order Core started that intake didn't open runs on (`T-020-61`): an order filed on an automatic
     /// deposit, or a linked order a hand-on started. Core's run builds each from the log as it builds intake's own.
     others: BTreeMap<String, Started>,
@@ -780,14 +784,14 @@ impl Intake {
                         .ok()
                     })
                     .filter(|s| s.shape == ORDER_INPUTS_SHAPE && &s.statement.order == order)
-                    .map(|s| s.statement.inputs)
+                    .map(|s| (s.statement.inputs, s.statement.needs))
             });
             // Failing closed: an order whose inputs statement can't be read back is held, never run again with its
             // inputs missing.
             if matches!(read, Some(None)) {
                 intake.held.insert(order.as_str().to_owned());
             }
-            let stated = read.flatten().unwrap_or_default();
+            let (stated, stated_needs) = read.flatten().unwrap_or_default();
             let asked = OrderRequest {
                 request: request.clone(),
                 caller: (**caller).clone(),
@@ -801,7 +805,8 @@ impl Intake {
                     .filter(|(name, _)| name.as_str() != DESTINATION_INPUT)
                     .map(|(name, value)| (name.clone(), value.clone()))
                     .collect(),
-                needs: Vec::new(),
+                // The needs the request named, as the kept statement fixes them (`T-030-15`).
+                needs: stated_needs.iter().map(need_of).collect(),
             };
             let mut ran = asked.clone();
             ran.inputs.insert(
@@ -901,7 +906,31 @@ impl Intake {
                 },
             );
         }
+        // The holds since a restore the log holds in force, after what each order runs on is built (`T-030-06`).
+        intake.restored = crate::restored::holds_in(history);
         intake
+    }
+
+    /// Whether `order` is held: its inputs unreadable on reopening (`T-020-46`), or since the state machine's restore
+    /// (`T-030-06`).
+    fn is_held(&self, order: &str) -> bool {
+        self.held.contains(order) || self.restored.contains_key(order)
+    }
+
+    /// The orders held since the state machine's restore, by id, each with its `order_held` entry's receipt (`T-030-06`).
+    pub fn restored_holds(&self) -> &std::collections::BTreeMap<String, Receipt> {
+        &self.restored
+    }
+
+    /// Holds `order` since the state machine's restore, under the `order_held` entry at `hold` (`T-030-06`).
+    pub fn hold_restored(&mut self, order: &Id, hold: Receipt) {
+        self.restored.insert(order.as_str().to_owned(), hold);
+    }
+
+    /// Ends `order`'s hold since the state machine's restore, once its release's result is `done` (`T-030-06`): true
+    /// where it was so held. An order held for unreadable inputs stays held.
+    pub fn release_restored(&mut self, order: &Id) -> bool {
+        self.restored.remove(order.as_str()).is_some()
     }
 
     /// Every order intake holds, by id.
@@ -912,7 +941,7 @@ impl Intake {
     /// The request `order` runs under, as intake runs it: its destination's account set as the deposit's input.
     /// `None` for an order a reopened Core holds because it couldn't read its inputs back (`T-020-46`).
     pub fn request_of(&self, order: &Id) -> Option<&OrderRequest> {
-        if self.held.contains(order.as_str()) {
+        if self.is_held(order.as_str()) {
             return None;
         }
         Some(&self.requests.get(self.orders.get(order.as_str())?)?.request)
@@ -920,14 +949,14 @@ impl Intake {
 
     /// Whether a reopened Core holds `order` because it couldn't read its inputs back (`T-020-46`).
     pub fn held(&self, order: &Id) -> bool {
-        self.held.contains(order.as_str())
+        self.is_held(order.as_str())
     }
 
     /// What `order` runs on, once it started (`T-020-61`): built on its acceptance and held here, or held for an order
     /// intake didn't open ([`Intake::hold_started`]). `None` for an order that didn't start, one a reopened Core holds
     /// ([`Intake::held`]), and one whose record the log doesn't hold to its digest.
     pub fn started(&self, order: &Id) -> Option<&Started> {
-        if self.held.contains(order.as_str()) {
+        if self.is_held(order.as_str()) {
             return None;
         }
         self.orders
@@ -967,7 +996,7 @@ impl Intake {
     /// automatic deposit, or a linked order. An order intake opened, or one already held, is left as it is; an order
     /// a reopened Core holds is never given anything to run on.
     pub fn hold_started(&mut self, order: &Id, started: Started) {
-        if self.held.contains(order.as_str()) || self.started(order).is_some() {
+        if self.is_held(order.as_str()) || self.started(order).is_some() {
             return;
         }
         if let Some(kept) = self
@@ -985,7 +1014,7 @@ impl Intake {
 
     /// What `order` runs on, to change: a fault a scenario plants on what Core holds (`T-020-63`'s unpriced route).
     pub fn started_mut(&mut self, order: &Id) -> Option<&mut Started> {
-        if self.held.contains(order.as_str()) {
+        if self.is_held(order.as_str()) {
             return None;
         }
         if let Some(key) = self.orders.get(order.as_str()) {
@@ -1025,7 +1054,7 @@ impl Intake {
     pub fn record(&self, order: &Id) -> Option<OrderRecord> {
         // An order held because its inputs can't be read back answers nothing to policy's sources, failing closed
         // (`T-020-46`, `T-020-52`).
-        if self.held.contains(order.as_str()) {
+        if self.is_held(order.as_str()) {
             return None;
         }
         let kept = self.requests.get(self.orders.get(order.as_str())?)?;
@@ -1043,7 +1072,7 @@ impl Intake {
     pub fn start(&self, order: &Id) -> Option<&RecordedInput> {
         // A held order never starts: one accepted before a restart whose inputs can't be read back after it is
         // followed by nothing (`T-020-46`, `T-020-52`).
-        if self.held.contains(order.as_str()) {
+        if self.is_held(order.as_str()) {
             return None;
         }
         self.requests
@@ -1164,7 +1193,7 @@ impl Intake {
     ) -> Result<Told, IntakeError> {
         // An order a reopened Core holds, its inputs statement unreadable, is never quoted again with its inputs
         // missing (failing closed, `T-020-46`).
-        let held = self.held.contains(order.as_str());
+        let held = self.is_held(order.as_str());
         let kept = self.kept_for(desk.actors, caller, order)?;
         if let Status::Accepted { .. } = kept.status {
             return Ok(kept.told());
@@ -1375,7 +1404,7 @@ impl Intake {
     ) -> Result<Told, IntakeError> {
         // An order a reopened Core holds, its inputs statement unreadable, is never accepted: what it would run on
         // can't be read back (failing closed, `T-020-46`).
-        let held = self.held.contains(order.as_str());
+        let held = self.is_held(order.as_str());
         let kept = self.kept_for(desk.actors, by, order)?;
         if matches!(kept.status, Status::Accepted { .. }) || kept.ended {
             return Ok(kept.told());
@@ -1979,8 +2008,10 @@ fn opened(desk: &mut Desk<'_, '_>, request: OrderRequest) -> Result<Kept, Intake
     // The order as opened, the log's one record of it before its acceptance, for a Core that reopens to read its open
     // orders from (`T-020-46`). The tuples' inputs stay out of the log (`REQ-AUD-6`).
     // The order's inputs, which may carry accounts, as the operator's statement of them, kept in the evidence store:
-    // the log holds its salted commitment alone, which `order_opened` names (`T-020-46`, `REQ-AUD-6`).
-    let inputs = if kept.request.inputs.is_empty() {
+    // the log holds its salted commitment alone, which `order_opened` names (`T-020-46`, `REQ-AUD-6`). The statement
+    // holds the order's needs too, so a Core that reopens holds a repeat to them and quotes again with them
+    // (`T-030-15`).
+    let inputs = if kept.request.inputs.is_empty() && kept.request.needs.is_empty() {
         None
     } else {
         let made_at = record::now(desk.parts.clock)?;
@@ -1993,6 +2024,7 @@ fn opened(desk: &mut Desk<'_, '_>, request: OrderRequest) -> Result<Kept, Intake
             OrderInputs {
                 order: order.clone(),
                 inputs: kept.request.inputs.clone(),
+                needs: kept.request.needs.iter().map(filing_need).collect(),
             },
         )
         .map_err(|_| IntakeError::Unofferable)?;
@@ -2092,10 +2124,12 @@ fn same_request(first: &OrderRequest, again: &OrderRequest) -> bool {
         }
 }
 
-/// [`same_request`], for a request rebuilt from the log (`T-020-46`): `logged` holds its inputs as the operator's
-/// statement of them names them, the destination's account apart, which intake sets, and no needs, which the log
-/// doesn't hold, so `again` repeats it where it is the same in every field the log holds.
+/// [`same_request`], for a request rebuilt from the log (`T-020-46`): `logged` holds its inputs and needs as the
+/// operator's statement of them names them, the destination's account apart, which intake sets, so `again` repeats it
+/// where it is the same in every field the log and the statement hold.
 fn same_logged_request(logged: &OrderRequest, again: &OrderRequest) -> bool {
+    // The needs are the kept statement's since `T-030-15`, so a repeat is held to them as to the inputs: one that
+    // differs only in its needs is another request.
     same_request(
         logged,
         &OrderRequest {
@@ -2105,10 +2139,31 @@ fn same_logged_request(logged: &OrderRequest, again: &OrderRequest) -> bool {
                 .filter(|(name, _)| name.as_str() != DESTINATION_INPUT)
                 .map(|(name, value)| (name.clone(), value.clone()))
                 .collect(),
-            needs: Vec::new(),
             ..again.clone()
         },
     )
+}
+
+/// A need, as the operator's statement of an order's inputs keeps it (`T-030-15`).
+fn filing_need(need: &Need) -> rutent_contracts::core_internal::FilingNeed {
+    rutent_contracts::core_internal::FilingNeed {
+        tuple: need.tuple.clone(),
+        person: need.person.clone(),
+        verifier: need.verifier.clone(),
+        subject: need.subject.clone(),
+        class: need.class.clone(),
+    }
+}
+
+/// A need, as the operator's statement of an order's inputs kept it.
+fn need_of(need: &rutent_contracts::core_internal::FilingNeed) -> Need {
+    Need {
+        tuple: need.tuple.clone(),
+        person: need.person.clone(),
+        verifier: need.verifier.clone(),
+        subject: need.subject.clone(),
+        class: need.class.clone(),
+    }
 }
 
 /// Whether `caller` speaks for the request's requester: an actor for its party, in the customer's role, a person or

@@ -157,7 +157,11 @@ fn a_provider_scripted_to_deliver_in_pieces_gives_one_piece_of_evidence_and_one_
     assert_eq!(references.len(), 3);
     assert!(references[0].ends_with("tx-1.1") && references[2].ends_with("tx-1.3"));
     let ids: Vec<&str> = answer.movements.iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(ids, ["tx-1.1", "tx-1.2", "tx-1.3"]);
+    // One transaction's three transfers, each at its position among the transaction's logs (`T-031-09`).
+    let expected: Vec<String> = (0..3)
+        .map(|n| rutent_conformance::sim::movement_id("tx-1", n))
+        .collect();
+    assert_eq!(ids, expected);
     let total: u128 = answer
         .movements
         .iter()
