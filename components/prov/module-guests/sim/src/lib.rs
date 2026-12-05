@@ -89,9 +89,11 @@ mod sandboxed {
         operation: &Statement<Operation>,
     ) -> &'a mut Simulated {
         held.get_or_insert_with(|| {
-            let mut context = SuiteContext::default();
-            context.deployment = operation.deployment.clone();
-            context.protocol_version = operation.protocol_version.clone();
+            let mut context = SuiteContext {
+                deployment: operation.deployment.clone(),
+                protocol_version: operation.protocol_version.clone(),
+                ..SuiteContext::default()
+            };
             if let Some(deployment) = begun
                 .map(|b| &b["deployment"])
                 .and_then(Value::as_str)
