@@ -30,6 +30,8 @@ on:
       - "f-030/t-030-07*"
       - "f-030/t-030-09*"
       - "f-030/t-030-08*"
+      # The supervisor's kill race (restart.rs), which only this job sees.
+      - "f-030/restart-kill-race"
       - "m*"
       - "develop"
     paths:
