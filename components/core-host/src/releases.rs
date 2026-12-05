@@ -11,7 +11,8 @@
 //! 4. the effect is appended;
 //! 5. on a mismatch, the result `failed_for digest_mismatch` at once, the platform never called; otherwise the platform
 //!    admits it (`Platform::admit`, which judges the provider's signed assertion against its accepted advertisement)
-//!    and the result is `done`, or `failed_for refused_by_the_platform`.
+//!    and the result is `done`, or `failed_for refused_by_the_platform`, or `failed_for of_another_deployment` where the
+//!    signed assertion is a statement of another deployment (`REQ-PRT-1`, `T-030-09`).
 //!
 //! Admission accepts nothing beyond the platform's own automatic acceptance: a release that needs the operator's
 //! acceptance waits for it (`change_release`'s `accept`, `REQ-MDL-3`). Publishing stays the provider's.
@@ -34,10 +35,12 @@ use rutent_contracts::core_internal::{
     TimeSource, VerifiedEntry, VerifiedKind, What, When,
 };
 use rutent_contracts::module_interface::{Parts, ReleaseAssertion};
+use rutent_contracts::provider_role::ContextMismatch;
 use rutent_contracts::provider_role::Statement;
 use rutent_contracts::router_api::Id;
 use rutent_core_orch::rounds::Fresh as _;
 use rutent_core_orch::snapshot::Clock as _;
+use rutent_prov::module::admission::Unverified;
 use rutent_prov::module::types::Admitted;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -401,6 +404,12 @@ impl CoreHost {
                 .admit(&kept.assertion, &kept.binaries, &mut self.catalogue, at)
             {
                 Admitted::Artefact(_) => Outcome::Done {},
+                // A statement of another deployment, void here: its own reason in the log (`REQ-PRT-1`, `T-030-09`).
+                Admitted::Unverified(Unverified::WrongContext(ContextMismatch::Deployment {
+                    ..
+                })) => Outcome::FailedFor {
+                    why: ResultFailure::OfAnotherDeployment,
+                },
                 _ => Outcome::FailedFor {
                     why: ResultFailure::RefusedByThePlatform,
                 },

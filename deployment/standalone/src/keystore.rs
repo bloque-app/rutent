@@ -182,6 +182,24 @@ pub fn as_reader_host(run: &Run, method: &str, target: &str) -> Result<u16, Fail
 }
 
 /// Writes each of the deployment's keys to the key store.
+/// Writes every key of the run's seeds to the key store again, under the run's name: the run's own keys back in place
+/// after the harness's fault (`T-030-09`'s `own-identity`).
+pub fn reseed(run: &Run, plan: &Plan) -> Result<(), Failed> {
+    seed(run, plan, &token(run)?)
+}
+
+/// Writes `seed` as the run's key `name`, under the run's name: the harness's fault of a key another deployment holds
+/// (`T-030-09`'s `take-identity key`).
+pub fn write_key(run: &Run, plan: &Plan, name: &str, seed: &str) -> Result<(), Failed> {
+    let target = format!("/v1/{MOUNT}/data/{CORE_KEYS}/{}/{name}", plan.name);
+    let body = json!({ "data": { "value": seed } }).to_string();
+    match http(plan, "POST", &target, Some(&token(run)?), Some(&body)) {
+        Ok((200 | 204, _)) => Ok(()),
+        Ok((status, _)) => Err(format!("the key store refused key {name}: {status}")),
+        Err(e) => Err(format!("the key store, writing key {name}: {e}")),
+    }
+}
+
 fn seed(run: &Run, plan: &Plan, token: &str) -> Result<(), Failed> {
     let path = run.path("secrets/seeds.json");
     let seeds: serde_json::Map<String, Value> =

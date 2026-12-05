@@ -287,6 +287,57 @@ fn core_host_refuses_one_key_for_two_purposes() {
     }
 }
 
+/// The core host refuses to start as another deployment it is held apart from (`REQ-PRT-1`, `T-030-09`): under that
+/// deployment's name, before any key is read, since the key store's bucket is under the name; or with one of that
+/// deployment's keys, whatever its name for it. Apart from a deployment whose name and keys are its own, it starts.
+// verifies: REQ-PRT-1
+#[test]
+fn core_host_refuses_another_deployments_identity_or_keys() {
+    let mut deployment = Deployment::new("apart");
+    let own = deployment.settings["deployment"]["name"].clone();
+    deployment.settings["deployment"]["apart_from"] = json!([{ "name": own, "keys": [] }]);
+    match CoreHost::start(&deployment.settings()) {
+        Err(StartRefused::AnotherDeployment(why)) => assert!(why.contains("name"), "{why}"),
+        other => panic!("started under another deployment's name: {:?}", other.err()),
+    }
+    let shared = support::public_of_seed(&deployment.seeds["receipts"]);
+    deployment.settings["deployment"]["apart_from"] = json!([{
+        "name": "rutent-production",
+        "keys": [support::public_of_seed(&support::fresh_seed()), shared],
+    }]);
+    match CoreHost::start(&deployment.settings()) {
+        Err(StartRefused::AnotherDeployment(why)) => {
+            assert!(why.contains("rutent-production"), "{why}");
+        }
+        other => panic!("started with another deployment's key: {:?}", other.err()),
+    }
+    deployment.settings["deployment"]["apart_from"] = json!([{
+        "name": "rutent-production",
+        "keys": [support::public_of_seed(&support::fresh_seed())],
+    }]);
+    CoreHost::start(&deployment.settings())
+        .expect("apart from a deployment of its own name and keys");
+}
+
+/// The credential proxy's settings name the deployment the core host runs, or it refuses to start: a proxy set up for
+/// another deployment would sign that deployment's statements here (`REQ-PRT-1`, `T-030-09`).
+// verifies: REQ-PRT-1
+#[test]
+fn core_host_refuses_a_proxy_set_up_for_another_deployment() {
+    let deployment = Deployment::new("proxy-apart");
+    let path = deployment.dir.join("proxy.json");
+    let mut proxy: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    proxy["deployment"]["name"] = json!("rutent-production");
+    std::fs::write(&path, proxy.to_string()).unwrap();
+    match CoreHost::start(&deployment.settings()) {
+        Err(StartRefused::Platform(why)) => {
+            assert!(format!("{why:?}").contains("another deployment"), "{why:?}");
+        }
+        other => panic!("started with another deployment's proxy: {:?}", other.err()),
+    }
+}
+
 /// A public node's holding account names its address on its network in the canonical form, or the core host refuses to
 /// start (`T-031-09`; the milestone reviewer, 2026-12-03): Core names that address to the network's reader, which
 /// answers EVM addresses in lower case, so a register naming none, one with whitespace around it, or one in its
