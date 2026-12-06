@@ -15,7 +15,7 @@ fn acceptance_retried_after_a_lost_answer_starts_the_order_once() {
     deployment.up();
     let reserve = deployment.sim("sim-reserve");
     reserve.ready();
-    let (order, digest) = reserve.quoted("client-order-retry", "session-retry", "100000");
+    let (_, order, digest) = reserve.quoted("client-order-retry", "session-retry", "100000");
 
     let first = reserve.accept_order(&order, &digest);
     assert_eq!(first.1["status"]["status"], "accepted", "{first:?}");

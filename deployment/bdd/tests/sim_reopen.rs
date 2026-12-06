@@ -9,14 +9,14 @@
 
 use rutent_deployment_bdd::Deployment;
 
-// verifies: NFR-6
+// verifies: NFR-6, REQ-ORD-19
 #[test]
 fn order_reopened_before_its_acceptance_is_quoted_again() {
     let deployment = Deployment::from_env();
     deployment.up();
     let reserve = deployment.sim("sim-reserve");
     reserve.ready();
-    let (order, _) = reserve.quoted("client-order-reopen", "session-reopen", "100000");
+    let (key, order, _) = reserve.quoted("client-order-reopen", "session-reopen", "100000");
 
     deployment.controlled("kill", &["core-host", "--signal", "KILL"]);
     assert!(!deployment.transport_listens(), "the core host is down");
@@ -34,7 +34,7 @@ fn order_reopened_before_its_acceptance_is_quoted_again() {
         "the reopened order is quoted again: {again:?}"
     );
 
-    let mut changed = reserve.order("client-order-reopen", "session-reopen", "100000");
+    let mut changed = reserve.order(&key, "session-reopen", "100000");
     changed["inputs"]["beneficiary.bank_account"] = serde_json::json!("another-account");
     let refused = reserve.customer("open", &changed);
     assert_eq!(

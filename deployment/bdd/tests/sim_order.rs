@@ -19,7 +19,7 @@ fn customers_order_on_the_simulated_reserve_is_quoted_and_accepted_over_the_tran
     deployment.up();
     let reserve = deployment.sim("sim-reserve");
     reserve.ready();
-    let (order, digest) = reserve.quoted("client-order-1", "session-1", AMOUNT);
+    let (key, order, digest) = reserve.quoted("client-order-1", "session-1", AMOUNT);
 
     let accepted = reserve.accept_order(&order, &digest);
     assert_eq!(accepted.0, 200, "{accepted:?}");
@@ -44,7 +44,7 @@ fn customers_order_on_the_simulated_reserve_is_quoted_and_accepted_over_the_tran
         "the core host didn't come back"
     );
     // The order is told as it was, by the key its customer gave it: the first order's, not a retry's.
-    let told = reserve.customer("told", &serde_json::json!({ "key": "client-order-1" }));
+    let told = reserve.customer("told", &serde_json::json!({ "key": key }));
     assert_eq!(told.1["order"], order.as_str(), "{told:?}");
     assert_eq!(told.1["status"]["status"], "accepted", "{told:?}");
 }

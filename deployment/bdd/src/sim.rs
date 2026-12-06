@@ -398,15 +398,17 @@ impl Sim<'_> {
     }
 
     /// The reserve ready to quote: its releases confirmed where the platform holds them, as it does after the core host
-    /// was killed (`T-013-11`). A confirmation of nothing held is refused and no matter.
+    /// was killed (`T-013-11`). A confirmation of nothing held is refused and no matter, so the answer isn't checked
+    /// here: a refusal of a real confirmation shows only as a later "not quoted".
     pub fn ready(&self) {
         self.confirm(&["1.0.0"]);
     }
 
-    /// The customer's order under `key` in `session`, opened and quoted: the order and the quote's digest. The module the
+    /// The customer's order under `key` in `session`, opened and quoted: the key it was quoted under (`key`, or the key of
+    /// the retry that was), the order and the quote's digest. The module the
     /// confirmation starts answers on the core host's own ticks, so an order told no route right now is tried again as a
     /// new one, each under a key of its own, for half a minute.
-    pub fn quoted(&self, key: &str, session: &str, amount: &str) -> (String, Value) {
+    pub fn quoted(&self, key: &str, session: &str, amount: &str) -> (String, String, Value) {
         let opened = self.customer("open_session", &self.session(session));
         assert_eq!(
             (opened.0, opened.1["answer"].as_str()),
@@ -430,7 +432,7 @@ impl Sim<'_> {
             let quoted = self.customer("quote", &json!({ "order": order }));
             assert_eq!(quoted.0, 200, "{quoted:?}");
             if quoted.1["status"]["status"] == "quoted" {
-                return (order, quoted.1["status"]["digest"].clone());
+                return (key, order, quoted.1["status"]["digest"].clone());
             }
             assert!(
                 Instant::now() < until,
