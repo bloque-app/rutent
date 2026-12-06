@@ -154,7 +154,7 @@ pub fn serve_expecting<N: Node>(
 }
 
 /// The serving loop, with what the reader expects of its node adjusted first. [`serve`] never adjusts it; only
-/// [`serve_expecting`], behind the `test-hooks` feature the binary never enables, does, for tests whose fake node has
+/// `serve_expecting`, behind the `test-hooks` feature the binary never enables, does, for tests whose fake node has
 /// no bytes of the real metadata to match the pin.
 fn serve_inner<N: Node>(
     mut input: impl Read + Send + 'static,
