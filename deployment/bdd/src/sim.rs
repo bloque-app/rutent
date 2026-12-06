@@ -464,6 +464,17 @@ impl Sim<'_> {
         self.operator("admit_release", &self.admission(version))
     }
 
+    /// Its releases at `versions` confirmed by the operator, as the platform holds them after the core host was killed
+    /// (`T-013-11`): the answer.
+    pub fn confirm(&self, versions: &[&str]) -> Value {
+        self.operator(
+            "change_release",
+            &json!({ "role": "operator", "provider": self.provider, "change": {
+                "confirm": { "versions": versions },
+            } }),
+        )
+    }
+
     /// Its waiting release at `version` accepted by the operator: the answer.
     pub fn accept(&self, version: &str) -> Value {
         self.operator(

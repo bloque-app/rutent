@@ -17,15 +17,21 @@ fn customers_order_on_the_simulated_reserve_is_quoted_and_accepted_over_the_tran
     deployment.up();
     let reserve = deployment.sim("sim-reserve");
 
+    // The core host was killed and restarted by the tests before this one: the platform holds the reserve's release
+    // until the operator confirms it, and nothing of the reserve runs till then.
+    let confirmed = reserve.confirm(&["1.0.0"]);
+    assert!(
+        confirmed["done"].is_string() || confirmed["done"].is_object(),
+        "the confirmation: {confirmed}"
+    );
     let session = reserve.customer("open_session", &reserve.session("session-1"));
     assert_eq!(
         (session.0, session.1["answer"].as_str()),
         (200, Some("opened")),
         "{session:?}"
     );
-    // An order told no route right now might be one opened before the core host's next tick (a guess: its catalogue's
-    // snapshot may not hold the reserve's tuples yet), so a new one is tried, each under a key of its own, for half a
-    // minute. Where none is quoted, the trail's refusals say why.
+    // The confirmed module starts, and the snapshot holds its tuples, on the core host's own ticks: an order told no
+    // route right now is tried again as a new one, each under a key of its own, for half a minute.
     let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let mut tries = 0;
     let (key, order, quoted) = loop {
