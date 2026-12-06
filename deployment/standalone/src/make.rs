@@ -503,6 +503,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     // is admitted, and the restart test holds the log as it was.
     if plan.sim_guests.is_some() {
         for permission in [
+            "change:grant",
             "change:accept_module",
             "change:withdraw_release",
             "change:revoke_release",

@@ -1907,3 +1907,17 @@ exchange can join. The plan is `agents/builder-c/T-030-02-end-to-end-plan.md`; t
 - **CI** builds the guests (`components/prov/module-guests/sim/build.sh`) before the release binaries. They are
   components the platform loads, not processes, so the release manifest does not list them.
 - Not yet: the customer, the advertisement, the grant and the admission (steps 2 and 3).
+
+### Step 2: the simulated reserve joins over the transport
+
+`deployment/bdd/src/sim.rs` is the harness's counterpart of `core-host`'s rig: it makes the reserve's advertisement and
+release assertion and signs them with the reserve's own advertising key (the seeds' file under `secrets/`; the
+canonical form of these statements is `serde_json`'s compact text, whose members are in name order). The operator's
+calls then run over the transport: `grant`, `advertise`, the evidence floor on each tuple, `admit_release` and
+`change_release` (accept). The operator holds `change:grant` for it.
+
+`bdd/tests/sim_join.rs` (it sorts after `scenarios`, before `stores_scan`, which then searches the state it leaves):
+registers the publishers' accounts with `register-sim-providers` and restarts the core host, joins the reserve, admits
+and accepts its first release, and restarts the core host again on that log, which re-admits the accepted release at
+start (`T-030-16`). **Not reached yet:** an order through the reserve (step 3), which also makes a provider process run
+and shows it in its cgroup. Green run id: to be added when the row closes.
