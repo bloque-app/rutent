@@ -68,6 +68,11 @@ pub enum ToReader {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         light_client: Option<LightClientRule>,
     },
+    /// The host is shutting down cleanly: the reader may save its state (the calls it makes meanwhile are served) and
+    /// exit. The host waits for it to exit for [`crate::config::ReaderLimits::stop_within_ms`], then kills it. A
+    /// reader that doesn't know this frame is killed as it always was. It is sent only to a reader that has passed
+    /// its start-up checks and been held to its jail, never to one still starting.
+    Stop,
     /// A question from Core, as Core sent it: its request id and its deadline are Core's.
     Question {
         /// The question.

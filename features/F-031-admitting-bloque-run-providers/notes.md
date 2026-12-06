@@ -31,6 +31,27 @@ The row's named tests that belong to the built parts are in this PR:
 
 The rest name the Kreivo reader itself, and come with it.
 
+## T-031-02, the stop frame
+
+On a clean shutdown the reader host sends `ToReader::Stop` and keeps the wire open, so a reader can save its state
+(sealed through the host) before it exits.
+
+- **Who gets it.** A reader that is ready or on a question and has been held to its jail. One still starting, or one the
+  host never held to its jail, is killed as before: the first has nothing to save, and the second is served nothing.
+- **What the host does meanwhile.** It answers the waiting askers `host_stopping`, serves the reader's calls (its seal
+  and check-seal, its relayed connections) and ignores an answer or a check it was still busy with. It stops waiting when
+  the reader exits, when its output ends, or after `stop_within_ms`, then kills the process as it always did.
+- **The bound.** `ReaderLimits::stop_within_ms`, default 10 s, above zero like every bound. A reader that doesn't know
+  the frame, or ignores it, costs the whole bound at shutdown and is killed. It does not fail the shutdown.
+- **The wire is the reader host's own,** not one of `contracts/`'s versioned contracts (`ToReader` lives in
+  `components/reader-host/src/wire.rs`), so no version moves. An older reader that rejects the frame as unknown exits or
+  is killed at the bound.
+- **Readers in this repository.** The EVM reader exits on it (it keeps nothing). The stand-in reader has two modes for
+  the tests, `stop-seal` and `ignore-stop`. The Kreivo reader accepts the frame and does nothing yet, so it is waited
+  for and killed at the bound; saving its state on the frame is its own next step.
+- **Left to the deployment:** a host shutdown that must finish within a supervisor's own time limit has to set
+  `stop_within_ms` below it.
+
 ## T-031-03, the first EVM network's reader: what this PR builds, and what waits
 
 - **Built.**

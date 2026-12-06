@@ -164,6 +164,11 @@ pub struct ReaderLimits {
     pub background_calls_per_window: u32,
     /// The window [`ReaderLimits::background_calls_per_window`] counts over, in milliseconds.
     pub background_window_ms: u64,
+    /// How long the host waits for a reader to exit after it sends it [`crate::wire::ToReader::Stop`] on a clean
+    /// shutdown, serving the calls it makes meanwhile (sealing its saved state), before it kills the process as it
+    /// always did, in milliseconds (`T-031-02`). A reader that doesn't know the frame, or ignores it, costs this much
+    /// and is killed.
+    pub stop_within_ms: u64,
 }
 
 /// The most questions a reader's configuration may let wait for it ([`ReaderLimits::pending`]): each holds an asker,
@@ -191,6 +196,7 @@ impl Default for ReaderLimits {
             calls_per_question: 64,
             background_calls_per_window: 12_000,
             background_window_ms: 60_000,
+            stop_within_ms: 10_000,
         }
     }
 }
@@ -219,6 +225,11 @@ impl ReaderLimits {
     /// [`ReaderLimits::egress_give_up_after_ms`].
     pub fn egress_give_up_after(&self) -> Duration {
         Duration::from_millis(self.egress_give_up_after_ms)
+    }
+
+    /// [`ReaderLimits::stop_within_ms`].
+    pub fn stop_within(&self) -> Duration {
+        Duration::from_millis(self.stop_within_ms)
     }
 }
 
@@ -331,6 +342,7 @@ impl HostConfig {
                 || l.calls_per_question == 0
                 || l.background_calls_per_window == 0
                 || l.background_window_ms == 0
+                || l.stop_within_ms == 0
             {
                 return bad(&reader.name, "every bound is above zero");
             }

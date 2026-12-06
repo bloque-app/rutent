@@ -285,6 +285,9 @@ impl Link {
             },
             // A second Start is not on this wire: ignore it.
             ToReader::Start { .. } | ToReader::Rpc { .. } => {}
+            // The host's clean shutdown (`T-031-02`): this reader doesn't act on it yet, so the host waits out its bound
+            // and kills it, as it always did. Saving the state on it is the reader's own next step.
+            ToReader::Stop => {}
         }
     }
 

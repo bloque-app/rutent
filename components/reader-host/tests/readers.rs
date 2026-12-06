@@ -925,3 +925,92 @@ fn light_client_reader_runs_with_threads_sleeps_and_its_own_state_directory_and_
     drop(rig);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A new state directory of mode 0700, which the host takes as a light client's.
+fn state_directory(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("rutent-stop-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    dir
+}
+
+/// A light-client stand-in with `hostile` behaviours, a sealing key and a state directory, run by a host that is then
+/// dropped (a clean shutdown): how long the drop took.
+fn stopped_by_shutdown(tag: &str, hostile: &[&str]) -> (Duration, std::path::PathBuf) {
+    let dir = state_directory(tag);
+    let peer = Peer::serve(GENESIS, true);
+    let mut reader = light_reader(
+        "kreivo",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(2),
+        hostile,
+    );
+    reader.state_seal_key = Some("state-seal".to_owned());
+    reader.state_dir = Some(dir.clone());
+    let rig = Rig::start(
+        vec![reader.clone()],
+        Arc::new(StubConnector::default()),
+        &[("peer-a.kreivo.example", &peer)],
+    );
+    assert!(
+        rig.host.wait_ready(&reader.name, READY),
+        "{:?}",
+        rig.host.log(&reader.name)
+    );
+    let before = Instant::now();
+    drop(rig);
+    (before.elapsed(), dir)
+}
+
+// verifies: DEC-28, REQ-MDL-6
+#[test]
+fn host_tells_a_ready_reader_to_stop_and_serves_its_seal_before_it_exits() {
+    // `T-031-02`: on a clean shutdown the host sends `Stop` to a reader that is ready and held to its jail, and serves
+    // the calls it makes until it exits: a light client seals and saves its state. The file is left only if the host's
+    // seal came back, so it shows the seal was served after the stop.
+    let (took, dir) = stopped_by_shutdown("seal", &["stop-seal"]);
+    assert!(
+        dir.join("stopped-sealed").exists(),
+        "the reader's seal, asked for after the stop frame, was served"
+    );
+    let limit = Duration::from_millis(300);
+    assert!(
+        took < limit + Duration::from_secs(5),
+        "it exited on its own and was not waited for: {took:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// verifies: REQ-MDL-11
+#[test]
+fn host_kills_a_reader_that_ignores_the_stop_frame_at_its_bound() {
+    // A reader that doesn't know the frame, or never exits on it, is waited for `stop_within_ms` (300 ms here) and
+    // killed, as every reader was before the frame: the shutdown still ends.
+    let (took, dir) = stopped_by_shutdown("ignore", &["ignore-stop"]);
+    assert!(
+        took >= Duration::from_millis(250),
+        "the host waited for it: {took:?}"
+    );
+    assert!(
+        took < Duration::from_secs(10),
+        "and then killed it: {took:?}"
+    );
+    assert!(!dir.join("stopped-sealed").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// verifies: REQ-MDL-11
+#[test]
+fn host_does_not_wait_for_a_reader_that_exits_on_the_stop_frame() {
+    let (took, dir) = stopped_by_shutdown("plain", &[]);
+    assert!(
+        took < Duration::from_millis(250),
+        "a reader that exits at once is not waited for: {took:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
