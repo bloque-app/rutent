@@ -51,6 +51,8 @@ pub struct Chain {
     by_hash: HashMap<String, u64>,
     /// The hash of the block just below the lowest held, `None` once the window reaches the first block.
     below: Option<String>,
+    /// The finalised head the last refresh started from.
+    head: Option<String>,
     /// Lines for the log that the last answer left.
     log: Vec<String>,
 }
@@ -71,6 +73,7 @@ impl Chain {
             blocks: BTreeMap::new(),
             by_hash: HashMap::new(),
             below: None,
+            head: None,
             log: Vec::new(),
         }
     }
@@ -104,6 +107,14 @@ impl Chain {
         Ok((block, transfers))
     }
 
+    /// Whether the window reaches the finalised head the last refresh started from: a window that stops below it, as
+    /// when the client could not give the head's block, is old, and says nothing of what moved since.
+    pub fn is_current(&self) -> bool {
+        self.head
+            .as_ref()
+            .is_some_and(|head| self.by_hash.contains_key(head))
+    }
+
     /// Brings the window up to the client's finalised head: reads the blocks it has not read, back from the head until
     /// it meets one it has, then goes on below the lowest it holds until the window is full, reading at most
     /// [`BUDGET`] blocks in all, and drops what has left the window. A block the client can't give, or one that can't
@@ -112,6 +123,7 @@ impl Chain {
     pub fn refresh(&mut self, node: &mut impl Node) -> Result<(), String> {
         let mut left = self.budget;
         let mut hash = node.finalized_head()?;
+        self.head = Some(hash.clone());
         let mut fresh: Vec<(u64, String, Vec<Transfer>)> = Vec::new();
         let mut expected: Option<u64> = None;
         let mut below: Option<String> = None;
@@ -268,8 +280,10 @@ impl Chain {
                     Some(r) if none && !transfers.iter().any(|t| t.transaction == r.hash) => {
                         unreadable("report_not_in_window")
                     }
-                    // The fallback's "no movement" is about a whole window: a window still filling can't say it.
+                    // The fallback's "no movement" is about a whole window: a window still filling, or stopping below the head, can't say it.
                     None if none && !self.is_full() => unreadable("window_filling"),
+                    // Nor can a window that stops below the head.
+                    None if none && !self.is_current() => unreadable("window_behind"),
                     _ => answered,
                 }
             }

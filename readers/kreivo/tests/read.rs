@@ -442,6 +442,45 @@ fn a_block_missing_deep_in_the_walk_keeps_what_was_read_above_it_and_never_leave
 
 // verifies: DEC-28
 #[test]
+fn a_full_window_that_stops_below_the_head_cannot_say_no_movement() {
+    let mut node = chain(0, 110);
+    let mut chain = Chain::new(layout(), 8, 1000);
+    chain.refresh(&mut node).unwrap();
+    assert!(chain.is_full() && chain.is_current());
+    // The head moves on and the client can't give its block: the window is full but stops at 110, below 111.
+    node.blocks.extend(chain_blocks(111, 111));
+    node.blocks.remove(&hash_of(111));
+    node.head = 111;
+    let ask = of(None, "9999", Some(who(103)), Some(who(1)));
+    assert_eq!(
+        label(&chain.answer(&mut node, &ask).unwrap()),
+        "window_behind"
+    );
+    // What the held blocks hold is still found.
+    let ask = of(None, "105", Some(who(105)), Some(who(1)));
+    assert_eq!(
+        tied(&chain.answer(&mut node, &ask).unwrap()).unwrap().0,
+        "105-0-1"
+    );
+    // A head block that does not decode is the same.
+    node.blocks.insert(
+        hash_of(111),
+        Block {
+            number: 111,
+            parent: hash_of(110),
+            extrinsics: vec![],
+            events: vec![0xff],
+        },
+    );
+    let ask = of(None, "9999", Some(who(103)), Some(who(1)));
+    assert_eq!(
+        label(&chain.answer(&mut node, &ask).unwrap()),
+        "window_behind"
+    );
+}
+
+// verifies: DEC-28
+#[test]
 fn blocks_that_are_not_a_chain_end_the_walk_where_they_break() {
     let mut node = chain(0, 110);
     // Block 108's parent hash points at block 106.
