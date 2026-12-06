@@ -108,6 +108,11 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
   and 64 lower-case hex characters. A `log_position` counts every event of the extrinsic, transfers or not. The wiring row, which
   reads and decodes the transfers, refuses a question or a report in any other spelling (unreadable, never "no
   movement") before it asks the matching rules.
+- **The Kreivo reader's saved state** (`T-031-02` part 4, the engineer's ruling). It keeps peers and the runtime hint
+  only, sealed by the host, in its working directory, and trusts no saved finality. It saves every hour while it
+  serves (`serve::SAVE_EVERY`). It does **not** save on a clean shutdown: the host's end of the wire is closed by then
+  and only the host can seal, so that needs a stop frame from the host that leaves the wire open until the reader
+  exits. Until the host has one, a restart loses the peers of at most the last hour.
 - **The reader's refusal loop is not reached through the host.** A reader whose start-up checks fail refuses by
   answering every question unreadable with the failed check's label, but the host hands it no question before
   `Checked` and answers `checks_not_passed` itself, so the label shows in the reader's log only. The loop is covered by
