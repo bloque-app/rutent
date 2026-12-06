@@ -116,10 +116,10 @@ fn make_names_the_delegated_cgroup_in_the_core_hosts_settings() {
 
 /// A run made with `--sim-guests DIR` lets the simulated reserve and exchange join (`T-030-02`): the proxy holds a role
 /// for their modules and names each as its provider, the settings name the role's token and give the operator the
-/// permissions a release's acceptance needs and each publisher an account at its node, and the seeds sit under the run's
+/// permissions a release's acceptance needs, and the seeds sit under the run's
 /// secrets with the harness handed their file, each statement key's public half and the binaries' directory. A run made
 /// without it holds none of that.
-// verifies: REQ-MDL-3
+// verifies: REQ-OPS-4
 #[test]
 fn make_with_sim_guests_lets_the_simulated_providers_join() {
     let json = |dir: &PathBuf, file: &str| -> serde_json::Value {
@@ -137,8 +137,16 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
         permissions.contains("change:accept_module"),
         "{permissions}"
     );
+    // The accounts come with `register-sim-providers`, not with the first start: a register that holds them has the
+    // core host read their balances before any provider is admitted.
     assert_eq!(
-        settings["registers"]["publisher_accounts"]
+        settings["registers"]["publisher_accounts"],
+        serde_json::json!([])
+    );
+    rutent_standalone::make::register_sim_providers(&Run::at(&joined).expect("the run"))
+        .expect("registered");
+    assert_eq!(
+        json(&joined, "settings.json")["registers"]["publisher_accounts"]
             .as_array()
             .map(Vec::len),
         Some(2)
@@ -152,10 +160,16 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
             seeds[provider]["advertising"].is_string() && seeds[provider]["statement"].is_string()
         );
     }
-    assert!(
-        !harness.to_string().contains("advertising"),
-        "a seed is in harness.json"
-    );
+    let seeds = json(&joined, "secrets/sim-providers.json");
+    for provider in ["sim-reserve", "sim-join-exchange"] {
+        for kind in ["advertising", "statement"] {
+            let seed = seeds[provider][kind].as_str().expect("a seed");
+            assert!(
+                !harness.to_string().contains(seed),
+                "a seed is in harness.json"
+            );
+        }
+    }
 
     let plain = made("no-sim", false, None, None);
     assert_eq!(json(&plain, "proxy.json")["roles"], serde_json::json!({}));

@@ -187,7 +187,7 @@ jobs:
       # processes, so the release manifest does not list them.
       - name: The simulated providers
         run: |
-          rustup target add wasm32-unknown-unknown --toolchain 1.98.0
+          rustup target add wasm32-unknown-unknown
           CARGO_TARGET_DIR="$BUILD/sim-guests-target" components/prov/module-guests/sim/build.sh "$SIM_GUESTS"
           ls -l "$SIM_GUESTS" | tee "$OUT/sim-guests.txt"
 

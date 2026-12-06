@@ -141,6 +141,7 @@ fn main() -> ExitCode {
         ("take-identity", [other, what]) => Run::at(std::path::Path::new(other))
             .and_then(|other| rutent_standalone::take_identity(&run, &other, what)),
         ("own-identity", []) => rutent_standalone::own_identity(&run),
+        ("register-sim-providers", []) => rutent_standalone::make::register_sim_providers(&run),
         _ => return usage(),
     };
     match done {

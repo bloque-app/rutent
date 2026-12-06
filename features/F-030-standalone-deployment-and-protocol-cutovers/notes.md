@@ -1899,8 +1899,12 @@ exchange can join. The plan is `agents/builder-c/T-030-02-end-to-end-plan.md`; t
   simulated providers as its providers; `platform.tokens` names the role's token (`secrets/providers.token`).
 - **The key store**, each start: each provider's statement key under `rutent/providers/keys/<provider>/<public>`, and
   the role's token under the policy `rutent-providers`, which reads that path and nothing else.
-- **The settings** give the operator `accept_module`, `withdraw_release`, `revoke_release`, `declare_exploited` and the
-  evidence floor, and each publisher an account at its ledger node, as the core host's rig does.
+- **The settings** give the operator `grant`, `accept_module`, `withdraw_release`, `revoke_release`,
+  `declare_exploited` and the evidence floor. Each publisher's account at its ledger node, which the core host's rig
+  has from the start, comes with `rutent-standalone register-sim-providers RUN` and the next start of the core host:
+  a register that holds the accounts from the first start has the host read their balances at every tick, which
+  appended to its log while it started, before any provider was admitted, and failed `restart.rs`'s check that a
+  restart leaves the log as it was (run 47652827512, the row review's High).
 - **The harness** is handed the binaries' directory, the file of the providers' seeds (under `secrets/`, so the
   stores scan seeks them) and each statement key's public half; no seed is in `harness.json`.
 - **CI** builds the guests (`components/prov/module-guests/sim/build.sh`) before the release binaries. They are
