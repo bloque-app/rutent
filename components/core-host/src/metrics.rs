@@ -41,6 +41,8 @@ pub struct Snapshot {
     pub behind: Behind,
     /// Cutover reports the host waits for and hasn't had.
     pub cutover_reports_missed: usize,
+    /// How many times the readers' re-check asked each network's reader again since the host started (`T-030-17`).
+    pub reader_recheck_attempts: std::collections::BTreeMap<String, u64>,
     /// The evidence store's own findings, taken when it was bound to the log, which the outside checker can't read
     /// (`REQ-AUD-13`): statements of stated entries whose bytes are gone with no erasure.
     pub evidence_missing: usize,
@@ -191,6 +193,19 @@ impl Snapshot {
             ),
         ] {
             gauge(name, help, Some(value as f64));
+        }
+        if !self.reader_recheck_attempts.is_empty() {
+            let _ = writeln!(
+                out,
+                "# HELP rutent_reader_recheck_attempts_total Times a network's reader was asked the start-up check again since the host started."
+            );
+            let _ = writeln!(out, "# TYPE rutent_reader_recheck_attempts_total counter");
+            for (network, attempts) in &self.reader_recheck_attempts {
+                let _ = writeln!(
+                    out,
+                    "rutent_reader_recheck_attempts_total{{network=\"{network}\"}} {attempts}"
+                );
+            }
         }
         let _ = writeln!(
             out,

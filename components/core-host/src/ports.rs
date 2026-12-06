@@ -389,6 +389,10 @@ impl Ports for Due<'_> {
             );
         }
         for each in &tried {
+            *host
+                .reader_recheck_attempts
+                .entry(each.network.clone())
+                .or_default() += 1;
             eprintln!("{}", note_of(each));
         }
         tried

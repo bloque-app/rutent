@@ -312,6 +312,9 @@ pub struct CoreHost {
     pub(crate) releases_held: Vec<(Id, Id, crate::releases::Held)>,
     /// The cutover runner's daily reports, watched for one missed (`T-030-08`).
     pub(crate) report_watch: crate::cutover::ReportWatch,
+    /// How many times the readers' re-check has asked each network's reader again since the host started (`T-030-17`),
+    /// for the metrics.
+    pub(crate) reader_recheck_attempts: std::collections::BTreeMap<String, u64>,
     /// Where the metrics file is written once per tick, if the settings name a place (`T-033-02`).
     metrics_dir: Option<std::path::PathBuf>,
     /// A write of the metrics file failed and was said so: it is said again only after one succeeds.
@@ -606,6 +609,7 @@ impl CoreHost {
                 (period, std::time::Instant::now() + period)
             },
             report_watch: crate::cutover::ReportWatch::default(),
+            reader_recheck_attempts: std::collections::BTreeMap::new(),
             metrics_dir: settings.metrics.as_ref().map(|m| m.dir.clone()),
             metrics_failing: false,
         };
@@ -1274,6 +1278,7 @@ impl CoreHost {
             backup_late: clock.late(now),
             behind: self.copies_behind(),
             cutover_reports_missed: self.report_watch.missed().len(),
+            reader_recheck_attempts: self.reader_recheck_attempts.clone(),
             evidence_missing: self.bound.missing().len(),
             evidence_refused_erasures: self.bound.refused_erasures().len(),
             evidence_unsettled_erasures: self.bound.unsettled_erasures().len(),
