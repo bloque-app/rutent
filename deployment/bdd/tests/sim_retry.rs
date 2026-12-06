@@ -20,9 +20,10 @@ fn acceptance_retried_after_a_lost_answer_starts_the_order_once() {
     let first = reserve.accept_order(&order, &digest);
     assert_eq!(first.1["status"]["status"], "accepted", "{first:?}");
     let permission = deployment.grant_the_trail();
-    // What the trail holds about the order, by the kind of entry. Each call is decided by policy and the decision is
-    // recorded, so a retry adds its own `decide` entry; what it must not add is anything else (an effect, an
-    // acceptance): the order is started once.
+    // What the trail holds about the order, by the kind of entry. Two kinds grow with no call about the order: the
+    // trail's own reads (`check_read`, one for each time this test reads it) and policy's decisions (`decide`). What a
+    // retry must not add is anything else, an acceptance or a charge among it: the order is started once.
+    const OURS: [&str; 2] = ["\"check_read\"", "\"decide\""];
     let about = |deployment: &Deployment| {
         let mut kinds = std::collections::BTreeMap::<String, usize>::new();
         for entry in deployment.read_the_trail(&permission) {
@@ -36,8 +37,8 @@ fn acceptance_retried_after_a_lost_answer_starts_the_order_once() {
     };
     let recorded = about(&deployment);
     assert!(
-        recorded.keys().any(|kind| kind != "\"decide\""),
-        "the trail holds no more than decisions about the order: {recorded:?}"
+        recorded.contains_key("\"acceptance\""),
+        "the trail holds no acceptance of the order: {recorded:?}"
     );
 
     // The answer is lost; the customer sends the same acceptance again, twice.
@@ -47,12 +48,14 @@ fn acceptance_retried_after_a_lost_answer_starts_the_order_once() {
     }
     let mut after = about(&deployment);
     let mut before = recorded.clone();
-    before.remove("\"decide\"");
-    after.remove("\"decide\"");
+    for kind in OURS {
+        before.remove(kind);
+        after.remove(kind);
+    }
     assert_eq!(
         after,
         before,
-        "a retried acceptance recorded more than its decision about the order: {recorded:?} then {:?}",
+        "a retried acceptance recorded something more about the order: {recorded:?} then {:?}",
         about(&deployment)
     );
 }
