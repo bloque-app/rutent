@@ -1,7 +1,9 @@
 //! The reader's serving loop over in-memory pipes and a fake node (`T-031-02` part 7).
 
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use rutent_contracts::provider_role::NoDetail;
 use rutent_contracts::reader::{
@@ -10,18 +12,24 @@ use rutent_contracts::reader::{
 use rutent_contracts::router_api::{Id, Timestamp, Version};
 use rutent_reader_host::wire::{FromReader, ToReader, write_frame};
 use rutent_reader_kreivo::pins::{self, PINS, sha256_hex};
-use rutent_reader_kreivo::serve::{serve, serve_expecting};
+use rutent_reader_kreivo::serve::{Settings, serve, serve_expecting};
 use rutent_reader_kreivo::startup::Node;
 use serde_json::Value;
 
 struct Fake {
     genesis: String,
     metadata: Vec<u8>,
+    database: Option<String>,
 }
 
 impl Node for Fake {
     fn genesis_hash(&mut self) -> Result<String, String> {
         Ok(self.genesis.clone())
+    }
+    fn database(&mut self) -> Result<String, String> {
+        self.database
+            .clone()
+            .ok_or_else(|| "a fake has no database".to_owned())
     }
     fn metadata(&mut self) -> Result<Vec<u8>, String> {
         Ok(self.metadata.clone())
@@ -90,7 +98,13 @@ fn frames(items: &[ToReader]) -> Vec<u8> {
 
 fn run(input: Vec<u8>, node: Fake, now: Option<i64>) -> Vec<FromReader> {
     let sink = Sink::default();
-    serve(Cursor::new(input), sink.clone(), now, |_, _| Ok(node)).unwrap();
+    serve(
+        Cursor::new(input),
+        sink.clone(),
+        &Settings::new(now),
+        |_, _| Ok(node),
+    )
+    .unwrap();
     read_all(&sink)
 }
 
@@ -107,6 +121,7 @@ fn good_node() -> Fake {
     Fake {
         genesis: pinned_genesis(),
         metadata: b"the metadata the fake node serves".to_vec(),
+        database: None,
     }
 }
 
@@ -159,6 +174,7 @@ fn a_reader_on_another_chain_refuses_before_it_reads_metadata() {
     let node = Fake {
         genesis: format!("0x{}", "ab".repeat(32)),
         metadata: Vec::new(),
+        database: None,
     };
     let out = run(input, node, Some(now()));
     assert_eq!(why(answers(&out)[0]), "wrong_network");
@@ -176,7 +192,7 @@ fn a_host_that_names_another_genesis_is_refused_without_starting_the_client() {
     serve(
         Cursor::new(input),
         sink.clone(),
-        Some(now()),
+        &Settings::new(Some(now())),
         |_, _| -> Result<Fake, String> { panic!("the client must not start") },
     )
     .unwrap();
@@ -203,7 +219,7 @@ fn a_checked_reader_answers_its_rules_and_reads_no_movement_yet() {
     serve_expecting(
         Cursor::new(input),
         sink.clone(),
-        Some(now()),
+        &Settings::new(Some(now())),
         |e| rutent_reader_kreivo::startup::Expected {
             metadata_sha256: hash,
             ..e
@@ -243,7 +259,7 @@ fn a_first_frame_that_is_not_a_start_is_an_error() {
     let result = serve(
         Cursor::new(input),
         sink,
-        Some(now()),
+        &Settings::new(Some(now())),
         |_, _| -> Result<Fake, String> { panic!("no client") },
     );
     assert!(result.is_err());
@@ -266,4 +282,157 @@ fn a_clock_that_cannot_be_read_or_is_before_the_checkpoint_refuses() {
         let out = run(input, good_node(), clock);
         assert_eq!(why(answers(&out)[0]), label, "{clock:?}");
     }
+}
+
+/// A wire the test feeds frame by frame, so the host's replies come after the reader's calls.
+struct Feed(mpsc::Receiver<Vec<u8>>, Cursor<Vec<u8>>);
+
+impl Read for Feed {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            let n = self.1.read(out)?;
+            if n > 0 {
+                return Ok(n);
+            }
+            match self.0.recv() {
+                Ok(more) => self.1 = Cursor::new(more),
+                Err(_) => return Ok(0),
+            }
+        }
+    }
+}
+
+fn wait_for<T>(sink: &Sink, what: &str, mut found: impl FnMut(&FromReader) -> Option<T>) -> T {
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until {
+        if let Some(t) = read_all(sink).iter().find_map(&mut found) {
+            return t;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn scratch_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("kreivo-reader-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+// verifies: DEC-28
+#[test]
+fn a_checked_reader_saves_its_peers_sealed_by_the_host_on_its_timer() {
+    let dir = scratch_dir("save");
+    let database = format!(
+        r#"{{"genesisHash":"{}","nodes":{{"x":1}},"codeMerkleValue":"0x01","chain":{{"finalized":"0xdead"}}}}"#,
+        pinned_genesis()
+    );
+    let node = Fake {
+        database: Some(database),
+        ..good_node()
+    };
+    let hash = sha256_hex(&node.metadata);
+    let (feed, input) = mpsc::channel();
+    let sink = Sink::default();
+    let settings = Settings {
+        state_dir: Some(dir.clone()),
+        save_every: Duration::from_millis(50),
+        ..Settings::new(Some(now()))
+    };
+    let served = {
+        let sink = sink.clone();
+        std::thread::spawn(move || {
+            serve_expecting(
+                Feed(input, Cursor::new(Vec::new())),
+                sink,
+                &settings,
+                |e| rutent_reader_kreivo::startup::Expected {
+                    metadata_sha256: hash,
+                    ..e
+                },
+                |_, _| Ok(node),
+            )
+        })
+    };
+    feed.send(frames(&[start(
+        &pinned_genesis(),
+        TrustRule::LightClient(NoDetail {}),
+    )]))
+    .unwrap();
+    wait_for(&sink, "Checked", |f| {
+        matches!(f, FromReader::Checked { .. }).then_some(())
+    });
+    let (call, digest) = wait_for(&sink, "a Seal call", |f| match f {
+        FromReader::Seal { call, digest } => Some((*call, digest.clone())),
+        _ => None,
+    });
+    feed.send(frames(&[ToReader::Sealed {
+        call,
+        result: rutent_reader_host::wire::SealResult::Sealed {
+            seal: "the-hosts-seal".to_owned(),
+        },
+    }]))
+    .unwrap();
+    let state = dir.join("state.json");
+    let until = Instant::now() + Duration::from_secs(10);
+    while !(state.exists() && dir.join("state.seal").exists()) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let kept = std::fs::read_to_string(&state).unwrap();
+    // Only peers and the runtime hint: the chain information is dropped, and the seal is over what was kept.
+    assert!(kept.contains("nodes") && kept.contains("codeMerkleValue"));
+    assert!(!kept.contains("chain\""), "{kept}");
+    assert_eq!(sha256_hex(kept.as_bytes()), digest);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("state.seal")).unwrap(),
+        "the-hosts-seal"
+    );
+    drop(feed);
+    served.join().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// verifies: DEC-28
+#[test]
+fn a_refusing_reader_saves_nothing() {
+    let dir = scratch_dir("refuse");
+    let (feed, input) = mpsc::channel();
+    let sink = Sink::default();
+    let settings = Settings {
+        state_dir: Some(dir.clone()),
+        save_every: Duration::from_millis(20),
+        ..Settings::new(Some(now()))
+    };
+    let node = Fake {
+        database: Some("{}".to_owned()),
+        ..good_node()
+    };
+    let served = {
+        let sink = sink.clone();
+        std::thread::spawn(move || {
+            serve(
+                Feed(input, Cursor::new(Vec::new())),
+                sink,
+                &settings,
+                |_, _| Ok(node),
+            )
+        })
+    };
+    feed.send(frames(&[start(
+        &pinned_genesis(),
+        TrustRule::LightClient(NoDetail {}),
+    )]))
+    .unwrap();
+    // The fake's metadata is not the pinned one, so the checks fail; give the timer several turns.
+    std::thread::sleep(Duration::from_millis(300));
+    drop(feed);
+    served.join().unwrap().unwrap();
+    assert!(
+        !read_all(&sink)
+            .iter()
+            .any(|f| matches!(f, FromReader::Seal { .. }))
+    );
+    assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
 }

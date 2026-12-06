@@ -18,6 +18,9 @@ pub trait Node {
     fn genesis_hash(&mut self) -> Result<String, String>;
     /// The runtime metadata at the chain's finalised block, as its raw bytes, or why it could not say.
     fn metadata(&mut self) -> Result<Vec<u8>, String>;
+    /// The client's database as smoldot serialises it, to be reduced to its peers and runtime hint and saved
+    /// ([`crate::state`]), or why it could not say.
+    fn database(&mut self) -> Result<String, String>;
 }
 
 /// What the reader was written against.

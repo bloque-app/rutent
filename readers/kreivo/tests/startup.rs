@@ -25,6 +25,9 @@ impl Node for Fake {
     fn genesis_hash(&mut self) -> Result<String, String> {
         self.genesis.clone()
     }
+    fn database(&mut self) -> Result<String, String> {
+        Err("a fake has no database".to_owned())
+    }
     fn metadata(&mut self) -> Result<Vec<u8>, String> {
         self.metadata_read = true;
         self.metadata.clone()
