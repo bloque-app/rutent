@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::make::{CORE_KEYS, MOUNT, READER_KEYS};
+use crate::make::{CORE_KEYS, MOUNT, PROVIDER_KEYS, READER_KEYS};
 use crate::run::{Plan, Run};
 use crate::util::{Failed, failed};
 
@@ -30,6 +30,10 @@ const INSIDE: u16 = 8200;
 
 /// The key store's policy for the reader host's token.
 pub const READER_POLICY: &str = "rutent-reader-host";
+
+/// The key store's policy for the simulated providers' role's token (`T-030-02`): it reads the providers' keys and
+/// secrets, which sit under one path, and nothing else.
+pub const PROVIDERS_POLICY: &str = "rutent-providers";
 
 fn token(run: &Run) -> Result<String, Failed> {
     secret(run, "secrets/key-store.token")
@@ -109,7 +113,92 @@ pub fn start(run: &Run, plan: &Plan) -> Result<(), Failed> {
     }
     seed(run, plan, &token)?;
     seed_readers(run, plan, &token)?;
-    confine_reader_host(run, plan, &token)
+    confine_reader_host(run, plan, &token)?;
+    seed_providers(run, plan, &token)?;
+    confine_providers(run, plan, &token)
+}
+
+/// Writes each simulated provider's statement key to the key store (`T-030-02`), where the proxy resolves it: under the
+/// providers' keys, the provider's name, then its public key's text. A run made without `--sim-guests` has none.
+fn seed_providers(run: &Run, plan: &Plan, token: &str) -> Result<(), Failed> {
+    let path = run.path("secrets/sim-providers.json");
+    if !path.exists() {
+        return Ok(());
+    }
+    let seeds: serde_json::Map<String, Value> =
+        serde_json::from_slice(&std::fs::read(&path).map_err(|e| failed(path.display(), e))?)
+            .map_err(|e| failed(path.display(), e))?;
+    for (provider, keys) in seeds {
+        let seed = keys["statement"]
+            .as_str()
+            .ok_or("a provider's statement seed that is not text")?;
+        let public = crate::make::public_key(seed)?;
+        let target = format!("/v1/{MOUNT}/data/{PROVIDER_KEYS}/{provider}/{public}");
+        let body = json!({ "data": { "value": seed } }).to_string();
+        match http(plan, "POST", &target, Some(token), Some(&body)) {
+            Ok((200 | 204, _)) => {}
+            Ok((status, _)) => {
+                return Err(format!(
+                    "the key store refused provider {provider}'s key: {status}"
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "the key store, writing provider {provider}'s key: {e}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Writes [`PROVIDERS_POLICY`] and makes the providers' role's token under it alone, with the id the run holds. A run
+/// made without `--sim-guests` has no such token, and nothing is made.
+fn confine_providers(run: &Run, plan: &Plan, root: &str) -> Result<(), Failed> {
+    let path = run.path("secrets/providers.token");
+    if !path.exists() {
+        return Ok(());
+    }
+    let id = secret(run, "secrets/providers.token")?;
+    let policy =
+        format!("path \"{MOUNT}/data/rutent/providers/*\" {{\n  capabilities = [\"read\"]\n}}\n");
+    let body = json!({ "policy": policy }).to_string();
+    match http(
+        plan,
+        "PUT",
+        &format!("/v1/sys/policies/acl/{PROVIDERS_POLICY}"),
+        Some(root),
+        Some(&body),
+    ) {
+        Ok((200 | 204, _)) => {}
+        Ok((status, _)) => {
+            return Err(format!(
+                "the key store refused the providers' policy: {status}"
+            ));
+        }
+        Err(e) => return Err(format!("the key store, writing the providers' policy: {e}")),
+    }
+    let body = json!({
+        "id": id,
+        "policies": [PROVIDERS_POLICY],
+        "no_default_policy": true,
+        "display_name": "providers",
+        "renewable": false,
+    })
+    .to_string();
+    match http(
+        plan,
+        "POST",
+        "/v1/auth/token/create",
+        Some(root),
+        Some(&body),
+    ) {
+        Ok((200, _)) => Ok(()),
+        Ok((status, _)) => Err(format!(
+            "the key store refused the providers' token: {status}"
+        )),
+        Err(e) => Err(format!("the key store, making the providers' token: {e}")),
+    }
 }
 
 /// Writes each listed reader's statement key to the key store (`T-030-07`), at the path the reader host resolves it
