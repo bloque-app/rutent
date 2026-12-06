@@ -442,3 +442,96 @@ fn a_refusing_reader_saves_nothing() {
     assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A sealer that gives a fixed seal and holds to it, to write a state as the host would have sealed it.
+struct FixedSeal;
+
+impl rutent_reader_kreivo::state::Sealer for FixedSeal {
+    fn seal(&self, _digest: &str) -> Result<String, String> {
+        Ok("the-hosts-seal".to_owned())
+    }
+    fn check(&self, _digest: &str, seal: &str) -> bool {
+        seal == "the-hosts-seal"
+    }
+}
+
+/// Runs `saved_state` over a link fed by `input`, in its own thread: what it returns, and the sink the link wrote to.
+fn resume_over_the_wire(
+    dir: std::path::PathBuf,
+) -> (mpsc::Sender<Vec<u8>>, Sink, std::thread::JoinHandle<String>) {
+    let (feed, input) = mpsc::channel();
+    let sink = Sink::default();
+    let link = rutent_reader_kreivo::link::Link::new(sink.clone());
+    let reading = {
+        let link = link.clone();
+        std::thread::spawn(move || {
+            let (questions, _asked) = mpsc::channel();
+            link.dispatch(Feed(input, Cursor::new(Vec::new())), &questions);
+        })
+    };
+    let resumed = std::thread::spawn(move || {
+        let state = rutent_reader_kreivo::serve::saved_state(&link, &dir);
+        drop(link);
+        let _ = reading;
+        state
+    });
+    (feed, sink, resumed)
+}
+
+fn save_a_state(dir: &std::path::Path) {
+    let database = format!(
+        r#"{{"genesisHash":"{}","nodes":{{"x":1}},"codeMerkleValue":"0x01","chain":{{"finalized":"0xdead"}}}}"#,
+        pinned_genesis()
+    );
+    rutent_reader_kreivo::state::save(dir, &database, &pinned_genesis(), &FixedSeal).unwrap();
+}
+
+// verifies: DEC-28
+#[test]
+fn a_saved_state_is_resumed_only_if_the_host_says_its_seal_holds() {
+    for (holds, expect_state) in [(true, true), (false, false)] {
+        let dir = scratch_dir(if holds { "resume-holds" } else { "resume-not" });
+        save_a_state(&dir);
+        let (feed, sink, resumed) = resume_over_the_wire(dir.clone());
+        // The reader asks the host, over the wire, whether the seal kept beside the state is its own.
+        let (call, digest, seal) = wait_for(&sink, "a CheckSeal call", |f| match f {
+            FromReader::CheckSeal { call, digest, seal } => {
+                Some((*call, digest.clone(), seal.clone()))
+            }
+            _ => None,
+        });
+        let kept = std::fs::read_to_string(dir.join("state.json")).unwrap();
+        assert_eq!(digest, sha256_hex(kept.as_bytes()));
+        assert_eq!(seal, "the-hosts-seal");
+        feed.send(frames(&[ToReader::SealChecked { call, holds }]))
+            .unwrap();
+        let state = resumed.join().unwrap();
+        if expect_state {
+            // Peers and the runtime hint only: no chain information, whatever the file held.
+            assert!(state.contains("nodes") && state.contains("codeMerkleValue"));
+            assert!(!state.contains("chain\""), "{state}");
+        } else {
+            assert_eq!(state, "");
+            assert!(read_all(&sink).iter().any(
+                |f| matches!(f, FromReader::Log { line } if line.contains("no saved state used"))
+            ));
+        }
+        drop(feed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn no_saved_state_asks_the_host_nothing() {
+    let dir = scratch_dir("resume-none");
+    let (feed, sink, resumed) = resume_over_the_wire(dir.clone());
+    assert_eq!(resumed.join().unwrap(), "");
+    assert!(
+        !read_all(&sink)
+            .iter()
+            .any(|f| matches!(f, FromReader::CheckSeal { .. }))
+    );
+    drop(feed);
+    let _ = std::fs::remove_dir_all(&dir);
+}
