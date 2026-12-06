@@ -130,20 +130,33 @@ fn answer_to(
 }
 
 /// Serves the host on `input` and `output`. `boot` starts the light client (or a fake) once the host's start is in and
-/// the link is being read; `now` is the clock in seconds since the epoch, `None` if it couldn't be read. Returns when the host's end of the wire is
-/// gone, or at once with an error if the first frame is not a `Start`.
+/// the link is being read; `now` is the clock in seconds since the epoch, `None` if it couldn't be read. Returns when
+/// the host's end of the wire is gone, or at once with an error if the first frame is not a `Start`.
 pub fn serve<N: Node>(
     input: impl Read + Send + 'static,
     output: impl Write + Send + 'static,
     now: Option<i64>,
     boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
 ) -> io::Result<()> {
-    serve_expecting(input, output, now, |expected| expected, boot)
+    serve_inner(input, output, now, |expected| expected, boot)
 }
 
-/// [`serve`] with what the reader expects of its node adjusted first: for tests, whose fake node has no bytes of the
-/// real metadata to match the pin. The binary never adjusts it.
+/// [`serve`] with what the reader expects of its node adjusted first: for tests only (the `test-hooks` feature).
+#[cfg(feature = "test-hooks")]
 pub fn serve_expecting<N: Node>(
+    input: impl Read + Send + 'static,
+    output: impl Write + Send + 'static,
+    now: Option<i64>,
+    adjust: impl FnOnce(Expected) -> Expected,
+    boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
+) -> io::Result<()> {
+    serve_inner(input, output, now, adjust, boot)
+}
+
+/// The serving loop, with what the reader expects of its node adjusted first. [`serve`] never adjusts it; only
+/// [`serve_expecting`], behind the `test-hooks` feature the binary never enables, does, for tests whose fake node has
+/// no bytes of the real metadata to match the pin.
+fn serve_inner<N: Node>(
     mut input: impl Read + Send + 'static,
     output: impl Write + Send + 'static,
     now: Option<i64>,
@@ -175,8 +188,8 @@ pub fn serve_expecting<N: Node>(
         }
     };
     let link = Link::new(output);
-    // Unbounded, and bounded in fact: the host holds every question until `Checked` and hands over one at a time
-    // (`worker.rs`, "ready"), so at most one is ever queued here.
+    // Unbounded, and bounded in fact: the host hands the reader no question before it has sent `Checked`, and then one
+    // at a time (`worker.rs`, "ready"), so at most one is ever queued here.
     let (questions, asked) = mpsc::channel::<ReaderQuestion>();
     // Read the host from now on: the light client's start-up checks need its frames.
     let reading = {

@@ -108,6 +108,10 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
   and 64 lower-case hex characters. A `log_position` counts every event of the extrinsic, transfers or not. The wiring row, which
   reads and decodes the transfers, refuses a question or a report in any other spelling (unreadable, never "no
   movement") before it asks the matching rules.
+- **The reader's refusal loop is not reached through the host.** A reader whose start-up checks fail refuses by
+  answering every question unreadable with the failed check's label, but the host hands it no question before
+  `Checked` and answers `checks_not_passed` itself, so the label shows in the reader's log only. The loop is covered by
+  tests over pipes; the wiring row's test runs the real host against a failing reader.
 - **The EVM reader's matching.** By the reported transaction's receipt: the transfers of the asset among its own logs,
   to and from the addresses the question names, of at least the amount, or the one at the reported log position.
   Otherwise, the fallback, by `eth_getLogs` over the last 10,000 blocks, filtered by the token's contract and both

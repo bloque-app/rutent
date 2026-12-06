@@ -37,6 +37,14 @@ parity-scale-codec = { version = "3", features = ["derive"] }
 scale-value = "0.18.2"
 scale-info = { version = "2.11.6", default-features = false, features = ["std"] }
 
+[features]
+# Hooks for tests that would loosen a check if the binary had them: the binary is built without it.
+test-hooks = []
+
+[dev-dependencies]
+# The tests turn the hooks on for themselves; the binary's build never does.
+rutent-reader-kreivo = { path = ".", features = ["test-hooks"] }
+
 # A workspace of its own, so rutent's root lock never sees smoldot.
 [workspace]
 resolver = "3"

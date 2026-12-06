@@ -4,7 +4,8 @@
 
 use blake2_rfc::blake2b::Blake2b;
 
-/// Kreivo's SS58 prefix (`ss58Format` in the pinned chain spec `specs/kreivo-light.json`: 2, Kusama's; a test holds the two together).
+/// Kreivo's SS58 prefix: `ss58Format` in the pinned chain spec `specs/kreivo-light.json`, 2 (Kusama's). A test holds
+/// the two together.
 pub const PREFIX: u8 = 2;
 
 const CONTEXT: &[u8] = b"SS58PRE";

@@ -2375,6 +2375,7 @@ dependencies = [
  "rand",
  "rutent-contracts",
  "rutent-reader-host",
+ "rutent-reader-kreivo",
  "scale-info",
  "scale-value",
  "serde",
