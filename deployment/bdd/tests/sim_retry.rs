@@ -20,24 +20,39 @@ fn acceptance_retried_after_a_lost_answer_starts_the_order_once() {
     let first = reserve.accept_order(&order, &digest);
     assert_eq!(first.1["status"]["status"], "accepted", "{first:?}");
     let permission = deployment.grant_the_trail();
+    // What the trail holds about the order, by the kind of entry. Each call is decided by policy and the decision is
+    // recorded, so a retry adds its own `decide` entry; what it must not add is anything else (an effect, an
+    // acceptance): the order is started once.
     let about = |deployment: &Deployment| {
-        deployment
-            .read_the_trail(&permission)
-            .iter()
-            .filter(|entry| entry["entry"].to_string().contains(&order))
-            .count()
+        let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+        for entry in deployment.read_the_trail(&permission) {
+            if entry["entry"].to_string().contains(&order) {
+                *kinds
+                    .entry(entry["entry"]["what"]["call"].to_string())
+                    .or_default() += 1;
+            }
+        }
+        kinds
     };
     let recorded = about(&deployment);
-    assert!(recorded > 0, "the trail holds nothing about the order");
+    assert!(
+        recorded.keys().any(|kind| kind != "\"decide\""),
+        "the trail holds no more than decisions about the order: {recorded:?}"
+    );
 
     // The answer is lost; the customer sends the same acceptance again, twice.
     for _ in 0..2 {
         let again = reserve.accept_order(&order, &digest);
         assert_eq!(again, first, "told the same");
     }
+    let mut after = about(&deployment);
+    let mut before = recorded.clone();
+    before.remove("\"decide\"");
+    after.remove("\"decide\"");
     assert_eq!(
-        about(&deployment),
-        recorded,
-        "a retried acceptance recorded something more about the order"
+        after,
+        before,
+        "a retried acceptance recorded more than its decision about the order: {recorded:?} then {:?}",
+        about(&deployment)
     );
 }
