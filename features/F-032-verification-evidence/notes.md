@@ -33,11 +33,11 @@ The `M3` originals each start from an accepted order; on the deployment they sta
 
 ### `M3`'s scenarios not run yet, by file
 
-625 scenarios in 58 files: the three above, run here partly, and 622 that don't run through the transport alone
-today. Of those 622, 25 need an order run end to end, 401 need simulated providers, readers, faults or a clock set up
+626 scenarios in 58 files: the three above, run here partly, and 623 that don't run through the transport alone
+today. Of those 623, 25 need an order run end to end, 402 need simulated providers, readers, faults or a clock set up
 from outside, and 196 read or tamper with Core's internals (`assembly_policy.rs`'s other 15 among them). The table
 gives each file's scenarios by what they need, one row per need, so `assembly_policy.rs`'s 18 include the three run
-here, and its "Needs" totals come to 625. The suite's named test holds the table to the files: every file listed, its
+here, and its "Needs" totals come to 626. The suite's named test holds the table to the files: every file listed, its
 rows together holding as many scenarios as it does, and each internal one of a file that also has another row named
 below. `T-032-05` makes the simulated ones runnable from outside; the order ones run once `T-030-16`'s later parts and
 `T-030-02`'s end-to-end order land; the internal ones stay in-process, where `M3` runs them.
@@ -109,7 +109,7 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `routing.rs` | 4 | order | an order quoted and run end to end (`T-030-16`'s later parts, then `T-030-02`'s end-to-end order) |
 | `secrets_scan.rs` | 17 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `segments.rs` | 33 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
-| `sim_providers.rs` | 15 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `sim_providers.rs` | 16 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `sim_readers.rs` | 12 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `simulated_faults.rs` | 28 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `stuck.rs` | 40 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
