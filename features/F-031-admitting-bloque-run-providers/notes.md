@@ -101,7 +101,13 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
 - **One spelling of a movement** (the review agent's review of `T-031-03`, M1). The EVM reader answers any other
   spelling of a movement's id `unknown`, never the movement it spells. Core, on a network listed by chain id, takes no
   evidence from a movement tied by a non-canonical id (`Unreadable::NotCanonical`), whatever the reader holds. Kreivo
-  isn't listed by chain id, so `T-031-02` writes its own canonical spelling and its reader holds it.
+  isn't listed by chain id, so `T-031-02` writes its own canonical spelling and its reader holds it: a Kreivo
+  movement's id is `<block number>-<extrinsic index>-<event index>`, in decimal, joined by dashes, the block being a
+  finalised one and the event index counted among all the block's events (`readers/kreivo/src/movement.rs`,
+  `movement_id`). Addresses are SS58 with Kreivo's prefix 2 and nothing else (`address.rs`); a transaction hash is `0x`
+  and 64 lower-case hex characters. A `log_position` counts every event of the extrinsic, transfers or not. The wiring row, which
+  reads and decodes the transfers, refuses a question or a report in any other spelling (unreadable, never "no
+  movement") before it asks the matching rules.
 - **The EVM reader's matching.** By the reported transaction's receipt: the transfers of the asset among its own logs,
   to and from the addresses the question names, of at least the amount, or the one at the reported log position.
   Otherwise, the fallback, by `eth_getLogs` over the last 10,000 blocks, filtered by the token's contract and both

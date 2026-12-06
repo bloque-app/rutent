@@ -92,6 +92,11 @@ pub enum PinError {
         /// The file.
         file: String,
     },
+    /// The clock is before the checkpoint was made: a clock that is wrong, so the age can't be told.
+    ClockBeforeCheckpoint {
+        /// The file.
+        file: String,
+    },
     /// The checkpoint is older than the bound allows.
     Stale {
         /// The file.
@@ -107,6 +112,9 @@ impl std::fmt::Display for PinError {
             PinError::Malformed(line) => write!(f, "a malformed line in the pins file: {line}"),
             PinError::Missing(file) => write!(f, "no pin names {file}"),
             PinError::HashMismatch { file } => write!(f, "{file} is not the spec its pin names"),
+            PinError::ClockBeforeCheckpoint { file } => {
+                write!(f, "the clock is before the checkpoint of {file} was made")
+            }
             PinError::Stale { file, days } => write!(
                 f,
                 "the checkpoint of {file} is {days} days old; the bound is {MAX_CHECKPOINT_AGE_DAYS}"
@@ -218,6 +226,11 @@ pub fn verify(pins: &[Pin], file: &str, spec: &str) -> Result<(), PinError> {
 pub fn check_age(pins: &[Pin], now: i64) -> Result<(), PinError> {
     for pin in pins {
         if let Some(at) = pin.checkpoint_at {
+            if now < at {
+                return Err(PinError::ClockBeforeCheckpoint {
+                    file: pin.file.clone(),
+                });
+            }
             let days = (now - at).div_euclid(86_400);
             if days > MAX_CHECKPOINT_AGE_DAYS {
                 return Err(PinError::Stale {
@@ -242,6 +255,23 @@ mod tests {
     use super::*;
 
     const DAY: i64 = 86_400;
+
+    // verifies: DEC-28
+    #[test]
+    fn a_clock_before_the_checkpoint_is_an_error_not_a_pass() {
+        let pins = parse(PINS).expect("the committed pins parse");
+        let made = pin_of(&pins, "kusama-light.json")
+            .unwrap()
+            .checkpoint_at
+            .expect("a checkpoint");
+        assert_eq!(
+            check_age(&pins, made - 1),
+            Err(PinError::ClockBeforeCheckpoint {
+                file: "kusama-light.json".to_owned()
+            })
+        );
+        assert!(check_age(&pins, 0).is_err());
+    }
 
     // verifies: DEC-28
     #[test]

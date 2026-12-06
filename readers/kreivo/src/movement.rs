@@ -19,7 +19,7 @@
 //!   list. One is the movement, several are ambiguous, none is no movement.
 
 use rutent_contracts::provider_role::PublicTransaction;
-use rutent_contracts::reader::{Ambiguous, Answered, MOST_CANDIDATES, Tied};
+use rutent_contracts::reader::{Ambiguous, Answered, MOST_CANDIDATES, Reason, Tied};
 use rutent_contracts::router_api::{Amount, Id};
 
 /// A transfer read from a finalised block.
@@ -79,7 +79,11 @@ pub fn movement_of(ask: &Ask<'_>, transfers: &[Transfer]) -> Answered {
         None => {
             // Without a report the question must name both addresses (`Asked::check`): refuse to search on one.
             let (Some(to), Some(from)) = (ask.to, ask.from) else {
-                return none();
+                // An invalid question (`Asked::check` refuses it first): never "no movement", which the contract
+                // reads as a transfer that did not happen.
+                return Answered::Unreadable {
+                    why: Reason::new("invalid_question").expect("a label is a valid reason"),
+                };
             };
             transfers
                 .iter()
