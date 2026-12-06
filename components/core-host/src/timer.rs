@@ -330,6 +330,11 @@ impl Timer {
         self.period
     }
 
+    /// The length past which a tick is late.
+    pub fn late_after(&self) -> Duration {
+        self.late_after
+    }
+
     /// How many ticks have run.
     pub fn ticks(&self) -> u64 {
         self.ticks
@@ -385,6 +390,7 @@ pub fn serve_with(
         let now = Instant::now();
         if timer.due(now) {
             timer.turn(|| tick(host));
+            host.publish_metrics(timer, Instant::now());
             continue;
         }
         // The state machine's backup, on this thread, between calls (`T-030-06`).

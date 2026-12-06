@@ -47,6 +47,7 @@
     "served": { "program": "/usr/lib/rutent/rutent-stm-vos-serve", "args": ["/var/lib/rutent/stm", "3"] }
   },
   "backup": { "dir": "/var/lib/rutent/backups", "period_ms": 300000 },
+  "metrics": { "dir": "/var/lib/rutent/metrics" },
   "cold_sweep": { "period_ms": 30000 },
   "operator_ca": {
     "root": "/etc/rutent/operator-root.pem",

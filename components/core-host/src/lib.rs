@@ -39,6 +39,7 @@ pub mod host;
 pub mod intake;
 pub mod keys;
 pub mod machine;
+pub mod metrics;
 pub mod notices;
 pub mod platform;
 pub mod policy;

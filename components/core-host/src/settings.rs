@@ -38,6 +38,9 @@ pub struct Settings {
     pub checkpoints: Checkpoints,
     /// The timer that runs Core's schedule (`T-030-04`).
     pub tick: Tick,
+    /// Where the host writes its metrics once per tick (`T-033-02`). Left out, it writes none.
+    #[serde(default)]
+    pub metrics: Option<Metrics>,
     /// The module platform: its executables, its record, the credential proxy and the egress layer's roots, and
     /// the staging of upgrades.
     pub platform: Platform,
@@ -491,6 +494,14 @@ pub struct Tick {
     pub late_after_periods: u32,
     /// How many ticks may fail in a row: the next failure past them raises a signal.
     pub failures_in_a_row: u32,
+}
+
+/// The metrics file's place (`T-033-02`, [`crate::metrics`]).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Metrics {
+    /// The directory the host writes [`crate::metrics::FILE`] to, once per tick. It must exist.
+    pub dir: PathBuf,
 }
 
 /// The state machine's backups (`T-030-06`, [`crate::backup`]).
