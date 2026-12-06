@@ -17,6 +17,10 @@
 //!   address search: the provider said which transaction, and a stranger's transfer is not that one.
 //! - With **no** report, the one transfer of the asset and the exact amount from the one address to the other in the
 //!   list. One is the movement, several are ambiguous, none is no movement.
+//!
+//! A burn has no destination, so its answer names the burned account as `destination`. That reads like a delivery to
+//! that account if Core names no `to`, so **Core names `to` for a delivery** and a burn is only ever tied to a
+//! question that names the account it left (`from`) and no `to`: a `to` that Core names never matches a burn.
 
 use rutent_contracts::provider_role::PublicTransaction;
 use rutent_contracts::reader::{Ambiguous, Answered, MOST_CANDIDATES, Reason, Tied};
@@ -120,15 +124,19 @@ pub fn movement_of(ask: &Ask<'_>, transfers: &[Transfer]) -> Answered {
     };
     match matches.as_slice() {
         [] => none(),
-        [one] => Answered::MovementOf {
-            movement: Some(Tied {
-                id: one.id.clone(),
-                destination: one
-                    .destination()
-                    .cloned()
-                    .expect("a movement has an address"),
-            }),
-            ambiguous: None,
+        [one] => match one.destination() {
+            Some(destination) => Answered::MovementOf {
+                movement: Some(Tied {
+                    id: one.id.clone(),
+                    destination: destination.clone(),
+                }),
+                ambiguous: None,
+            },
+            // A movement with neither address can't be built from an event; one built by hand is unreadable, not a
+            // panic and not "no movement".
+            None => Answered::Unreadable {
+                why: Reason::new("movement_without_address").expect("a label is a valid reason"),
+            },
         },
         many => Answered::MovementOf {
             movement: None,

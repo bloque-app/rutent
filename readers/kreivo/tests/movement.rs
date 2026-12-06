@@ -324,3 +324,34 @@ fn a_reported_burn_is_tied_to_the_burned_account_and_a_search_never_finds_a_mint
     };
     assert_eq!(answer(&ask, &ts), (None, None, false));
 }
+
+// verifies: DEC-28
+#[test]
+fn a_movement_with_neither_address_is_unreadable_not_a_panic_and_a_named_to_never_matches_a_burn() {
+    let mut nowhere = transfer(1, 1, 0, "500", "x", "y");
+    nowhere.from = None;
+    nowhere.to = None;
+    let (asset, amt) = (id("100"), amount("500"));
+    let r = report(1, None);
+    let ask = Ask {
+        asset: &asset,
+        amount: &amt,
+        to: None,
+        from: None,
+        reported: Some(&r),
+    };
+    assert!(matches!(
+        movement_of(&ask, std::slice::from_ref(&nowhere)),
+        Answered::Unreadable { .. }
+    ));
+    // A burn is not a delivery: a question that names a `to` never ties it, whatever account it was burned from.
+    let mut burn = transfer(1, 1, 0, "500", "holding", "unused");
+    burn.kind = Kind::Burned;
+    burn.to = None;
+    let holding = id("holding");
+    let ask = Ask {
+        to: Some(&holding),
+        ..ask
+    };
+    assert_eq!(answer(&ask, &[burn]), (None, None, false));
+}
