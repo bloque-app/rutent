@@ -10,7 +10,7 @@
   `status`, the body's `size` and its `digest`, never the body, written before the module sees the answer; absent
   where no response came) and `state_writes` (per write: the key's `digest`, the value's `size` and the new
   `version`, never the key or the value). `RefusalReason` gains `response_too_large` (a body past the cap, after the
-  call reached its destination). Ignorable: no. The fields' behaviour comes with the binding in two later changes;
+  call reached its destination: always `refused_after_delivery`, and `validate_record` refuses a `refused` record with that reason, or one that carries a `response`, as `RefusedThoughSent`). Ignorable: no. The fields' behaviour comes with the binding in two later changes;
   this one only teaches the contract and admission. (DEC-4, DEC-20, REQ-MDL-7, REQ-MDL-8, T-031-11)
 
 ## 6.0.0

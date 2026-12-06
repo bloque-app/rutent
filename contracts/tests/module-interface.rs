@@ -559,6 +559,14 @@ fn rust_rule_fixtures() -> Vec<(&'static str, String)> {
             one(RuleViolation::RefusedThoughSent),
         ),
         (
+            "outbound-call-record-refused-as-the-response-was-too-large",
+            one(RuleViolation::RefusedThoughSent),
+        ),
+        (
+            "outbound-call-record-refused-carrying-a-response",
+            one(RuleViolation::RefusedThoughSent),
+        ),
+        (
             "outbound-call-record-refused-after-delivery-with-nothing-sent",
             one(RuleViolation::RefusedAfterDeliveryOfNothing),
         ),

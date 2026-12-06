@@ -374,6 +374,8 @@ pub fn validate_declaration(declaration: &Declaration) -> Result<(), Vec<RuleVio
 ///   nothing was sent);
 /// - a `refused` call shows nothing was sent: no hop before its last connected, and its last hop, if it
 ///   connected, wasn't refused as a redirect, which only an answer to a request sent can be (`RefusedThoughSent`);
+///   Nor was it refused as `response_too_large`, which only a response to a request sent can be, and a `refused`
+///   record carries no `response` (`RefusedThoughSent`, `T-031-11`);
 /// - a `refused_after_delivery` call has a hop that connected (`RefusedAfterDeliveryOfNothing`).
 pub fn validate_record(record: &OutboundCallRecord) -> Result<(), Vec<RuleViolation>> {
     let last = record.hops.len().saturating_sub(1);
@@ -393,7 +395,9 @@ pub fn validate_record(record: &OutboundCallRecord) -> Result<(), Vec<RuleViolat
         CallOutcome::Refused(refused)
             if record.hops[..last].iter().any(Hop::connected)
                 || (refused.reason == RefusalReason::RedirectToUndeclaredDestination
-                    && record.hops.last().is_some_and(Hop::connected)) =>
+                    && record.hops.last().is_some_and(Hop::connected))
+                || refused.reason == RefusalReason::ResponseTooLarge
+                || record.response.is_some() =>
         {
             violations.push(RuleViolation::RefusedThoughSent);
         }
