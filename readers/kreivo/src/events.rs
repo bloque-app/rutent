@@ -306,3 +306,87 @@ pub fn transaction_hash(extrinsic: &[u8]) -> String {
     }
     text
 }
+
+#[cfg(test)]
+mod tests {
+    //! The branches of `asset_of` and `transfer_of` that a SCALE-decoded event can't reach through the metadata's own
+    //! types (the registry types the fields, so a decode that succeeds yields readable fields): tested over values built
+    //! by hand, since the decoding is defensive about what the metadata promises.
+
+    use super::*;
+
+    fn num(n: u128) -> Value<()> {
+        Value::u128(n)
+    }
+
+    fn account(byte: u8) -> Value<()> {
+        // An account id: a composite of one composite of 32 bytes, as the registry decodes `AccountId32`.
+        Value::unnamed_composite([Value::unnamed_composite((0..32).map(|_| num(byte.into())))])
+    }
+
+    fn here(n: u128) -> Value<()> {
+        Value::unnamed_variant("Here", [num(n)])
+    }
+
+    fn fields(
+        asset: Value<()>,
+        from: Value<()>,
+        to: Value<()>,
+        amount: Value<()>,
+    ) -> Composite<()> {
+        Composite::named([
+            ("asset_id", asset),
+            ("from", from),
+            ("to", to),
+            ("amount", amount),
+        ])
+    }
+
+    fn read(c: &Composite<()>) -> Result<Option<Transfer>, Error> {
+        transfer_of(c, 7, 1, 2, 0, b"extrinsic")
+    }
+
+    // verifies: DEC-28
+    #[test]
+    fn an_asset_is_a_local_number_or_another_location_and_nothing_else() {
+        assert_eq!(asset_of(&here(101)).unwrap().unwrap().as_str(), "101");
+        let sibling = Value::unnamed_variant("Sibling", [num(1)]);
+        assert_eq!(asset_of(&sibling), Ok(None));
+        assert!(matches!(asset_of(&num(5)), Err(Error::Events(_))));
+        let numberless = Value::unnamed_variant("Here", []);
+        assert!(matches!(asset_of(&numberless), Err(Error::Events(_))));
+        let wrong = Value::unnamed_variant("Here", [Value::bool(true)]);
+        assert!(matches!(asset_of(&wrong), Err(Error::Events(_))));
+    }
+
+    // verifies: DEC-28
+    #[test]
+    fn a_local_transfer_with_a_field_that_is_not_what_it_should_be_is_an_error() {
+        let good = fields(here(101), account(1), account(2), num(500));
+        assert!(read(&good).unwrap().is_some());
+        // A foreign asset is skipped, whatever else the event holds.
+        let foreign = fields(
+            Value::unnamed_variant("Sibling", [num(1)]),
+            num(0),
+            num(0),
+            num(0),
+        );
+        assert_eq!(read(&foreign), Ok(None));
+        // Local assets: every other field must be readable.
+        let bad_amount = fields(here(101), account(1), account(2), Value::bool(true));
+        assert!(matches!(read(&bad_amount), Err(Error::Events(_))));
+        let bad_from = fields(here(101), num(1), account(2), num(500));
+        assert!(matches!(read(&bad_from), Err(Error::Events(_))));
+        let short_to = fields(
+            here(101),
+            account(1),
+            Value::unnamed_composite([Value::unnamed_composite([num(1)])]),
+            num(500),
+        );
+        assert!(matches!(read(&short_to), Err(Error::Events(_))));
+        let missing = Composite::named([("asset_id", here(101)), ("from", account(1))]);
+        assert!(matches!(read(&missing), Err(Error::Events(_))));
+        let unnamed = Composite::unnamed([here(101)]);
+        assert!(matches!(read(&unnamed), Err(Error::Events(_))));
+    }
+}

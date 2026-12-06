@@ -187,9 +187,10 @@ fn metadata_that_is_not_the_pinned_one_or_not_version_fourteen_is_refused() {
 
 // verifies: DEC-28
 #[test]
-fn a_local_asset_transfer_with_an_unreadable_field_is_an_error_not_a_skip() {
+fn an_event_that_does_not_decode_refuses_the_block_whole() {
     let body = extrinsics(1);
-    // The sender's 32 bytes are cut short: the record can't decode, so the block is refused whole.
+    // The sender's 32 bytes are cut short: the record can't decode, so the block is refused whole. (The fields that
+    // decode but are unreadable are tested over built values, in `events.rs`.)
     let mut cut = vec![ASSETS, TRANSFERRED];
     cut.extend(here(100));
     cut.extend(&account(1)[..31]);
