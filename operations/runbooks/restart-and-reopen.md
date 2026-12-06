@@ -42,10 +42,10 @@ On the host's standard error, once, at start:
 
 | Line | What it means | What to do |
 |---|---|---|
-| `the platform holds <provider>'s releases [...] until the operator confirms them` | The platform's own record has releases waiting for the operator's confirmation. | Confirm each through the decided command, as at first. |
-| `the core host holds <provider>'s release <version> until the operator admits it again: ...` | The re-admission could not put that release back: its stored bytes are missing or changed, or the platform no longer takes it (its provider's advertisement is no longer accepted, say). Its provider's module is **not** in force. | See below. |
-| `rutent-core-host: signal: the evidence store reports ...` and the lines under it | The evidence store's findings (`REQ-AUD-13`). | Read each line; `operations/slos.md` says what each is. |
+| `the platform holds <provider>'s releases [...] until the operator confirms them` | The platform's own record has releases waiting for the operator's confirmation. | Confirm each with `change_release` and `confirm` (permission `change:confirm_releases`, `T-013-11`), as at first. |
+| `the core host holds <provider>'s release <version> until the operator admits it again: <why>` | The re-admission could not put that release back. Its provider's module is **not** in force. The `<why>` names one of three things, below. | See below. |
 | `the core host started for <deployment>, its log at <n> entries` | The start succeeded and Core has reopened. | Compare `<n>` with the entries before the stop. |
+| `rutent-core-host: signal: the evidence store reports ...` and the lines under it | The evidence store's findings (`REQ-AUD-13`), printed after the started line. | Read each line; `operations/slos.md` says what each is. |
 | `the transport listens on <address>` | The host takes calls. | None. Without this line, nothing listens: look for the refusal above it. |
 
 A start that prints no `the transport listens on` line was refused. Read the line before it, and do not retry in a loop:
@@ -53,14 +53,22 @@ a refusal that is about the stores is not cured by starting again.
 
 ### A release the host holds
 
-The host never admits a release on bytes that are not the assertion's: a stored release whose bytes changed is held, not
-admitted (`stored_release_whose_bytes_changed_is_held_at_start`). So the held line is a thing to look at first. Changed
-bytes on the host's volume are a finding in themselves: someone or something wrote there. Find out which before
-admitting anything again.
+The host never admits a release on bytes that are not the assertion's, and it names why it holds one:
 
-Once satisfied, **admit it again** through the same decided command that admitted it the first time, with the
-assertion and the binaries, by the operator login that has the permission. Nothing admits it by itself: an admission
-takes effect only on a permitted decision. A release that needs acceptance still needs it.
+- **`its last admission was cut off before it had a result`.** The admission's effect is in the log with no result: the
+  host stopped between the two. Nothing is wrong with the bytes; this is what a crash in the middle of an admission
+  leaves. Admit it again.
+- **`its stored bytes are missing or are not the assertion's: look at the host's volume first`.** The release store on
+  the volume lacks the release or holds other bytes than the assertion names (`stored_release_whose_bytes_changed_is_held_at_start`).
+  Changed bytes on the host's volume are a finding in themselves: someone or something wrote there. Find out which
+  before admitting anything again.
+- **`the platform no longer takes it`.** The platform refused the stored release at start, because its provider's
+  advertisement is no longer accepted, say. Look at the provider's standing first; admitting it again will be refused
+  until that is put right.
+
+Once satisfied, **admit it again** through the same decided command that admitted it the first time (`admit_release`),
+with the assertion and the binaries, by the operator login that has the permission. Nothing admits it by itself: an
+admission takes effect only on a permitted decision. A release that needs acceptance still needs it.
 
 ## Drills
 
@@ -71,7 +79,7 @@ takes effect only on a permitted decision. A release that needs acceptance still
 | A restarted host admits again every accepted release in the order accepted | `components/core-host/tests/joined.rs`: `restarted_core_host_admits_again_every_accepted_release_in_the_order_accepted` |
 | A withdrawn, or an exploited, release is not admitted again | the same file: `a_withdrawn_release_is_not_readmitted_after_a_restart`, `release_declared_exploited_is_not_admitted_again_at_start` |
 | An older accepted version re-admitted is not in force; a promoted release stays in force; a rolled-back one leaves the one in force | the same file |
-| A stored release whose bytes changed is held, and named to the operator at start | the same file: `stored_release_whose_bytes_changed_is_held_at_start` |
+| A stored release whose bytes changed is held, and named to the operator at start; each reason a release is held reads apart | the same file: `stored_release_whose_bytes_changed_is_held_at_start`; `components/core-host/src/releases.rs`: `each_reason_a_release_is_held_is_named_apart_for_the_operator`. A release held for an interrupted admission has no drill yet: the log it needs can only be built by cutting an admission off between its effect and its result |
 
 The release drills run against the core host; the release store is not yet exercised on the deployment, which runs no
 admitted release until `T-030-02`'s order paths.

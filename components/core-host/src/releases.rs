@@ -216,6 +216,34 @@ pub struct Admissions {
     pub held: Vec<(Id, Id)>,
 }
 
+/// Why the start held a release (`T-033-01`): each needs a new permitted admission, and each is a different thing to
+/// look at, so each is named apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// Its last admission was cut off: it has an effect with no result. Nothing is wrong with its bytes.
+    Interrupted,
+    /// Its stored bytes are missing, or are not the assertion's.
+    Bytes,
+    /// The platform no longer takes it (its provider's advertisement is no longer accepted, say).
+    NotTaken,
+}
+
+impl Held {
+    /// The line the operator reads at start for `provider`'s `version` held for this reason.
+    pub fn note(self, provider: &str, version: &str) -> String {
+        let why = match self {
+            Held::Interrupted => "its last admission was cut off before it had a result",
+            Held::Bytes => {
+                "its stored bytes are missing or are not the assertion's: look at the host's volume first"
+            }
+            Held::NotTaken => "the platform no longer takes it",
+        };
+        format!(
+            "the core host holds {provider}'s release {version} until the operator admits it again: {why}"
+        )
+    }
+}
+
 /// How an admission the log holds ended, for the release it names.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Settled {
@@ -457,8 +485,12 @@ impl CoreHost {
 
     /// Admits again, from the store and in the log's order, every release the log holds admitted, as the module's
     /// documentation gives: the releases held, each needing a new permitted admission.
-    pub(crate) fn readmit(&mut self) -> Vec<(Id, Id)> {
-        let Admissions { admitted, mut held } = admissions(self.log.borrow().entries());
+    pub(crate) fn readmit(&mut self) -> Vec<(Id, Id, Held)> {
+        let Admissions { admitted, held } = admissions(self.log.borrow().entries());
+        let mut held: Vec<(Id, Id, Held)> = held
+            .into_iter()
+            .map(|(provider, version)| (provider, version, Held::Interrupted))
+            .collect();
         let at = self.clock.now().floor();
         for (provider, version) in admitted {
             let Some(kept) = self
@@ -466,7 +498,7 @@ impl CoreHost {
                 .read(provider.as_str(), version.as_str())
                 .filter(|kept| binaries_are_the_assertions(kept) == Some(true))
             else {
-                held.push((provider, version));
+                held.push((provider, version, Held::Bytes));
                 continue;
             };
             // A release the platform no longer takes (its provider's advertisement no longer accepted, say) is held
@@ -476,7 +508,7 @@ impl CoreHost {
                     .admit(&kept.assertion, &kept.binaries, &mut self.catalogue, at);
             match readmitted {
                 Admitted::Artefact(artefact) => self.release_accepted(&artefact),
-                _ => held.push((provider, version)),
+                _ => held.push((provider, version, Held::NotTaken)),
             }
         }
         held
@@ -514,8 +546,11 @@ impl CoreHost {
     }
 
     /// The releases held at the last start: each needs a new permitted admission (`T-030-16`).
-    pub fn releases_held(&self) -> &[(Id, Id)] {
-        &self.releases_held
+    pub fn releases_held(&self) -> Vec<(Id, Id)> {
+        self.releases_held
+            .iter()
+            .map(|(provider, version, _)| (provider.clone(), version.clone()))
+            .collect()
     }
 
     /// What the operator reads at start for each release [`CoreHost::releases_held`] names, one line each (`T-033-01`):
@@ -523,22 +558,38 @@ impl CoreHost {
     pub fn release_hold_notes(&self) -> Vec<String> {
         self.releases_held
             .iter()
-            .map(|(provider, version)| {
-                format!(
-                    "the core host holds {provider}'s release {version} until the operator admits it again: its \
-                     stored bytes are missing or changed, or the platform no longer takes it"
-                )
-            })
+            .map(|(provider, version, why)| why.note(provider.as_str(), version.as_str()))
             .collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Admissions, admissions};
+    use super::{Admissions, Held, admissions};
     use rutent_contracts::core_internal::{Entry, Receipt};
     use rutent_contracts::router_api::Id;
     use serde_json::{Value, json};
+
+    // verifies: NFR-6
+    #[test]
+    fn each_reason_a_release_is_held_is_named_apart_for_the_operator() {
+        let notes: Vec<String> = [Held::Interrupted, Held::Bytes, Held::NotTaken]
+            .map(|why| why.note("provider-a", "1.0.0"))
+            .to_vec();
+        for note in &notes {
+            assert!(
+                note.starts_with(
+                    "the core host holds provider-a's release 1.0.0 until the operator admits it again: "
+                ),
+                "{note}"
+            );
+        }
+        assert!(notes[0].ends_with("its last admission was cut off before it had a result"));
+        assert!(notes[1].contains("stored bytes are missing"));
+        assert!(notes[2].ends_with("the platform no longer takes it"));
+        // A crash must not read as tampering: only the bytes' line points at the volume.
+        assert!(!notes[0].contains("volume") && !notes[2].contains("volume"));
+    }
 
     fn fixture(name: &str) -> Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

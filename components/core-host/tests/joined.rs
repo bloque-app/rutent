@@ -490,7 +490,7 @@ fn stored_release_whose_bytes_changed_is_held_at_start() {
     assert_eq!(host.release_hold_notes().len(), 1);
     assert!(
         host.release_hold_notes()[0].starts_with(&format!(
-            "the core host holds {}'s release 1.0.0 until the operator admits it again",
+            "the core host holds {}'s release 1.0.0 until the operator admits it again: its stored bytes are missing",
             rig::PROVIDER
         )),
         "{:?}",
