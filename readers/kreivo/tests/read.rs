@@ -827,3 +827,24 @@ fn an_idle_reader_reads_new_blocks_on_its_timer() {
         "no block was read while idle"
     );
 }
+
+// verifies: DEC-28
+#[test]
+fn a_cold_window_bigger_than_the_time_answers_window_filling_within_it() {
+    let mut node = chain(0, 110);
+    node.delay = std::time::Duration::from_millis(20);
+    let mut chain = Chain::new(layout(), pinned_spec(), 100, 1000)
+        .with_time(std::time::Duration::from_millis(150));
+    let ask = of(None, "9999", Some(who(103)), Some(who(1)));
+    let began = std::time::Instant::now();
+    let answered = chain.answer(&mut node, &ask).unwrap();
+    // Answered from what could be read in the time, not after the whole window: the host would have killed a reader
+    // that took longer than its hang limit.
+    assert!(began.elapsed() < std::time::Duration::from_secs(2));
+    assert_eq!(label(&answered), "window_filling");
+    // The next question resumes from what was read.
+    let first = node.fetched.len();
+    chain.answer(&mut node, &ask).unwrap();
+    assert!(node.fetched.len() > first);
+    assert!(node.fetched[first] < node.fetched[first - 1]);
+}
