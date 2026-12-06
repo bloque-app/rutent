@@ -13,6 +13,18 @@ use crate::util::{
 pub const MOUNT: &str = "secret";
 /// The path under [`MOUNT`] of the core host's keys, each under the deployment's name.
 pub const CORE_KEYS: &str = "rutent/core/keys";
+/// The path under [`MOUNT`] of the providers' statement keys, each under the provider's name, and of their secrets.
+pub const PROVIDER_KEYS: &str = "rutent/providers/keys";
+/// The path under [`MOUNT`] of the providers' secrets.
+pub const PROVIDER_SECRETS: &str = "rutent/providers/secrets";
+/// The process role the simulated providers' modules run in at the proxy.
+pub const PROVIDER_ROLE: &str = "providers";
+/// The simulated providers a run made with `--sim-guests` lets join: the provider, its publisher and its private ledger
+/// node, as `core-host`'s rig names them (`components/core-host/tests/rig`).
+pub const SIM_PROVIDERS: [(&str, &str, &str); 2] = [
+    ("sim-reserve", "sim-reserve-publisher", "sim-reserve-ledger"),
+    ("sim-join-exchange", "sim-join-publisher", "sim-join-ledger"),
+];
 /// The path under [`MOUNT`] of the readers' keys.
 pub const READER_KEYS: &str = "rutent/readers/keys";
 /// The EVM reader a CI run lists (`T-030-07`, `--listed-reader invalid-evm-pool`): `T-031-03`'s reader, its name.
@@ -231,16 +243,58 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         reader_key_store.to_string(),
     )?;
 
-    // The proxy's settings: this deployment, and no role or provider: the platform admits no release yet.
+    // The proxy's settings: this deployment and, for a run that lets the simulated providers join (`--sim-guests`), the
+    // role their modules run in at the key store, which holds each one's statement key under its own name. Without it
+    // no role or provider: the platform admits no release.
+    let (roles, providers) = if plan.sim_guests.is_some() {
+        (
+            json!({ PROVIDER_ROLE: {
+                "server": "vault",
+                "store": { "scheme": "http", "host": "127.0.0.1", "port": plan.ports.key_store },
+                "mount": MOUNT,
+                "secrets": PROVIDER_SECRETS,
+                "keys": PROVIDER_KEYS,
+            } }),
+            SIM_PROVIDERS
+                .iter()
+                .map(|(provider, _, _)| ((*provider).to_owned(), json!(PROVIDER_ROLE)))
+                .collect::<serde_json::Map<_, _>>(),
+        )
+    } else {
+        (json!({}), serde_json::Map::new())
+    };
     write(
         &run.path("proxy.json"),
         json!({
             "deployment": { "name": plan.name, "operator_key": operator_key },
-            "roles": {},
-            "providers": {},
+            "roles": roles,
+            "providers": providers,
         })
         .to_string(),
     )?;
+    // The simulated providers' keys: an advertising key and a statement key each, as seeds under the run's secrets (the
+    // harness signs as the provider with the first; the key store holds the second, which the platform signs the
+    // module's results with), and the role's token.
+    let mut sim_seeds = serde_json::Map::new();
+    if plan.sim_guests.is_some() {
+        for (provider, _, _) in SIM_PROVIDERS {
+            sim_seeds.insert(
+                provider.to_owned(),
+                json!({
+                    "advertising": base64url(&random::<32>()?),
+                    "statement": base64url(&random::<32>()?),
+                }),
+            );
+        }
+        write_secret(
+            &run.path("secrets/sim-providers.json"),
+            Value::Object(sim_seeds.clone()).to_string().as_bytes(),
+        )?;
+        write_secret(
+            &run.path("secrets/providers.token"),
+            format!("{}\n", base64url(&random::<24>()?)).as_bytes(),
+        )?;
+    }
     // The reader host: with no reader, but on a CI run (`--listed-reader invalid-evm-pool`, `T-030-07`) T-031-03's EVM
     // reader at a pool that never resolves, its statement key's seed kept for the key store to hold under the readers'
     // path, and the listing the harness asks Core for.
@@ -306,7 +360,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         }
         StateMachine::PurposeBuilt => json!({ "purpose_built": { "dir": at("stm") } }),
     };
-    let settings = json!({
+    let mut settings = json!({
         // The deployments this one is held apart from (`REQ-PRT-1`, `T-030-09`): none until `hold-apart` names one.
         "deployment": { "name": plan.name, "apart_from": [] },
         "actors": {
@@ -351,7 +405,11 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 "share_percent": 25, "window_seconds": 3600, "minimum_operations": 20,
             } },
             "proxy": at("proxy.json"),
-            "tokens": {},
+            "tokens": if plan.sim_guests.is_some() {
+                json!({ PROVIDER_ROLE: at("secrets/providers.token") })
+            } else {
+                json!({})
+            },
             "egress_roots": at("ca/root.pem"),
             // The subtree `--cgroup` names (`T-030-10`), each provider's process bounded under it at the platform's
             // defaults. Without one, "none": F-030's notes hold that as a finding for a test or production deployment.
@@ -435,6 +493,31 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         // and the operator sets each one live.
         "first_start": { "by": CALLERS[0].1, "slippage_limits": [], "public_nodes": [] },
     });
+    // Where the simulated providers join (`T-030-02`): the operator accepts, withdraws and revokes a release and
+    // declares one exploited, and sets a tuple's evidence floor; each provider's publisher has an account at its ledger
+    // node, which the register holds (the core host's rig does the same).
+    if plan.sim_guests.is_some() {
+        for permission in [
+            "change:accept_module",
+            "change:withdraw_release",
+            "change:revoke_release",
+            "change:declare_exploited",
+            "setting:evidence_floor",
+        ] {
+            settings["registers"]["permissions"]
+                .as_array_mut()
+                .ok_or("the permissions")?
+                .push(json!({ "acts": CALLERS[0].1, "permission": permission }));
+        }
+        settings["registers"]["publisher_accounts"] = json!(
+            SIM_PROVIDERS
+                .iter()
+                .map(|(provider, publisher, node)| json!({
+                    "node": node, "publisher": publisher, "module": provider, "asset": "COP", "decimals": 2,
+                }))
+                .collect::<Vec<_>>()
+        );
+    }
     write(&run.path("settings.json"), pretty(&settings)?)?;
 
     // What the harness is handed: the transport, the callers, process control, and the publication point, a public
@@ -467,6 +550,23 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     let mut harness = harness;
     if let Some(listing) = reader_listing {
         harness["reader_listing"] = listing;
+    }
+    // The simulated providers' binaries and their seeds' file, and each one's statement key's public half, which its
+    // declaration names (`T-030-02`): on a run made with `--sim-guests` alone.
+    if let Some(guests) = &plan.sim_guests {
+        let mut providers = serde_json::Map::new();
+        for (provider, publisher, node) in SIM_PROVIDERS {
+            let seed = sim_seeds[provider]["statement"].as_str().ok_or("a seed")?;
+            providers.insert(
+                provider.to_owned(),
+                json!({ "publisher": publisher, "node": node, "statement_key": public_key(seed)? }),
+            );
+        }
+        harness["sim_providers"] = json!({
+            "guests": guests,
+            "seeds": at("secrets/sim-providers.json"),
+            "providers": providers,
+        });
     }
     write(&run.path("harness.json"), pretty(&harness)?)?;
     write(
