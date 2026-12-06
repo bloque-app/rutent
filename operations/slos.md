@@ -1,0 +1,49 @@
+# Service levels and their alerts
+
+Owned by F-033 (`T-033-02`). This file says what the core host reports about itself, which alert each report feeds,
+and what the operator does. **Targets are not set yet:** each target comes from the load figures of `T-033-02`'s part 4
+(`G-42`), which need the deployment's order path. No throughput target is claimed (`NFR-1` is unset, `ASM-1`).
+
+## How the host reports
+
+Once per tick, the host writes `rutent-core-host.prom` (text, the format monitoring tools read) to the directory named
+by the `metrics.dir` setting. It writes the whole file to `rutent-core-host.prom.part` and renames it into place, so a
+reader sees the old file or the new one, never half of one. The host opens no port and takes no call for this: a read
+on the transport would be recorded in the audit log on every scrape.
+
+Left out of the settings, `metrics` writes nothing. A deployment that is watched should name it.
+
+A figure that is not known yet is left out of the file, never written as zero. A tick that has not run has no
+`rutent_tick_length_seconds`.
+
+**A file that stops advancing is itself an alert (`MetricsStale`), raised by the operator's monitoring, not by the
+host.** A tick that hangs holds the thread that writes the file, so the host cannot report its own hang once the file
+is old. Alert when `time() - rutent_metrics_written_unix_seconds` passes three tick periods.
+
+## Alerts the host's file feeds
+
+Each is `rutent_alert_firing{alert="<name>"}`, 1 while it fires and 0 when it does not.
+
+| Alert | Fires when | What to do |
+|---|---|---|
+| `TickLate` | The last tick ran past its bound (10 periods by default), or one running now has. | Find what the tick waits on. The host's standard error names the late tick. |
+| `TicksFailing` | Ticks failed in a row past their bound (3 by default). Clears when one succeeds. | Read the standard error for the job that stops them. |
+| `BackupLate` | No backup of the state machine has completed within its window (15 minutes). | A restore now would lose that much. Find why the backup does not finish. |
+| `LogCopyBehind` | The log's copy, or the checkpoints' copy, lags its store. | A write to the copy failed and stays until the host restarts. Restart it when the copy's volume is healthy. |
+| `EvidenceCopyBehind` | The evidence store's copy lags its store. | As above. |
+| `CutoverReportMissed` | A protocol cutover's report did not arrive when due. | Ask the cutover's runner why. |
+
+The figures behind them: `rutent_tick_length_seconds`, `rutent_tick_running_seconds`, `rutent_tick_bound_seconds`,
+`rutent_ticks_failing`, `rutent_backup_age_seconds`, `rutent_log_copy_behind_records`,
+`rutent_evidence_copy_behind_records`, `rutent_checkpoints_copy_behind_records`, `rutent_cutover_reports_missed`.
+
+## Still to come (the row stays partial)
+
+- Each replica's health and the journal's size; the cold store's share of its volume (`T-030-06`); checkpoint
+  publication's lag (`OBL-8`).
+- Each reader's start-up and answers.
+- The evidence store's own findings (`missing`, `refused_erasures`, `unsettled_erasures`), which the outside checker
+  cannot read (`REQ-AUD-13`).
+- Orders by state and age; stuck orders by value and age (`REQ-OPS-2`); value in flight against each ceiling
+  (`OBL-5`). These wait on the order path (`T-030-16`, `T-030-02`).
+- The load figures and each SLO's target.

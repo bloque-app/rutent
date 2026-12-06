@@ -43,6 +43,9 @@ pub struct Snapshot {
     pub behind: Behind,
     /// Cutover reports the host waits for and hasn't had.
     pub cutover_reports_missed: usize,
+    /// When the snapshot was taken, in seconds since the epoch. A monitor alerts on a file that stops advancing: a tick
+    /// that hangs holds the thread that writes it.
+    pub written_at: u64,
 }
 
 /// An alert on the metrics: its name, and what it says to the operator.
@@ -140,6 +143,11 @@ impl Snapshot {
             "How long since the last backup completed; absent until one has.",
             self.backup_age.and_then(secs),
         );
+        gauge(
+            "rutent_metrics_written_unix_seconds",
+            "When this file was written; a monitor alerts when it stops advancing.",
+            Some(self.written_at as f64),
+        );
         for (name, help, value) in [
             (
                 "rutent_log_copy_behind_records",
@@ -164,7 +172,10 @@ impl Snapshot {
         ] {
             gauge(name, help, Some(value as f64));
         }
-        let _ = writeln!(out, "# HELP rutent_alert_firing 1 where the alert fires now.");
+        let _ = writeln!(
+            out,
+            "# HELP rutent_alert_firing 1 where the alert fires now."
+        );
         let _ = writeln!(out, "# TYPE rutent_alert_firing gauge");
         let firing = self.firing();
         for alert in ALERTS {

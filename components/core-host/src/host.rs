@@ -291,6 +291,10 @@ pub struct CoreHost {
     pub(crate) releases_held: Vec<(Id, Id)>,
     /// The cutover runner's daily reports, watched for one missed (`T-030-08`).
     pub(crate) report_watch: crate::cutover::ReportWatch,
+    /// Where the metrics file is written once per tick, if the settings name a place (`T-033-02`).
+    metrics_dir: Option<std::path::PathBuf>,
+    /// A write of the metrics file failed and was said so: it is said again only after one succeeds.
+    metrics_failing: bool,
     /// Each listed advertisement the platform's world refused, by its maker, with why (`T-030-16`, part 4a).
     pub(crate) advertisements_refused: Vec<(String, String)>,
 }
@@ -581,6 +585,8 @@ impl CoreHost {
                 (period, std::time::Instant::now() + period)
             },
             report_watch: crate::cutover::ReportWatch::default(),
+            metrics_dir: settings.metrics.as_ref().map(|m| m.dir.clone()),
+            metrics_failing: false,
         };
         host.report_watch = crate::cutover::ReportWatch::opened(host.log.borrow().entries());
         // 7. Core reopens from its log, before it takes a call.
@@ -1200,6 +1206,45 @@ impl CoreHost {
                 missed.cutover,
                 missed.since / 1_000_000_000
             );
+        }
+    }
+
+    /// What the host's signals say now, with `timer`'s (`T-033-02`).
+    pub fn metrics_snapshot(
+        &self,
+        timer: &crate::timer::Timer,
+        now: std::time::Instant,
+    ) -> crate::metrics::Snapshot {
+        let clock = self.backups.clock();
+        crate::metrics::Snapshot {
+            tick_length: timer.last().map(|ticked| ticked.length),
+            tick_running_for: timer.running().running_for(now),
+            tick_bound: timer.late_after(),
+            tick_late: timer.signals().late,
+            ticks_failing: timer.signals().failing,
+            backup_age: Some(clock.since_last(now)),
+            backup_late: clock.late(now),
+            behind: self.copies_behind(),
+            cutover_reports_missed: self.report_watch.missed().len(),
+            written_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs()),
+        }
+    }
+
+    /// Writes the metrics file, if the settings name a place for it. A write that fails is said once on the standard
+    /// error and never stops the host: the file is a window onto the host, not part of it.
+    pub fn publish_metrics(&mut self, timer: &crate::timer::Timer, now: std::time::Instant) {
+        let Some(dir) = self.metrics_dir.clone() else {
+            return;
+        };
+        match crate::metrics::write(&dir, &self.metrics_snapshot(timer, now)) {
+            Ok(()) => self.metrics_failing = false,
+            Err(why) if !self.metrics_failing => {
+                self.metrics_failing = true;
+                eprintln!("rutent-core-host: the metrics file in {dir:?} wasn't written: {why}");
+            }
+            Err(_) => {}
         }
     }
 
