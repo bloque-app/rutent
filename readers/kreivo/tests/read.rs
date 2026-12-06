@@ -90,6 +90,8 @@ struct Fake {
     head: u64,
     fetched: Vec<u64>,
     broken: bool,
+    /// Blocks from this number on are of another runtime.
+    upgraded_at: Option<u64>,
 }
 
 impl Node for Fake {
@@ -105,6 +107,18 @@ impl Node for Fake {
     }
     fn database(&mut self) -> Result<String, String> {
         unreachable!()
+    }
+    fn spec_version(&mut self, hash: &str) -> Result<u32, String> {
+        let number = self
+            .blocks
+            .get(hash)
+            .ok_or_else(|| "no such block".to_owned())?
+            .number;
+        let pinned = pinned_spec();
+        Ok(match self.upgraded_at {
+            Some(at) if number >= at => pinned + 1,
+            _ => pinned,
+        })
     }
     fn finalized_head(&mut self) -> Result<String, String> {
         if self.broken {
@@ -151,6 +165,7 @@ fn chain(from: u64, to: u64) -> Fake {
         head: to,
         fetched: Vec::new(),
         broken: false,
+        upgraded_at: None,
     }
 }
 
@@ -197,8 +212,12 @@ fn tied(answered: &Answered) -> Option<(String, String)> {
     }
 }
 
+fn pinned_spec() -> u32 {
+    pins::parse_metadata(pins::METADATA).unwrap().spec_version
+}
+
 fn start(window: u64) -> Chain {
-    Chain::new(layout(), window, 1000)
+    Chain::new(layout(), pinned_spec(), window, 1000)
 }
 
 // verifies: DEC-28
@@ -444,7 +463,7 @@ fn a_block_missing_deep_in_the_walk_keeps_what_was_read_above_it_and_never_leave
 #[test]
 fn a_full_window_that_stops_below_the_head_cannot_say_no_movement() {
     let mut node = chain(0, 110);
-    let mut chain = Chain::new(layout(), 8, 1000);
+    let mut chain = Chain::new(layout(), pinned_spec(), 8, 1000);
     chain.refresh(&mut node).unwrap();
     assert!(chain.is_full() && chain.is_current());
     // The head moves on and the client can't give its block: the window is full but stops at 110, below 111.
@@ -481,6 +500,56 @@ fn a_full_window_that_stops_below_the_head_cannot_say_no_movement() {
 
 // verifies: DEC-28
 #[test]
+fn a_block_of_another_runtime_is_not_decoded_with_the_pinned_layout() {
+    let mut node = chain(0, 110);
+    // A runtime upgrade at block 108: blocks 108 to 110 are of the next runtime, whose events may not decode as pinned.
+    node.upgraded_at = Some(108);
+    let mut chain = start(50);
+    // The head's block is of the other runtime, so nothing is read above the upgrade, and nothing is held.
+    let refused = chain
+        .answer(&mut node, &of(Some(report(105)), "105", None, None))
+        .unwrap_err();
+    assert!(refused.contains("spec_version"), "{refused}");
+    // Once the upgrade is past and the head is of the pinned runtime again (a fake of a runtime that was not
+    // upgraded), blocks are read as before.
+    node.upgraded_at = None;
+    assert!(
+        chain
+            .answer(&mut node, &of(Some(report(105)), "105", None, None))
+            .is_ok()
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn a_head_that_moves_far_ahead_restarts_the_window_which_then_says_it_is_filling() {
+    let mut node = chain(0, 200);
+    let mut chain = Chain::new(layout(), pinned_spec(), 100, 10);
+    for _ in 0..10 {
+        chain.refresh(&mut node).unwrap();
+    }
+    assert!(chain.is_full() && chain.is_current());
+    // The head runs more than a budget ahead between two questions: the window starts again from the new head.
+    node.blocks.extend(chain_blocks(201, 260));
+    node.head = 260;
+    chain.refresh(&mut node).unwrap();
+    assert!(!chain.is_full());
+    assert!(is_final(&status_of(260, &mut chain, &mut node)));
+    // The blocks held are the new ones; a search that finds nothing can't say "no movement" yet.
+    let ask = of(None, "9999", Some(who(103)), Some(who(1)));
+    assert_eq!(
+        label(&chain.answer(&mut node, &ask).unwrap()),
+        "window_filling"
+    );
+    // And it fills again, a budget at a time.
+    for _ in 0..10 {
+        chain.refresh(&mut node).unwrap();
+    }
+    assert!(chain.is_full() && chain.is_current());
+}
+
+// verifies: DEC-28
+#[test]
 fn blocks_that_are_not_a_chain_end_the_walk_where_they_break() {
     let mut node = chain(0, 110);
     // Block 108's parent hash points at block 106.
@@ -499,7 +568,7 @@ fn blocks_that_are_not_a_chain_end_the_walk_where_they_break() {
 #[test]
 fn a_window_is_filled_a_budget_at_a_time_and_never_more_than_it_holds() {
     let mut node = chain(0, 110);
-    let mut chain = Chain::new(layout(), 8, 3);
+    let mut chain = Chain::new(layout(), pinned_spec(), 8, 3);
     chain.refresh(&mut node).unwrap();
     assert_eq!(node.fetched, vec![110, 109, 108]);
     assert!(!chain.is_full());

@@ -43,6 +43,8 @@ pub const BUDGET: u64 = 50;
 /// The decoded window of finalised blocks: always the blocks from some number up to a finalised one, with none missing.
 pub struct Chain {
     layout: Layout,
+    /// The runtime `spec_version` the layout is of: a block of another runtime is never decoded with it.
+    spec_version: u32,
     window: u64,
     budget: u64,
     /// The transfers of each block in the window, by number, with the hash they were read at.
@@ -64,10 +66,11 @@ fn unreadable(label: &str) -> Answered {
 }
 
 impl Chain {
-    /// An empty window of `window` blocks over the layout of the pinned metadata, filled `budget` blocks at a time.
-    pub fn new(layout: Layout, window: u64, budget: u64) -> Self {
+    /// An empty window of `window` blocks over the layout of the pinned metadata (of runtime `spec_version`), filled `budget` blocks at a time.
+    pub fn new(layout: Layout, spec_version: u32, window: u64, budget: u64) -> Self {
         Self {
             layout,
+            spec_version,
             window: window.max(1),
             budget: budget.max(1),
             blocks: BTreeMap::new(),
@@ -95,6 +98,15 @@ impl Chain {
         hash: &str,
         expected: Option<u64>,
     ) -> Result<(Block, Vec<Transfer>), String> {
+        // The layout is the pinned runtime's: a block of another runtime (an upgrade while the reader runs) is not
+        // decoded with it, and ends the walk like any block the reader can't read.
+        let spec = node.spec_version(hash)?;
+        if spec != self.spec_version {
+            return Err(format!(
+                "a block of runtime spec_version {spec}, not the pinned {}",
+                self.spec_version
+            ));
+        }
         let block = node.block(hash)?;
         // A block's parent is the one below it: a client that hands back anything else is not read.
         if expected.is_some_and(|n| n != block.number) {

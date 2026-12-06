@@ -128,7 +128,14 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
   window). A spelling that is not canonical (an asset that isn't a plain decimal, an address not in SS58 prefix 2's
   canonical form, a hash that isn't `0x` and 64 lower-case hex digits, a movement id other than
   `<block>-<extrinsic>-<event>`) is `non_canonical_spelling`, refused before matching. The events are decoded with the
-  layout built from the live metadata bytes that passed the pin, and from no other. **Not yet exercised against the
+  layout built from the live metadata bytes that passed the pin, and from no other: each block's runtime `spec_version`
+  (`state_getRuntimeVersion` at its hash) must be the pinned one, so a runtime upgrade while the reader runs ends the walk
+  at the first block of the new runtime (the window keeps the pinned runtime's blocks, and a node of the new runtime
+  answers nothing it can't decode) until the reader is released against the new metadata. A head that runs more than 50
+  blocks ahead between two questions restarts the window from the new head, which then fills again a budget at a time
+  (`window_filling` meanwhile). The walk ignores a question's deadline (a question is bounded by the 50-block budget
+  instead), and the binding of a block's header to its body and events rests on smoldot; both are to be checked in the
+  live measurement. **Not yet exercised against the
   live network:** `LightNode::block` uses `chain_getBlock` and `state_getStorage` at the block's hash; whether
   `smoldot-light` serves those for the whole window is to be measured on the test network (owed with the resume-time
   measurement).

@@ -176,6 +176,15 @@ impl Node for LightNode {
             .ok_or_else(|| "the finalised head is not a string".to_owned())
     }
 
+    fn spec_version(&mut self, hash: &str) -> Result<u32, String> {
+        let version = self.call("state_getRuntimeVersion", json!([hash]))?;
+        version
+            .get("specVersion")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| "the runtime version has no spec version".to_owned())
+    }
+
     fn block(&mut self, hash: &str) -> Result<Block, String> {
         let block = self.call("chain_getBlock", json!([hash]))?;
         let block = block

@@ -281,7 +281,11 @@ fn serve_inner<N: Node>(
                         Err("layout_failed")
                     }
                     Ok(layout) => {
-                        chain = Some(Chain::new(layout, WINDOW, BUDGET));
+                        let Some(pinned) = expected.pinned.as_ref() else {
+                            link.log("no pinned runtime version to read blocks of".to_owned());
+                            return Err(io::Error::other("no pinned runtime version"));
+                        };
+                        chain = Some(Chain::new(layout, pinned.spec_version, WINDOW, BUDGET));
                         node = Some(up);
                         let genesis = GenesisHash::new(expected.genesis_hash.clone())
                             .expect("a pinned genesis is canonical");

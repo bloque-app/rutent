@@ -23,6 +23,10 @@ pub trait Node {
     fn finalized_head(&mut self) -> Result<String, String> {
         Err("this node does not read blocks".to_owned())
     }
+    /// The runtime's `spec_version` at the block with the given hash, or why it could not say.
+    fn spec_version(&mut self, _hash: &str) -> Result<u32, String> {
+        Err("this node does not read blocks".to_owned())
+    }
     /// The block with the given hash: its number, its parent's hash, its extrinsics as the body carries them and the
     /// raw value of `System.Events` at it. A block the client cannot give is an error, never an empty block.
     fn block(&mut self, _hash: &str) -> Result<Block, String> {
