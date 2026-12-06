@@ -3,10 +3,12 @@
 //! It is built in parts, each in its own module:
 //! - [`client`]: the light client, started on the pinned specs with real JSON-RPC limits.
 //! - [`startup`]: the checks it makes before it answers: the network's genesis and the metadata it relies on.
+//! - [`movement`]: which movement a `movement_of` question names, over the finalised transfers read.
 //! - [`pins`]: the chain specs it trusts, pinned by SHA-256, and the age check on their checkpoint.
 
 pub mod client;
 pub mod link;
+pub mod movement;
 pub mod pins;
 pub mod platform;
 pub mod startup;
