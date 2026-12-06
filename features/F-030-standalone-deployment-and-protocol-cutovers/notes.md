@@ -1885,10 +1885,7 @@ keep Ubuntu's restriction on unprivileged user namespaces on, and lift it only f
 
 ### Still to build
 
-- (2) The reader host's jail probed under its own profile.
-
-- (3) `T-025-03`'s scan of the deployment's stores after a full run.
-
+Nothing of T-030-10's parts: all are merged (#440, #460, #465, #468). The green runs' ids go here when the row closes.
 
 ## T-030-02's remainder, step 1: the simulated providers can join the test deployment
 
@@ -1899,7 +1896,7 @@ exchange can join. The plan is `agents/builder-c/T-030-02-end-to-end-plan.md`; t
   simulated providers as its providers; `platform.tokens` names the role's token (`secrets/providers.token`).
 - **The key store**, each start: each provider's statement key under `rutent/providers/keys/<provider>/<public>`, and
   the role's token under the policy `rutent-providers`, which reads that path and nothing else.
-- **The settings** give the operator `grant`, `accept_module`, `withdraw_release`, `revoke_release`,
+- **The settings** give the operator `accept_module`, `withdraw_release`, `revoke_release`,
   `declare_exploited` and the evidence floor. Each publisher's account at its ledger node, which the core host's rig
   has from the start, comes with `rutent-standalone register-sim-providers RUN` and the next start of the core host:
   a register that holds the accounts from the first start has the host read their balances at every tick, which
