@@ -23,9 +23,10 @@ fn customers_order_on_the_simulated_reserve_is_quoted_and_accepted_over_the_tran
         (200, Some("opened")),
         "{session:?}"
     );
-    // The catalogue's snapshot is taken on the core host's own tick: an order opened before it holds the reserve's
-    // tuples is told no route right now, so a new one is tried (each under a key of its own) until one is quoted.
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    // An order told no route right now might be one opened before the core host's next tick (a guess: its catalogue's
+    // snapshot may not hold the reserve's tuples yet), so a new one is tried, each under a key of its own, for half a
+    // minute. Where none is quoted, the trail's refusals say why.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let mut tries = 0;
     let (key, order, quoted) = loop {
         tries += 1;
@@ -44,10 +45,17 @@ fn customers_order_on_the_simulated_reserve_is_quoted_and_accepted_over_the_tran
         }
         std::thread::sleep(std::time::Duration::from_secs(5));
     };
-    assert_eq!(
-        quoted.1["status"]["status"], "quoted",
-        "after {tries} orders: {quoted:?}"
-    );
+    if quoted.1["status"]["status"] != "quoted" {
+        let permission = deployment.grant_the_trail();
+        let refusals: Vec<String> = deployment
+            .read_the_trail(&permission)
+            .iter()
+            .map(|entry| entry["entry"].to_string())
+            .filter(|text| text.contains("refusal") || text.contains(&order))
+            .map(|text| text.chars().take(1_500).collect())
+            .collect();
+        panic!("not quoted after {tries} orders: {quoted:?}; the trail's refusals: {refusals:#?}");
+    }
     let digest = quoted.1["status"]["digest"].clone();
     assert!(digest.is_object(), "{quoted:?}");
 
