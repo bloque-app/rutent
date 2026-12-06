@@ -20,6 +20,14 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request's branch, or a new commit under an open pull request into `main`, makes the run on the
+# older head pointless, and twelve jobs each of them queue behind one another for the repository's runners (after the
+# split, a push run to `m4` sat queued for 45 minutes). So a run of a pull request cancels the older run of the same pull
+# request. A run for a push to `m4`, `develop` or `main` is never cancelled: each commit keeps its own result.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   # Full debug info filled the runner's disk when one job built the whole workspace and its tests (T-031-03, PR 374).
