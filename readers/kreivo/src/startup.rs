@@ -4,7 +4,8 @@
 //! check.
 //!
 //! The metadata is read at the chain's **finalised** block, never the best one, so a block that is later dropped can't
-//! pass or fail the check. The same [`check`] is run again whenever the runtime changes (see `RUNBOOK.md`).
+//! pass or fail the check. The same [`check`] is to be run again whenever the runtime changes: that job is a later row's, and until it lands
+//! the check runs at start-up only (see `RUNBOOK.md`).
 //!
 //! The light client is reached through [`Node`], the one seam to it, so the checks run over a fake in tests and over
 //! `smoldot-light`'s JSON-RPC in the binary.

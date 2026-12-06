@@ -15,7 +15,8 @@ Most often this means **Kreivo's runtime was upgraded**. Do not edit the pin to 
    if the pallets, call and event indices or types it reads are unchanged, the decoding still holds.
 3. If it holds, change `specs/METADATA` in a reviewed commit with the new hash, length and versions, the finalised
    block and who read it. If it doesn't, the decoding changes first, in the same commit.
-4. Until then the reader stays refusing and Core treats the network's movements as unreadable, so orders wait; nothing
-   is failed or refunded because of it.
+4. Until then the reader stays refusing and answers nothing. Once the reader's answers are wired into Core (a later
+   row), Core will treat the network's movements as unreadable, so orders wait; nothing is failed or refunded because
+   of it.
 
 A different genesis hash is not an upgrade: it is another chain, and the pin of `specs/PINS` is not changed for it.
