@@ -10,8 +10,9 @@
 //! **An extrinsic's outcome is not read.** A `Transferred` event is taken as a transfer that happened. In FRAME a
 //! call's storage writes, its events among them, are made in a transaction layer that a dispatch error rolls back,
 //! so an extrinsic that failed leaves no `Transferred`; this is the reading the reader rests on, and it is to be
-//! confirmed with the Kreivo runtime developers (the question is on the alerts) before `T-031-02` closes. A
-//! `System.ExtrinsicFailed` event beside a transfer of the same extrinsic would show it wrong.
+//! confirmed with the Kreivo runtime developers (the question is on the alerts) before `T-031-02` closes. It is a
+//! tripwire: a `System.ExtrinsicFailed` event beside a transfer of the same extrinsic would show it wrong, and the
+//! block is then refused whole ([`Error::Events`]), never read.
 //!
 //! The position of a transfer is its event's index among **all** the events of its extrinsic (the contract's "own
 //! logs"); its movement id is the block's number, its extrinsic's index and its event's index among all the block's
@@ -140,7 +141,8 @@ impl Layout {
             return Err(bad("the events are not a sequence".to_owned()));
         };
         let mut seen_in_extrinsic: Vec<u32> = vec![0; extrinsics.len()];
-        let mut out = Vec::new();
+        let mut failed: Vec<bool> = vec![false; extrinsics.len()];
+        let mut out: Vec<(u32, Transfer)> = Vec::new();
         for (index, record) in records.iter().enumerate() {
             let index = u32::try_from(index).map_err(|_| bad("too many events".to_owned()))?;
             let phase =
@@ -163,6 +165,9 @@ impl Layout {
             *slot += 1;
             let event = field(record, "event")
                 .ok_or_else(|| bad("a record without its event".to_owned()))?;
+            if is_system_event(event, "ExtrinsicFailed") {
+                failed[extrinsic as usize] = true;
+            }
             let Some(transferred) = transferred_of(event) else {
                 continue;
             };
@@ -174,10 +179,18 @@ impl Layout {
                 position,
                 &extrinsics[extrinsic as usize],
             )? {
-                out.push(transfer);
+                out.push((extrinsic, transfer));
             }
         }
-        Ok(out)
+        // The assumption the reader rests on (see the module's notes): a failed extrinsic leaves no transfer. A
+        // transfer beside its own extrinsic's failure means the assumption is wrong, and the block is refused whole.
+        if out.iter().any(|(extrinsic, _)| failed[*extrinsic as usize]) {
+            return Err(bad(
+                "a transfer in an extrinsic that failed: the reader's reading of failures is wrong"
+                    .to_owned(),
+            ));
+        }
+        Ok(out.into_iter().map(|(_, transfer)| transfer).collect())
     }
 }
 
@@ -206,6 +219,20 @@ fn u128_of<T>(value: &Value<T>) -> Option<u128> {
         ValueDef::Primitive(Primitive::U128(n)) => Some(*n),
         _ => None,
     }
+}
+
+/// Whether the runtime event is the named event of the `System` pallet.
+fn is_system_event<T>(event: &Value<T>, name: &str) -> bool {
+    let ValueDef::Variant(pallet) = &event.value else {
+        return false;
+    };
+    if pallet.name != "System" {
+        return false;
+    }
+    let Composite::Unnamed(inner) = &pallet.values else {
+        return false;
+    };
+    matches!(inner.first().map(|v| &v.value), Some(ValueDef::Variant(v)) if v.name == name)
 }
 
 /// The fields of an `Assets.Transferred` event, if the runtime event is one.
