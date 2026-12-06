@@ -46,15 +46,30 @@ fn customers_order_on_the_simulated_reserve_is_quoted_and_accepted_over_the_tran
         std::thread::sleep(std::time::Duration::from_secs(5));
     };
     if quoted.1["status"]["status"] != "quoted" {
+        // The refusal in the trail carries no reason: the calls the trail holds since the reserve joined, and what the
+        // core host and the provider processes said, may.
         let permission = deployment.grant_the_trail();
-        let refusals: Vec<String> = deployment
+        let calls: Vec<String> = deployment
             .read_the_trail(&permission)
             .iter()
-            .map(|entry| entry["entry"].to_string())
-            .filter(|text| text.contains("refusal") || text.contains(&order))
-            .map(|text| text.chars().take(1_500).collect())
+            .map(|entry| {
+                let what = &entry["entry"]["what"];
+                format!("{} {}", what["call"], what["statement"])
+            })
             .collect();
-        panic!("not quoted after {tries} orders: {quoted:?}; the trail's refusals: {refusals:#?}");
+        let said = |name: &str| {
+            let text = std::fs::read_to_string(deployment.run().join("logs").join(name))
+                .unwrap_or_default();
+            let from = text.len().saturating_sub(4_000);
+            let from = (from..text.len())
+                .find(|i| text.is_char_boundary(*i))
+                .unwrap_or(0);
+            text[from..].to_owned()
+        };
+        panic!(
+            "not quoted after {tries} orders: {quoted:?}\nthe trail's calls: {calls:#?}\ncore-host.log: {}",
+            said("core-host.log")
+        );
     }
     let digest = quoted.1["status"]["digest"].clone();
     assert!(digest.is_object(), "{quoted:?}");
