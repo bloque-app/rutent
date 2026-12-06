@@ -29,6 +29,8 @@ on:
       - "f-032/t-032-02*"
       - "f-030/t-030-07*"
       - "f-030/t-030-09*"
+      # T-030-16: its parts change the core host and the scenarios the deployment runs; #454 never ran this job.
+      - "f-030/t-030-16*"
       - "f-030/t-030-08*"
       # The supervisor's kill race (restart.rs), which only this job sees.
       - "f-030/restart-kill-race"
@@ -38,6 +40,9 @@ on:
       - "develop"
     paths:
       - "deployment/**"
+      # F-032's notes hold the table the suite's named test reads, and the scenarios it counts.
+      - "features/F-032-verification-evidence/**"
+      - "conformance/scenarios/**"
       - "components/**"
       - "contracts/**"
       - "Cargo.toml"
