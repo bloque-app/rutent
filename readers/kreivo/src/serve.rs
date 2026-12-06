@@ -282,23 +282,24 @@ fn serve_inner<N: Node>(
                     }
                     // Without the pinned runtime version no block can be told to be of the runtime the layout reads: a
                     // refusal, like any other check that fails.
-                    Ok(_) if expected.pinned.is_none() => {
-                        link.log("no pinned runtime version to read blocks of".to_owned());
-                        Err("pins_invalid")
-                    }
-                    Ok(layout) => {
-                        let spec_version = expected.pinned.as_ref().map_or(0, |p| p.spec_version);
-                        chain = Some(Chain::new(layout, spec_version, WINDOW, BUDGET));
-                        node = Some(up);
-                        let genesis = GenesisHash::new(expected.genesis_hash.clone())
-                            .expect("a pinned genesis is canonical");
-                        link.send(&FromReader::Checked {
-                            identity: NetworkIdentity::GenesisHash {
-                                hash: genesis.clone(),
-                            },
-                        })?;
-                        Ok(genesis)
-                    }
+                    Ok(layout) => match expected.pinned.as_ref().map(|p| p.spec_version) {
+                        None => {
+                            link.log("no pinned runtime version to read blocks of".to_owned());
+                            Err("pins_invalid")
+                        }
+                        Some(spec_version) => {
+                            chain = Some(Chain::new(layout, spec_version, WINDOW, BUDGET));
+                            node = Some(up);
+                            let genesis = GenesisHash::new(expected.genesis_hash.clone())
+                                .expect("a pinned genesis is canonical");
+                            link.send(&FromReader::Checked {
+                                identity: NetworkIdentity::GenesisHash {
+                                    hash: genesis.clone(),
+                                },
+                            })?;
+                            Ok(genesis)
+                        }
+                    },
                 },
                 Err(refusal) => {
                     let (label, line) = refusal_of(&refusal);
