@@ -151,7 +151,13 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
             .map(Vec::len),
         Some(2)
     );
+    // The customer's and the beneficiary's accounts come with them, and the customer is a caller from the start.
+    assert_eq!(
+        json(&joined, "settings.json")["registers"]["accounts"],
+        serde_json::json!({ "acct-1": "customer-party", "dest-acct": "beneficiary-party" })
+    );
     let harness = json(&joined, "harness.json");
+    assert!(harness["callers"]["customer"]["login"] == "customer-login");
     assert_eq!(harness["sim_providers"]["guests"], "/guests");
     for provider in ["sim-reserve", "sim-join-exchange"] {
         assert!(harness["sim_providers"]["providers"][provider]["statement_key"].is_string());
