@@ -13,7 +13,10 @@ use crate::util::{
 pub const MOUNT: &str = "secret";
 /// The path under [`MOUNT`] of the core host's keys, each under the deployment's name.
 pub const CORE_KEYS: &str = "rutent/core/keys";
-/// The path under [`MOUNT`] of the providers' statement keys, each under the provider's name, and of their secrets.
+/// The path under [`MOUNT`] that holds the providers' statement keys and secrets alike: the role's token reads it, and
+/// nothing else.
+pub const PROVIDERS: &str = "rutent/providers";
+/// The path under [`MOUNT`] of the providers' statement keys, each under the provider's name.
 pub const PROVIDER_KEYS: &str = "rutent/providers/keys";
 /// The path under [`MOUNT`] of the providers' secrets.
 pub const PROVIDER_SECRETS: &str = "rutent/providers/secrets";
@@ -493,9 +496,11 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         // and the operator sets each one live.
         "first_start": { "by": CALLERS[0].1, "slippage_limits": [], "public_nodes": [] },
     });
-    // Where the simulated providers join (`T-030-02`): the operator accepts, withdraws and revokes a release and
-    // declares one exploited, and sets a tuple's evidence floor; each provider's publisher has an account at its ledger
-    // node, which the register holds (the core host's rig does the same).
+    // Where the simulated providers join (`T-030-02`): the operator grants a provider, accepts, withdraws and revokes a
+    // release and declares one exploited, and sets a tuple's evidence floor. Each provider's publisher has an account at
+    // its ledger node, which the register holds from [`register_sim_providers`] on: a register that holds them from the
+    // first start has the core host read their balances at every tick, which appends to its log before any provider
+    // is admitted, and the restart test holds the log as it was.
     if plan.sim_guests.is_some() {
         for permission in [
             "change:accept_module",
@@ -509,14 +514,6 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 .ok_or("the permissions")?
                 .push(json!({ "acts": CALLERS[0].1, "permission": permission }));
         }
-        settings["registers"]["publisher_accounts"] = json!(
-            SIM_PROVIDERS
-                .iter()
-                .map(|(provider, publisher, node)| json!({
-                    "node": node, "publisher": publisher, "module": provider, "asset": "COP", "decimals": 2,
-                }))
-                .collect::<Vec<_>>()
-        );
     }
     write(&run.path("settings.json"), pretty(&settings)?)?;
 
@@ -573,6 +570,28 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         &run.path("run.json"),
         pretty(&serde_json::to_value(plan).map_err(|e| failed("run.json", e))?)?,
     )
+}
+
+/// Puts the simulated providers' publishers' accounts in the core host's register (`T-030-02`): the settings the core host
+/// reads at its next start. Before a provider joins, a run holds none of them, so the host has no account to read.
+///
+/// # Errors
+///
+/// Where the run holds no such settings, or can't write them.
+pub fn register_sim_providers(run: &Run) -> Result<(), Failed> {
+    let path = run.path("settings.json");
+    let mut settings: Value =
+        serde_json::from_slice(&std::fs::read(&path).map_err(|e| failed(path.display(), e))?)
+            .map_err(|e| failed(path.display(), e))?;
+    settings["registers"]["publisher_accounts"] = json!(
+        SIM_PROVIDERS
+            .iter()
+            .map(|(provider, publisher, node)| json!({
+                "node": node, "publisher": publisher, "module": provider, "asset": "COP", "decimals": 2,
+            }))
+            .collect::<Vec<_>>()
+    );
+    write(&path, pretty(&settings)?)
 }
 
 /// `value` as indented JSON.

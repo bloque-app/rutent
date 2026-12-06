@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::make::{CORE_KEYS, MOUNT, PROVIDER_KEYS, READER_KEYS};
+use crate::make::{CORE_KEYS, MOUNT, PROVIDER_KEYS, PROVIDERS, READER_KEYS};
 use crate::run::{Plan, Run};
 use crate::util::{Failed, failed};
 
@@ -161,7 +161,7 @@ fn confine_providers(run: &Run, plan: &Plan, root: &str) -> Result<(), Failed> {
     }
     let id = secret(run, "secrets/providers.token")?;
     let policy =
-        format!("path \"{MOUNT}/data/rutent/providers/*\" {{\n  capabilities = [\"read\"]\n}}\n");
+        format!("path \"{MOUNT}/data/{PROVIDERS}/*\" {{\n  capabilities = [\"read\"]\n}}\n");
     let body = json!({ "policy": policy }).to_string();
     match http(
         plan,

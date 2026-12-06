@@ -265,10 +265,19 @@ fn harness_reaches_the_deployment_only_through_its_transport() {
             guests.display()
         );
     }
-    assert!(
-        !file.to_string().contains("advertising"),
-        "a seed is in harness.json"
-    );
+    let seeds: Value = serde_json::from_slice(
+        &std::fs::read(file["sim_providers"]["seeds"].as_str().expect("a path"))
+            .expect("the seeds' file"),
+    )
+    .expect("JSON");
+    for (_, kinds) in seeds.as_object().expect("providers") {
+        for (_, seed) in kinds.as_object().expect("a provider's seeds") {
+            assert!(
+                !file.to_string().contains(seed.as_str().expect("a seed")),
+                "a seed is in harness.json"
+            );
+        }
+    }
     assert_eq!(
         keys(&file["transport"]),
         ["address", "call", "host_name", "root"]
