@@ -1090,8 +1090,13 @@ The engineer's rulings of 2026-12-04, items 10 and 11 (`agents/builder-b/RULING-
 - **G. Core's catalogue rebuild skips a release ended** (`components/core-orch/src/settings/listing.rs`, `skipped`):
   withdrawn while it waited, revoked or declared exploited. The platform's record holds it ended and the host never
   admits it again; refusing the reopening, as before, left the core host unable to start on any log that ever ended a
-  release. A promotion or a roll-back still refuses it (`reopened_core_refuses_a_catalogue_change_it_does_not_replay`
-  stands).
+  release. A promotion or a roll-back refused it too, which the review of #454 (M1) found: the first promotion followed by
+  any restart left the core host down. The rebuild now skips them where the deployment says its platform holds which
+  release stands in force (`Relisting::lifecycle_held`, set by the core host, whose re-admission at start restores it and
+  names it in the catalogue); the reference Core's assembly leaves it unset, so
+  `reopened_core_refuses_a_catalogue_change_it_does_not_replay` stands. No test drives a promotion through the core
+  host's calls: a promotion needs a staged release past its window and minimum of answers, which the host's
+  platform can't be taken to without a clock the host tests don't hold.
 - **H. A session opened over the transport is handed to the catalogue** (`src/intake.rs`, `open_session`), found by
   11a. The start hands the catalogue's register every session policy's register holds, but a session the transport
   opened live reached policy alone. The catalogue begins a reserve's balance check only in a session it holds, so the

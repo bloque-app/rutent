@@ -67,6 +67,10 @@ pub struct Relisting<'a> {
     /// What the deployment sets on its catalogue once an advertisement, its bytes, is joined: the module's version and
     /// paths, its tuples' evidence floors, its private nodes' holdings.
     pub joined: &'a mut dyn FnMut(&mut Catalogue, &[u8]),
+    /// Whether the deployment's platform holds which release stands in force (`T-030-16`, the review of #454, M1): its
+    /// record is read again at start and names the version in the catalogue, so a `done` promotion or roll-back needs
+    /// no replay here. Where it is not, such a change refuses the reopening rather than leave the catalogue short of it.
+    pub lifecycle_held: bool,
 }
 
 /// Why the catalogue wasn't rebuilt.
@@ -148,7 +152,7 @@ pub fn relist(
                 else {
                     continue;
                 };
-                if !done.contains(&receipt) || skipped(*change) {
+                if !done.contains(&receipt) || skipped(*change, relisting.lifecycle_held) {
                     continue;
                 }
                 if change.is_about_a_public_network() {
@@ -395,7 +399,14 @@ fn regrant(
 /// The catalogue changes the log holds that Core's catalogue lists nothing for: a setting (rebuilt by
 /// [`Settings::reopened`]) and a release admitted, accepted or confirmed (the platform's record holds it; a release's
 /// admission is re-admitted by the host that keeps its bytes, `T-030-16`).
-fn skipped(change: CatalogueChange) -> bool {
+fn skipped(change: CatalogueChange, lifecycle_held: bool) -> bool {
+    // A release promoted, or taken back out (`T-030-16`, the review of #454, M1): where the platform's record holds which
+    // version stands in force, the host's re-admission at start restores it and names it in the catalogue
+    // (`module_in_force`), and the catalogue holds nothing of either to rebuild. Refusing the reopening there would
+    // leave the core host down after its first promotion and any restart.
+    if lifecycle_held && matches!(change, CatalogueChange::Promote | CatalogueChange::RollBack) {
+        return true;
+    }
     matches!(
         change,
         CatalogueChange::SetSetting
@@ -501,6 +512,7 @@ mod tests {
                 terms: &|_, _, _| None,
                 tuple_id: &|_, _| Id::new("tuple").expect("an id"),
                 joined: &mut |_, _| {},
+                lifecycle_held: false,
             },
         );
         assert_eq!(relisted, Ok(()));
@@ -508,11 +520,12 @@ mod tests {
 
     /// A release ended (`T-030-16`, part 4a), withdrawn, revoked or declared exploited, is the platform's to hold
     /// ended: a log holding such a `done` change rebuilds the catalogue, listing nothing for it, rather than refusing the
-    /// reopening. A promotion still refuses it, as a change the rebuild doesn't replay.
+    /// reopening. A promotion or a roll-back is skipped only where the platform holds the release in force
+    /// (`lifecycle_held`, the review of #454, M1); elsewhere it still refuses it.
     // verifies: NFR-6, THR-85
     #[test]
     fn log_holding_an_ended_release_relists() {
-        let relisted = |change: &str| {
+        let relisted = |change: &str, held: bool| {
             let mut effect = fixture("verified-entry-of-an-effect");
             effect["what"]["action"] = json!({
                 "kind": "change_catalogue", "change": change, "provider": "acme-co", "version": "1.0.0",
@@ -540,15 +553,24 @@ mod tests {
                     terms: &|_, _, _| None,
                     tuple_id: &|_, _| Id::new("tuple").expect("an id"),
                     joined: &mut |_, _| {},
+                    lifecycle_held: held,
                 },
             )
         };
         for change in ["withdraw_release", "revoke_release", "declare_exploited"] {
-            assert_eq!(relisted(change), Ok(()), "{change}");
+            assert_eq!(relisted(change, false), Ok(()), "{change}");
         }
-        assert!(matches!(
-            relisted("promote"),
-            Err(RelistRefused::NotReplayed { .. })
-        ));
+        // A promotion or a roll-back is the platform's to hold in force only where the deployment's platform holds it
+        // (`lifecycle_held`): the core host's. Elsewhere it refuses the reopening, as a change the rebuild doesn't replay.
+        for change in ["promote", "roll_back"] {
+            assert_eq!(relisted(change, true), Ok(()), "{change}, held");
+            assert!(
+                matches!(
+                    relisted(change, false),
+                    Err(RelistRefused::NotReplayed { .. })
+                ),
+                "{change}, not held"
+            );
+        }
     }
 }

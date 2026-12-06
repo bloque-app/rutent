@@ -860,6 +860,8 @@ impl CoreHost {
                     terms: &terms,
                     tuple_id: &tuple_id,
                     joined: &mut joined,
+                    // Its platform's record holds the release in force, admitted again below (`T-030-16`, #454 M1).
+                    lifecycle_held: true,
                 },
                 platform: &mut Platformed {
                     platform: &mut self.platform,
