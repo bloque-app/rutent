@@ -573,23 +573,25 @@ impl Readers {
     /// list where its reader now passes. It only checks: a listing decision is never changed, nor a host moved, and a
     /// network that started is never asked again. A network whose reader fails waits twice as long for the next
     /// attempt, from [`RECHECK_FIRST`] seconds to at most [`RECHECK_AT_MOST`], so one that never comes up is asked
-    /// at most once in that. A network whose listing breaks its rules, or whose setting contradicts it, or that names a
+    /// at most once in that. One network is asked in a call, the one waiting longest, so a tick carries one reader
+    /// check at most. A network whose listing breaks its rules, or whose setting contradicts it, or that names a
     /// host the deployment gave no address, or another CA, is left alone: waiting changes none of them. The spell of
     /// a network that passed ends, so a later failure raises it again ([`Raised`]); one still failing is not raised
     /// again.
     ///
-    /// # Errors
-    ///
-    /// The first raise the log refused or couldn't take now, as [`Readers::start`].
+    /// A network not checked yet ([`NotStarted::Unchecked`]) is asked on the first call, not after a first wait. The
+    /// attempts made are answered whether or not the log took a raise, which is answered beside them: the first raise the
+    /// log refused or couldn't take now, as [`Readers::start`], whose network stays out of its spell so the next attempt
+    /// raises it again.
     pub fn recheck(
         &mut self,
         now: u64,
         history: &[(Receipt, Entry)],
         catalogue: &mut Catalogue,
         desk: RaiseDesk<'_>,
-    ) -> Result<Vec<Rechecked>, AppendFailure> {
+    ) -> (Vec<Rechecked>, Result<(), AppendFailure>) {
         let mut tried = Vec::new();
-        let due: Vec<String> = self
+        let mut due: Vec<String> = self
             .standing
             .iter()
             .filter(|(network, why)| {
@@ -603,6 +605,11 @@ impl Readers {
             })
             .map(|(network, _)| network.clone())
             .collect();
+        // One network in a call: each check can wait out a connect and an answer window, and the schedule runs this inside
+        // its tick, whose bound a serial run of them could pass. The network waiting longest goes first (one never
+        // asked, before any), so a network never starves another.
+        due.sort_by_key(|network| self.retry.get(network).map_or(0, |(_, next)| *next));
+        due.truncate(1);
         for network in due {
             let attempts = self.retry.get(&network).map_or(0, |(n, _)| *n) + 1;
             let passed = matches!(self.check(&network), Standing::Started);
@@ -628,7 +635,7 @@ impl Readers {
             });
         }
         if tried.is_empty() {
-            return Ok(tried);
+            return (tried, Ok(()));
         }
         let names: Vec<String> = self.listed.keys().cloned().collect();
         let not_started: BTreeMap<String, NotStarted> = names
@@ -638,9 +645,11 @@ impl Readers {
                 _ => None,
             })
             .collect();
-        self.raised
+        let raised = self
+            .raised
             .raise(&names, &not_started, history, desk)
-            .map(|_| tried)
+            .map(|_| ());
+        (tried, raised)
     }
 
     /// The deployment moved its host setting `setting` to `address`: Core checks each listed reader again there, as on

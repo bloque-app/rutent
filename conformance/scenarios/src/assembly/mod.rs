@@ -1645,7 +1645,7 @@ impl Core {
                     core: &core,
                 },
             )
-            .unwrap_or_default()
+            .0
     }
 
     /// The deployment's host setting [`crate::sim::readers::HOST_SETTING`] holds `address` with no check: a reader host

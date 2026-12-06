@@ -380,10 +380,14 @@ impl Ports for Due<'_> {
             operator: &mut channel,
             core: &host.core,
         };
-        let tried = host
+        let (tried, raised) = host
             .readers
-            .recheck(now, &history, &mut host.catalogue, desk)
-            .unwrap_or_default();
+            .recheck(now, &history, &mut host.catalogue, desk);
+        if let Err(e) = raised {
+            eprintln!(
+                "the core host could not record that a reader still does not pass: {e:?}; it will try again"
+            );
+        }
         for each in &tried {
             eprintln!("{}", note_of(each));
         }
