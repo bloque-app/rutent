@@ -1,0 +1,536 @@
+//! Reading finalised blocks and answering movement questions (`T-031-02` part 8): the window over a fake chain whose
+//! events are built by hand in the SCALE encoding the pinned metadata describes.
+
+use std::collections::HashMap;
+use std::io::Cursor;
+use std::sync::{Arc, Mutex};
+
+use parity_scale_codec::{Compact, Encode};
+use rutent_contracts::provider_role::PublicTransaction;
+use rutent_contracts::reader::{Answered, Asked, Standing};
+use rutent_contracts::router_api::{Amount, Id};
+use rutent_reader_kreivo::address;
+use rutent_reader_kreivo::events::{Layout, transaction_hash};
+use rutent_reader_kreivo::pins::{self, sha256_hex};
+use rutent_reader_kreivo::read::Chain;
+use rutent_reader_kreivo::startup::{Block, Node};
+
+const METADATA: &[u8] = include_bytes!("fixtures/kreivo-metadata-41816076.scale");
+
+const ASSETS: u8 = 13;
+const TRANSFERRED: u8 = 2;
+
+fn layout() -> Layout {
+    Layout::from_metadata(METADATA, &pinned()).expect("the pinned metadata reads")
+}
+
+fn pinned() -> String {
+    pins::parse_metadata(pins::METADATA).unwrap().sha256
+}
+
+fn account(n: u8) -> [u8; 32] {
+    [n; 32]
+}
+
+fn here(asset: u32) -> Vec<u8> {
+    // Location-like asset id: `Here(u32)` is variant 0.
+    let mut out = vec![0u8];
+    out.extend(asset.encode());
+    out
+}
+
+fn transferred(asset: u32, from: u8, to: u8, amount: u128) -> Vec<u8> {
+    let mut out = vec![ASSETS, TRANSFERRED];
+    out.extend(here(asset));
+    out.extend(account(from));
+    out.extend(account(to));
+    out.extend(amount.encode());
+    out
+}
+
+fn created(asset: u32, creator: u8, owner: u8) -> Vec<u8> {
+    // Assets.Created, an event of the pallet the reader doesn't read.
+    let mut out = vec![ASSETS, 0];
+    out.extend(here(asset));
+    out.extend(account(creator));
+    out.extend(account(owner));
+    out
+}
+
+/// One event record: its phase (`0` applying extrinsic `n`, `2` initialising), the runtime event, no topics.
+fn record(phase: Option<u32>, event: Vec<u8>) -> Vec<u8> {
+    let mut out = match phase {
+        Some(n) => {
+            let mut p = vec![0u8];
+            p.extend(n.encode());
+            p
+        }
+        None => vec![2u8],
+    };
+    out.extend(event);
+    out.extend(Compact(0u32).encode());
+    out
+}
+
+fn events(records: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Compact(records.len() as u32).encode();
+    for r in records {
+        out.extend(r);
+    }
+    out
+}
+
+fn hash_of(number: u64) -> String {
+    format!("0x{number:064x}")
+}
+
+/// A fake chain: blocks by hash, a finalised head, and a count of what was asked.
+struct Fake {
+    blocks: HashMap<String, Block>,
+    head: u64,
+    fetched: Vec<u64>,
+    broken: bool,
+}
+
+impl Node for Fake {
+    fn genesis_hash(&mut self) -> Result<String, String> {
+        let all = pins::parse(pins::PINS).unwrap();
+        Ok(pins::pin_of(&all, "kreivo-light.json")
+            .unwrap()
+            .genesis_hash
+            .clone())
+    }
+    fn metadata(&mut self) -> Result<Vec<u8>, String> {
+        Ok(METADATA.to_vec())
+    }
+    fn database(&mut self) -> Result<String, String> {
+        unreachable!()
+    }
+    fn finalized_head(&mut self) -> Result<String, String> {
+        if self.broken {
+            return Err("the client is gone".to_owned());
+        }
+        Ok(hash_of(self.head))
+    }
+    fn block(&mut self, hash: &str) -> Result<Block, String> {
+        let block = self
+            .blocks
+            .get(hash)
+            .cloned()
+            .ok_or_else(|| "no such block".to_owned())?;
+        self.fetched.push(block.number);
+        Ok(block)
+    }
+}
+
+fn extrinsic_of(number: u64) -> Vec<u8> {
+    number.to_le_bytes().to_vec()
+}
+
+/// Blocks `from..=to`; block `n` has one extrinsic and, in it, a transfer of asset 101 from account 1 to account
+/// `n % 200`'s, of `n` units; block 7 of the range has none.
+fn chain(from: u64, to: u64) -> Fake {
+    let mut blocks = HashMap::new();
+    for n in from..=to {
+        let records = vec![
+            record(Some(0), created(101, 1, 1)),
+            record(Some(0), transferred(101, 1, (n % 200) as u8, u128::from(n))),
+        ];
+        blocks.insert(
+            hash_of(n),
+            Block {
+                number: n,
+                parent: hash_of(n.wrapping_sub(1)),
+                extrinsics: vec![extrinsic_of(n)],
+                events: events(&records),
+            },
+        );
+    }
+    Fake {
+        blocks,
+        head: to,
+        fetched: Vec::new(),
+        broken: false,
+    }
+}
+
+fn who(n: u8) -> Id {
+    Id::new(address::encode(&account(n))).unwrap()
+}
+
+fn of(
+    reported: Option<PublicTransaction>,
+    amount: &str,
+    to: Option<Id>,
+    from: Option<Id>,
+) -> Asked {
+    Asked::MovementOf {
+        transaction: Id::new("core-tx").unwrap(),
+        asset: Id::new("101").unwrap(),
+        amount: Amount::new(amount).unwrap(),
+        to,
+        from,
+        reported,
+    }
+}
+
+fn report(number: u64) -> PublicTransaction {
+    PublicTransaction {
+        hash: transaction_hash(&extrinsic_of(number)),
+        log_position: None,
+    }
+}
+
+fn label(answered: &Answered) -> String {
+    match answered {
+        Answered::Unreadable { why } => why.as_str().to_owned(),
+        other => panic!("not unreadable: {other:?}"),
+    }
+}
+
+fn tied(answered: &Answered) -> Option<(String, String)> {
+    match answered {
+        Answered::MovementOf {
+            movement: Some(t), ..
+        } => Some((t.id.to_string(), t.destination.to_string())),
+        _ => None,
+    }
+}
+
+fn start(window: u64) -> Chain {
+    Chain::new(layout(), window)
+}
+
+// verifies: DEC-28
+#[test]
+fn a_reported_transaction_is_found_in_the_window_by_its_hash() {
+    let mut node = chain(0, 110);
+    let mut chain = start(50);
+    let answered = chain
+        .answer(&mut node, &of(Some(report(105)), "105", None, None))
+        .unwrap();
+    // Block 105, extrinsic 0, event 1 (the transfer follows the Created event).
+    assert_eq!(
+        tied(&answered),
+        Some(("105-0-1".to_owned(), who(105).to_string()))
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn without_a_report_both_addresses_and_the_exact_amount_find_it() {
+    let mut node = chain(0, 110);
+    let mut chain = start(50);
+    let ask = of(None, "103", Some(who(103)), Some(who(1)));
+    let answered = chain.answer(&mut node, &ask).unwrap();
+    assert_eq!(tied(&answered).unwrap().0, "103-0-1");
+    // Another amount is no movement: the fallback is a bounded window by its contract.
+    let ask = of(None, "9999", Some(who(103)), Some(who(1)));
+    assert!(matches!(
+        chain.answer(&mut node, &ask).unwrap(),
+        Answered::MovementOf {
+            movement: None,
+            ambiguous: None
+        }
+    ));
+}
+
+// verifies: DEC-28
+#[test]
+fn a_finalised_block_is_read_once_and_the_window_follows_the_head() {
+    let mut node = chain(0, 110);
+    let mut chain = start(5);
+    chain.refresh(&mut node).unwrap();
+    assert_eq!(node.fetched, vec![110, 109, 108, 107, 106]);
+    // The head moves on: only the new blocks are read.
+    node.head = 112;
+    node.blocks.extend(chain_blocks(111, 112));
+    node.fetched.clear();
+    chain.refresh(&mut node).unwrap();
+    assert_eq!(node.fetched, vec![112, 111]);
+    // Block 107 left the window (108..=112 are in it), block 108 is in.
+    let status = |n: u64, chain: &mut Chain, node: &mut Fake| {
+        chain
+            .answer(
+                node,
+                &Asked::MovementStatus {
+                    movement: Id::new(format!("{n}-0-1")).unwrap(),
+                },
+            )
+            .unwrap()
+    };
+    assert_eq!(label(&status(107, &mut chain, &mut node)), "outside_window");
+    assert!(matches!(
+        status(108, &mut chain, &mut node),
+        Answered::MovementStatus {
+            standing: Standing::Final(_)
+        }
+    ));
+}
+
+fn chain_blocks(from: u64, to: u64) -> HashMap<String, Block> {
+    chain(from, to).blocks
+}
+
+// verifies: DEC-28
+#[test]
+fn a_status_is_final_unknown_or_unreadable_by_where_the_block_stands() {
+    let mut node = chain(0, 110);
+    let mut chain = start(50);
+    let mut status = |id: &str| {
+        chain
+            .answer(
+                &mut node,
+                &Asked::MovementStatus {
+                    movement: Id::new(id).unwrap(),
+                },
+            )
+            .unwrap()
+    };
+    match status("104-0-1") {
+        Answered::MovementStatus {
+            standing: Standing::Final(m),
+        } => {
+            assert_eq!(m.asset.as_str(), "101");
+            assert_eq!(m.amount.as_str(), "104");
+            assert_eq!(m.destination, who(104));
+        }
+        other => panic!("{other:?}"),
+    }
+    // A block in the window with no such movement (event 0 is the Created event, not a transfer).
+    assert!(matches!(
+        status("104-0-0"),
+        Answered::MovementStatus {
+            standing: Standing::Unknown(_)
+        }
+    ));
+    // Not final yet, and not readable: never "pending" nor "unknown" about a block the reader has not read.
+    assert_eq!(label(&status("111-0-1")), "block_not_final");
+    assert_eq!(label(&status("60-0-1")), "outside_window");
+    // Another spelling of a movement is refused, never "unknown".
+    assert_eq!(label(&status("0104-0-1")), "non_canonical_spelling");
+    assert_eq!(label(&status("104-0")), "non_canonical_spelling");
+}
+
+// verifies: DEC-28
+#[test]
+fn a_report_the_window_does_not_hold_is_unreadable_not_false() {
+    let mut node = chain(0, 110);
+    let mut chain = start(5);
+    // Block 100 is before the window: its transaction can't be told from one that never was.
+    let answered = chain
+        .answer(&mut node, &of(Some(report(100)), "100", None, None))
+        .unwrap();
+    assert_eq!(label(&answered), "report_not_in_window");
+    // A transaction the window holds, whose transfer is not the one asked, is "no movement".
+    let answered = chain
+        .answer(&mut node, &of(Some(report(108)), "500", None, None))
+        .unwrap();
+    assert!(matches!(
+        answered,
+        Answered::MovementOf {
+            movement: None,
+            ambiguous: None
+        }
+    ));
+}
+
+// verifies: DEC-28
+#[test]
+fn spellings_that_are_not_canonical_are_refused_before_matching() {
+    let mut node = chain(0, 110);
+    let mut chain = start(50);
+    let mut ask = |q: Asked| label(&chain.answer(&mut node, &q).unwrap());
+    // An address in another prefix.
+    let other_prefix =
+        Id::new("5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY".to_owned()).unwrap();
+    assert_eq!(
+        ask(of(None, "103", Some(other_prefix), Some(who(1)))),
+        "non_canonical_spelling"
+    );
+    // An asset with a leading zero.
+    let Asked::MovementOf {
+        transaction,
+        amount,
+        to,
+        from,
+        reported,
+        ..
+    } = of(None, "103", Some(who(103)), Some(who(1)))
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        ask(Asked::MovementOf {
+            transaction,
+            asset: Id::new("0101").unwrap(),
+            amount,
+            to,
+            from,
+            reported,
+        }),
+        "non_canonical_spelling"
+    );
+    // A transaction hash in upper case.
+    let mut upper = report(105);
+    upper.hash = upper.hash.to_uppercase().replace("0X", "0x");
+    assert_eq!(
+        ask(of(Some(upper), "105", None, None)),
+        "non_canonical_spelling"
+    );
+    // No report and one address: an invalid question.
+    assert_eq!(
+        ask(of(None, "103", Some(who(103)), None)),
+        "invalid_question"
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn a_client_that_cannot_give_a_block_is_an_error_never_an_empty_window() {
+    let mut node = chain(0, 110);
+    let mut chain = start(50);
+    node.broken = true;
+    assert!(
+        chain
+            .answer(&mut node, &of(Some(report(105)), "105", None, None))
+            .is_err()
+    );
+    // A hole in the chain: the parent of block 105 is missing.
+    node.broken = false;
+    node.blocks.remove(&hash_of(105));
+    assert!(chain.refresh(&mut node).is_err());
+    // The window stays as it was: nothing half-read is answered from.
+    assert!(
+        chain
+            .answer(&mut node, &of(Some(report(108)), "108", None, None))
+            .is_err()
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn a_client_that_hands_back_blocks_that_are_not_a_chain_is_not_read() {
+    let mut node = chain(0, 110);
+    // Block 108's parent hash points at block 106.
+    node.blocks.get_mut(&hash_of(108)).unwrap().parent = hash_of(106);
+    let mut chain = start(50);
+    assert!(chain.refresh(&mut node).is_err());
+}
+
+// verifies: DEC-28
+#[test]
+fn several_matches_are_ambiguous_with_the_candidates_named() {
+    let mut node = chain(0, 110);
+    // Two transfers in block 104's one extrinsic, equal in everything the question names.
+    let records = vec![
+        record(Some(0), transferred(101, 1, 4, 7)),
+        record(Some(0), transferred(101, 1, 4, 7)),
+    ];
+    node.blocks.get_mut(&hash_of(104)).unwrap().events = events(&records);
+    let mut chain = start(50);
+    let answered = chain
+        .answer(&mut node, &of(Some(report(104)), "7", None, None))
+        .unwrap();
+    match answered {
+        Answered::MovementOf {
+            movement: None,
+            ambiguous: Some(a),
+        } => assert_eq!(
+            a.candidates.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
+            vec!["104-0-0", "104-0-1"]
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn the_fixture_is_the_pinned_metadata() {
+    assert_eq!(sha256_hex(METADATA), pinned());
+}
+
+#[derive(Clone, Default)]
+struct Sink(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Sink {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_checked_reader_answers_movement_questions_from_the_blocks_it_reads() {
+    use rutent_contracts::provider_role::NoDetail;
+    use rutent_contracts::reader::{
+        GenesisHash, NetworkIdentity, ReaderQuestion, RequestId, TrustRule,
+    };
+    use rutent_contracts::router_api::{Timestamp, Version};
+    use rutent_reader_host::wire::{FromReader, ToReader, read_frame, write_frame};
+    use rutent_reader_kreivo::serve::{Settings, serve};
+
+    let genesis = Node::genesis_hash(&mut chain(0, 0)).unwrap();
+    let question = |n: u8, asked: Asked| ToReader::Question {
+        question: ReaderQuestion {
+            request: RequestId::from_random([n; 16]).unwrap(),
+            reader: Id::new("kreivo-reader").unwrap(),
+            network: Id::new("kreivo").unwrap(),
+            deadline: Timestamp::new("2026-12-06T12:00:00Z").unwrap(),
+            asked,
+        },
+    };
+    let items = [
+        ToReader::Start {
+            reader: Id::new("kreivo-reader").unwrap(),
+            network: Id::new("kreivo").unwrap(),
+            version: Version::new("0.1.0").unwrap(),
+            identity: NetworkIdentity::GenesisHash {
+                hash: GenesisHash::new(&genesis).unwrap(),
+            },
+            trust: TrustRule::LightClient(NoDetail {}),
+            light_client: None,
+        },
+        question(
+            1,
+            Asked::MovementStatus {
+                movement: Id::new("5-0-1").unwrap(),
+            },
+        ),
+        question(2, of(Some(report(5)), "5", None, None)),
+        question(3, of(Some(report(5)), "5", Some(who(1)), None)),
+    ];
+    let mut input = Vec::new();
+    for item in &items {
+        write_frame(&mut input, &serde_json::to_vec(item).unwrap()).unwrap();
+    }
+    let pins = pins::parse(pins::PINS).unwrap();
+    let now = pins.iter().filter_map(|p| p.checkpoint_at).max().unwrap() + 86_400;
+    let sink = Sink::default();
+    let node = chain(0, 5);
+    serve(
+        Cursor::new(input),
+        sink.clone(),
+        &Settings::new(Some(now)),
+        |_, _| Ok(node),
+    )
+    .unwrap();
+    let mut cursor = Cursor::new(sink.0.lock().unwrap().clone());
+    let mut answers = Vec::new();
+    while let Some(frame) = read_frame(&mut cursor, 1 << 24).unwrap() {
+        if let FromReader::Answer { answer } = serde_json::from_slice(&frame).unwrap() {
+            answers.push(answer);
+        }
+    }
+    assert_eq!(answers.len(), 3);
+    assert_eq!(answers[0]["answer"]["answer"], "movement_status");
+    assert_eq!(answers[0]["answer"]["standing"]["status"], "final");
+    assert_eq!(answers[1]["answer"]["answer"], "movement_of");
+    assert_eq!(answers[1]["answer"]["movement"]["id"], "5-0-1");
+    // A `to` that is not the one the transfer reached: the transaction is read, and holds no such movement.
+    assert!(answers[2]["answer"]["movement"].is_null());
+}

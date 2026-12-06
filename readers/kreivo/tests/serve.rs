@@ -202,7 +202,7 @@ fn a_host_that_names_another_genesis_is_refused_without_starting_the_client() {
 
 // verifies: DEC-28
 #[test]
-fn a_checked_reader_answers_its_rules_and_reads_no_movement_yet() {
+fn a_checked_reader_answers_its_rules_and_a_movement_it_cannot_read_is_unreadable() {
     let input = frames(&[
         start(&pinned_genesis(), TrustRule::LightClient(NoDetail {})),
         question(1, network_rules()),
@@ -228,14 +228,18 @@ fn a_checked_reader_answers_its_rules_and_reads_no_movement_yet() {
     )
     .unwrap();
     let out = read_all(&sink);
-    assert!(matches!(out[0], FromReader::Checked { .. }), "{out:?}");
+    assert!(
+        out.iter().any(|f| matches!(f, FromReader::Checked { .. })),
+        "{out:?}"
+    );
     let answered = answers(&out);
     assert_eq!(answered[0]["answer"]["answer"], "network_rules");
     assert_eq!(
         answered[0]["answer"]["rules"]["finality"]["finality"],
         "checkpoint"
     );
-    assert_eq!(why(answered[1]), "movement_not_read");
+    // The fake's metadata is not the real one, so no layout of events can be built from it: nothing is read.
+    assert_eq!(why(answered[1]), "layout_failed");
 }
 
 // verifies: DEC-28

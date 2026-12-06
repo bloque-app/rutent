@@ -7,9 +7,8 @@
 //! it found ([`FromReader::Checked`]); failing, it logs why and stays up **refusing**: every question is answered
 //! unreadable with the failed check's label, which settles nothing and grades nothing down (ADR-0007 as amended).
 //!
-//! Once checked it answers `network_rules`. A `movement_status` or `movement_of` question is answered unreadable
-//! (`movement_not_read`) until the rows that read and decode finalised transfers land; the answer is honest, never a
-//! guess.
+//! Once checked it answers `network_rules`, and `movement_status` and `movement_of` from the finalised blocks it reads
+//! ([`crate::read`]); what it can't stand behind it answers unreadable, with a label, never a guess.
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -24,8 +23,10 @@ use rutent_contracts::reader::{
 };
 use rutent_reader_host::wire::{FromReader, ToReader, read_frame};
 
+use crate::events::Layout;
 use crate::link::Link;
 use crate::pins::{self, METADATA, PINS};
+use crate::read::{Chain, WINDOW};
 use crate::startup::{self, Expected, Node, Refusal};
 use crate::state::{self, Sealer};
 
@@ -171,15 +172,14 @@ fn answer_to(
     start: &Start,
     question: &ReaderQuestion,
     standing: &Result<GenesisHash, &'static str>,
+    movement: impl FnOnce(&Asked) -> Answered,
 ) -> ReaderAnswer {
     let answer = match (standing, &question.asked) {
         (Err(why), _) => Answered::Unreadable { why: reason(why) },
         (Ok(genesis), Asked::NetworkRules(_)) => Answered::NetworkRules {
             rules: rules(genesis.clone()),
         },
-        (Ok(_), _) => Answered::Unreadable {
-            why: reason("movement_not_read"),
-        },
+        (Ok(_), asked) => movement(asked),
     };
     ReaderAnswer {
         request: question.request.clone(),
@@ -261,6 +261,7 @@ fn serve_inner<N: Node>(
     };
 
     let mut node = None;
+    let mut chain = None;
     let standing = match precheck(&start, settings.now) {
         Err((label, line)) => {
             link.log(line);
@@ -271,8 +272,16 @@ fn serve_inner<N: Node>(
                 link.log(format!("the light client did not start: {why}"));
                 Err("client_failed")
             }
-            Ok((mut up, expected)) => match startup::check(&mut up, &expected) {
-                Ok(()) => {
+            Ok((mut up, expected)) => match startup::check_metadata(&mut up, &expected) {
+                Ok(metadata) => {
+                    // The layout is built from the bytes that passed the pin, and from nothing else.
+                    chain = match Layout::from_metadata(&metadata, &expected.metadata_sha256) {
+                        Ok(layout) => Some(Chain::new(layout, WINDOW)),
+                        Err(e) => {
+                            link.log(format!("the pinned metadata can't be decoded: {e}"));
+                            None
+                        }
+                    };
                     node = Some(up);
                     let genesis = GenesisHash::new(expected.genesis_hash.clone())
                         .expect("a pinned genesis is canonical");
@@ -297,7 +306,21 @@ fn serve_inner<N: Node>(
         let wait = next_save.saturating_duration_since(Instant::now());
         match asked.recv_timeout(wait) {
             Ok(question) => {
-                let reply = answer_to(&start, &question, &standing);
+                let reply = answer_to(&start, &question, &standing, |asked| {
+                    match (chain.as_mut(), node.as_mut()) {
+                        (Some(chain), Some(node)) => {
+                            chain.answer(node, asked).unwrap_or_else(|line| {
+                                link.log(line);
+                                Answered::Unreadable {
+                                    why: reason("blocks_unreadable"),
+                                }
+                            })
+                        }
+                        _ => Answered::Unreadable {
+                            why: reason("layout_failed"),
+                        },
+                    }
+                });
                 let body = serde_json::to_value(&reply).map_err(io::Error::other)?;
                 link.send(&FromReader::Answer { answer: body })?;
             }

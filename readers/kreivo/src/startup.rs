@@ -18,9 +18,32 @@ pub trait Node {
     fn genesis_hash(&mut self) -> Result<String, String>;
     /// The runtime metadata at the chain's finalised block, as its raw bytes, or why it could not say.
     fn metadata(&mut self) -> Result<Vec<u8>, String>;
+    /// The hash of the chain's latest **finalised** block, `0x` and 64 lower-case hex characters, or why it could not
+    /// say. Only the reading of movements (`read.rs`) asks it; a node that can't read blocks says so.
+    fn finalized_head(&mut self) -> Result<String, String> {
+        Err("this node does not read blocks".to_owned())
+    }
+    /// The block with the given hash: its number, its parent's hash, its extrinsics as the body carries them and the
+    /// raw value of `System.Events` at it. A block the client cannot give is an error, never an empty block.
+    fn block(&mut self, _hash: &str) -> Result<Block, String> {
+        Err("this node does not read blocks".to_owned())
+    }
     /// The client's database as smoldot serialises it, to be reduced to its peers and runtime hint and saved
     /// ([`crate::state`]), or why it could not say.
     fn database(&mut self) -> Result<String, String>;
+}
+
+/// A block as the light client gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Block {
+    /// Its number.
+    pub number: u64,
+    /// Its parent's hash.
+    pub parent: String,
+    /// The body's extrinsics, each its own bytes.
+    pub extrinsics: Vec<Vec<u8>>,
+    /// The raw value of `System.Events` at this block.
+    pub events: Vec<u8>,
 }
 
 /// What the reader was written against.
@@ -108,6 +131,11 @@ impl std::error::Error for Refusal {}
 
 /// Runs the checks, genesis first: the metadata of a chain that is not Kreivo's is never read.
 pub fn check(node: &mut impl Node, expected: &Expected) -> Result<(), Refusal> {
+    check_metadata(node, expected).map(|_| ())
+}
+
+/// [`check`], giving the metadata's bytes that passed: the decoding of events is built from those, never from others.
+pub fn check_metadata(node: &mut impl Node, expected: &Expected) -> Result<Vec<u8>, Refusal> {
     let genesis = node.genesis_hash().map_err(Refusal::Unchecked)?;
     if genesis != expected.genesis_hash {
         return Err(Refusal::WrongGenesis { found: genesis });
@@ -121,5 +149,5 @@ pub fn check(node: &mut impl Node, expected: &Expected) -> Result<(), Refusal> {
             pinned: expected.pinned.clone(),
         });
     }
-    Ok(())
+    Ok(metadata)
 }
