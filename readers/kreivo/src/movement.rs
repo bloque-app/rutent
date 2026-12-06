@@ -2,6 +2,10 @@
 //! transfers the reader has read from **finalised** blocks. Reading and decoding them is a later row's; this module
 //! only decides, so the rules are tested without a node.
 //!
+//! Spellings are the caller's to hold: it hands in only canonical transaction hashes and addresses
+//! ([`crate::address`]), and refuses a question or a report in another spelling before it asks this module. A
+//! non-canonical spelling is refused, never answered "no movement": it would read as a transfer that never happened.
+//!
 //! The caller hands over only transfers of finalised blocks, in the network's order (block, extrinsic, event): a
 //! transfer that is not final is never in the list, so no answer here can rest on one.
 //!
@@ -25,7 +29,9 @@ pub struct Transfer {
     pub id: Id,
     /// The hash of the extrinsic it happened in, `0x` and 64 lower-case hexadecimal characters.
     pub transaction: String,
-    /// Its position among the transfers of that extrinsic, counted from zero.
+    /// The event's position among **all** the events of that extrinsic, transfers or not, counted from zero: the
+    /// contract's "own logs" (`PublicTransaction::log_position`). Not its place among the extrinsic's transfers: an
+    /// event of another kind ahead of it still counts.
     pub position: u32,
     /// The asset, by its id on the network.
     pub asset: Id,

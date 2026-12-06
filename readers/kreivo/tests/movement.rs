@@ -247,3 +247,27 @@ fn an_ambiguous_answer_names_at_most_the_cap_and_says_there_are_more() {
     assert_eq!(candidates.unwrap().len(), MOST_CANDIDATES);
     assert!(more);
 }
+
+// verifies: DEC-28
+#[test]
+fn a_log_position_counts_every_event_of_the_extrinsic_not_only_its_transfers() {
+    // Events 0 to 2 of the extrinsic are not transfers (fees, say); the transfer is its event 3.
+    let ts = [transfer(7, 1, 3, "500", "holding", "alice")];
+    let (asset, amt) = (id("100"), amount("500"));
+    let third = report(1, Some(3));
+    let ask = Ask {
+        asset: &asset,
+        amount: &amt,
+        to: None,
+        from: None,
+        reported: Some(&third),
+    };
+    assert_eq!(answer(&ask, &ts).0.as_deref(), Some("100-1-7"));
+    // Counted among the transfers alone it would be position 0, which is not where the event is.
+    let first = report(1, Some(0));
+    let ask = Ask {
+        reported: Some(&first),
+        ..ask
+    };
+    assert_eq!(answer(&ask, &ts), (None, None, false));
+}
