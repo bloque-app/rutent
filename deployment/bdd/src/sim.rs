@@ -45,7 +45,7 @@ const BENEFICIARY_PARTY: &str = "beneficiary-party";
 const CUSTOMER_ACCOUNT: &str = "acct-1";
 const BENEFICIARY_ACCOUNT: &str = "dest-acct";
 /// The module interface's version a declaration names.
-const INTERFACE_VERSION: &str = "6.0.0";
+const INTERFACE_VERSION: &str = "7.0.0";
 
 /// `bytes` in unpadded base64url, as the contracts write a key and a signature.
 fn base64url(bytes: &[u8]) -> String {
@@ -313,7 +313,7 @@ impl Sim<'_> {
     fn declaration(&self, version: &str) -> Value {
         let mut destinations = vec![json!({
             "name": "rail", "scheme": "https", "host": format!("rail.{}.example", self.provider),
-            "port": 443, "addresses": "public",
+            "port": 443, "response_cap_bytes": 1048576, "addresses": "public",
         })];
         let mut operations = vec![
             json!({ "name": BEGIN, "destinations": [], "secrets": [] }),
@@ -324,7 +324,7 @@ impl Sim<'_> {
             let chain = format!("chain-{}", self.bank());
             destinations.push(json!({
                 "name": chain, "scheme": "https", "host": format!("{}.chain.example", self.bank()),
-                "port": 443, "addresses": "public",
+                "port": 443, "response_cap_bytes": 1048576, "addresses": "public",
             }));
             operations.push(json!({ "name": CHAIN, "destinations": [chain], "secrets": [] }));
         }
@@ -338,6 +338,7 @@ impl Sim<'_> {
                 "destinations": destinations,
                 "secrets": [CREDENTIAL],
                 "calls": [],
+                "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
                 "statement_key": self.statement_key,
             },
         })

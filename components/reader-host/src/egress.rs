@@ -27,13 +27,13 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use rutent_contracts::module_interface::{
     Addresses, Declaration, Destination, Host, Identifier, Name, Outside, OutsideOperation,
-    PublicAddresses, SPECIAL_PURPOSE, Sandboxed, Scheme, Time,
+    PublicAddresses, SPECIAL_PURPOSE, Sandboxed, Scheme, StateBounds, Time,
 };
 use rutent_contracts::reader::{TrustRule, VERSION};
 use rutent_prov::egress::{
@@ -231,6 +231,9 @@ fn declaration(config: &ReaderConfig) -> Option<Declaration> {
             host: Host::new(endpoint.host)?,
             port: NonZeroU16::new(endpoint.port)?,
             addresses: Addresses::Public(PublicAddresses::Public),
+            // A reader's connection is relayed as a stream, never as a response body handed over whole: the cap a
+            // declaration now carries is the relay window the connection already holds.
+            response_cap_bytes: NonZeroU32::new(u32::try_from(RELAY_WINDOW).ok()?)?,
         });
     }
     Some(Declaration {
@@ -249,6 +252,11 @@ fn declaration(config: &ReaderConfig) -> Option<Declaration> {
             destinations,
             secrets: Vec::new(),
             calls: Vec::new(),
+            sensitive_response_headers: Vec::new(),
+            state: StateBounds {
+                max_keys: 0,
+                max_bytes: 0,
+            },
             statement_key: config.statement_key.clone(),
         },
     })
