@@ -31,6 +31,7 @@ on:
       - "f-030/t-030-09*"
       # T-030-16: its parts change the core host and the scenarios the deployment runs; #454 never ran this job.
       - "f-030/t-030-16*"
+      - "f-030/t-030-10*"
       - "f-030/t-030-08*"
       # The supervisor's kill race (restart.rs), which only this job sees.
       - "f-030/restart-kill-race"
@@ -215,11 +216,26 @@ jobs:
           cargo build --release --locked --manifest-path deployment/Cargo.toml
           cargo test --locked --manifest-path deployment/Cargo.toml --no-run
 
+      # T-030-10 (1): a cgroup v2 subtree for each deployment, delegated to the runner's user, as ci.yml's step does for
+      # the providers' cgroup test: the memory, cpu and pids controllers on, a leaf `ci` for the steps' shells (cgroup
+      # v2 lets a process move only where its writer owns the common ancestor's `cgroup.procs`, so the core hosts, started
+      # from a step's shell, can move themselves into a leaf of their own beside it), and a directory for each deployment
+      # (`make --cgroup`). Each step that starts or restarts a process enters `ci` first.
+      - name: A delegated cgroup subtree for each deployment (T-030-10)
+        run: |
+          root=/sys/fs/cgroup/rutent-deployments
+          echo "+memory +cpu +pids" | sudo tee /sys/fs/cgroup/cgroup.subtree_control > /dev/null
+          sudo mkdir -p "$root/ci" "$root/test" "$root/production"
+          echo "+memory +cpu +pids" | sudo tee "$root/cgroup.subtree_control" > /dev/null
+          sudo chown -R "$(id -u):$(id -g)" "$root"
+          echo "CGROUP_ROOT=$root" >> "$GITHUB_ENV"
+
       # T-030-09: two deployments side by side, the test deployment's identity (RUN, which every other test uses) and
       # production's (RUN_PRODUCTION, on ports of its own), each with its own name, keys and key store, and each holding
       # the other apart (REQ-PRT-1).
       - name: The deployments, made and up
         run: |
+          echo $$ | sudo tee "$CGROUP_ROOT/ci/cgroup.procs" > /dev/null
           standalone=deployment/target/release/rutent-standalone
           make() {
             "$standalone" make "$1" --name "$2" --ports "$3" \
@@ -232,8 +248,8 @@ jobs:
               --stm-program-elf "$BUILD/elf/stm.elf" \
               "${@:4}"
           }
-          make "$RUN" rutent-test 18440 --listed-reader invalid-evm-pool
-          make "$RUN_PRODUCTION" rutent-production 18540
+          make "$RUN" rutent-test 18440 --listed-reader invalid-evm-pool --cgroup "$CGROUP_ROOT/test"
+          make "$RUN_PRODUCTION" rutent-production 18540 --cgroup "$CGROUP_ROOT/production"
           "$standalone" identity "$RUN" > "$RUNNER_TEMP/identity-test.json"
           "$standalone" identity "$RUN_PRODUCTION" > "$RUNNER_TEMP/identity-production.json"
           "$standalone" hold-apart "$RUN" "$RUNNER_TEMP/identity-production.json"
@@ -247,6 +263,7 @@ jobs:
       - name: The tests against the deployment
         run: |
           set -o pipefail
+          echo $$ | sudo tee "$CGROUP_ROOT/ci/cgroup.procs" > /dev/null
           echo "deployment run ${GITHUB_RUN_ID}, attempt ${GITHUB_RUN_ATTEMPT}" | tee "$OUT/deployment-tests.txt"
           RUTENT_STANDALONE="$RUN" RUTENT_STANDALONE_OTHER="$RUN_PRODUCTION" RUTENT_RELEASE_MANIFEST="$MANIFEST" \
             cargo test --locked --manifest-path deployment/Cargo.toml -- --test-threads=1 2>&1 | tee -a "$OUT/deployment-tests.txt"

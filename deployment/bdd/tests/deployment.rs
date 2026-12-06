@@ -104,6 +104,73 @@ fn deployments_processes_start_from_the_release_binaries_alone() {
     assert!(leads("reader-host", "rutent-reader-host"));
 }
 
+/// The cgroup v2 directory `pid` is in, by `/proc/PID/cgroup`, on the usual mount.
+fn cgroup_of(pid: u32) -> PathBuf {
+    let text =
+        std::fs::read_to_string(format!("/proc/{pid}/cgroup")).expect("the process's cgroup");
+    let path = text
+        .lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .expect("a cgroup v2 line");
+    PathBuf::from("/sys/fs/cgroup").join(path.trim_start_matches('/'))
+}
+
+/// The core host runs in a cgroup of its own under the subtree the deployment's workflow delegated (`make --cgroup`,
+/// `T-030-10`), the subtree turns the memory, cpu and pids controllers on for its children, and each provider's process
+/// the platform has started sits in a cgroup beside it, under the same subtree, with the platform's memory bound.
+// verifies: NFR-3
+#[test]
+fn core_host_and_its_providers_run_in_cgroups_under_the_delegated_subtree() {
+    let deployment = Deployment::from_env();
+    deployment.up();
+    let live = deployment.live_processes();
+    let (_, host) = live
+        .iter()
+        .find(|(name, _)| name == "core-host")
+        .expect("core-host isn't running");
+    let host_cgroup = cgroup_of(*host);
+    assert_eq!(
+        host_cgroup.file_name().and_then(|f| f.to_str()),
+        Some("host"),
+        "the core host isn't in the leaf `host` of a delegated subtree: {}",
+        host_cgroup.display()
+    );
+    let root = host_cgroup.parent().expect("a subtree");
+    let controls =
+        std::fs::read_to_string(root.join("cgroup.subtree_control")).expect("its controllers");
+    for controller in ["memory", "cpu", "pids"] {
+        assert!(
+            controls.split_whitespace().any(|c| c == controller),
+            "the subtree {} doesn't turn {controller} on: {controls}",
+            root.display()
+        );
+    }
+    // Each provider's process, if the platform has started one, is in a cgroup of its own under the same subtree.
+    for (name, pid) in &live {
+        let (path, _) = executable(*pid);
+        if !path.to_string_lossy().contains("rutent-wasm-provider") {
+            continue;
+        }
+        let own = cgroup_of(*pid);
+        assert_eq!(
+            own.parent(),
+            Some(root),
+            "{name}'s provider {pid} is in {}",
+            own.display()
+        );
+        assert_ne!(
+            own, host_cgroup,
+            "{name}'s provider shares the host's cgroup"
+        );
+        let bound = std::fs::read_to_string(own.join("memory.max")).expect("its memory bound");
+        assert_ne!(
+            bound.trim(),
+            "max",
+            "{name}'s provider {pid} has no memory bound"
+        );
+    }
+}
+
 /// The names of the dependencies a manifest's `[dependencies]`, `[dev-dependencies]` and `[build-dependencies]`
 /// tables name.
 fn dependencies(manifest: &str) -> Vec<String> {

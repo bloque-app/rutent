@@ -94,6 +94,11 @@ pub struct Plan {
     /// exercises Core's link to the reader host. A run made without it lists no reader.
     #[serde(default)]
     pub listed_evm_reader: bool,
+    /// The cgroup v2 subtree the core host bounds each provider's process under (`T-030-10`, `--cgroup`), delegated to
+    /// the host's user by the deployment's workflow (or by the operator, with `Delegate=yes`). A run made without it
+    /// writes `"none"`, which F-030's notes hold as a finding for a test or production deployment.
+    #[serde(default)]
+    pub cgroup: Option<PathBuf>,
 }
 
 /// A run's directory.
