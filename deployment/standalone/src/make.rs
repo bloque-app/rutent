@@ -514,6 +514,8 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         for permission in [
             "change:grant",
             "change:accept_module",
+            // After a kill the platform holds a provider's releases until the operator confirms them (`T-013-11`).
+            "change:confirm_releases",
             "change:withdraw_release",
             "change:revoke_release",
             "change:declare_exploited",
