@@ -238,7 +238,27 @@ The module lives outside this repository (`DEC-23`). What this repository record
   `Withdrawal`; take the contract's word when reading the module's advertisement.
 - **Arrival notices.** One per credit, under a stable reference. Each names the customer's destination
   (`DepositDestination`) where a record was set for that holder and asset, and none otherwise, so the deposit goes to
-  its holder. Where the records live is `T-031-01`'s design; until then the module keeps its own per holder and asset.
+  its holder. Where the records live is `T-031-01`'s design (below).
 - **Residual: no payout path from the deposit wallets in v0.** Value cannot leave a public network through this
   provider. A payout at a public end goes through another provider's path. Closing it needs a provider that signs
   and sends transfers out of a holding account, which is a later row, not `M4`'s.
+
+## T-031-01, the reserve names the deposit's destination: what the module does, and what waits
+
+The module lives outside this repository (`DEC-23`); this repository records its design and what is left. Core's half is
+`T-020-50`: the filing takes the destination an arrival notice names, in place of the holder rule.
+
+- **The records live in the reserve.** One per customer and asset: the account the deposit goes to, who set it and for
+  whom (`REQ-AUZ-9`). They are kept with the reserve's own books, so a restart forgets none. A backend that keeps
+  nothing between runs leaves the reserve naming none after a restart, until each is set again; the deposit goes to its
+  holder meanwhile (`REQ-ORD-24`).
+- **Who may set one.** Only an identity the reserve was told is the integrator's or the operator's. The record's setter
+  is that identity, never a name the caller gives, and a customer sets none for itself through the reserve. How the
+  integrator or the operator reaches the reserve to set one (an operator call or an integrator's request, and which
+  credential it carries) is the deployment's, and `T-030-02`'s run puts it in front of the module.
+- **A reserve that never declared automatic deposits** sets none and names none: no deposit of it starts a route on an
+  automatic deposit (`REQ-CAT-6`), so there is nothing for a destination to direct.
+- **Left, by the row's own split.** The run of the three named scenarios against the deployment, on a test network
+  first, waits on `T-030-02`: a *(partial)* follow-up. The module-side tests (set and recorded with who set it for
+  whom, refused for another identity, refused where not declared, names none for another holder, kept across a restart)
+  run in the module's own suites against the conformance stand-in.
