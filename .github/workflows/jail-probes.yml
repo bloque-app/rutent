@@ -126,7 +126,8 @@ jobs:
           loaded="$RUNNER_TEMP/rutent"
           sed -e "s|^@{rutent_bin} = .*\$|@{rutent_bin} = $bin|" \
               -e "s|^\(@{rutent_jailed} = .*\)\$|\1 @{rutent_bin}/rutent-jail-probe|" \
-              -e "s|^\(@{rutent_readers} = .*\)\$|\1 @{rutent_bin}/rutent-jail-probe|" "$shipped" > "$loaded"
+              -e "s|^\(@{rutent_readers} = .*\)\$|\1 @{rutent_bin}/rutent-jail-probe @{rutent_bin}/rutent-wasm-provider|" \
+              "$shipped" > "$loaded"
           # Exactly those three lines differ, each once.
           changed=$(diff "$shipped" "$loaded" | grep -E '^[<>] ' || true)
           echo "$changed"
@@ -151,7 +152,9 @@ jobs:
           grep -q '^test core_host_itself_cannot_create_a_user_namespace_under_its_profile \.\.\.' "$RUNNER_TEMP/under-profile.txt"
           grep -q '^test result: ok\. 2 passed; 0 failed' "$RUNNER_TEMP/under-profile.txt"
       # T-030-10 (2): the same two tests under the reader host's profile, whose jail executes the readers' path
-      # (`@{rutent_readers}`, the probe added above).
+      # (`@{rutent_readers}`, to which the loaded copy adds the probe and, for the test's own provider-start check, the
+      # provider binary, which a reader host never runs). The test named `core_host_itself_...` is profile-generic: here
+      # it shows the reader host itself refused a user namespace.
       - name: The probes under the reader host's profile
         shell: bash
         env:
