@@ -81,6 +81,8 @@ fn reader_host(run: &Run, plan: &Plan) -> Result<Managed, Failed> {
     ] {
         args.extend(pair);
     }
+    // The deployment's test reads each link's line (`T-030-07` (2)); the host logs them only when asked.
+    args.push("--log-links".into());
     Ok(Managed {
         name: READER_HOST,
         program: plan.bin.join("rutent-reader-host"),

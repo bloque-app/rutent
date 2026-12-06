@@ -32,6 +32,8 @@ on:
       - "f-030/t-030-08*"
       # The supervisor's kill race (restart.rs), which only this job sees.
       - "f-030/restart-kill-race"
+      # The reader host logs a link only when asked (T-030-07 (2) review M1): this job asks.
+      - "f-030/reader-host-quiet-links"
       # T-032-05: the scenarios T-032-02 couldn't run, and its notes' table the suite test reads.
       - "f-032/t-032-05*"
       - "m*"
