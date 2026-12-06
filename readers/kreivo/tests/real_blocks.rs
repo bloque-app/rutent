@@ -21,9 +21,7 @@ fn hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-// verifies: DEC-28
-#[test]
-fn real_blocks_decode_to_the_transfers_their_file_expects() {
+fn main() {
     let Ok(path) = std::env::var("KREIVO_REAL_BLOCKS") else {
         eprintln!("KREIVO_REAL_BLOCKS is not set: no real block was read");
         return;

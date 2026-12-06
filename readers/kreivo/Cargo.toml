@@ -37,6 +37,11 @@ parity-scale-codec = { version = "3", features = ["derive"] }
 scale-value = "0.18.2"
 scale-info = { version = "2.11.6", default-features = false, features = ["std"] }
 
+[[test]]
+# Not a `#[test]`: it reads real blocks only where `KREIVO_REAL_BLOCKS` names them, so it carries no verification tag.
+name = "real_blocks"
+harness = false
+
 [features]
 # Hooks for tests that would loosen a check if the binary had them: the binary is built without it.
 test-hooks = []
