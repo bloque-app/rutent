@@ -7,12 +7,20 @@
 
 use rutent_deployment_bdd::Deployment;
 
-fn held(deployment: &Deployment, acceptance: &str) -> bool {
+/// The trail's entries about the reserve's release 1.0.0 being accepted: by their content, as `done` carries the
+/// change's debug text and no id the log holds.
+fn acceptances(deployment: &Deployment, provider: &str) -> Vec<String> {
     let permission = deployment.grant_the_trail();
     deployment
         .read_the_trail(&permission)
         .iter()
-        .any(|entry| entry.to_string().contains(acceptance))
+        .map(|entry| entry["entry"].to_string())
+        .filter(|text| {
+            text.contains(provider)
+                && text.contains("1.0.0")
+                && text.to_lowercase().contains("accept")
+        })
+        .collect()
 }
 
 // verifies: REQ-OPS-4
@@ -42,15 +50,13 @@ fn simulated_reserve_is_granted_admitted_and_accepted_over_the_transport_and_sur
     );
     let admitted = reserve.admit("1.0.0");
     assert!(admitted["done"].is_object(), "the admission: {admitted}");
+    let before = acceptances(&deployment, "sim-reserve").len();
     let accepted = reserve.accept("1.0.0");
     assert!(accepted["done"].is_string(), "the acceptance: {accepted}");
-    let acceptance = accepted["done"]
-        .as_str()
-        .expect("the acceptance")
-        .to_owned();
+    let held = acceptances(&deployment, "sim-reserve");
     assert!(
-        held(&deployment, &acceptance),
-        "the acceptance isn't in the trail before the restart"
+        held.len() > before,
+        "the acceptance isn't in the trail: {held:#?}"
     );
 
     // The core host starts again on the log that holds the grant, the advertisement, the admission and the acceptance:
@@ -62,8 +68,9 @@ fn simulated_reserve_is_granted_admitted_and_accepted_over_the_transport_and_sur
         deployment.transport_listens(),
         "the core host didn't come back on a log holding an accepted release"
     );
-    assert!(
-        held(&deployment, &acceptance),
-        "the acceptance {acceptance} is not in the trail after the restart"
+    assert_eq!(
+        acceptances(&deployment, "sim-reserve"),
+        held,
+        "the acceptance is not in the trail as it was before the restart"
     );
 }
