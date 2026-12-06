@@ -10,11 +10,11 @@ mod snapshot_support;
 use std::collections::BTreeMap;
 
 use intake_support::*;
-use rounds_support::{Sim, customer};
+use rounds_support::{Sim, customer, signed_terms};
 use rutent_contracts::core_internal::OrderRefusalClass;
 use rutent_core_orch::intake::{OrderRequest, Status, Told};
 use serde_json::Value;
-use snapshot_support::{RESERVE, catalogue_with};
+use snapshot_support::{RESERVE, catalogue_with, deposit_tuple};
 
 /// An input the reserve's deposit terms require here beside the beneficiary's address, which intake sets from the
 /// order's destination: one only the order itself can carry.
@@ -32,6 +32,17 @@ fn unpriced() -> Env {
     }));
     env.prices.clear();
     env
+}
+
+/// The simulated providers, the reserve's deposit stating its terms: a tuple asked at its smallest band is priced from
+/// signed terms alone (the review of #453, M1).
+fn with_terms(env: &mut Env) -> Sim {
+    let mut sim = env.sim();
+    sim.terms.insert(
+        RESERVE.into(),
+        signed_terms(&deposit_tuple(RESERVE), "0", "0", "1"),
+    );
+    sim
 }
 
 /// A request under `request` carrying the memo.
@@ -62,7 +73,7 @@ fn deposits(sim: &Sim) -> Vec<(String, Option<String>)> {
 #[test]
 fn tuple_needing_the_orders_inputs_is_priced_with_them_and_the_route_quoted() {
     let mut env = unpriced();
-    let mut sim = env.sim();
+    let mut sim = with_terms(&mut env);
     env.quoted(&mut sim, &with_memo("client-req-1"));
     let asked = deposits(&sim);
     assert_eq!(asked.len(), 2, "priced, then confirmed: {asked:?}");

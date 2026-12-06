@@ -29,6 +29,17 @@ fn env() -> Env {
     )
 }
 
+/// The simulated providers, the reserve's deposit stating its terms with every answer: a flat fee of nothing, as the
+/// sim's deposits charge unless a test sets another (a tuple asked at its smallest band is priced from signed terms alone).
+fn with_terms(env: &mut Env) -> Sim {
+    let mut sim = env.sim();
+    sim.terms.insert(
+        RESERVE.into(),
+        signed_terms(&deposit_tuple(RESERVE), "0", "0", "1"),
+    );
+    sim
+}
+
 fn refresh(env: &mut Env, sim: &mut Sim, book: &mut PriceBook) -> Vec<Refreshed> {
     let mut parts = Parts {
         catalogue: &mut env.catalogue,
@@ -65,8 +76,14 @@ fn the_deposit(refreshed: &[Refreshed]) -> &Refreshed {
 #[test]
 fn granted_tuple_is_priced_from_its_providers_signed_dry_run() {
     let mut env = env();
-    let mut sim = env.sim();
+    let mut sim = with_terms(&mut env);
     sim.deposit_fees.insert(RESERVE.into(), 7);
+    // Its signed terms state the formula, a flat fee of 7: a deposit is asked at its smallest band, so only the terms
+    // say what it charges at another amount.
+    sim.terms.insert(
+        RESERVE.into(),
+        signed_terms(&deposit_tuple(RESERVE), "7", "0", "1"),
+    );
     // Asked at its smallest band, one unit: reporting gross, its fee is within what it gives out.
     sim.gross.insert(RESERVE.into());
     let mut book = PriceBook::new(DAY);
@@ -99,12 +116,55 @@ fn granted_tuple_is_priced_from_its_providers_signed_dry_run() {
     assert_eq!(abouts[0].transaction, abouts[1].transaction);
 }
 
+/// A provider charging in proportion to the amount is priced from the formula its signed terms state, not from the fee
+/// it quoted at the smallest band, which would be that fee, flat, for every amount in the band.
+// verifies: REQ-QTE-1, REQ-QTE-3
+#[test]
+fn proportional_fee_is_priced_from_the_signed_terms() {
+    let mut env = env();
+    let mut sim = with_terms(&mut env);
+    sim.deposit_fees.insert(RESERVE.into(), 1);
+    sim.terms.insert(
+        RESERVE.into(),
+        signed_terms(&deposit_tuple(RESERVE), "0", "1", "100"),
+    );
+    sim.gross.insert(RESERVE.into());
+    let mut book = PriceBook::new(DAY);
+    let refreshed = refresh(&mut env, &mut sim, &mut book);
+    assert!(the_deposit(&refreshed).outcome.is_ok(), "{refreshed:?}");
+    let prices = book.current(&now(&env));
+    assert_eq!(prices.len(), 1);
+    assert_eq!(prices[0].fee.flat.as_str(), "0");
+    assert_eq!(
+        serde_json::to_value(&prices[0].fee).unwrap()["proportional"],
+        serde_json::json!({ "numerator": "1", "denominator": "100" })
+    );
+}
+
+/// An answer with no signed terms prices a tuple asked at its smallest band from nothing: its fee at that amount, taken
+/// flat, would be the band minimum's fee for every amount (the review of #453, M1).
+// verifies: REQ-QTE-1, REQ-QTE-3
+#[test]
+fn tuple_asked_at_its_smallest_band_with_no_signed_terms_is_quoted_from_nothing() {
+    let mut env = env();
+    let mut sim = env.sim();
+    sim.deposit_fees.insert(RESERVE.into(), 1);
+    sim.gross.insert(RESERVE.into());
+    let mut book = PriceBook::new(DAY);
+    let refreshed = refresh(&mut env, &mut sim, &mut book);
+    assert_eq!(
+        the_deposit(&refreshed).outcome,
+        Err(NotRefreshed::Unpriceable)
+    );
+    assert!(book.current(&now(&env)).is_empty());
+}
+
 /// A tuple whose provider answers nothing is quoted from nothing.
 // verifies: REQ-QTE-1
 #[test]
 fn tuple_with_no_valid_dry_run_answer_is_quoted_from_nothing() {
     let mut env = env();
-    let mut sim = env.sim();
+    let mut sim = with_terms(&mut env);
     sim.silent.insert(RESERVE.into());
     let mut book = PriceBook::new(DAY);
     let refreshed = refresh(&mut env, &mut sim, &mut book);
@@ -118,7 +178,7 @@ fn tuple_with_no_valid_dry_run_answer_is_quoted_from_nothing() {
 #[test]
 fn dry_run_answer_the_log_cant_attribute_to_its_provider_is_not_quoted_from() {
     let mut env = env();
-    let mut sim = env.sim();
+    let mut sim = with_terms(&mut env);
     sim.wrong_key.insert(RESERVE.into());
     let mut book = PriceBook::new(DAY);
     let refreshed = refresh(&mut env, &mut sim, &mut book);
@@ -150,7 +210,11 @@ fn dry_run_answer_signed_by_another_granted_provider_is_not_quoted_from() {
         false,
         100,
     );
-    let mut sim = env.sim();
+    let mut sim = with_terms(&mut env);
+    sim.terms.insert(
+        SIBLING.into(),
+        signed_terms(&deposit_tuple(SIBLING), "0", "0", "1"),
+    );
     sim.answer_as.insert(RESERVE.into(), SIBLING.into());
     let mut book = PriceBook::new(DAY);
     let refreshed = refresh(&mut env, &mut sim, &mut book);
@@ -173,7 +237,7 @@ fn dry_run_answer_signed_by_another_granted_provider_is_not_quoted_from() {
 #[test]
 fn dry_run_answer_about_another_transaction_of_its_provider_is_not_quoted_from() {
     let mut env = env();
-    let mut sim = env.sim();
+    let mut sim = with_terms(&mut env);
     sim.deposit_fees.insert(RESERVE.into(), 7);
     sim.gross.insert(RESERVE.into());
     let mut book = PriceBook::new(DAY);
@@ -204,7 +268,7 @@ fn dry_run_answer_about_another_transaction_of_its_provider_is_not_quoted_from()
 #[test]
 fn tuple_whose_dry_run_fails_is_quoted_from_its_last_valid_answer_and_then_from_nothing() {
     let mut env = env();
-    let mut sim = env.sim();
+    let mut sim = with_terms(&mut env);
     let mut book = PriceBook::new(DAY);
     assert!(
         the_deposit(&refresh(&mut env, &mut sim, &mut book))
@@ -234,7 +298,7 @@ fn tuple_whose_dry_run_fails_is_quoted_from_its_last_valid_answer_and_then_from_
 #[test]
 fn price_lapses_at_the_validity_window_before_its_answers_validity() {
     let mut env = env();
-    let mut sim = env.sim();
+    let mut sim = with_terms(&mut env);
     let mut book = PriceBook::new(600);
     assert!(
         the_deposit(&refresh(&mut env, &mut sim, &mut book))
@@ -253,7 +317,7 @@ fn price_lapses_at_the_validity_window_before_its_answers_validity() {
 #[test]
 fn tuple_whose_terms_require_inputs_isnt_refreshed() {
     let mut env = Env::new(catalogue(&[(RESERVE, "acme")], 100_000), false, 100);
-    let mut sim = env.sim();
+    let mut sim = with_terms(&mut env);
     let mut book = PriceBook::new(DAY);
     let refreshed = refresh(&mut env, &mut sim, &mut book);
     assert!(refreshed.is_empty(), "{refreshed:?}");

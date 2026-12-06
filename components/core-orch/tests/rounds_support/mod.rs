@@ -21,6 +21,7 @@ use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::Deployment;
 use rutent_contracts::provider_role::{
     Advertisement, EvidenceGrade, JUDGEMENT_SHAPE, PublicKey, RESULT_SHAPE, SafeInteger, Statement,
+    TERMS_SHAPE,
 };
 use rutent_contracts::router_api::{
     FeeFormula, Id, PolicyBounds, Request, Router, Timestamp, TupleKey, Version,
@@ -221,6 +222,8 @@ pub struct Sim {
     pub overclaim: BTreeMap<String, u64>,
     /// Each provider's flat fee on its deposits, in place of `fees`, where set.
     pub deposit_fees: BTreeMap<String, u64>,
+    /// The signed terms a provider hands back in each accepted answer, where set (`signed_terms`).
+    pub terms: BTreeMap<String, Value>,
     /// Providers whose tuple reports gross: their answers give out all they took in, the fee within it.
     pub gross: BTreeSet<String>,
     /// Providers that refuse, finally.
@@ -247,6 +250,7 @@ impl Sim {
             fees: BTreeMap::new(),
             overclaim: BTreeMap::new(),
             deposit_fees: BTreeMap::new(),
+            terms: BTreeMap::new(),
             gross: BTreeSet::new(),
             refuse: BTreeSet::new(),
             silent: BTreeSet::new(),
@@ -310,6 +314,25 @@ pub fn answer(
     )
 }
 
+/// `tuple`'s provider's signed terms, its fee formula `flat` plus `numerator` over `denominator` of the amount.
+pub fn signed_terms(tuple: &TupleKey, flat: &str, numerator: &str, denominator: &str) -> Value {
+    let body = json!({
+        "tuple": tuple,
+        "fee": { "flat": flat, "proportional": { "numerator": numerator, "denominator": denominator } },
+    });
+    let bytes = sign(
+        envelope(
+            &deployment(),
+            TERMS_SHAPE,
+            tuple.provider.as_str(),
+            JOINED_AT,
+            body,
+        ),
+        &statements_key(tuple.provider.as_str(), 1),
+    );
+    serde_json::from_slice(&bytes).expect("a terms statement")
+}
+
 impl Providers for Sim {
     fn ask(&mut self, provider: &Id, question: &[u8]) -> Option<Vec<u8>> {
         let question: Value = serde_json::from_slice(question).unwrap();
@@ -352,6 +375,11 @@ impl Providers for Sim {
             self.refuse.contains(&provider),
         );
         let mut value = value;
+        if let Some(terms) = self.terms.get(&provider)
+            && value["statement"]["outcome"]["status"] == "dry_run_accepted"
+        {
+            value["statement"]["outcome"]["terms"] = terms.clone();
+        }
         if let Some(more) = self.overclaim.get(&provider)
             && operation["kind"] == "withdrawal"
             && let Some(out) = value["statement"]["outcome"]["amount_out"].as_str()

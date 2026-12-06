@@ -24,7 +24,7 @@ mod sandboxed {
         BEGIN, BOOK, Behaviour, CHAIN, Crash, Entry, Role, SETTLE, Simulated, Spec, kind_of,
         transaction_of,
     };
-    use rutent_contracts::provider_role::{Operation, Statement};
+    use rutent_contracts::provider_role::{FeeFormula, Operation, Proportion, Statement};
     use serde_json::{Value, json};
 
     wit_bindgen::generate!({ world: "sandboxed", path: "../../src/module/wit" });
@@ -180,7 +180,28 @@ mod sandboxed {
             .as_ref()
             .and_then(|b| b["script"].as_str())
             .and_then(|script| serde_json::from_str::<Behaviour>(script).ok())
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                // Where the world holds no script and names no deployment, a production world's such as the core host's,
+                // each dry run it accepts hands back its signed terms: a fee of nothing, flat and proportional, which
+                // Core prices a tuple asked at its smallest band from, and from nothing else (`T-030-16`, the review of
+                // #453, M1). Limited to the stand-in; the suite's worlds name a deployment and are answered as before.
+                let named = begun.as_ref().is_some_and(|b| b["deployment"].is_string());
+                if named {
+                    Behaviour::default()
+                } else {
+                    Behaviour {
+                        terms: Some(FeeFormula {
+                            flat: "0".to_owned(),
+                            proportional: Proportion {
+                                numerator: "0".to_owned(),
+                                denominator: "1".to_owned(),
+                            },
+                            maximum: None,
+                        }),
+                        ..Behaviour::default()
+                    }
+                }
+            });
         // The books of this process and the journal's differ: it was started after one that took entries, or an
         // entry it made was never written. The journal is the books.
         let length = begun
