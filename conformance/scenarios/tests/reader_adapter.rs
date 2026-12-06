@@ -149,6 +149,101 @@ fn network_whose_reader_does_not_start_is_raised_once_in_its_spell_citing_its_li
     assert_eq!(core.reader_raises().len(), 2, "a new spell, raised again");
 }
 
+/// A network whose reader was down when Core checked it is listed by Core's schedule once the reader is up, with no
+/// restart and no new listing decision: the check is asked again on a tick, the network goes on the catalogue's public
+/// list, and the operator was told once, in the spell, when it did not start (`T-030-17`; `REQ-CAT-22`, `DEC-28`).
+// verifies: REQ-CAT-22, DEC-28
+#[test]
+fn reader_that_comes_up_after_core_checked_it_is_listed_on_a_tick_without_a_restart() {
+    let (mut core, _, _) = bank_only();
+    let bank = bank();
+    let host = core.reader_service().address();
+    let nowhere = TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("a port");
+    core.move_reader_host(nowhere);
+    assert_eq!(
+        core.readers().standing(&bank),
+        Standing::NotStarted(NotStarted::Unread(Unreadable::Unreachable))
+    );
+    assert!(!core.catalogue().nodes().is_started_network(&bank));
+    assert_eq!(core.reader_raises().len(), 1, "told once");
+    // The reader host is up at the address the setting names now; nothing moved, no listing decided.
+    core.reader_host_comes_up_at(host);
+    core.tick();
+    assert_eq!(core.readers().standing(&bank), Standing::Started);
+    assert!(core.catalogue().nodes().is_started_network(&bank));
+    assert!(!core.catalogue().nodes().is_withheld_network(&bank));
+    assert_eq!(
+        core.reader_raises().len(),
+        1,
+        "nothing raised for the recovery"
+    );
+    // A network that started is never asked again.
+    core.advance(10_000);
+    assert!(core.recheck_readers().is_empty());
+}
+
+/// A reader that never comes up keeps its network unlisted, and Core asks it with a wait that doubles from five
+/// seconds to fifteen minutes: one attempt in each wait, however often the schedule ticks, each attempt named, and the
+/// operator told once (`T-030-17`).
+// verifies: REQ-CAT-22, DEC-28
+#[test]
+fn reader_that_never_comes_up_is_asked_again_at_most_once_in_each_growing_wait_and_raised_once() {
+    let (mut core, _, _) = bank_only();
+    let bank = bank();
+    let nowhere = TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("a port");
+    core.move_reader_host(nowhere);
+    let attempt = |core: &mut Core| core.recheck_readers();
+    let first = attempt(&mut core);
+    assert_eq!(
+        first
+            .iter()
+            .map(|a| (a.network.as_str(), a.attempt, a.started))
+            .collect::<Vec<_>>(),
+        [(bank.as_str(), 1, false)]
+    );
+    assert!(first[0].why.is_some(), "why it did not pass is named");
+    // Ticks inside the wait ask nothing.
+    for _ in 0..5 {
+        core.tick();
+    }
+    assert!(
+        attempt(&mut core).is_empty(),
+        "inside the first wait of five seconds"
+    );
+    // Each wait doubles, to the cap of fifteen minutes.
+    let mut wait = 5u64;
+    for n in 2..=12u32 {
+        core.advance(wait - 1);
+        assert!(
+            attempt(&mut core).is_empty(),
+            "attempt {n} is not due {} s in",
+            wait - 1
+        );
+        core.advance(1);
+        let tried = attempt(&mut core);
+        assert_eq!(
+            tried
+                .iter()
+                .map(|a| (a.attempt, a.started))
+                .collect::<Vec<_>>(),
+            [(n, false)],
+            "attempt {n} at {wait} s"
+        );
+        wait = (wait * 2).min(900);
+    }
+    assert_eq!(wait, 900, "the wait stops growing at fifteen minutes");
+    assert!(!core.catalogue().nodes().is_started_network(&bank));
+    assert_eq!(
+        core.reader_raises().len(),
+        1,
+        "raised once however often it was asked"
+    );
+}
+
 // verifies: REQ-CAT-22, DEC-28
 #[test]
 fn network_whose_reader_is_unreachable_does_not_start_and_cannot_be_listed() {

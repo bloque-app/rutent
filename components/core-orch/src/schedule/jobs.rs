@@ -227,6 +227,12 @@ pub trait Ports {
     fn refresh_prices(&mut self) -> Vec<crate::rounds::prices::Refreshed> {
         Vec::new()
     }
+    /// Asks the start-up check again of each listed network whose reader failed it, where its wait has passed
+    /// ([`crate::closing::readers::Readers::recheck`], `T-030-17`); each attempt. A deployment with no reader adapter of
+    /// its own (the scenario assembly) asks none.
+    fn recheck_readers(&mut self) -> Vec<crate::closing::readers::Rechecked> {
+        Vec::new()
+    }
     /// What the log took reaches the state machine.
     fn fed(&mut self);
 
@@ -1479,6 +1485,10 @@ impl Duties for Jobs<'_> {
 
     fn refresh_prices(&mut self) -> Vec<crate::rounds::prices::Refreshed> {
         self.ports.refresh_prices()
+    }
+
+    fn recheck_readers(&mut self) -> Vec<crate::closing::readers::Rechecked> {
+        self.ports.recheck_readers()
     }
 }
 
