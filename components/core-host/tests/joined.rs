@@ -579,3 +579,41 @@ fn rolled_back_release_leaves_the_one_in_force_across_a_restart() {
         rig::in_snapshot(&host)
     );
 }
+
+/// An incident's halt of publishing and upgrades (`REQ-OPS-3`, `T-033-01`'s halt runbook): the settings with the
+/// operator's `change:admit_release`, `change:accept_module` and `change:promote` taken out of the register, and the
+/// core host started again on them. What was in force stays in force across the restart (re-admission asks no
+/// permission), a new release is refused at its admission, the staged one can't be promoted, and the operator's
+/// withdrawal and revocation, which the incident needs, still work.
+// verifies: REQ-OPS-3
+#[test]
+fn halted_deployment_admits_and_promotes_nothing_and_keeps_what_is_in_force() {
+    let (mut deployment, mut host) = staged("joined-halted");
+    let staged = rig::admit(&mut host, &deployment, "1.1.0", false);
+    assert!(staged["done"].is_object(), "{staged}");
+    drop(host);
+    let halted = [
+        "change:admit_release",
+        "change:accept_module",
+        "change:promote",
+    ];
+    deployment.settings["registers"]["permissions"]
+        .as_array_mut()
+        .expect("the permissions")
+        .retain(|held| !halted.contains(&held["permission"].as_str().unwrap_or_default()));
+    let mut host = CoreHost::start(&deployment.settings()).expect("the halted host starts");
+    assert_eq!(
+        rig::in_force(&host).as_deref(),
+        Some("1.0.0"),
+        "{:?}",
+        rig::in_snapshot(&host)
+    );
+    let admitted = rig::admit(&mut host, &deployment, "1.2.0", false);
+    assert!(not_done(&admitted), "no release is admitted: {admitted}");
+    let promoted = of_version(&mut host, "promote", "1.1.0");
+    assert!(not_done(&promoted), "no release is promoted: {promoted}");
+    assert_eq!(rig::in_force(&host).as_deref(), Some("1.0.0"));
+    // What the incident needs stays: the staged release rolled back.
+    let rolled = of_version(&mut host, "roll_back", "1.1.0");
+    assert!(rolled["done"].is_object(), "{rolled}");
+}
