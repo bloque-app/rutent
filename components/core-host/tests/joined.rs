@@ -488,3 +488,84 @@ fn stored_release_whose_bytes_changed_is_held_at_start() {
     );
     assert_eq!(rig::in_force(&host), None, "{:?}", rig::in_snapshot(&host));
 }
+
+/// A deployment whose upgrades are staged, the staged release promotable at once (no window, no minimum of answers),
+/// and the core host started on it with the reserve joined and its first release admitted.
+fn staged(name: &str) -> (Deployment, CoreHost) {
+    let mut deployment = rig::deployment(name);
+    deployment.settings["platform"]["staging"] =
+        json!({ "staged": { "share_percent": 10, "window_seconds": 0, "minimum_operations": 0 } });
+    for permission in ["change:promote", "change:roll_back"] {
+        deployment.settings["registers"]["permissions"]
+            .as_array_mut()
+            .expect("the permissions")
+            .push(json!({ "acts": "operator-login", "permission": permission }));
+    }
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    rig::joined_and_admitted(&deployment, &mut host);
+    (deployment, host)
+}
+
+/// The operator's call of `version` of the reserve's release, by `call` (`promote` or `roll_back`).
+fn of_version(host: &mut CoreHost, call: &str, version: &str) -> Value {
+    rig::call(
+        host,
+        "operator-login",
+        call,
+        &json!({ "role": "operator", "provider": rig::PROVIDER, "version": version }),
+    )
+}
+
+/// A release staged beside the one in force, then promoted, stays in force across a restart: the log holds a done
+/// promotion, which the catalogue's rebuild once refused (the review of #454, M1: the core host could not start), and
+/// the platform's record, admitted again at start, names the promoted version in the catalogue.
+// verifies: NFR-6, REQ-MDL-19
+#[test]
+fn promoted_release_stays_in_force_across_a_restart() {
+    let (deployment, mut host) = staged("joined-promoted");
+    let staged = rig::admit(&mut host, &deployment, "1.1.0", false);
+    assert!(staged["done"].is_object(), "{staged}");
+    assert_eq!(
+        rig::in_force(&host).as_deref(),
+        Some("1.0.0"),
+        "staged beside it"
+    );
+    let promoted = of_version(&mut host, "promote", "1.1.0");
+    assert!(promoted["done"].is_object(), "{promoted}");
+    assert_eq!(rig::in_force(&host).as_deref(), Some("1.1.0"));
+    let host = restarted(&deployment, host);
+    assert!(
+        host.releases_held().is_empty(),
+        "{:?}",
+        host.releases_held()
+    );
+    assert_eq!(
+        rig::in_force(&host).as_deref(),
+        Some("1.1.0"),
+        "{:?}",
+        rig::in_snapshot(&host)
+    );
+}
+
+/// A staged release rolled back leaves the one in force where it was across a restart, as a promotion does.
+// verifies: NFR-6, REQ-MDL-19
+#[test]
+fn rolled_back_release_leaves_the_one_in_force_across_a_restart() {
+    let (deployment, mut host) = staged("joined-rolled-back");
+    let staged = rig::admit(&mut host, &deployment, "1.1.0", false);
+    assert!(staged["done"].is_object(), "{staged}");
+    let rolled = of_version(&mut host, "roll_back", "1.1.0");
+    assert!(rolled["done"].is_object(), "{rolled}");
+    let host = restarted(&deployment, host);
+    assert!(
+        host.releases_held().is_empty(),
+        "{:?}",
+        host.releases_held()
+    );
+    assert_eq!(
+        rig::in_force(&host).as_deref(),
+        Some("1.0.0"),
+        "{:?}",
+        rig::in_snapshot(&host)
+    );
+}

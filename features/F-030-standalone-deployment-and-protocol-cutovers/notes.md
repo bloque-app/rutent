@@ -1094,9 +1094,11 @@ The engineer's rulings of 2026-12-04, items 10 and 11 (`agents/builder-b/RULING-
   any restart left the core host down. The rebuild now skips them where the deployment says its platform holds which
   release stands in force (`Relisting::lifecycle_held`, set by the core host, whose re-admission at start restores it and
   names it in the catalogue); the reference Core's assembly leaves it unset, so
-  `reopened_core_refuses_a_catalogue_change_it_does_not_replay` stands. No test drives a promotion through the core
-  host's calls: a promotion needs a staged release past its window and minimum of answers, which the host's
-  platform can't be taken to without a clock the host tests don't hold.
+  `reopened_core_refuses_a_catalogue_change_it_does_not_replay` stands. The core host's `joined.rs` runs both: a
+  deployment staging upgrades with no window and no minimum of answers stages 1.1.0, promotes it (or rolls it back)
+  through the host's calls and restarts (`promoted_release_stays_in_force_across_a_restart`,
+  `rolled_back_release_leaves_the_one_in_force_across_a_restart`); with `lifecycle_held` false both fail on
+  `NotReplayed`.
 - **H. A session opened over the transport is handed to the catalogue** (`src/intake.rs`, `open_session`), found by
   11a. The start hands the catalogue's register every session policy's register holds, but a session the transport
   opened live reached policy alone. The catalogue begins a reserve's balance check only in a session it holds, so the
