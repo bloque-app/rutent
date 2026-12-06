@@ -39,11 +39,12 @@ const KINDS: [&str; 11] = [
 /// The deployment's protocol version and the shapes the statements carry, as the contracts name them.
 const ADVERTISEMENT_SHAPE: &str = "urn:rutent:provider-role:advertisement";
 const RELEASE_ASSERTION_SHAPE: &str = "urn:rutent:module-interface:release-assertion";
-/// The module interface's version a declaration names.
+/// The customer's and the beneficiary's parties and accounts, as `make` registers them.
 const CUSTOMER_PARTY: &str = "customer-party";
 const BENEFICIARY_PARTY: &str = "beneficiary-party";
 const CUSTOMER_ACCOUNT: &str = "acct-1";
 const BENEFICIARY_ACCOUNT: &str = "dest-acct";
+/// The module interface's version a declaration names.
 const INTERFACE_VERSION: &str = "6.0.0";
 
 /// `bytes` in unpadded base64url, as the contracts write a key and a signature.

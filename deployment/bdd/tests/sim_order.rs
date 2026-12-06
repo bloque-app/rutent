@@ -9,7 +9,7 @@ use rutent_deployment_bdd::Deployment;
 
 const AMOUNT: &str = "100000";
 
-// verifies: REQ-OPS-4, REQ-QTE-1
+// verifies: REQ-OPS-4, NFR-6
 #[test]
 fn customers_order_on_the_simulated_reserve_is_quoted_and_accepted_over_the_transport_and_told_after_a_restart()
  {
