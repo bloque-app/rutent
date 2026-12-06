@@ -309,7 +309,7 @@ pub struct CoreHost {
     /// The release store (`T-030-16`).
     pub(crate) release_store: crate::releases::ReleaseStore,
     /// The releases held at start, each its provider and version: each needs a new permitted admission.
-    pub(crate) releases_held: Vec<(Id, Id)>,
+    pub(crate) releases_held: Vec<(Id, Id, crate::releases::Held)>,
     /// The cutover runner's daily reports, watched for one missed (`T-030-08`).
     pub(crate) report_watch: crate::cutover::ReportWatch,
     /// Where the metrics file is written once per tick, if the settings name a place (`T-033-02`).
