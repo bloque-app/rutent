@@ -137,7 +137,7 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
   instead), and the binding of a block's header to its body and events rests on smoldot; both are to be checked in the
   live measurement, with `state_getRuntimeVersion` at old hashes, how far 50 blocks per question reaches against the
   200-block window, and the three round trips a block now costs (version, block, events). The hourly save waits at
-  most 15 s for the client's database (`client::DATABASE_TIMEOUT`); the wait for the host's seal is the host's own
+  most 15 s for the client's database (`client::DATABASE_TIMEOUT`, to be set from the save's measured latency); the wait for the host's seal is the host's own
   deadline. **Not yet exercised against the
   live network:** `LightNode::block` uses `chain_getBlock` and `state_getStorage` at the block's hash; whether
   `smoldot-light` serves those for the whole window is to be measured on the test network (owed with the resume-time
