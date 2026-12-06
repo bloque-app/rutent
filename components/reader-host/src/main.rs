@@ -10,8 +10,8 @@
 //! ([`rutent_prov::keys::KeyStoreSettings`]: the store and its keys' path, and no `secrets` path, which is refused),
 //! through [`rutent_prov::keys::StatementKeys`], read with the token the deployment delivers in
 //! `RUTENT_READER_KEY_STORE_TOKEN`; writes each call's record to its standard error as a JSON line; and serves Core
-//! over mTLS until it is stopped. `--log-links` also writes a line to standard error for each link from Core it accepts; without it
-//! the host writes only the records.
+//! over mTLS until it is stopped. `--log-links` also writes a line to standard error for each link from Core it
+//! accepts; without it the host writes only the records.
 
 use std::collections::BTreeMap;
 use std::net::TcpListener;

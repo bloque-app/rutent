@@ -1635,7 +1635,8 @@ answer the link tests saw there was already the host's.
   `reader-host.rutent.internal`, since a listing's subject name has two labels. `T-031-03`'s reader configuration is
   written here; its code is unchanged.
 - **Both sides record each link.** The reader host records each link from Core with the address and port it came
-  from (`F-015`'s `link.rs`). The core host records the local address and port each of its links left from (Core's
+  from (`F-015`'s `link.rs`), when started with `--log-links`: the standalone deployment's supervisor passes it, and
+  a host a test starts does not (its lines landed inside libtest's result lines, the review agent's M1 on #445). The core host records the local address and port each of its links left from (Core's
   `Readers::take_link_sources`). The test matches the two socket for socket, since every process of the standalone
   deployment shares one address (the row review of #426, L1).
 - **The supervisor:**
