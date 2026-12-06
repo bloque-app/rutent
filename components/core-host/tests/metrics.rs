@@ -362,3 +362,91 @@ fn a_host_with_nothing_wrong_in_its_evidence_store_reports_no_findings_and_says_
     let host = CoreHost::start(&deployment.settings()).expect("the host starts");
     assert!(host.evidence_findings().is_empty());
 }
+
+/// A statement Core took, as the provider "provider-a" made it, never verified as the operator's.
+fn a_statement(host: &CoreHost) -> Vec<u8> {
+    json!({
+        "deployment": host.deployment(),
+        "protocol_version": rutent_contracts::provider_role::VERSION,
+        "shape": rutent_contracts::provider_role::RESULT_SHAPE,
+        "maker": "provider-a",
+        "made_at": "2099-01-01T00:00:00Z",
+        "signature": {
+            "scheme": "ed25519",
+            "key": host.deployment().operator_key,
+            "value": "A".repeat(86),
+        },
+        "statement": { "kind": "holding_balance" },
+    })
+    .to_string()
+    .into_bytes()
+}
+
+/// Removes every file of the evidence store and its copy whose kept bytes are `bytes`; how many it removed.
+fn remove_kept(deployment: &Deployment, bytes: &[u8]) -> usize {
+    use base64::Engine as _;
+    fn walk(dir: &std::path::Path, bytes: &[u8], removed: &mut usize) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, bytes, removed);
+                continue;
+            }
+            let kept = std::fs::read(&path)
+                .ok()
+                .and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok())
+                .and_then(|shelved| shelved["kept"]["bytes"].as_str().map(str::to_owned))
+                .and_then(|text| {
+                    base64::engine::general_purpose::URL_SAFE_NO_PAD
+                        .decode(text)
+                        .ok()
+                });
+            if kept.as_deref() == Some(bytes) {
+                std::fs::remove_file(&path).expect("removed");
+                *removed += 1;
+            }
+        }
+    }
+    let mut removed = 0;
+    walk(&deployment.dir.join("host/evidence"), bytes, &mut removed);
+    walk(&deployment.dir.join("copies/evidence"), bytes, &mut removed);
+    removed
+}
+
+// verifies: REQ-AUD-13
+#[test]
+fn a_stated_statement_whose_bytes_are_gone_is_a_finding_in_the_hosts_own_file_and_at_start() {
+    use rutent_contracts::core_internal::{Actor, ActorKind, Role};
+    use rutent_contracts::router_api::Id;
+    let mut deployment = quiet("metrics-evidence-gone");
+    let dir = written(&mut deployment);
+    let provider = Actor {
+        party: Id::new("provider-party").expect("an identifier"),
+        acts: Id::new("provider-a").expect("an identifier"),
+        role: Role::Provider,
+        kind: ActorKind::Component,
+    };
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    let bytes = a_statement(&host);
+    let kept = host.keep_statement(&bytes).expect("the statement is kept");
+    host.state_kept(&bytes, &kept, &provider)
+        .expect("and stated in the log");
+    drop(host);
+    assert!(
+        remove_kept(&deployment, &bytes) > 0,
+        "its kept file is there to remove"
+    );
+    // The host starts on the log all the same: the missing bytes are for the operator to read, not a refusal.
+    let host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    let findings = host.evidence_findings();
+    assert_eq!(findings.missing.len(), 1, "{findings:?}");
+    assert!(findings.refused_erasures.is_empty() && findings.unsettled_erasures.is_empty());
+    drop(host);
+    run(&deployment, 1);
+    let text = std::fs::read_to_string(dir.join(metrics::FILE)).expect("the file is written");
+    assert!(
+        text.contains("rutent_evidence_missing_statements 1"),
+        "{text}"
+    );
+    assert!(fires(&dir, "EvidenceFindings"));
+}
