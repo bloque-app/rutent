@@ -125,14 +125,16 @@ jobs:
           shipped=deployment/apparmor/rutent
           loaded="$RUNNER_TEMP/rutent"
           sed -e "s|^@{rutent_bin} = .*\$|@{rutent_bin} = $bin|" \
-              -e "s|^\(@{rutent_jailed} = .*\)\$|\1 @{rutent_bin}/rutent-jail-probe|" "$shipped" > "$loaded"
-          # Exactly those two lines differ, each once.
+              -e "s|^\(@{rutent_jailed} = .*\)\$|\1 @{rutent_bin}/rutent-jail-probe|" \
+              -e "s|^\(@{rutent_readers} = .*\)\$|\1 @{rutent_bin}/rutent-jail-probe|" \
+              "$shipped" > "$loaded"
+          # Exactly those three lines differ, each once.
           changed=$(diff "$shipped" "$loaded" | grep -E '^[<>] ' || true)
           echo "$changed"
-          test "$(echo "$changed" | grep -c '^> ')" = 2
-          test "$(echo "$changed" | grep -cE '^> @\{rutent_(bin|jailed)\} = ')" = 2
-          test "$(echo "$changed" | grep -c '^< ')" = 2
-          test "$(echo "$changed" | grep -cE '^< @\{rutent_(bin|jailed)\} = ')" = 2
+          test "$(echo "$changed" | grep -c '^> ')" = 3
+          test "$(echo "$changed" | grep -cE '^> @\{rutent_(bin|jailed|readers)\} = ')" = 3
+          test "$(echo "$changed" | grep -c '^< ')" = 3
+          test "$(echo "$changed" | grep -cE '^< @\{rutent_(bin|jailed|readers)\} = ')" = 3
           sudo apparmor_parser -r "$loaded"
           sudo grep -E '^rutent-(core|reader)-host(//jail)? \(enforce\)$' /sys/kernel/security/apparmor/profiles \
             | tee -a "$GITHUB_STEP_SUMMARY"
@@ -149,13 +151,30 @@ jobs:
           grep -q '^test jail_probes_pass_on_the_production_host_image_under_its_profile \.\.\.' "$RUNNER_TEMP/under-profile.txt"
           grep -q '^test core_host_itself_cannot_create_a_user_namespace_under_its_profile \.\.\.' "$RUNNER_TEMP/under-profile.txt"
           grep -q '^test result: ok\. 2 passed; 0 failed' "$RUNNER_TEMP/under-profile.txt"
+      # T-030-10 (2): the same two tests under the reader host's profile, whose jail executes the readers' path
+      # (`@{rutent_readers}`, to which the loaded copy adds the probe). The provider, the core host's jailed program, is
+      # refused there: the test's last block asserts that under this profile. The test named `core_host_itself_...` is
+      # profile-generic: here it shows the reader host itself refused a user namespace.
+      - name: The probes under the reader host's profile
+        shell: bash
+        env:
+          RUTENT_APPARMOR_PROFILE: rutent-reader-host
+        run: |
+          set -o pipefail
+          aa-exec -p rutent-reader-host -- "$(cat "$RUNNER_TEMP/jail-layers-exe")" --test-threads=1 --nocapture \
+            under_its_profile 2>&1 | tee "$RUNNER_TEMP/under-reader-profile.txt"
+          grep -q '^test jail_probes_pass_on_the_production_host_image_under_its_profile \.\.\.' "$RUNNER_TEMP/under-reader-profile.txt"
+          grep -q '^test core_host_itself_cannot_create_a_user_namespace_under_its_profile \.\.\.' "$RUNNER_TEMP/under-reader-profile.txt"
+          grep -q '^test result: ok\. 2 passed; 0 failed' "$RUNNER_TEMP/under-reader-profile.txt"
       - name: The results, with the run id
         if: always()
         shell: bash
         run: |
           {
-            echo "### Jail probes under the host's profile, run ${GITHUB_RUN_ID}"
+            echo "### Jail probes under the hosts' profiles, run ${GITHUB_RUN_ID}"
             echo '```'
             grep -E '^jail-probe run|^test ' "$RUNNER_TEMP/under-profile.txt" || true
+            echo '--- reader host'
+            grep -E '^jail-probe run|^test ' "$RUNNER_TEMP/under-reader-profile.txt" || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

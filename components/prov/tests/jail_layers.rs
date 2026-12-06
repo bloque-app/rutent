@@ -632,6 +632,25 @@ mod rig {
                 .expect("the shipped jail")
                 .output()
                 .expect("the provider's probe");
+        // The reader host's profile executes its readers alone (`@{rutent_readers}`): the provider, the core host's
+        // jailed program, is refused there, which is the profile's least privilege (`T-030-10` (2)).
+        if profile == "rutent-reader-host" {
+            assert!(
+                !out.status.success(),
+                "the provider started in the reader host's jail: {}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+            let _ = std::fs::remove_dir_all(dir);
+            note(
+                "apparmor",
+                &format!(
+                    "every probe refused in the shipped jail under {profile}; the provider's own start refused: {} {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ),
+            );
+            return;
+        }
         assert!(
             out.status.success(),
             "the provider didn't start in its jail under {profile}: {} {}",
