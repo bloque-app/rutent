@@ -397,7 +397,8 @@ pub(super) fn price_of(
     if valid_until.unix_nanos() <= now.unix_nanos() {
         return Err(NotRefreshed::Unpriceable);
     }
-    let fee = fee_formula(accepted.terms, accepted.fee, tuple).ok_or(NotRefreshed::Unpriceable)?;
+    let fee = fee_formula(accepted.terms, accepted.fee, tuple, question.kind)
+        .ok_or(NotRefreshed::Unpriceable)?;
     let rate = match accepted.rate {
         Some(rate) => Some(
             serde_json::from_value::<Pricing>(serde_json::json!({ "kind": "fixed", "rate": rate }))
@@ -417,22 +418,27 @@ pub(super) fn price_of(
     ))
 }
 
-/// The fee formula of a tuple's answer: the one its signed terms state, where they are its provider's, else its fee
-/// at the amount asked, flat, where it is in the tuple's input asset.
+/// The fee formula of a tuple's answer: the one its signed terms state, where they are its provider's. Without them, a
+/// withdrawal's own fee at the amount asked, flat, where it is in the tuple's input asset: a withdrawal is asked at the
+/// order's own amount, so its fee there is its price. Any other tuple is asked at its smallest band, where a fee stated
+/// flat says nothing of the fee at another amount, so without signed terms it has no formula (the review of #453, M1).
 pub(super) fn fee_formula(
     terms: Option<&Statement<TupleTerms>>,
     fee: &Fee,
     tuple: &TupleKey,
+    kind: OperationKind,
 ) -> Option<FeeFormula> {
     match terms {
         Some(terms) if terms.maker == tuple.provider.as_str() => {
             serde_json::from_value(serde_json::to_value(&terms.statement.fee).ok()?).ok()
         }
-        _ if fee.asset == tuple.from.asset.id => serde_json::from_value(serde_json::json!({
-            "flat": fee.amount,
-            "proportional": { "numerator": "0", "denominator": "1" },
-        }))
-        .ok(),
+        _ if kind == OperationKind::Withdrawal && fee.asset == tuple.from.asset.id => {
+            serde_json::from_value(serde_json::json!({
+                "flat": fee.amount,
+                "proportional": { "numerator": "0", "denominator": "1" },
+            }))
+            .ok()
+        }
         _ => None,
     }
 }

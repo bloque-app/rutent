@@ -722,8 +722,7 @@ pub struct Behaviour {
     pub unknown_then_fails: bool,
     /// On a dry run it accepts, the terms it hands back for the tuple asked: its own statement, nested in its answer,
     /// which the platform signs with its key (provider-role 4.0.0, `REQ-QTE-6`, `T-020-56`), stating this fee formula.
-    /// A reserve's or a ramp's tuple alone, whose two ends hold one asset: an exchange's sets a rate, whose slippage
-    /// regime the stand-in doesn't state. Nothing on a real operation, a refusal or another question.
+    /// Nothing on a real operation, a refusal or another question.
     pub terms: Option<rutent_contracts::provider_role::FeeFormula>,
     /// Moves value on a public network and names no public transaction for it (`T-031-09`): a defect certification
     /// catches, so the segment has no public match unless its question names both addresses. Written only when set, so
@@ -1375,7 +1374,7 @@ impl Simulated {
     }
 
     /// The tuple a dry run asks about, as terms name it: the provider, and each end's node with its asset in its unit
-    /// there, as the provider advertises it. A reserve's withdrawal or deposit, or a ramp's transfer; `None` for any
+    /// there, as the provider advertises it. A reserve's withdrawal or deposit, a ramp's transfer, or an exchange's conversion; `None` for any
     /// other operation, a real one, or a tuple it doesn't advertise.
     fn tuple_asked(&self, operation: &Operation) -> Option<Value> {
         use rutent_contracts::provider_role::NodeRef;
@@ -1400,6 +1399,24 @@ impl Simulated {
                     "provider": self.spec.provider,
                     "from": end(o.origin.clone().into(), &o.asset, tuple.decimals.origin),
                     "to": end(o.destination.clone().into(), &o.asset, tuple.decimals.destination),
+                }));
+            }
+            // A conversion at the exchange's node: the tuple's two ends are both at it, in the assets taken in and given
+            // out, each in its unit there (`T-030-16`, the review of #453, M1: Core prices an exchange's tuple from
+            // signed terms alone).
+            Operation::Conversion(c) if c.dry_run => {
+                let tuple = advertised
+                    .offers
+                    .exchange
+                    .as_ref()?
+                    .tuples
+                    .iter()
+                    .find(|t| t.node == c.node && t.from.id == c.from && t.to.id == c.to)?;
+                let node = serde_json::to_value(NodeRef::Inner(c.node.clone())).ok()?;
+                return Some(serde_json::json!({
+                    "provider": self.spec.provider,
+                    "from": end(node.clone(), &c.from, tuple.from.decimals),
+                    "to": end(node, &c.to, tuple.to.decimals),
                 }));
             }
             _ => return None,

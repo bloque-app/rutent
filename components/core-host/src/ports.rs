@@ -330,10 +330,6 @@ impl Ports for Due<'_> {
             .collect()
     }
 
-    /// Stores a checkpoint for every tick due, then writes each the checkpointer hands out, with its opening, to the
-    /// publication point, in tick order (`T-030-05` (3)), and acknowledges them once all are there. Where one isn't
-    /// written, none is acknowledged: the checkpointer hands every one out again on the next tick, and those already
-    /// there are written again as no-ops (`REQ-AUD-14`, at least once).
     /// Refreshes the prices Core quotes from, asking each granted tuple's module through the platform in the operator's
     /// name ([`rutent_core_orch::rounds::prices::refresh`], `T-030-16`).
     fn refresh_prices(&mut self) -> Vec<rutent_core_orch::rounds::prices::Refreshed> {
@@ -363,6 +359,10 @@ impl Ports for Due<'_> {
         rutent_core_orch::rounds::prices::refresh(&mut parts, &operator, &bounds, &mut host.prices)
     }
 
+    /// Stores a checkpoint for every tick due, then writes each the checkpointer hands out, with its opening, to the
+    /// publication point, in tick order (`T-030-05` (3)), and acknowledges them once all are there. Where one isn't
+    /// written, none is acknowledged: the checkpointer hands every one out again on the next tick, and those already
+    /// there are written again as no-ops (`REQ-AUD-14`, at least once).
     fn run_checkpoints(&mut self) -> Result<usize, String> {
         let host = &mut *self.0;
         let ran = host.checkpoints.run_due();
