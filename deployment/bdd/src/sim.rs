@@ -40,6 +40,10 @@ const KINDS: [&str; 11] = [
 const ADVERTISEMENT_SHAPE: &str = "urn:rutent:provider-role:advertisement";
 const RELEASE_ASSERTION_SHAPE: &str = "urn:rutent:module-interface:release-assertion";
 /// The module interface's version a declaration names.
+const CUSTOMER_PARTY: &str = "customer-party";
+const BENEFICIARY_PARTY: &str = "beneficiary-party";
+const CUSTOMER_ACCOUNT: &str = "acct-1";
+const BENEFICIARY_ACCOUNT: &str = "dest-acct";
 const INTERFACE_VERSION: &str = "6.0.0";
 
 /// `bytes` in unpadded base64url, as the contracts write a key and a signature.
@@ -362,6 +366,41 @@ impl Sim<'_> {
             "sandboxed": base64(&sandboxed),
             "outside": base64(&outside),
         })
+    }
+
+    /// The customer's session `session` on its account, valid for ten minutes (policy bounds a session to fifteen): the
+    /// body of intake's `open_session`.
+    pub fn session(&self, session: &str) -> Value {
+        json!({ "session": session, "account": CUSTOMER_ACCOUNT, "until": now_and(600) })
+    }
+
+    /// The customer's order under `key`, in `session`, on the reserve's private rail: `amount` COP units from its bank's
+    /// network to the same network, withdrawn into its ledger and deposited back out, with the inputs both its tuples
+    /// require. The body of intake's `open`.
+    pub fn order(&self, key: &str, session: &str, amount: &str) -> Value {
+        let endpoint =
+            json!({ "node": { "network": self.bank() }, "asset": { "id": "COP", "decimals": 2 } });
+        json!({
+            "key": key,
+            "parties": { "requester": CUSTOMER_PARTY, "beneficiary": BENEFICIARY_PARTY, "payer": CUSTOMER_PARTY },
+            "origin_reserve": self.provider,
+            "session": session,
+            "destination": {
+                "reserve": self.provider, "node": { "network": self.bank() }, "account": BENEFICIARY_ACCOUNT,
+            },
+            "route": {
+                "from": endpoint, "to": endpoint, "amount": amount,
+                "objective": { "kind": "lowest_total_cost" },
+            },
+            "inputs": { "payer.bank_account": CUSTOMER_ACCOUNT, "beneficiary.bank_account": BENEFICIARY_ACCOUNT },
+        })
+    }
+
+    /// The customer's call `call` with `body`: the status and the answer's body.
+    pub fn customer(&self, call: &str, body: &Value) -> (u16, Value) {
+        self.deployment
+            .https(Some("customer"), call, body)
+            .unwrap_or_else(|| panic!("{call}: the transport answered nothing"))
     }
 
     /// Its tuples, as the router keys them.
