@@ -18,9 +18,14 @@
 //!   key, `.` and `..` are refused.
 //! - Only a regular file is read (`O_NONBLOCK` and `fstat`, so a FIFO or a device never blocks or answers), no larger
 //!   than the settings' cap, and only if it is UTF-8. Past the cap, or not text, the read answers `None` and is
-//!   recorded as a refusal ([`FileState::take_refusals`]); it never truncates.
+//!   recorded as a refusal: the platform asks for its reason after each read and puts it in the read's event ([`StateStore::refusal`]); it never truncates.
 
-use std::collections::{BTreeMap, BTreeSet};
+//!
+//! A deployment touches [`StateSettings`] (through the proxy's settings) and nothing else here; [`FileState`] and
+//! [`escape`] are for the platform and the harness that seeds the files, and [`StateRefused`] is only why the store
+//! did not open. Nothing else in this module is to be depended on.
+
+use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read as _};
@@ -61,17 +66,6 @@ impl std::fmt::Display for StateRefused {
     }
 }
 
-/// A read the store refused: not a missing file, which is no state, but one that is there and isn't answered.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StateRefusal {
-    /// The provider that asked.
-    pub provider: String,
-    /// The key it asked for.
-    pub key: String,
-    /// Why not.
-    pub why: &'static str,
-}
-
 /// `text` as one file name: every byte outside `[A-Za-z0-9._-]` as `%` and two uppercase hex digits. One-to-one, and
 /// with no `/`, NUL or other path syntax left in it.
 #[must_use]
@@ -99,8 +93,9 @@ pub struct FileState {
     max_file_bytes: u64,
     /// Each provider's directory, opened once, by its identifier.
     providers: BTreeMap<String, OwnedFd>,
-    refusals: Vec<StateRefusal>,
-    said: BTreeSet<(String, String, &'static str)>,
+    /// Why the last read was refused, taken by [`StateStore::refusal`]: one phrase, never a list that grows with the
+    /// keys a provider chooses.
+    refused: Option<&'static str>,
 }
 
 impl FileState {
@@ -120,24 +115,12 @@ impl FileState {
             root,
             max_file_bytes: settings.max_file_bytes,
             providers: BTreeMap::new(),
-            refusals: Vec::new(),
-            said: BTreeSet::new(),
+            refused: None,
         })
     }
 
-    /// The reads refused since this was last asked, each once however often it was asked.
-    pub fn take_refusals(&mut self) -> Vec<StateRefusal> {
-        std::mem::take(&mut self.refusals)
-    }
-
-    fn refuse(&mut self, provider: &str, key: &str, why: &'static str) -> Option<String> {
-        if self.said.insert((provider.to_owned(), key.to_owned(), why)) {
-            self.refusals.push(StateRefusal {
-                provider: provider.to_owned(),
-                key: key.to_owned(),
-                why,
-            });
-        }
+    fn refuse(&mut self, why: &'static str) -> Option<String> {
+        self.refused = Some(why);
         None
     }
 
@@ -164,32 +147,37 @@ impl FileState {
 }
 
 impl StateStore for FileState {
+    fn refusal(&mut self) -> Option<&'static str> {
+        self.refused.take()
+    }
+
     fn read(&mut self, provider: &str, key: &str) -> Option<String> {
+        self.refused = None;
         if !nameable(key) {
-            return self.refuse(provider, key, "the key is not a name");
+            return self.refuse("the key is not a name");
         }
         let directory = match self.directory(provider) {
             Ok(Some(directory)) => directory,
             Ok(None) => return None,
-            Err(why) => return self.refuse(provider, key, why),
+            Err(why) => return self.refuse(why),
         };
         let file = match open_at(directory, &escape(key), libc::O_RDONLY | libc::O_NONBLOCK) {
             Ok(file) => file,
             Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return None,
             Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
-                return self.refuse(provider, key, "the entry is a symlink");
+                return self.refuse("the entry is a symlink");
             }
-            Err(_) => return self.refuse(provider, key, "the entry can't be opened"),
+            Err(_) => return self.refuse("the entry can't be opened"),
         };
         let mut file = File::from(file);
         let Ok(meta) = file.metadata() else {
-            return self.refuse(provider, key, "the entry can't be inspected");
+            return self.refuse("the entry can't be inspected");
         };
         if !meta.is_file() {
-            return self.refuse(provider, key, "the entry is not a regular file");
+            return self.refuse("the entry is not a regular file");
         }
         if meta.len() > self.max_file_bytes {
-            return self.refuse(provider, key, "the file is past the size cap");
+            return self.refuse("the file is past the size cap");
         }
         let mut bytes = Vec::new();
         if (&mut file)
@@ -197,14 +185,14 @@ impl StateStore for FileState {
             .read_to_end(&mut bytes)
             .is_err()
         {
-            return self.refuse(provider, key, "the file can't be read");
+            return self.refuse("the file can't be read");
         }
         if bytes.len() as u64 > self.max_file_bytes {
-            return self.refuse(provider, key, "the file is past the size cap");
+            return self.refuse("the file is past the size cap");
         }
         match String::from_utf8(bytes) {
             Ok(text) => Some(text),
-            Err(_) => self.refuse(provider, key, "the file is not UTF-8"),
+            Err(_) => self.refuse("the file is not UTF-8"),
         }
     }
 }

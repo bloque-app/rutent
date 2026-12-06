@@ -34,6 +34,11 @@ use crate::module::types::Endpoint;
 pub trait StateStore {
     /// The value of `provider`'s state entry `key`, if any.
     fn read(&mut self, provider: &str, key: &str) -> Option<String>;
+
+    /// Why the last [`StateStore::read`] answered `None` by refusing, not for want of the entry: taken, so asked once.
+    fn refusal(&mut self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// A store that is either the files of [`FileState`](super::FileState) or none: with none, every read finds nothing, as
@@ -41,6 +46,10 @@ pub trait StateStore {
 impl StateStore for Option<super::FileState> {
     fn read(&mut self, provider: &str, key: &str) -> Option<String> {
         self.as_mut()?.read(provider, key)
+    }
+
+    fn refusal(&mut self) -> Option<&'static str> {
+        self.as_mut()?.refusal()
     }
 }
 
@@ -123,6 +132,10 @@ impl<R: Resolver, N: NameResolver, C: Connector, S: StateStore> World
 
     fn state(&mut self, provider: &str, key: &str) -> Option<String> {
         self.state.read(provider, key)
+    }
+
+    fn state_refusal(&mut self) -> Option<&'static str> {
+        self.state.refusal()
     }
 
     fn route(&mut self, _: &Endpoint) -> Option<(IpAddr, Option<Endpoint>)> {

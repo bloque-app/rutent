@@ -31,7 +31,7 @@ fn seed(dir: &Path, provider: &str, key: &str, bytes: &[u8]) -> PathBuf {
     file
 }
 
-// verifies: REQ-MDL-10
+// verifies: DEC-18
 #[test]
 fn escaping_leaves_no_path_syntax_and_maps_one_to_one() {
     assert_eq!(escape("script/next/x"), "script%2Fnext%2Fx");
@@ -45,7 +45,7 @@ fn escaping_leaves_no_path_syntax_and_maps_one_to_one() {
     );
 }
 
-// verifies: REQ-MDL-10
+// verifies: DEC-18
 #[test]
 fn a_seeded_key_is_read_back_and_a_missing_one_finds_nothing() {
     let dir = root("read");
@@ -64,13 +64,10 @@ fn a_seeded_key_is_read_back_and_a_missing_one_finds_nothing() {
     );
     assert_eq!(state.read("sim-reserve", "script/next/deposit/real"), None);
     assert_eq!(state.read("no-such-provider", "script/next/x"), None);
-    assert!(
-        state.take_refusals().is_empty(),
-        "a missing entry is no refusal"
-    );
+    assert_eq!(state.refusal(), None, "a missing entry is no refusal");
 }
 
-// verifies: REQ-MDL-10
+// verifies: DEC-18
 #[test]
 fn one_provider_never_reads_another_providers_files() {
     let dir = root("apart");
@@ -92,7 +89,7 @@ fn one_provider_never_reads_another_providers_files() {
     assert_eq!(state.read("provider-x", "own").as_deref(), Some("x's"));
 }
 
-// verifies: REQ-MDL-10
+// verifies: DEC-18
 #[test]
 fn keys_that_climb_name_nothing_and_the_empty_key_and_dots_are_refused() {
     let dir = root("climb");
@@ -110,12 +107,9 @@ fn keys_that_climb_name_nothing_and_the_empty_key_and_dots_are_refused() {
     ] {
         assert_eq!(state.read("p", key), None, "{key:?}");
     }
-    let refused: Vec<String> = state.take_refusals().into_iter().map(|r| r.key).collect();
     for key in ["..", ".", ""] {
-        assert!(
-            refused.contains(&key.to_owned()),
-            "{key:?} is refused: {refused:?}"
-        );
+        assert_eq!(state.read("p", key), None);
+        assert_eq!(state.refusal(), Some("the key is not a name"), "{key:?}");
     }
     assert_eq!(state.read("p", "k").as_deref(), Some("v"));
     for provider in ["", ".", ".."] {
@@ -123,7 +117,7 @@ fn keys_that_climb_name_nothing_and_the_empty_key_and_dots_are_refused() {
     }
 }
 
-// verifies: REQ-MDL-10
+// verifies: DEC-18
 #[test]
 fn a_symlink_planted_in_the_directory_is_refused_not_followed() {
     let dir = root("symlink");
@@ -143,16 +137,17 @@ fn a_symlink_planted_in_the_directory_is_refused_not_followed() {
         None,
         "a provider directory that is a symlink"
     );
-    let why: Vec<&str> = state.take_refusals().iter().map(|r| r.why).collect();
-    assert!(why.contains(&"the entry is a symlink"), "{why:?}");
-    assert!(
-        why.contains(&"the provider's directory can't be opened"),
-        "{why:?}"
+    assert_eq!(state.read("p", "planted"), None);
+    assert_eq!(state.refusal(), Some("the entry is a symlink"));
+    assert_eq!(state.read("q", "k"), None);
+    assert_eq!(
+        state.refusal(),
+        Some("the provider's directory can't be opened")
     );
     assert_eq!(state.read("p", "k").as_deref(), Some("v"));
 }
 
-// verifies: REQ-MDL-10
+// verifies: DEC-18
 #[test]
 fn only_a_regular_file_within_the_cap_and_in_utf8_is_answered_and_never_truncated() {
     let dir = root("bounds");
@@ -178,20 +173,23 @@ fn only_a_regular_file_within_the_cap_and_in_utf8_is_answered_and_never_truncate
         None,
         "a fifo neither blocks nor answers"
     );
-    let why: Vec<&str> = state.take_refusals().iter().map(|r| r.why).collect();
-    for expected in [
-        "the file is past the size cap",
-        "the file is not UTF-8",
-        "the entry is not a regular file",
+    for (key, expected) in [
+        ("over", "the file is past the size cap"),
+        ("binary", "the file is not UTF-8"),
+        ("a-directory", "the entry is not a regular file"),
+        ("a-fifo", "the entry is not a regular file"),
     ] {
-        assert!(why.contains(&expected), "{expected}: {why:?}");
+        assert_eq!(state.read("p", key), None);
+        assert_eq!(state.refusal(), Some(expected), "{key}");
+        assert_eq!(state.refusal(), None, "taken once: the store keeps no list");
     }
-    // Each refusal is said once however often it is asked.
+    // A later read that is answered carries no refusal of the earlier one.
     assert_eq!(state.read("p", "over"), None);
-    assert!(state.take_refusals().is_empty());
+    assert_eq!(state.read("p", "exact").as_deref(), Some("aaaaaaaa"));
+    assert_eq!(state.refusal(), None);
 }
 
-// verifies: REQ-MDL-10
+// verifies: DEC-18
 #[test]
 fn the_root_is_refused_where_it_is_a_symlink_or_not_a_directory() {
     let dir = root("root");
@@ -216,7 +214,7 @@ fn the_root_is_refused_where_it_is_a_symlink_or_not_a_directory() {
     );
 }
 
-// verifies: REQ-MDL-10
+// verifies: DEC-18
 #[test]
 fn a_store_named_by_no_setting_is_no_state_at_all() {
     let mut none: Option<FileState> = None;

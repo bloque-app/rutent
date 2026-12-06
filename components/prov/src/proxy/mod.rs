@@ -72,8 +72,6 @@ pub use settings::{
 };
 pub use shared::{Caller, CredentialProxy, InFlight, Refusal, Use, UseOf, answer, judge};
 pub use signing::{AboutAsked, Answering, SigningError, check_key, sign_result};
-pub use state_files::{
-    DEFAULT_MAX_FILE_BYTES, FileState, StateRefusal, StateRefused, StateSettings, escape,
-};
+pub use state_files::{DEFAULT_MAX_FILE_BYTES, FileState, StateRefused, StateSettings, escape};
 pub use transport::{Header, Request, Response, Transport, TransportError};
 pub use world::{NoState, ProductionWorld, StateStore};

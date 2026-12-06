@@ -327,6 +327,12 @@ pub trait World {
     /// flight.
     fn state(&mut self, provider: &str, key: &str) -> Option<String>;
 
+    /// Why the read [`World::state`] just answered `None` was a refusal rather than an absence, if it was: a fixed
+    /// phrase. Asked once after each read, so a world keeps at most the last. None by default.
+    fn state_refusal(&mut self) -> Option<&'static str> {
+        None
+    }
+
     /// Where `endpoint` is served: the address connected to, and where it redirects, or `None` if nothing answers.
     /// A lookup only; nothing is sent. Only the default [`World::send`] asks it.
     fn route(&mut self, endpoint: &Endpoint) -> Option<(IpAddr, Option<Endpoint>)>;
@@ -1568,6 +1574,7 @@ impl<W: World> Platform<W> {
                     transaction,
                     key,
                     found: false,
+                    refused: None,
                 });
                 Reply::Noted
             }
@@ -1601,10 +1608,12 @@ impl<W: World> Platform<W> {
                     context.serving.is_some(),
                 );
                 let readable = lifecycle::state_readable(&key, &context.transaction);
-                let value = if serving && readable {
-                    self.world.state(&provider, &key)
+                let (value, refused) = if serving && readable {
+                    let value = self.world.state(&provider, &key);
+                    let refused = self.world.state_refusal();
+                    (value, refused)
                 } else {
-                    None
+                    (None, None)
                 };
                 // What the read returns counts against the budget too: a value past it is not handed over.
                 if let Some(value) = &value
@@ -1619,6 +1628,7 @@ impl<W: World> Platform<W> {
                     transaction,
                     key,
                     found: value.is_some(),
+                    refused,
                 });
                 Reply::State { value }
             }
