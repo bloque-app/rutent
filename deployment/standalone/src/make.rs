@@ -60,7 +60,7 @@ pub const PROTOCOL_VERSION: &str = "5.0.0";
 /// The callers the run issues a certificate for: the name the harness knows each by, its login, its party and its
 /// role. The operator's login holds the permissions to grant and to revoke a read of the trail and to set the operator's
 /// fee; the regulator's examiner reads the trail by a permission granted to it.
-pub const CALLERS: [(&str, &str, &str, &str); 2] = [
+pub const CALLERS: [(&str, &str, &str, &str); 3] = [
     ("operator", "operator-login", "operator-party", "operator"),
     (
         "regulator",
@@ -68,6 +68,14 @@ pub const CALLERS: [(&str, &str, &str, &str); 2] = [
         "regulator-party",
         "regulator",
     ),
+    // The customer of the order tests (`T-030-02`): it opens a session and an order on the reserve's private rail.
+    ("customer", "customer-login", "customer-party", "customer"),
+];
+/// The customer's account at the reserve and the beneficiary's: each account and the party it belongs to, as the
+/// register holds them once the simulated providers join (`register_sim_providers`).
+pub const SIM_ACCOUNTS: [(&str, &str); 2] = [
+    ("acct-1", "customer-party"),
+    ("dest-acct", "beneficiary-party"),
 ];
 
 /// The replicas of the state machine's cluster (`T-030-06`): three, and a spare a replacement brings in.
@@ -455,6 +463,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 { "acts": "operator", "party": "operator-party", "kind": "component", "roles": ["operator"] },
                 { "acts": CALLERS[0].1, "party": CALLERS[0].2, "kind": "person", "roles": [CALLERS[0].3] },
                 { "acts": CALLERS[1].1, "party": CALLERS[1].2, "kind": "person", "roles": [CALLERS[1].3] },
+                { "acts": CALLERS[2].1, "party": CALLERS[2].2, "kind": "person", "roles": [CALLERS[2].3] },
             ],
             "permissions": [
                 { "acts": "core", "permission": "carry_onward" },
@@ -591,6 +600,12 @@ pub fn register_sim_providers(run: &Run) -> Result<(), Failed> {
                 "node": node, "publisher": publisher, "module": provider, "asset": "COP", "decimals": 2,
             }))
             .collect::<Vec<_>>()
+    );
+    settings["registers"]["accounts"] = Value::Object(
+        SIM_ACCOUNTS
+            .iter()
+            .map(|(account, party)| ((*account).to_owned(), json!(party)))
+            .collect(),
     );
     write(&path, pretty(&settings)?)
 }
