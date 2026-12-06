@@ -1867,7 +1867,22 @@ keep Ubuntu's restriction on unprivileged user namespaces on, and lift it only f
   meanwhile.
 - Green runs' ids: to be added when the row closes.
 
+### (3) The scan of the deployment's stores (R-SCAN)
+
+`deployment/bdd/tests/stores_scan.rs`, `deployments_stores_after_a_full_run_hold_no_credential_or_key`, runs last
+(its file sorts after the others) so the other tests have driven the deployment first.
+
+- **What it seeks:** each secret `make` wrote under `secrets/` (the leaves' private keys, both tokens, the key seeds
+  and the readers' seeds) and each caller's private key, as written, decoded from base64 or PEM, in hex and in both
+  base64 alphabets, padded or not.
+- **Where it looks:** every other file of the run: the core host's volume (log, evidence store, checkpoints), the
+  copies, the publication point, the state machine's cluster and each process's standard output and error. `secrets/`
+  and `callers/` are where the keys live, so they aren't searched.
+- **It can see:** it finds each form of a value planted in a scratch file, finds nothing in a clean one, and refuses a
+  run whose `host`, `copies`, `stm` or `logs` holds nothing.
+- **Not reached:** a value encoded another way, and balances (`T-024-20`'s). The proxy's use records are the processes'
+  logs here: the proxy keeps no store of its own yet. Green run id: to be added when the row closes.
+
 ### Still to build
 
 - (2) The reader host's jail probed under its own profile.
-- (3) `T-025-03`'s scan of the deployment's stores after a full run.
