@@ -26,8 +26,10 @@ Both steps must be stated in the operator's role, by actors that are the operato
 - **A dispute over a reversal.** A part in a dispute over who carries a reversal is stuck as any is.
 - A stuck part is never handed over again and never recalculated: it waits for the operator.
 
-The operator sees a stuck order by value and age, largest first within each asset and then oldest (`REQ-OPS-2`), and the
-log carries each warning and declaration.
+**The by-value-and-age view (`REQ-OPS-2`) is not built yet.** `operations/slos.md` lists it under "Still to come",
+the metrics carry no stuck figure, and no transport call lists stuck orders. Today the only route is the log: the
+operator learns of a stuck part from its warning and its declaration, read with `read_trail`, and takes the order id
+from there.
 
 ## Resolving it, in two steps
 
@@ -70,7 +72,7 @@ its own evidence. A decline settles nothing and frees nothing; a new report is a
 alone (`components/core-host/src/calls.rs`): reporting and confirming an unknown outcome are in Core's entry points and
 policy, with permissions in the register (`ConfirmOutcome`, `DeclineOutcome`), but no call reaches them over the
 transport. Until one does, a move that comes back unknown cannot be settled by the operator through the transport. This
-runbook cannot give steps for it, and the gap is raised as a row.
+runbook cannot give steps for it, and the gap is raised with the engineer; this line changes when a row exists.
 
 ## Drills
 
