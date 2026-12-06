@@ -10,9 +10,9 @@ lives off the core host's machine (the copies' own volume, the publication point
 | What | Kept as | At most how far behind |
 |---|---|---|
 | The state machine | A halted export, `stm-<ms>.json` in `backup.dir`, taken by the core host between calls. Never deleted by the host. | 15 minutes (`m4-backup-window`). The window is fixed: settings that name a longer one are refused at start-up. |
-| The log | A copy file (`log.copy`), each record written to the store, then to the copy. | Nothing is acknowledged ahead of its own store; the copy may lag it (see below). |
-| The checkpoints | A copy file (`checkpoints.copy`), and the publication point. | As the log's copy. |
-| The evidence store | A copy directory (`evidence.copy`) that takes each statement and each erasure, so it never keeps what the store erased. | As the log's copy. |
+| The log | A copy file (the setting `log.copy`), each record written to the store, then to the copy. | Nothing is acknowledged ahead of its own store; the copy may lag it (see below). |
+| The checkpoints | A copy file (the setting `checkpoints.copy`), and the publication point. | As the log's copy. |
+| The evidence store | A copy directory (the setting `evidence.copy`) that takes each statement and each erasure, so it never keeps what the store erased. | As the log's copy. |
 
 **Signals** (`operations/slos.md`): `BackupLate` fires when no export has completed within 15 minutes: a restore then
 loses more than the window. `LogCopyBehind`, `EvidenceCopyBehind` and the checkpoints' copy's figure fire when a copy
@@ -51,7 +51,7 @@ depends on which one is behind (proved by `copies_that_lag_differently_fail_clos
   refused**: the log's history no longer holds against every checkpoint already issued for it. This is the right
   answer for entries that are lost: nothing chooses between the log and the checkpoints. The operator does not edit
   either copy, and does not delete the checkpoints to make the start pass. They look for a fuller copy of the log (a
-  snapshot of the copies' volume, from before the lag began), lose the volume again, put that copy at `log.copy`, and
+  snapshot of the copies' volume, from before the lag began), lose the volume again, put that copy where the setting `log.copy` names, and
   run steps 2 to 4 again. If no fuller copy exists, the records are lost; that is a decision for the owner and the
   appointed checker, taken knowing the checkpoints already published over them, not one the operator takes alone.
 - **The checkpoints' copy is behind the log.** Not a hole: the host starts, the checkpointer issues again the
