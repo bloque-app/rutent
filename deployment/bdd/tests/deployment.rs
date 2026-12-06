@@ -116,11 +116,12 @@ fn cgroup_of(pid: u32) -> PathBuf {
 }
 
 /// The core host runs in a cgroup of its own under the subtree the deployment's workflow delegated (`make --cgroup`,
-/// `T-030-10`), the subtree turns the memory, cpu and pids controllers on for its children, and each provider's process
-/// the platform has started sits in a cgroup beside it, under the same subtree, with the platform's memory bound.
+/// `T-030-10`), and the subtree turns the memory, cpu and pids controllers on for its children. The providers' own
+/// cgroups are not reached here: the platform admits no release yet, so this deployment runs no provider. The row's
+/// provider half waits for a deployment that runs one (`rutent-prov`'s `module_cgroup` tests cover it meanwhile).
 // verifies: NFR-3
 #[test]
-fn core_host_and_its_providers_run_in_cgroups_under_the_delegated_subtree() {
+fn core_host_runs_in_a_cgroup_under_the_delegated_subtree() {
     let deployment = Deployment::from_env();
     deployment.up();
     let live = deployment.live_processes();
@@ -143,30 +144,6 @@ fn core_host_and_its_providers_run_in_cgroups_under_the_delegated_subtree() {
             controls.split_whitespace().any(|c| c == controller),
             "the subtree {} doesn't turn {controller} on: {controls}",
             root.display()
-        );
-    }
-    // Each provider's process, if the platform has started one, is in a cgroup of its own under the same subtree.
-    for (name, pid) in &live {
-        let (path, _) = executable(*pid);
-        if !path.to_string_lossy().contains("rutent-wasm-provider") {
-            continue;
-        }
-        let own = cgroup_of(*pid);
-        assert_eq!(
-            own.parent(),
-            Some(root),
-            "{name}'s provider {pid} is in {}",
-            own.display()
-        );
-        assert_ne!(
-            own, host_cgroup,
-            "{name}'s provider shares the host's cgroup"
-        );
-        let bound = std::fs::read_to_string(own.join("memory.max")).expect("its memory bound");
-        assert_ne!(
-            bound.trim(),
-            "max",
-            "{name}'s provider {pid} has no memory bound"
         );
     }
 }

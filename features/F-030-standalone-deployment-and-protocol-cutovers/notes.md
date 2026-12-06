@@ -1854,8 +1854,10 @@ keep Ubuntu's restriction on unprivileged user namespaces on, and lift it only f
   or restarts a process enters `ci` first, so each core host can move itself into `<dir>/host`: the common ancestor is
   the delegated root.
 - Tests: `make_names_the_delegated_cgroup_in_the_core_hosts_settings` (the settings) and, against the running
-  deployment, `core_host_and_its_providers_run_in_cgroups_under_the_delegated_subtree` (the core host in `host`, the
-  controllers on, and any provider process in its own cgroup under the same subtree with a memory bound).
+  deployment, `core_host_runs_in_a_cgroup_under_the_delegated_subtree` (the core host in `host`, the controllers on).
+  **Not reached:** a provider's own cgroup in the deployment. The platform admits no release yet, so the deployment
+  runs no provider; that half waits for one. `rutent-prov`'s `module_cgroup` tests cover the providers' cgroups
+  meanwhile.
 - Green runs' ids: to be added when the row closes.
 
 ### Still to build
