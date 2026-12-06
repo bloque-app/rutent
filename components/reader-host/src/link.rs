@@ -84,6 +84,10 @@ pub struct LinkLimits {
     pub handshake: Duration,
     /// [`IDLE`] by default.
     pub idle: Duration,
+    /// Whether each accepted link is logged to standard error (`--log-links`): off by default, since a host a test
+    /// starts shares its standard error with the test's runner, and a line there can land inside libtest's own result
+    /// lines. The standalone deployment asks for it, as its test reads those lines.
+    pub log_links: bool,
 }
 
 impl Default for LinkLimits {
@@ -95,6 +99,7 @@ impl Default for LinkLimits {
             reserved_for_core: RESERVED_FOR_CORE,
             handshake: HANDSHAKE,
             idle: IDLE,
+            log_links: false,
         }
     }
 }
@@ -358,9 +363,11 @@ fn serve_connection(
     // The address and port Core's link arrived from, as the deployment's path delivers it (`T-030-07` (2), R-SLOT, L8):
     // Core's own socket where nothing in front of the host rewrites it, which the slots kept for Core rest on, and which
     // the core host records from its side.
-    match peer {
-        Some(peer) => eprintln!("rutent-reader-host: link from Core at {peer}"),
-        None => eprintln!("rutent-reader-host: link from Core at {source}"),
+    if limits.log_links {
+        match peer {
+            Some(peer) => eprintln!("rutent-reader-host: link from Core at {peer}"),
+            None => eprintln!("rutent-reader-host: link from Core at {source}"),
+        }
     }
     stream.sock.set_read_timeout(Some(limits.idle))?;
     stream.sock.set_write_timeout(Some(limits.idle))?;
