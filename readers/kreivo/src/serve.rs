@@ -39,9 +39,9 @@ const KREIVO_FILE: &str = "kreivo-light.json";
 /// How often the reader saves its peers and runtime hint while it serves.
 pub const SAVE_EVERY: Duration = Duration::from_secs(3600);
 
-/// How often the reader reads new finalised blocks while idle: well inside the blocks one refresh may read (a block every
-/// six seconds against `read::BUDGET` of 50).
-pub const REFRESH_EVERY: Duration = Duration::from_secs(60);
+/// How often the reader reads new finalised blocks while idle: about every block or two (six seconds a block), for the
+/// 1 s an idle refresh may run, so what it reads outpaces the chain at a light client's pace of a few blocks a second.
+pub const REFRESH_EVERY: Duration = Duration::from_secs(8);
 
 /// What the reader is run with, beyond what the host tells it.
 #[derive(Debug, Clone)]

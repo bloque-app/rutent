@@ -536,6 +536,64 @@ fn a_block_of_another_runtime_is_not_decoded_with_the_pinned_layout() {
 
 // verifies: DEC-28
 #[test]
+fn a_reader_that_reads_faster_than_the_head_moves_keeps_up_across_idle_refreshes() {
+    // Three blocks a refresh against two new blocks between refreshes: a light client's pace against the chain's.
+    let mut node = chain(0, 30);
+    let mut chain = Chain::new(layout(), pinned_spec(), 20, 3);
+    let mut head = 30;
+    let mut rounds = 0;
+    while !(chain.is_full() && chain.is_current()) {
+        rounds += 1;
+        assert!(rounds < 60, "the window never caught up with the head");
+        node.blocks.extend(chain_blocks(head + 1, head + 2));
+        head += 2;
+        node.head = head;
+        chain.refresh(&mut node).unwrap();
+    }
+    // It is a full window up to the head, and a search that finds nothing may say so.
+    assert!(is_final(&status_of(head, &mut chain, &mut node)));
+    let ask = of(None, "9999", Some(who(103)), Some(who(1)));
+    assert!(matches!(
+        chain.answer(&mut node, &ask).unwrap(),
+        Answered::MovementOf {
+            movement: None,
+            ambiguous: None
+        }
+    ));
+}
+
+// verifies: DEC-28
+#[test]
+fn blocks_read_while_the_head_ran_ahead_are_never_thrown_away() {
+    let mut node = chain(0, 30);
+    let mut chain = Chain::new(layout(), pinned_spec(), 60, 3);
+    chain.refresh(&mut node).unwrap();
+    // 30, 29, 28 are held. The head runs twenty ahead, and the next refresh reads three of the new ones.
+    node.blocks.extend(chain_blocks(31, 50));
+    node.head = 50;
+    chain.refresh(&mut node).unwrap();
+    assert_eq!(node.fetched[3..], [50, 49, 48]);
+    // The old blocks are still held and still answer, beside the new ones, with the blocks between not yet read (each
+    // question reads three more from the top run's bottom, so the gap is still wide at the third).
+    assert!(is_final(&status_of(29, &mut chain, &mut node)));
+    assert!(is_final(&status_of(49, &mut chain, &mut node)));
+    assert_eq!(
+        label(&status_of(35, &mut chain, &mut node)),
+        "window_filling"
+    );
+    // The gap fills and the runs join, with no block read twice.
+    for _ in 0..10 {
+        chain.refresh(&mut node).unwrap();
+    }
+    assert!(is_final(&status_of(35, &mut chain, &mut node)));
+    let mut sorted = node.fetched.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), node.fetched.len());
+}
+
+// verifies: DEC-28
+#[test]
 fn a_head_that_moves_far_ahead_restarts_the_window_which_then_says_it_is_filling() {
     let mut node = chain(0, 200);
     let mut chain = Chain::new(layout(), pinned_spec(), 100, 10);
