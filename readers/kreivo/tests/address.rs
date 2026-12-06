@@ -1,6 +1,7 @@
 //! Canonical addresses (`T-031-02` part 5).
 
-use rutent_reader_kreivo::address::{canonical, decode, encode};
+use rutent_reader_kreivo::address::{PREFIX, canonical, decode, encode};
+use rutent_reader_kreivo::pins;
 
 /// Alice's account, the well-known development key.
 const ALICE: [u8; 32] = [
@@ -30,4 +31,14 @@ fn another_prefix_a_bad_checksum_or_junk_is_not_an_address_of_kreivo() {
     assert_eq!(decode(&bad), None);
     assert_eq!(decode("not base 58 0OIl"), None);
     assert_eq!(decode(""), None);
+}
+
+// verifies: DEC-28
+#[test]
+fn the_prefix_is_the_one_the_pinned_chain_spec_names() {
+    let spec: serde_json::Value = serde_json::from_str(pins::KREIVO_SPEC).unwrap();
+    assert_eq!(
+        spec["properties"]["ss58Format"].as_u64(),
+        Some(u64::from(PREFIX))
+    );
 }

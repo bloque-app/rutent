@@ -225,7 +225,11 @@ fn without_a_report_one_address_alone_never_searches() {
         from: None,
         reported: None,
     };
-    assert_eq!(answer(&ask, &ts), (None, None, false));
+    // An invalid question is unreadable, never "no movement".
+    assert!(matches!(
+        movement_of(&ask, &ts),
+        Answered::Unreadable { .. }
+    ));
 }
 
 // verifies: DEC-28
