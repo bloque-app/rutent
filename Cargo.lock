@@ -1522,12 +1522,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "rutent-core-host"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "ed25519-dalek",
+ "getrandom 0.3.4",
+ "rcgen",
+ "rustls",
+ "rustls-webpki",
+ "rutent-contracts",
+ "rutent-core-audit",
+ "rutent-core-authz",
+ "rutent-core-orch",
+ "rutent-prov",
+ "rutent-router",
+ "rutent-stm",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "rutent-core-orch"
 version = "0.0.0"
 dependencies = [
  "ed25519-dalek",
  "jsonschema",
  "proptest",
+ "rcgen",
  "rustls",
  "rutent-contracts",
  "rutent-core-orch",
@@ -1546,6 +1569,10 @@ dependencies = [
  "proptest",
  "rutent-contracts",
 ]
+
+[[package]]
+name = "rutent-image-labels"
+version = "0.0.0"
 
 [[package]]
 name = "rutent-licence-check"

@@ -70,6 +70,12 @@ pub fn secret_of(reader: &str) -> SecretValue {
     SecretValue::new(base64url(&key_of(reader).to_bytes())).expect("a secret")
 }
 
+/// The private half of a reader's sealing key, another key than its statement key: the seed `key_of` gives for the
+/// reader's name with `/seal` after it.
+pub fn seal_secret_of(reader: &str) -> SecretValue {
+    SecretValue::new(base64url(&key_of(&format!("{reader}/seal")).to_bytes())).expect("a secret")
+}
+
 /// The public half: the reader's listed statement key.
 pub fn listed_key(reader: &str) -> PublicKey {
     public_key(&key_of(reader))
@@ -238,6 +244,8 @@ pub fn rpc_reader(name: &str, hostile: &[&str]) -> ReaderConfig {
         program: standin(),
         args,
         statement_key: listed_key(name),
+        state_seal_key: None,
+        state_dir: None,
         light_client: None,
         limits: limits(),
     }
@@ -271,6 +279,8 @@ pub fn light_reader(
         program: standin(),
         args,
         statement_key: listed_key(name),
+        state_seal_key: None,
+        state_dir: None,
         light_client: Some(rule),
         limits: limits(),
     }
@@ -295,10 +305,18 @@ pub fn kreivo_rule(cap: u32) -> LightClientRule {
 
 /// A host's configuration of `readers`.
 pub fn host_config(readers: Vec<ReaderConfig>) -> HostConfig {
+    // Room for every reader at its bound, and the host's own share (`T-030-07` (3)).
+    let host_bytes = 512 << 20;
+    let task_bytes =
+        host_bytes + readers.len().max(1) as u64 * rutent_reader_host::config::READER_BOUND;
     HostConfig {
         deployment: deployment(),
         protocol_version: ProtocolVersion::new(PROTOCOL).expect("a protocol version"),
         readers,
+        memory: rutent_reader_host::config::TaskMemory {
+            task_bytes,
+            host_bytes,
+        },
     }
 }
 
@@ -331,6 +349,12 @@ pub fn keys_of(readers: &[ReaderConfig]) -> Arc<MemoryKeys> {
             ),
             secret_of(reader.name.as_str()),
         );
+        if let Some(seal) = &reader.state_seal_key {
+            keys.keys.lock().unwrap().insert(
+                (reader.name.as_str().to_owned(), seal.clone()),
+                seal_secret_of(reader.name.as_str()),
+            );
+        }
     }
     Arc::new(keys)
 }
@@ -481,7 +505,8 @@ impl Dialer for MappedDialer {
 }
 
 /// A stand-in light-client peer on a loopback port: it answers `genesis` with its genesis once it is open, and
-/// `not-yet` before, `status <id>` with the movement final, and `wait` never.
+/// `not-yet` before, `status <id>` with the movement final, `wait` never, and `subscribe` with three lines, each
+/// written on its own a tenth of a second apart, as a peer that pushes what a light client subscribed to.
 pub struct Peer {
     pub address: SocketAddr,
     pub open: Arc<AtomicBool>,
@@ -506,6 +531,15 @@ impl Peer {
                         let Ok(line) = line else { return };
                         // `wait` is never answered: a peer that keeps a light client waiting.
                         if line == "wait" {
+                            continue;
+                        }
+                        if line == "subscribe" {
+                            for n in 1..=3 {
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                                if writer.write_all(format!("tick {n}\n").as_bytes()).is_err() {
+                                    return;
+                                }
+                            }
                             continue;
                         }
                         let reply = match line.split_once(' ').map_or((line.as_str(), ""), |(a, b)| (a, b)) {

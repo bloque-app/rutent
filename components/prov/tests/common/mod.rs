@@ -129,7 +129,7 @@ pub fn acme_catalogue_made_at(ads: &[Advertisement], made_at: Instant) -> Catalo
     catalogue.add_public_node("polygon").unwrap();
     catalogue.publish_operator_module("wallet-module").unwrap();
     catalogue
-        .register_public_holding("polygon", "wallet-module")
+        .register_public_holding("polygon", "wallet-module", "polygon-holding")
         .unwrap();
     for (i, ad) in ads.iter().enumerate() {
         let keys = tuples_of(ad);

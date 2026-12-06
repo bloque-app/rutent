@@ -825,3 +825,20 @@ fn licence_file_with_two_distinct_headers_fails_closed() {
         vec![]
     );
 }
+
+// verifies: REQ-MOD-5
+#[test]
+fn no_crate_of_the_root_lock_links_smoldot() {
+    // `smoldot-light` is GPL with the Classpath exception (item `smoldot-licence`): only Kreivo's reader, in its
+    // own workspace and lock, may hold it. The root lock names no package of smoldot's, so no crate of the root
+    // workspace links it.
+    let root = include_str!("../../../Cargo.lock");
+    let names: Vec<&str> = root
+        .lines()
+        .filter_map(|l| l.strip_prefix("name = \""))
+        .filter_map(|l| l.strip_suffix('"'))
+        .collect();
+    assert!(names.len() > 100, "the root lock was read");
+    let found: Vec<&&str> = names.iter().filter(|n| n.starts_with("smoldot")).collect();
+    assert!(found.is_empty(), "smoldot in the root lock: {found:?}");
+}

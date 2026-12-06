@@ -1,0 +1,215 @@
+//! The core host's metrics and the alerts on them (`T-033-02`, part 1).
+//!
+//! The host keeps every signal the SLOs need, each raised once and held until it clears: the timer's late and failing
+//! ticks, a late backup, the copies' lag, the cutover reports missed. This module reads them into one [`Snapshot`] of
+//! plain numbers, writes that as text in the exposition format monitoring tools read ([`Snapshot::render`]), and says
+//! which alerts are firing ([`Snapshot::firing`]).
+//!
+//! The text leaves the host as a file, written whole and then renamed into place once per tick ([`write()`]), to a
+//! directory the settings name. The host opens no port and takes no new call for it: a read on the transport would be
+//! recorded in the audit log on every scrape. A reader never sees half a file.
+//!
+//! A figure that isn't known yet (no tick has run, no backup has completed) is left out, never written as zero: a
+//! zero would read as "healthy".
+
+use std::fmt::Write as _;
+use std::io;
+use std::path::Path;
+use std::time::Duration;
+
+use crate::stores::Behind;
+
+/// The file the metrics are written to, in the settings' directory.
+pub const FILE: &str = "rutent-core-host.prom";
+
+/// What the host reads of its signals at one moment.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Snapshot {
+    /// The length of the last tick, once one has run.
+    pub tick_length: Option<Duration>,
+    /// The bound a tick is late past.
+    pub tick_bound: Duration,
+    /// The last tick ran past its bound: its length. Cleared by a tick that runs within it.
+    pub tick_late: Option<Duration>,
+    /// Ticks failed in a row, past their bound. Cleared by a tick that succeeds.
+    pub ticks_failing: Option<u32>,
+    /// How long since the last backup completed, once one has.
+    pub backup_age: Option<Duration>,
+    /// No backup has completed within its window.
+    pub backup_late: bool,
+    /// How far each store's copy is behind its store.
+    pub behind: Behind,
+    /// Cutover reports the host waits for and hasn't had.
+    pub cutover_reports_missed: usize,
+    /// The evidence store's own findings, taken when it was bound to the log, which the outside checker can't read
+    /// (`REQ-AUD-13`): statements of stated entries whose bytes are gone with no erasure.
+    pub evidence_missing: usize,
+    /// Erasures the log decided that the store refused.
+    pub evidence_refused_erasures: usize,
+    /// Erasures carried out that the log hadn't settled.
+    pub evidence_unsettled_erasures: usize,
+    /// When the snapshot was taken, in seconds since the epoch. A monitor alerts on a file that stops advancing: a tick
+    /// that hangs holds the thread that writes it.
+    pub written_at: u64,
+}
+
+/// An alert on the metrics: its name, and what it says to the operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Alert {
+    /// The name the monitoring tool shows.
+    pub name: &'static str,
+    /// What happened and what to look at, in one sentence.
+    pub says: &'static str,
+}
+
+/// Every alert, in the order `operations/slos.md` lists them.
+pub const ALERTS: [Alert; 7] = [
+    Alert {
+        name: "TickLate",
+        says: "The last tick ran longer than its bound: check what the tick is waiting on.",
+    },
+    Alert {
+        name: "TicksFailing",
+        says: "Ticks failed several times in a row: read the host's standard error for the job that stops them.",
+    },
+    Alert {
+        name: "BackupLate",
+        says: "No backup of the state machine has completed within its window: the next restore may lose that much.",
+    },
+    Alert {
+        name: "LogCopyBehind",
+        says: "A copy of the log lags its store: a write to the copy failed and stays until the host restarts.",
+    },
+    Alert {
+        name: "EvidenceCopyBehind",
+        says: "A copy of the evidence store lags its store, as above.",
+    },
+    Alert {
+        name: "CutoverReportMissed",
+        says: "A protocol cutover's report didn't arrive when due: ask the cutover's runner why.",
+    },
+    Alert {
+        name: "EvidenceFindings",
+        says: "The evidence store reports a statement missing, an erasure it refused, or one the log hadn't settled: read the host's standard error at start for which.",
+    },
+];
+
+impl Snapshot {
+    /// The alerts firing now.
+    pub fn firing(&self) -> Vec<Alert> {
+        let on = [
+            self.tick_late.is_some(),
+            self.ticks_failing.is_some(),
+            self.backup_late,
+            self.behind.log > 0 || self.behind.checkpoints > 0,
+            self.behind.evidence > 0,
+            self.cutover_reports_missed > 0,
+            self.evidence_missing
+                + self.evidence_refused_erasures
+                + self.evidence_unsettled_erasures
+                > 0,
+        ];
+        ALERTS
+            .iter()
+            .zip(on)
+            .filter_map(|(alert, on)| on.then_some(*alert))
+            .collect()
+    }
+
+    /// The metrics as text: one `# HELP` and `# TYPE` line and one sample for each figure that is known, then one
+    /// `rutent_alert_firing` sample for each alert, 1 where it fires and 0 where it doesn't.
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        let mut gauge = |name: &str, help: &str, value: Option<f64>| {
+            if let Some(value) = value {
+                let _ = writeln!(out, "# HELP {name} {help}");
+                let _ = writeln!(out, "# TYPE {name} gauge");
+                let _ = writeln!(out, "{name} {value}");
+            }
+        };
+        let secs = |d: Duration| Some(d.as_secs_f64());
+        gauge(
+            "rutent_tick_length_seconds",
+            "How long the last tick ran.",
+            self.tick_length.and_then(secs),
+        );
+        gauge(
+            "rutent_tick_bound_seconds",
+            "The length past which a tick is late.",
+            secs(self.tick_bound),
+        );
+        gauge(
+            "rutent_ticks_failing",
+            "Ticks failed in a row, once past their bound; absent when not.",
+            self.ticks_failing.map(f64::from),
+        );
+        gauge(
+            "rutent_backup_age_seconds",
+            "How long since the last backup completed; absent until one has.",
+            self.backup_age.and_then(secs),
+        );
+        gauge(
+            "rutent_metrics_written_unix_seconds",
+            "When this file was written; a monitor alerts when it stops advancing.",
+            Some(self.written_at as f64),
+        );
+        for (name, help, value) in [
+            (
+                "rutent_log_copy_behind_records",
+                "Records of the log its copy isn't known to hold.",
+                self.behind.log,
+            ),
+            (
+                "rutent_evidence_copy_behind_records",
+                "Statements and erasures its copy isn't known to hold.",
+                self.behind.evidence,
+            ),
+            (
+                "rutent_checkpoints_copy_behind_records",
+                "Checkpoint records its copy isn't known to hold.",
+                self.behind.checkpoints,
+            ),
+            (
+                "rutent_evidence_missing_statements",
+                "Statements of stated entries whose bytes are gone with no erasure.",
+                self.evidence_missing,
+            ),
+            (
+                "rutent_evidence_refused_erasures",
+                "Erasures the log decided that the store refused.",
+                self.evidence_refused_erasures,
+            ),
+            (
+                "rutent_evidence_unsettled_erasures",
+                "Erasures carried out that the log hadn't settled.",
+                self.evidence_unsettled_erasures,
+            ),
+            (
+                "rutent_cutover_reports_missed",
+                "Cutover reports the host waits for and hasn't had.",
+                self.cutover_reports_missed,
+            ),
+        ] {
+            gauge(name, help, Some(value as f64));
+        }
+        let _ = writeln!(
+            out,
+            "# HELP rutent_alert_firing 1 where the alert fires now."
+        );
+        let _ = writeln!(out, "# TYPE rutent_alert_firing gauge");
+        let firing = self.firing();
+        for alert in ALERTS {
+            let on = u8::from(firing.contains(&alert));
+            let _ = writeln!(out, "rutent_alert_firing{{alert=\"{}\"}} {on}", alert.name);
+        }
+        out
+    }
+}
+
+/// Writes the metrics to [`FILE`] in `dir`: the whole text to a file of its own, then renamed over the old one, so a
+/// reader sees the old text or the new and never a part of either.
+pub fn write(dir: &Path, snapshot: &Snapshot) -> io::Result<()> {
+    let temp = dir.join(format!("{FILE}.part"));
+    std::fs::write(&temp, snapshot.render())?;
+    std::fs::rename(&temp, dir.join(FILE))
+}

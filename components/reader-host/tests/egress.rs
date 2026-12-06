@@ -285,3 +285,109 @@ fn light_client_reader_reaches_only_its_declared_protocols_and_ports_and_no_more
         "no connection past the cap, or to an undeclared port"
     );
 }
+
+// verifies: DEC-28, REQ-MDL-7
+#[test]
+fn light_client_reader_streams_over_its_dialled_connections_within_its_protocol_and_port_rule() {
+    // `T-031-02` part 6: a light client's transport is a stream. One send, and what the peer then pushes on its own,
+    // three lines a tenth of a second apart, reaches the reader as it arrives, in frames of its own, with no further
+    // send; the rule by protocol and port, and the cap, hold as before.
+    let (a, c) = (Peer::serve(GENESIS, true), Peer::serve(GENESIS, true));
+    let reader = light_reader(
+        "kreivo",
+        &[
+            "peer-a.kreivo.example:p2p:30333",
+            "peer-d.kreivo.example:p2p:8080",
+            "peer-b.kreivo.example:wss:443",
+            "peer-c.kreivo.example:p2p:30333",
+        ],
+        kreivo_rule(2),
+        &["subscribe"],
+    );
+    let rig = Rig::start(
+        vec![reader.clone()],
+        Arc::new(StubConnector::default()),
+        &[
+            ("peer-a.kreivo.example", &a),
+            ("peer-b.kreivo.example", &c),
+            ("peer-c.kreivo.example", &c),
+            ("peer-d.kreivo.example", &c),
+        ],
+    );
+    assert!(
+        rig.host.wait_ready(&reader.name, READY),
+        "{:?}",
+        rig.host.log(&reader.name)
+    );
+    let log = rig.host.log(&reader.name);
+    let streamed = log
+        .iter()
+        .find_map(|line| line.strip_prefix("subscribed: "))
+        .unwrap_or_else(|| panic!("the reader read what its peer streamed: {log:?}"));
+    let (lines, frames) = streamed
+        .split_once(" lines in ")
+        .and_then(|(l, f)| {
+            Some((
+                l.parse::<usize>().ok()?,
+                f.strip_suffix(" frames")?.parse::<usize>().ok()?,
+            ))
+        })
+        .expect("lines and frames");
+    assert_eq!(lines, 3, "every line the peer pushed arrived: {log:?}");
+    assert!(
+        frames >= 2,
+        "after one send, more than one frame: the host relays as bytes arrive, not one reply per send: {log:?}"
+    );
+    // A question after the stream is answered over the same connection.
+    let answer = ask(&rig.host, &reader, status_of("0xmove"));
+    assert!(
+        matches!(
+            answer.answer,
+            Answered::MovementStatus {
+                standing: Standing::Final(_)
+            }
+        ),
+        "{answer:?}"
+    );
+    // The rule: an undeclared port is refused, a declared one opens, and none past the cap.
+    let outcomes: Vec<(String, u16, ConnectionOutcome)> = rig
+        .records
+        .all()
+        .into_iter()
+        .filter_map(|r| match r {
+            CallRecord::Connection(c) => Some((c.host, c.port, c.outcome)),
+            CallRecord::Request(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        vec![
+            (
+                "peer-a.kreivo.example".to_owned(),
+                30333,
+                ConnectionOutcome::Connected
+            ),
+            (
+                "peer-d.kreivo.example".to_owned(),
+                8080,
+                ConnectionOutcome::UndeclaredDestination
+            ),
+            (
+                "peer-b.kreivo.example".to_owned(),
+                443,
+                ConnectionOutcome::Connected
+            ),
+            (
+                "peer-c.kreivo.example".to_owned(),
+                30333,
+                ConnectionOutcome::LimitReached
+            ),
+        ]
+    );
+    assert_eq!(a.accepted.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        c.accepted.load(Ordering::SeqCst),
+        1,
+        "peer-b's alone: none past the cap or on an undeclared port"
+    );
+}

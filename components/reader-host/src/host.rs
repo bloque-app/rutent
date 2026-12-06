@@ -54,8 +54,14 @@ pub struct Host {
     config: HostConfig,
     keys: Arc<dyn Resolver + Send + Sync>,
     readers: BTreeMap<String, Reader>,
+    /// The readers refused at start-up because their memory bound doesn't fit the task (`T-030-07` (3)): never started,
+    /// each question to one answered unreadable, signed, so Core raises its network as not started.
+    refused: BTreeMap<String, Arc<ReaderConfig>>,
     workers: Mutex<Vec<JoinHandle<()>>>,
 }
+
+/// The reason a reader refused at start-up for its memory gives each question (`T-030-07` (3)).
+pub const MEMORY_DOES_NOT_FIT: &str = "memory_bound_does_not_fit_the_task";
 
 impl core::fmt::Debug for Host {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -71,7 +77,16 @@ impl Host {
         config.check()?;
         let mut readers = BTreeMap::new();
         let mut workers = Vec::new();
-        for reader in &config.readers {
+        let (fit, refused) = config.fitting();
+        let refused: BTreeMap<String, Arc<ReaderConfig>> = refused
+            .into_iter()
+            .map(|(reader, why)| {
+                // The refusal names the reader, its bound and the room left, for the operator to fix the settings by.
+                eprintln!("rutent-reader-host: refused at start-up: {why}");
+                (reader.name.as_str().to_owned(), Arc::new(reader.clone()))
+            })
+            .collect();
+        for reader in fit {
             let reader = Arc::new(reader.clone());
             let egress = ReaderEgress::new(
                 reader.clone(),
@@ -88,6 +103,7 @@ impl Host {
             let shared = Arc::new(Shared::new());
             let worker = Worker::new(
                 reader.clone(),
+                services.keys.clone(),
                 egress,
                 shared.clone(),
                 receiver,
@@ -111,6 +127,7 @@ impl Host {
             config,
             keys: services.keys,
             readers,
+            refused,
             workers: Mutex::new(workers),
         })
     }
@@ -132,14 +149,20 @@ impl Host {
     /// meet.
     pub fn answer(&self, question: &[u8]) -> Option<Vec<u8>> {
         let question: ReaderQuestion = serde_json::from_slice(question).ok()?;
-        let reader = self.readers.get(question.reader.as_str())?;
+        let running = self.readers.get(question.reader.as_str());
+        let config = match running {
+            Some(reader) => reader.config.clone(),
+            None => self.refused.get(question.reader.as_str())?.clone(),
+        };
         if past(&question.deadline) {
             return None;
         }
-        let reply = if question.network != reader.config.network {
+        let reply = if question.network != config.network {
             Err("question_about_another_network")
-        } else {
+        } else if let Some(reader) = running {
             self.ask(reader, &question)
+        } else {
+            Err(MEMORY_DOES_NOT_FIT)
         };
         if matches!(reply, Err(why) if why == PAST_DEADLINE) {
             return None;
@@ -147,18 +170,18 @@ impl Host {
         let body = reply.unwrap_or_else(|why| ReaderAnswer {
             request: question.request.clone(),
             network: question.network.clone(),
-            version: reader.config.version.clone(),
+            version: config.version.clone(),
             asked: question.asked.clone(),
             answer: Answered::Unreadable {
                 why: Reason::new(why)
                     .unwrap_or_else(|| Reason::new("unreadable").expect("a reason")),
             },
         });
-        let due = Some(Instant::now() + reader.config.limits.egress_give_up_after());
+        let due = Some(Instant::now() + config.limits.egress_give_up_after());
         let secret = resolve_key(
             &*self.keys,
-            &reader.config.name,
-            &reader.config.statement_key,
+            &config.name,
+            &config.statement_key,
             &self.config.deployment,
             due,
         )
@@ -167,8 +190,8 @@ impl Host {
         let envelope = Envelope {
             deployment: &self.config.deployment,
             protocol_version: &self.config.protocol_version,
-            maker: &reader.config.name,
-            key: &reader.config.statement_key,
+            maker: &config.name,
+            key: &config.statement_key,
             made_at: &made_at,
         };
         sign_answer(&envelope, body, &secret).ok()

@@ -51,7 +51,8 @@
             "public_end",
             "pair_not_built",
             "holding_not_read",
-            "reader_not_started"
+            "reader_not_started",
+            "ambiguous_movement"
           ]
         }
       },
@@ -204,6 +205,21 @@
           },
           "then": {
             "$ref": "#/$defs/difference_reader_not_started"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "ambiguous_movement"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/difference_ambiguous_movement"
           }
         }
       ]
@@ -513,6 +529,37 @@
         "stated": {
           "description": "What the provider said it moved.",
           "$ref": "#/$defs/public_figures"
+        }
+      }
+    },
+    "difference_ambiguous_movement": {
+      "description": "A segment's movement its network's reader couldn't single out (T-031-09, DEC-13): several of the network's movements match its movement_of question equally, so none is tied to it. The segment settles nothing on any of them and waits; it moves nothing (ADR-0009). Raised once per segment; it cites the segment's result.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "order",
+        "segment",
+        "network",
+        "candidates"
+      ],
+      "properties": {
+        "kind": {
+          "const": "ambiguous_movement"
+        },
+        "order": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "segment": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "network": {
+          "description": "The network, as its listing names it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "candidates": {
+          "description": "The candidates, as the reader named them.",
+          "$ref": "urn:rutent:reader:answer#/$defs/ambiguous"
         }
       }
     },

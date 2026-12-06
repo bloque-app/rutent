@@ -172,7 +172,8 @@ pub fn envelope(
 
 // The catalogue ---------------------------------------------------------------------------------------------------
 
-/// The reserve fixture, as `provider` of `publisher`: a withdrawal from and a deposit to `polygon` in USDC.
+/// The reserve fixture, as `provider` of `publisher`: a withdrawal from and a deposit to `polygon` in USDC, the
+/// deposit's terms requiring the beneficiary's address.
 pub fn reserve(provider: &str, publisher: &str) -> Advertisement {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "../../contracts/provider-role/fixtures/valid/advertisement-reserve-starting-routes-on-automatic-deposits.json",
@@ -238,15 +239,25 @@ pub fn grant(id: &str, ad: &Advertisement, expires_at: u64) -> Grant {
 /// A catalogue of the given reserves `(provider, publisher)`, each granted until `expires_at`, joined at
 /// [`JOINED_AT`] listing its first statements key, at module version `1.0.0`, with `polygon` public and held.
 pub fn catalogue(reserves: &[(&str, &str)], expires_at: u64) -> Catalogue {
+    catalogue_with(reserves, expires_at, |_| {})
+}
+
+/// [`catalogue`], each reserve's advertisement first changed by `edit`.
+pub fn catalogue_with(
+    reserves: &[(&str, &str)],
+    expires_at: u64,
+    edit: impl Fn(&mut Advertisement),
+) -> Catalogue {
     let mut catalogue = Catalogue::new();
     catalogue.set_context(deployment(), VERSION);
     catalogue.add_public_node("polygon").unwrap();
     catalogue.publish_operator_module("wallet-module").unwrap();
     catalogue
-        .register_public_holding("polygon", "wallet-module")
+        .register_public_holding("polygon", "wallet-module", "polygon-holding")
         .unwrap();
     for (i, (provider, publisher)) in reserves.iter().enumerate() {
-        let ad = reserve(provider, publisher);
+        let mut ad = reserve(provider, publisher);
+        edit(&mut ad);
         let id = format!("g-{i}");
         catalogue.grant(grant(&id, &ad, expires_at)).unwrap();
         catalogue

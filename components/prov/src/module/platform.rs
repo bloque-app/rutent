@@ -515,8 +515,6 @@ pub struct Platform<W: World> {
     workdir: PathBuf,
     output_limit: usize,
     envelope: Envelope,
-    /// The older protocol versions still in force, each with its cutover date (`REQ-PRT-4`, `T-020-54`).
-    older_versions: BTreeMap<String, String>,
     /// What the platform reaches beyond its providers' processes.
     pub world: W,
     /// The calls the routes in flight name, by transaction: a cross-module call is made only where one does
@@ -531,6 +529,8 @@ pub struct Platform<W: World> {
     start_deadline: Duration,
     clock: Arc<dyn OperationClock>,
     stderrs: Stderrs,
+    /// The subtree each provider's process gets a cgroup of its own under, where the host has one (`T-030-10`).
+    cgroups: Option<crate::module::cgroup::Cgroups>,
     bounds: Bounds,
     /// What each provider has used inside the top-level operation in flight, which ends with it.
     tree: BTreeMap<String, Usage>,
@@ -604,7 +604,6 @@ impl<W: World> Platform<W> {
             workdir,
             output_limit: 0,
             envelope,
-            older_versions: BTreeMap::new(),
             world,
             routes: RouteCalls::default(),
             operations_received: BTreeMap::new(),
@@ -615,6 +614,7 @@ impl<W: World> Platform<W> {
             start_deadline: START_DEADLINE,
             clock: Arc::new(Monotonic),
             stderrs: Stderrs::default(),
+            cgroups: None,
             bounds: Bounds::DEFAULT,
             tree: BTreeMap::new(),
             call_budget: MIN_CALL_BUDGET,
@@ -637,17 +637,15 @@ impl<W: World> Platform<W> {
         })
     }
 
-    /// Puts an older protocol version in force until `cutover` (an RFC 3339 UTC time in the contract's form): a release
-    /// assertion under it is taken before then and void from then on, judged at the platform's clock when it admits
-    /// the release (`REQ-PRT-4`, `THR-64`, `T-020-54`). The operator's decided setting reaches here.
-    pub fn set_cutover(&mut self, version: &str, cutover: &str) {
-        self.older_versions
-            .insert(version.to_owned(), cutover.to_owned());
-    }
-
-    /// The protocol versions in force: the envelope's, and each older one before its cutover date.
-    pub fn protocol_versions(&self) -> rutent_contracts::provider_role::ProtocolVersions {
-        self.older_versions.iter().fold(
+    /// The protocol versions in force to judge a release assertion by: the envelope's, and each older one before its
+    /// cutover date as `judge` holds it (`REQ-PRT-4`, `T-020-54`). The operator's decided setting reaches the judge, the
+    /// catalogue, alone: the platform keeps no copy of its own, so the two never differ, whatever a caller wires
+    /// (`T-030-08`; `F-020`'s R2-3).
+    pub fn protocol_versions(
+        &self,
+        judge: &impl ReleaseJudge,
+    ) -> rutent_contracts::provider_role::ProtocolVersions {
+        judge.older_versions().iter().fold(
             rutent_contracts::provider_role::ProtocolVersions::only(
                 self.envelope.protocol_version.as_str(),
             ),
@@ -1119,6 +1117,12 @@ impl<W: World> Platform<W> {
         self.measurement_cap = cap;
     }
 
+    /// Puts each provider's process started from now on in a cgroup of its own under `cgroups` (`T-030-10` (1)):
+    /// its memory, CPU over time and processes bounded, so a provider at its bound is slowed or stopped alone.
+    pub fn set_cgroups(&mut self, cgroups: crate::module::cgroup::Cgroups) {
+        self.cgroups = Some(cgroups);
+    }
+
     /// Sets how many children's standard errors the platform keeps, the newest.
     pub fn set_stderr_capacity(&mut self, capacity: usize) {
         if let Ok(mut log) = self.stderrs.lock() {
@@ -1234,7 +1238,7 @@ impl<W: World> Platform<W> {
             code.outside.value.as_str().to_owned(),
         ];
         // A process that fails to start is dropped, which kills it.
-        let process = ProviderProcess::spawn(
+        let process = ProviderProcess::spawn_in(
             &self.paths,
             &self.workdir,
             provider,
@@ -1242,6 +1246,7 @@ impl<W: World> Platform<W> {
             [&admitted[0], &admitted[1]],
             &self.stderrs,
             self.start_deadline,
+            self.cgroups.as_ref(),
         )
         .ok()?;
         keep_last(
@@ -2630,7 +2635,7 @@ impl<W: World> Platform<W> {
             return Admitted::ClockOutOfRange;
         };
         // Judged at the platform's clock, never the assertion's own `made_at` (provider-role 4.0.0).
-        let versions = self.protocol_versions();
+        let versions = self.protocol_versions(judge);
         let assertion = match admission::read(
             received_assertion,
             &self.envelope.deployment,

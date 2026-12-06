@@ -54,7 +54,7 @@ use crate::rounds::{Fresh, Issued};
 use crate::segments::lifecycle::{Journal, Releases};
 use crate::segments::{Landings, Reopening, Segments};
 use crate::settings::listing::{RelistRefused, Relisting, relist};
-use crate::settings::{Cutovers, Settings, Targets};
+use crate::settings::{Settings, Targets};
 use crate::snapshot::{Clock, Exposures, OrchestrationLog};
 use crate::stuck::{Parts as StuckParts, Stuck};
 
@@ -73,12 +73,9 @@ pub trait Kept {
     fn statements(&mut self) -> &mut dyn KeptStatements;
 }
 
-/// The module platform, as a reopening Core reaches it: the cutovers it admits by, what it holds of each release, and
-/// the holding accounts its wallets run.
+/// The module platform, as a reopening Core reaches it: what it holds of each release, and the holding accounts its
+/// wallets run. The cutovers it admits by are the catalogue's (`T-030-08`).
 pub trait Platform {
-    /// Where the cutovers go.
-    fn cutovers(&mut self) -> &mut dyn Cutovers;
-
     /// Hands `with` what the platform holds of each release.
     fn releases(&mut self, with: &mut dyn FnMut(&dyn Releases));
 
@@ -134,6 +131,8 @@ pub struct Relist<'a> {
     pub tuple_id: &'a dyn Fn(&str, &rutent_prov::catalogue::TupleKey) -> Id,
     /// What the deployment sets on its catalogue once an advertisement, its bytes, is joined.
     pub joined: &'a mut dyn FnMut(&mut Catalogue, &[u8]),
+    /// Whether the platform holds which release stands in force ([`Relisting::lifecycle_held`]).
+    pub lifecycle_held: bool,
 }
 
 /// Core's parts, as a reopened Core rebuilt them from its log.
@@ -288,7 +287,6 @@ pub fn reopen(
         relist(
             history,
             deployment.catalogue,
-            Some(deployment.platform.cutovers()),
             &mut Relisting {
                 kept: &mut bytes,
                 accepted: deployment.relisting.accepted,
@@ -296,6 +294,7 @@ pub fn reopen(
                 terms: deployment.relisting.terms,
                 tuple_id: deployment.relisting.tuple_id,
                 joined: deployment.relisting.joined,
+                lifecycle_held: deployment.relisting.lifecycle_held,
             },
         )
         .map_err(ReopenRefused::Catalogue)?;
@@ -315,6 +314,10 @@ pub fn reopen(
         catalogue: Some(deployment.catalogue),
         ..Targets::default()
     });
+    // The operator's confirmations, which the check holds a light client's listing to (`T-031-02` part 8).
+    for (network, confirmations) in settings.confirmations() {
+        deployment.readers.set_confirmations(network, confirmations);
+    }
     // Each listed reader checked before any of its networks starts. A raise the log can't take now is tried again on
     // the next check: the network stays held off every route whatever the raise did.
     let not_started = {
@@ -398,9 +401,13 @@ pub fn reopen(
         catalogue: Some(deployment.catalogue),
         cadences: Some(schedule.cadences_mut()),
         arrivals: Some(&mut arrivals),
-        platform: Some(deployment.platform.cutovers()),
         segments: None,
         reversals: Some(&mut reversals),
+        // The adapter took the confirmations before its start-up check (step 2), which refuses a light client's.
+        readers: None,
+        // A cadence taken earlier is the operator's: the deployment's own start-up check holds its timer to it.
+        tick_period_ms: None,
+        price_validity_seconds: None,
     });
     segments.set_record_retry_seconds(schedule.cadences().of(super::Job::PublishersRecords));
     // 7. A lifecycle effect's missing result, and the erasures decided and done.

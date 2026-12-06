@@ -11,9 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use execution_support::*;
 use readers_support::{Plan, Read, Readers, TestCa};
 use rutent_contracts::module_interface::{CallOutcome, RefusalReason, Refused};
-use rutent_contracts::provider_role::NoDetail;
+use rutent_contracts::provider_role::{NoDetail, PublicTransaction};
 use rutent_contracts::reader::{Answered, Asked, Standing};
-use rutent_contracts::router_api::Id;
+use rutent_contracts::router_api::{Amount, Id};
+use rutent_core_orch::closing::Matching;
 use rutent_evidence::{Movement, MovementId};
 use rutent_reader_host::config::Protocol;
 use rutent_reader_host::records::{CallRecord, ConnectionOutcome};
@@ -37,10 +38,45 @@ fn status_of(movement: &str) -> Asked {
     }
 }
 
-fn movement_of(transaction: &str) -> Asked {
-    Asked::MovementOf {
-        transaction: id(transaction),
+/// What a segment's movement is matched by, for the movement `movement` of `amount` of `asset` to `to` (`T-031-09`):
+/// the transaction it is in, as its provider reports it, at its position among the transaction's logs.
+fn matching_of(movement: &str, (to, asset, amount): (&str, &str, &str)) -> Matching {
+    let (hash, position) = movement.split_once(':').expect("a movement's canonical id");
+    Matching {
+        transaction: id("tx-asked"),
+        asset: id(asset),
+        amount: Amount::new(amount.to_owned()).expect("an amount"),
+        to: Some(id(to)),
+        from: None,
+        reported: Some(PublicTransaction {
+            hash: hash.to_owned(),
+            log_position: position.parse().ok(),
+        }),
     }
+}
+
+/// The `movement_of` question [`matching_of`] asks.
+fn movement_of(movement: &str, figures: (&str, &str, &str)) -> Asked {
+    matching_of(movement, figures)
+        .asked()
+        .expect("a question a reader can match by")
+}
+
+/// Where the `n`th movement [`drive`] records on `network` went, its asset and amount.
+fn driven(network: &str, n: u32) -> Figures {
+    (
+        format!("{network}-dest-{n}"),
+        "USDC".to_owned(),
+        format!("{}", 100 * n),
+    )
+}
+
+/// A movement's figures: where it went, its asset and amount.
+type Figures = (String, String, String);
+
+/// A movement's figures, borrowed.
+fn figures(f: &Figures) -> (&str, &str, &str) {
+    (&f.0, &f.1, &f.2)
 }
 
 /// The networks the providers `names` installed in `core` have their tuples on.
@@ -70,11 +106,15 @@ fn delivered_to(core: &mut Core, network: &str) -> Vec<rutent_conformance::sim::
 /// Records a movement of `network`'s own on it, by hand: final, then one reorged out where the rules let a reorg undo
 /// it, then one pending, beside one it never recorded. The ids, in that order.
 fn drive(core: &mut Core, network: &str) -> [String; 4] {
-    let ids = ["final", "gone", "pending", "unknown"].map(|what| format!("{network}-{what}"));
-    let movement = |n: u32| Movement {
-        destination: format!("{network}-dest-{n}"),
-        asset: "USDC".to_owned(),
-        amount: format!("{}", 100 * n),
+    let ids = ["final", "gone", "pending", "unknown"]
+        .map(|what| rutent_conformance::sim::movement_id(&format!("{network}-{what}"), 0));
+    let movement = |n: u32| {
+        let (destination, asset, amount) = driven(network, n);
+        Movement {
+            destination,
+            asset,
+            amount,
+        }
     };
     let mut net = core.world().network_mut(network).expect("a network");
     net.record(MovementId::new(ids[0].clone()).unwrap(), movement(1))
@@ -135,11 +175,19 @@ fn simulated_reader_answers_as_its_simulated_network_does() {
         "{:?}",
         core.reader_raises()
     );
-    let mut asked: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut asked: BTreeMap<String, Vec<(String, Figures)>> = BTreeMap::new();
     for network in &listed {
         let network = network.network.as_str().to_owned();
-        let mut ids: Vec<String> = drive(&mut core, &network).into();
-        ids.extend(delivered_to(&mut core, &network).into_iter().map(|m| m.id));
+        let mut ids: Vec<(String, Figures)> = drive(&mut core, &network)
+            .into_iter()
+            .zip(1..)
+            .map(|(movement, n)| (movement, driven(&network, n)))
+            .collect();
+        ids.extend(
+            delivered_to(&mut core, &network)
+                .into_iter()
+                .map(|m| (m.id, (m.destination, m.asset, m.amount))),
+        );
         asked.insert(network, ids);
     }
 
@@ -152,7 +200,7 @@ fn simulated_reader_answers_as_its_simulated_network_does() {
             Some(net.rules()),
             "{network}'s rules"
         );
-        for movement in ids {
+        for (movement, moved) in ids {
             let movement_id = MovementId::new(movement.clone()).unwrap();
             let truth = net.status(&movement_id);
             assert_eq!(
@@ -166,10 +214,10 @@ fn simulated_reader_answers_as_its_simulated_network_does() {
                 Status::Final(_) => "final",
                 Status::ReorgedOut => "reorged_out",
             });
-            // The movement tied to it as a transaction: the movement that transaction names, where the network holds
-            // it, gone where it doesn't, as the simulated providers give each movement its transaction.
+            // The movement tied to a segment's question naming it as its reported transaction, at its position, with
+            // where it went, its asset and amount: it, where the network holds it, none where it doesn't (`T-031-09`).
             let tied = pass
-                .movement(network, &id(movement))
+                .movement(network, &matching_of(movement, figures(moved)))
                 .expect("readable")
                 .map(|moved| {
                     assert_eq!(moved.read_by.reader.as_str(), readers::reader_name(network));
@@ -344,19 +392,23 @@ fn simulated_evm_network_with_one_lying_rpc_of_three_still_answers_and_with_two_
     for network in &evm {
         let network = network.network.as_str().to_owned();
         let [final_one, ..] = drive(&mut core, &network);
-        paid.insert(network, final_one);
+        let moved = driven(&network, 1);
+        paid.insert(network, (final_one, moved));
     }
     let endpoints = core.world().reader_endpoints();
     let readers = Readers::start(&evm, endpoints.clone(), &Plan::default());
-    for (network, paid) in &paid {
-        for asked in [status_of(paid), movement_of(paid)] {
+    for (network, (paid, moved)) in &paid {
+        for asked in [status_of(paid), movement_of(paid, figures(moved))] {
             let truth = readers.ask(network, asked.clone()).1.answered().cloned();
             assert!(
                 matches!(
                     truth,
                     Some(Answered::MovementStatus {
                         standing: Standing::Final(_)
-                    }) | Some(Answered::MovementOf { movement: Some(_) })
+                    }) | Some(Answered::MovementOf {
+                        movement: Some(_),
+                        ambiguous: None
+                    })
                 ),
                 "{network}: {truth:?}"
             );
@@ -463,9 +515,15 @@ fn simulated_reader_that_ties_a_deposit_by_destination_and_amount_plants_the_sha
     );
     for movement in &shared {
         let first = first_of(movement);
-        let (_, read) = tying.ask(&bank, movement_of(&movement.id));
+        let figures = (
+            movement.destination.as_str(),
+            movement.asset.as_str(),
+            movement.amount.as_str(),
+        );
+        let (_, read) = tying.ask(&bank, movement_of(&movement.id, figures));
         let Some(Answered::MovementOf {
             movement: Some(tied),
+            ..
         }) = read.answered()
         else {
             panic!("{}: {read:?}", movement.id);
@@ -481,7 +539,7 @@ fn simulated_reader_that_ties_a_deposit_by_destination_and_amount_plants_the_sha
         let moved = rutent_core_orch::closing::PublicRecords::movement(
             &core.public_records(),
             &bank,
-            &id(&movement.id),
+            &matching_of(&movement.id, figures),
         )
         .expect("readable")
         .expect("a movement");
@@ -491,12 +549,18 @@ fn simulated_reader_that_ties_a_deposit_by_destination_and_amount_plants_the_sha
         );
     }
 
-    // The fault is the reader's: one that matches by transaction ties each deposit to its own movement.
+    // The fault is the reader's: one that matches by the reported transaction ties each deposit to its own movement.
     let keeping = Readers::start(&listed, endpoints, &Plan::default());
     for movement in &shared {
-        let (_, read) = keeping.ask(&bank, movement_of(&movement.id));
+        let figures = (
+            movement.destination.as_str(),
+            movement.asset.as_str(),
+            movement.amount.as_str(),
+        );
+        let (_, read) = keeping.ask(&bank, movement_of(&movement.id, figures));
         let Some(Answered::MovementOf {
             movement: Some(tied),
+            ..
         }) = read.answered()
         else {
             panic!("{}: {read:?}", movement.id);
@@ -647,4 +711,359 @@ fn delisted_simulated_network_is_no_longer_listed() {
         &mut rutent_scenarios::assembly::machine::Reference,
     );
     assert_eq!(core.public_networks(), kept);
+}
+
+/// A light client's network is final on its relay chain's finality, which no count of confirmations stands for
+/// (`T-031-02` part 8, `F-020`'s gap on `confirmations`). Set live, a public node's `confirmations` on it are refused
+/// before anything changes, and the network goes on as it was. A setting the log holds already, such as one decided
+/// before Core stopped and completed by its reopening, is refused by Core's start-up check: its reader is asked
+/// nothing, it is held off every route and raised to the operator citing its listing. An EVM network's confirmations
+/// are its reader's finality depth, and it starts with them.
+// verifies: DEC-28
+#[test]
+fn kreivo_listing_that_sets_confirmations_is_refused_at_start_up() {
+    use rutent_contracts::core_internal::{
+        Action, CatalogueChange, Count, OperatorSetting, ReaderNotStarted,
+    };
+    use rutent_contracts::provider_role::OuterNode;
+    use rutent_core_orch::closing::readers::{NotStarted, Standing as Stands};
+    use rutent_core_orch::settings::SettingRefused;
+
+    let names = [RESERVE, EXCHANGE];
+    let (mut core, _) = core_with("AC-1", &names);
+    let listed = listed_as_routed(&core, &names);
+    let of = |rule: Rule| {
+        listed
+            .iter()
+            .find(|n| rule_of(n.network.as_str()) == rule)
+            .expect("a network of each rule")
+            .network
+            .as_str()
+            .to_owned()
+    };
+    let (light, evm) = (of(Rule::LightClient), of(Rule::RpcPool));
+    let confirmed = |network: &str| OperatorSetting::PublicNode {
+        node: OuterNode {
+            network: network.to_owned(),
+        },
+        listed: true,
+        confirmations: Count::new(2),
+    };
+    // Live: refused on the light client's network, which runs on; taken on the EVM network's.
+    assert!(matches!(
+        core.set_setting(&confirmed(&light)),
+        Err(SettingRefused::NotTaken(_))
+    ));
+    assert_eq!(core.readers().standing(&light), Stands::Started);
+    core.set_setting(&confirmed(&evm))
+        .expect("an EVM network takes confirmations");
+    // One the log holds already: decided, its effect appended, and Core stopped before its result.
+    core.effect_without_its_result(Action::ChangeCatalogue {
+        change: CatalogueChange::SetSetting,
+        provider: rutent_scenarios::kit::operator_login().party,
+        version: None,
+        tuple: None,
+        class: None,
+        advertising_keys: Vec::new(),
+        statement_key: None,
+        setting: Some(Box::new(confirmed(&light))),
+        versions: Vec::new(),
+        public_network: None,
+    })
+    .expect("the setting's effect is in the log");
+    let core = rutent_scenarios::harness::Scenario::new("execution", "AC-1", given(&names)).reopen(
+        core,
+        1,
+        &mut rutent_scenarios::assembly::machine::Reference,
+    );
+    assert_eq!(
+        core.readers().standing(&light),
+        Stands::NotStarted(NotStarted::ConfirmationsOnALightClient)
+    );
+    assert!(
+        !core.catalogue().nodes().is_started_network(&light),
+        "held off every route"
+    );
+    assert!(
+        !core
+            .readers()
+            .put()
+            .iter()
+            .any(|put| put.network == light.as_str()),
+        "its reader is asked nothing"
+    );
+    let raises = core.reader_raises();
+    assert!(
+        raises.iter().any(|(network, why, _)| *network == light
+            && *why == ReaderNotStarted::ListingBreaksItsRules),
+        "raised to the operator: {raises:?}"
+    );
+    assert_eq!(core.readers().standing(&evm), Stands::Started);
+}
+
+/// An EVM network's `confirmations` are its reader's finality depth (`T-031-03` part 2): Core's start-up check holds the
+/// depth the reader declares in its `network_rules` to them. A reader that declares another doesn't start: it is held
+/// off every route and raised to the operator, citing its listing. The stand-in EVM readers declare a depth of 2. Here
+/// the other count is one the log holds already, decided before Core stopped and completed by its reopening; set live,
+/// it is refused (the next test).
+// verifies: REQ-ORD-39, DEC-28
+#[test]
+fn evm_reader_declaring_another_depth_than_its_nodes_confirmations_is_refused_at_start_up() {
+    use rutent_contracts::core_internal::{
+        Action, CatalogueChange, Count, OperatorSetting, ReaderNotStarted,
+    };
+    use rutent_contracts::provider_role::OuterNode;
+    use rutent_core_orch::closing::readers::{NotStarted, Standing as Stands};
+
+    let names = [RESERVE, EXCHANGE];
+    let (mut core, _) = core_with("AC-1", &names);
+    let listed = listed_as_routed(&core, &names);
+    let evm = listed
+        .iter()
+        .find(|n| rule_of(n.network.as_str()) == Rule::RpcPool)
+        .expect("an EVM network")
+        .network
+        .as_str()
+        .to_owned();
+    let confirmed = |count: u64| OperatorSetting::PublicNode {
+        node: OuterNode {
+            network: evm.clone(),
+        },
+        listed: true,
+        confirmations: Count::new(count),
+    };
+    // One the log holds already: decided, its effect appended, and Core stopped before its result.
+    core.effect_without_its_result(Action::ChangeCatalogue {
+        change: CatalogueChange::SetSetting,
+        provider: rutent_scenarios::kit::operator_login().party,
+        version: None,
+        tuple: None,
+        class: None,
+        advertising_keys: Vec::new(),
+        statement_key: None,
+        setting: Some(Box::new(confirmed(3))),
+        versions: Vec::new(),
+        public_network: None,
+    })
+    .expect("the setting's effect is in the log");
+    let core = rutent_scenarios::harness::Scenario::new("execution", "AC-1", given(&names)).reopen(
+        core,
+        1,
+        &mut rutent_scenarios::assembly::machine::Reference,
+    );
+    assert_eq!(
+        core.readers().standing(&evm),
+        Stands::NotStarted(NotStarted::OtherDepth)
+    );
+    assert!(
+        !core.catalogue().nodes().is_started_network(&evm),
+        "held off every route"
+    );
+    let raises = core.reader_raises();
+    assert!(
+        raises
+            .iter()
+            .any(|(network, why, _)| *network == evm
+                && *why == ReaderNotStarted::ListingBreaksItsRules),
+        "raised to the operator: {raises:?}"
+    );
+
+    // Not started, it takes the reader's depth live, and starts at the next check.
+    let mut core = core;
+    core.set_setting(&confirmed(2))
+        .expect("a network that hasn't started takes confirmations");
+    let core = rutent_scenarios::harness::Scenario::new("execution", "AC-1", given(&names)).reopen(
+        core,
+        1,
+        &mut rutent_scenarios::assembly::machine::Reference,
+    );
+    assert_eq!(core.readers().standing(&evm), Stands::Started);
+}
+
+/// A live `confirmations` on a started EVM network other than the depth its reader declared is refused before anything
+/// changes (`T-031-03` part 2, as `T-031-02` part 8 refuses one on a light client's network): taken, the reader would
+/// answer final at its own depth until Core's next start-up check, which would then hold the network off every route.
+/// The network runs on at its reader's depth, the reader's own depth is taken, and the reopened Core starts it and
+/// still refuses another.
+// verifies: REQ-ORD-39, DEC-28
+#[test]
+fn evm_network_refuses_a_live_confirmations_other_than_its_readers_depth() {
+    use rutent_contracts::core_internal::{Count, OperatorSetting};
+    use rutent_contracts::provider_role::OuterNode;
+    use rutent_core_orch::closing::readers::Standing as Stands;
+    use rutent_core_orch::settings::SettingRefused;
+
+    let names = [RESERVE, EXCHANGE];
+    let (mut core, _) = core_with("AC-1", &names);
+    let listed = listed_as_routed(&core, &names);
+    let evm = listed
+        .iter()
+        .find(|n| rule_of(n.network.as_str()) == Rule::RpcPool)
+        .expect("an EVM network")
+        .network
+        .as_str()
+        .to_owned();
+    let confirmed = |count: u64| OperatorSetting::PublicNode {
+        node: OuterNode {
+            network: evm.clone(),
+        },
+        listed: true,
+        confirmations: Count::new(count),
+    };
+    assert_eq!(core.readers().standing(&evm), Stands::Started);
+    assert!(matches!(
+        core.set_setting(&confirmed(12)),
+        Err(SettingRefused::NotTaken(_))
+    ));
+    assert_eq!(core.readers().standing(&evm), Stands::Started);
+    assert!(core.catalogue().nodes().is_started_network(&evm));
+    core.set_setting(&confirmed(2))
+        .expect("the reader's own depth is taken");
+    let mut core = rutent_scenarios::harness::Scenario::new("execution", "AC-1", given(&names))
+        .reopen(core, 1, &mut rutent_scenarios::assembly::machine::Reference);
+    assert_eq!(core.readers().standing(&evm), Stands::Started);
+    assert!(matches!(
+        core.set_setting(&confirmed(12)),
+        Err(SettingRefused::NotTaken(_))
+    ));
+}
+
+/// Records a movement on `network` as the world records a provider's: `amount` of USDC to `to`, under `transaction`'s
+/// hash.
+fn delivered(core: &mut Core, network: &str, transaction: &str, to: &str, amount: &str) -> String {
+    let id = rutent_conformance::sim::movement_id(transaction, 0);
+    assert_eq!(
+        core.world()
+            .record_movement(&rutent_conformance::sim::Movement {
+                network: network.to_owned(),
+                id: id.clone(),
+                destination: to.to_owned(),
+                asset: "USDC".to_owned(),
+                amount: amount.to_owned(),
+            }),
+        None
+    );
+    id
+}
+
+/// In the simulated world too, a dust transfer to the shared holding wallet never matches another segment's reported
+/// transaction (`T-031-09`; the milestone reviewer, 2026-12-03): a segment matched by the transaction its provider
+/// reported is tied to its own transfer, whatever dust lands beside it, and the dust's hash ties no movement of the
+/// segment's amount. With no transaction reported, two equal transfers to the holding address leave the answer
+/// ambiguous, naming both, which Core reads as that segment's alone to wait on.
+// verifies: DEC-13
+#[test]
+fn dust_transfer_to_the_shared_holding_wallet_never_matches_another_segments_reported_transaction()
+{
+    use rutent_core_orch::closing::PublicRecords as _;
+    let names = [RESERVE, EXCHANGE];
+    let (mut core, _) = core_with("AC-1", &names);
+    let listed = listed_as_routed(&core, &names);
+    for network in &listed {
+        let network = network.network.as_str().to_owned();
+        let holding = rutent_conformance::sim::holding_address(&network);
+        let paid = delivered(
+            &mut core,
+            &network,
+            &format!("{network}-paid"),
+            &holding,
+            "1000",
+        );
+        let dust = delivered(
+            &mut core,
+            &network,
+            &format!("{network}-dust"),
+            &holding,
+            "1",
+        );
+        let pass = core.public_records();
+        let tied = |movement: &str| {
+            pass.movement(&network, &matching_of(movement, (&holding, "USDC", "1000")))
+                .expect("readable")
+                .map(|m| m.id.as_str().to_owned())
+        };
+        assert_eq!(tied(&paid), Some(paid.clone()), "{network}");
+        assert_eq!(
+            tied(&dust),
+            None,
+            "{network}: the dust carries less than the segment moved"
+        );
+
+        // The fallback: no transaction reported, both addresses named. Two equal transfers: ambiguous.
+        drop(pass);
+        let twin = delivered(
+            &mut core,
+            &network,
+            &format!("{network}-twin"),
+            &holding,
+            "1000",
+        );
+        let mut fallback = matching_of(&paid, (&holding, "USDC", "1000"));
+        fallback.reported = None;
+        fallback.from = Some(id("a-sender"));
+        let pass = core.public_records();
+        match pass.movement(&network, &fallback) {
+            Err(rutent_core_orch::closing::Unreadable::Ambiguous(ambiguous)) => {
+                let named: BTreeSet<&str> = ambiguous.candidates.iter().map(Id::as_str).collect();
+                assert_eq!(
+                    named,
+                    BTreeSet::from([paid.as_str(), twin.as_str()]),
+                    "{network}"
+                );
+                assert!(!ambiguous.more);
+            }
+            other => panic!("{network}: {other:?}"),
+        }
+    }
+}
+
+/// Core takes no evidence from a movement its reader ties by an id that isn't its network's one canonical spelling
+/// (the review agent's review of `T-031-03`, M1; the milestone reviewer, 2026-12-03): a reader planted to tie each
+/// movement by its id in upper case is read, on every network listed by chain id, as unreadable, so nothing settles on
+/// it, whatever the reader holds; honest, the same reader's movement is taken.
+// verifies: REQ-ORD-38
+#[test]
+fn core_takes_no_evidence_from_a_non_canonical_movement_id() {
+    use rutent_core_orch::closing::PublicRecords as _;
+    let names = [RESERVE, EXCHANGE];
+    let (mut core, _) = core_with("AC-1", &names);
+    let listed = listed_as_routed(&core, &names);
+    let evm: Vec<String> = listed
+        .iter()
+        .filter(|n| rule_of(n.network.as_str()) == Rule::RpcPool)
+        .map(|n| n.network.as_str().to_owned())
+        .collect();
+    assert!(!evm.is_empty(), "an evm network");
+    let mut paid = BTreeMap::new();
+    for network in &evm {
+        let holding = rutent_conformance::sim::holding_address(network);
+        let id = delivered(
+            &mut core,
+            network,
+            &format!("{network}-paid"),
+            &holding,
+            "1000",
+        );
+        paid.insert(network.clone(), (id, holding));
+    }
+    core.plant_readers(&Plan::everywhere(&listed, "upper-case"));
+    for (network, (movement, holding)) in &paid {
+        let read = core
+            .public_records()
+            .movement(network, &matching_of(movement, (holding, "USDC", "1000")));
+        assert_eq!(
+            read,
+            Err(rutent_core_orch::closing::Unreadable::NotCanonical),
+            "{network}"
+        );
+    }
+    core.plant_readers(&Plan::default());
+    for (network, (movement, holding)) in &paid {
+        let read = core
+            .public_records()
+            .movement(network, &matching_of(movement, (holding, "USDC", "1000")))
+            .expect("readable")
+            .map(|m| m.id.as_str().to_owned());
+        assert_eq!(read.as_ref(), Some(movement), "{network}");
+    }
 }

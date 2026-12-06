@@ -633,7 +633,11 @@ impl Env {
     /// An environment over the one reserve [`RESERVE`], on `polygon`, with the user's session open on `acct-1`
     /// until [`SESSION_ENDS`], in the catalogue and in the log, and every authorisation permitted.
     pub fn new() -> Self {
-        let mut catalogue = catalogue(&[(RESERVE, "acme")], 100_000);
+        Self::of(catalogue(&[(RESERVE, "acme")], 100_000))
+    }
+
+    /// [`Env::new`] on `catalogue` in place of the reserve fixture's.
+    pub fn of(mut catalogue: Catalogue) -> Self {
         catalogue.set_check_bound(CheckBound {
             max_counted: 10,
             window_secs: 86_400,
@@ -762,6 +766,11 @@ impl Env {
             outcome: Outcome::Permitted {},
         });
         self.book.borrow_mut().push(Through::Policy, entry).unwrap();
+    }
+
+    /// Joins a verifier to the catalogue, with an accepted release (`T-030-15`).
+    pub fn add_verifier(&mut self, provider: &str) {
+        crate::rounds_support::add_verifier_to(&mut self.catalogue, &mut self.releases, provider);
     }
 
     /// Simulated providers on this environment's clock.

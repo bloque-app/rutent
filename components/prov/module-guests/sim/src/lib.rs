@@ -24,7 +24,7 @@ mod sandboxed {
         BEGIN, BOOK, Behaviour, CHAIN, Crash, Entry, Role, SETTLE, Simulated, Spec, kind_of,
         transaction_of,
     };
-    use rutent_contracts::provider_role::{Operation, Statement};
+    use rutent_contracts::provider_role::{FeeFormula, Operation, Proportion, Statement};
     use serde_json::{Value, json};
 
     wit_bindgen::generate!({ world: "sandboxed", path: "../../src/module/wit" });
@@ -77,16 +77,23 @@ mod sandboxed {
     }
 
     /// The provider, built the first time it is needed, in the deployment the world names (`deployment`, the
-    /// state key `DEPLOYMENT_KEY` the outside part reads back with the script), or the suite's default where it
-    /// names none: it holds every operation to that deployment.
+    /// state key `DEPLOYMENT_KEY` the outside part reads back with the script), or, where the world names none, the
+    /// deployment and protocol version of the operation's own envelope (`T-030-16`, the engineer's ruling item 10: a
+    /// production world, such as the core host's, holds no such state): it holds every operation to that deployment.
+    /// The platform's signer still refuses whatever it nests for another deployment than the platform's.
     fn provider<'a>(
         held: &'a mut Option<Simulated>,
         provider: &str,
         begun: Option<&Value>,
         opening: Option<u128>,
+        operation: &Statement<Operation>,
     ) -> &'a mut Simulated {
         held.get_or_insert_with(|| {
-            let mut context = SuiteContext::default();
+            let mut context = SuiteContext {
+                deployment: operation.deployment.clone(),
+                protocol_version: operation.protocol_version.clone(),
+                ..SuiteContext::default()
+            };
             if let Some(deployment) = begun
                 .map(|b| &b["deployment"])
                 .and_then(Value::as_str)
@@ -141,12 +148,12 @@ mod sandboxed {
                 // The ask failed: answer as the suite's default deployment does for this one operation, and keep no
                 // provider built on a failure, so the next operation asks again.
                 let mut unkept = None;
-                return self::provider(&mut unkept, provider, None, None)
+                return self::provider(&mut unkept, provider, None, None, operation)
                     .answer(operation, &Behaviour::default())
                     .body;
             }
             let deployment = asked.flatten();
-            return self::provider(held, provider, deployment.as_ref(), None)
+            return self::provider(held, provider, deployment.as_ref(), None, operation)
                 .answer(operation, &Behaviour::default())
                 .body;
         };
@@ -161,20 +168,40 @@ mod sandboxed {
             .as_ref()
             .and_then(|b| b["opening"].as_str())
             .and_then(|text| text.parse::<u128>().ok());
-        let sim = self::provider(held, provider, begun.as_ref(), opening);
+        let sim = self::provider(held, provider, begun.as_ref(), opening, operation);
         // The sessions the holder's register issued, as the world holds them (`T-024-21`).
         let sessions: Vec<String> = begun
             .as_ref()
             .and_then(|b| b["sessions"].as_str())
             .and_then(|text| serde_json::from_str(text).ok())
             .unwrap_or_default();
-        sim.open_sessions(&sessions);
         let provider = sim.spec().provider.clone();
         let behaviour = begun
             .as_ref()
             .and_then(|b| b["script"].as_str())
             .and_then(|script| serde_json::from_str::<Behaviour>(script).ok())
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                // Where the world holds no script and names no deployment, a production world's such as the core host's,
+                // each dry run it accepts hands back its signed terms: a fee of nothing, flat and proportional, which
+                // Core prices a tuple asked at its smallest band from, and from nothing else (`T-030-16`, the review of
+                // #453, M1). Limited to the stand-in; the suite's worlds name a deployment and are answered as before.
+                let named = begun.as_ref().is_some_and(|b| b["deployment"].is_string());
+                if named {
+                    Behaviour::default()
+                } else {
+                    Behaviour {
+                        terms: Some(FeeFormula {
+                            flat: "0".to_owned(),
+                            proportional: Proportion {
+                                numerator: "0".to_owned(),
+                                denominator: "1".to_owned(),
+                            },
+                            maximum: None,
+                        }),
+                        ..Behaviour::default()
+                    }
+                }
+            });
         // The books of this process and the journal's differ: it was started after one that took entries, or an
         // entry it made was never written. The journal is the books.
         let length = begun
@@ -193,7 +220,9 @@ mod sandboxed {
         if behaviour.silent {
             spin();
         }
-        let answer = sim.answer(operation, &behaviour);
+        // Told of the world's sessions after any rebuild of its books, which starts a fresh stand-in; where the world
+        // names none, a withdrawal's own session is the holder's for that operation alone (`T-030-16`, item 11).
+        let answer = sim.answer_in(operation, &behaviour, &sessions);
         if behaviour.crash == Some(Crash::BeforeSettle) {
             crash();
         }

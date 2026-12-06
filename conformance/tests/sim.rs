@@ -157,7 +157,11 @@ fn a_provider_scripted_to_deliver_in_pieces_gives_one_piece_of_evidence_and_one_
     assert_eq!(references.len(), 3);
     assert!(references[0].ends_with("tx-1.1") && references[2].ends_with("tx-1.3"));
     let ids: Vec<&str> = answer.movements.iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(ids, ["tx-1.1", "tx-1.2", "tx-1.3"]);
+    // One transaction's three transfers, each at its position among the transaction's logs (`T-031-09`).
+    let expected: Vec<String> = (0..3)
+        .map(|n| rutent_conformance::sim::movement_id("tx-1", n))
+        .collect();
+    assert_eq!(ids, expected);
     let total: u128 = answer
         .movements
         .iter()
@@ -495,4 +499,116 @@ fn a_movement_into_a_private_node_is_made_on_no_public_network() {
             "no movement on {network} once its provider declares it private"
         );
     }
+}
+
+/// A reserve's withdrawal dry run under `session`, or under none.
+fn dry_withdrawal(transaction: &str, session: Option<&str>) -> Statement<Operation> {
+    let mut body = json!({
+        "kind": "withdrawal",
+        "transaction": transaction,
+        "provider": "sim-reserve",
+        "origin": { "network": "sim-reserve-bank" },
+        "destination": "sim-reserve-ledger",
+        "asset": "COP",
+        "amount": "1000000",
+        "dry_run": true,
+        "inputs": { "payer.bank_account": "acct-1" },
+    });
+    if let Some(session) = session {
+        body["session"] = json!(session);
+    }
+    operation(&context(), body)
+}
+
+/// Where the world names no session, as a production world holds none (`T-030-16`, the engineer's ruling item 11), the
+/// reserve takes a withdrawal's session as the holder's for that operation alone: its dry run is answered, and the next
+/// operation in that session, answered as the world names sessions, is refused, since nothing was kept. A withdrawal
+/// that names no session is still refused.
+// verifies: REQ-CAT-4
+#[test]
+fn reserve_takes_a_withdrawals_session_for_that_operation_alone_where_the_world_names_none() {
+    let mut sim = reserve();
+    let named = sim.answer_in(
+        &dry_withdrawal("tx-s1", Some("sess-of-the-order")),
+        &Behaviour::default(),
+        &[],
+    );
+    assert_eq!(outcome(&named.body)["status"], "dry_run_accepted");
+    assert!(named.entry.is_none(), "a dry run makes no entry");
+    // Nothing kept: the same session, once the world names its own, is another session.
+    let after = sim.answer_in(
+        &dry_withdrawal("tx-s2", Some("sess-of-the-order")),
+        &Behaviour::default(),
+        &["sess-the-world-issued".to_owned()],
+    );
+    assert_eq!(outcome(&after.body)["status"], "refused");
+}
+
+/// A withdrawal dry run that names no session is refused whether or not the world names sessions: there is no session
+/// to take as the holder's.
+// verifies: REQ-CAT-4
+#[test]
+fn withdrawal_naming_no_session_is_still_refused() {
+    let mut sim = reserve();
+    for sessions in [Vec::new(), vec!["sess-the-world-issued".to_owned()]] {
+        let answer = sim.answer_in(
+            &dry_withdrawal("tx-none", None),
+            &Behaviour::default(),
+            &sessions,
+        );
+        assert_eq!(
+            outcome(&answer.body)["status"],
+            "refused",
+            "the world names {sessions:?}"
+        );
+    }
+}
+
+/// Where the world names sessions, a withdrawal under one it doesn't name is another session, refused as the role
+/// suite's probe expects ("another session"); one it names is answered.
+// verifies: REQ-CAT-4
+#[test]
+fn foreign_session_is_still_refused_where_the_world_names_sessions() {
+    let mut sim = reserve();
+    let issued = ["sess-the-world-issued".to_owned()];
+    let foreign = format!("{}-another", context().session);
+    let refused = sim.answer_in(
+        &dry_withdrawal("tx-foreign", Some(&foreign)),
+        &Behaviour::default(),
+        &issued,
+    );
+    assert_eq!(outcome(&refused.body)["status"], "refused");
+    let answered = sim.answer_in(
+        &dry_withdrawal("tx-issued", Some("sess-the-world-issued")),
+        &Behaviour::default(),
+        &issued,
+    );
+    assert_eq!(outcome(&answered.body)["status"], "dry_run_accepted");
+}
+
+/// A dry run's answer holds from its question (`T-030-16`, part 4a): asked after the stand-in's own fixed validity has
+/// passed, as on a deployment's own clock, it is valid for an hour from the question; asked before, as every scenario's
+/// question is, it keeps the stand-in's own.
+// verifies: REQ-QTE-1
+#[test]
+fn dry_run_asked_after_the_stand_ins_fixed_validity_is_valid_from_its_question() {
+    let mut sim = reserve();
+    let deposit = |made_at: &str| {
+        let mut asked = operation(
+            &context(),
+            json!({
+                "kind": "deposit", "transaction": "tx-dry", "provider": "sim-reserve",
+                "origin": "sim-reserve-ledger", "destination": { "network": "sim-reserve-bank" },
+                "asset": "COP", "amount": "1000000", "dry_run": true,
+                "inputs": { "beneficiary.bank_account": "acct-1" },
+            }),
+        );
+        asked.made_at = made_at.to_owned();
+        asked
+    };
+    let late = sim.answer(&deposit("2026-12-04T10:00:00.5Z"), &Behaviour::default());
+    assert_eq!(outcome(&late.body)["status"], "dry_run_accepted");
+    assert_eq!(outcome(&late.body)["valid_until"], "2026-12-04T11:00:00Z");
+    let early = sim.answer(&deposit("2026-11-09T00:00:00Z"), &Behaviour::default());
+    assert_eq!(outcome(&early.body)["valid_until"], "2026-11-13T15:04:05Z");
 }

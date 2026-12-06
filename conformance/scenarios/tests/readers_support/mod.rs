@@ -480,6 +480,8 @@ impl Readers {
                 statement_key: rutent_conformance::signing::public_key(
                     &ed25519_dalek::SigningKey::from_bytes(&seed),
                 ),
+                state_seal_key: None,
+                state_dir: None,
                 light_client: light.then(light_rule),
                 limits: ReaderLimits {
                     hang_after_ms: 10_000,
@@ -509,6 +511,12 @@ impl Readers {
                 protocol_version: ProtocolVersion::new(context.protocol_version.as_str())
                     .expect("a protocol version"),
                 readers: configs.values().cloned().collect(),
+                // Room for every reader at its bound and the host's own share (`T-030-07` (3)).
+                memory: rutent_reader_host::config::TaskMemory {
+                    task_bytes: (512 << 20)
+                        + configs.len().max(1) as u64 * rutent_reader_host::config::READER_BOUND,
+                    host_bytes: 512 << 20,
+                },
             },
             Services {
                 keys,

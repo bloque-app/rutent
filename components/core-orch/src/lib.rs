@@ -18,6 +18,7 @@ pub mod quote;
 pub mod recalc;
 mod relay;
 pub mod reliance;
+pub mod restored;
 pub mod reversal;
 pub mod rounds;
 pub mod schedule;

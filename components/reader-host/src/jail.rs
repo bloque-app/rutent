@@ -46,7 +46,13 @@ use crate::config::ReaderConfig;
 /// standard input and output each a pipe to the host and its standard error discarded.
 pub fn command(config: &ReaderConfig, workdir: &Path) -> io::Result<Command> {
     let args: Vec<&str> = config.args.iter().map(String::as_str).collect();
-    let mut command = isolated(&config.program, &args, workdir, Limits::PROVIDER)?;
+    // A light client's limits let it write its working directory, which is its state directory (`T-031-02` part 5).
+    let limits = if config.light_client.is_some() {
+        Limits::LIGHT_CLIENT
+    } else {
+        Limits::PROVIDER
+    };
+    let mut command = isolated(&config.program, &args, workdir, limits)?;
     command.stderr(Stdio::null());
     #[cfg(target_os = "linux")]
     {
@@ -79,6 +85,30 @@ pub fn workdir(under: &Path, name: &str, generation: u64) -> io::Result<PathBuf>
     Ok(path)
 }
 
+/// A light client's state directory, `dir`, as the host takes it: a directory, not a symbolic link, owned by the
+/// host's user and of mode 0700 on Unix, so no other local user put it there or can write it. An error says which
+/// of these fails.
+pub fn state_dir(dir: &Path) -> io::Result<PathBuf> {
+    let meta = std::fs::symlink_metadata(dir)?;
+    if !meta.is_dir() {
+        return Err(io::Error::other("the state directory is not a directory"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid takes nothing.
+        if meta.uid() != unsafe { libc::geteuid() } {
+            return Err(io::Error::other(
+                "the state directory is not the host's user's",
+            ));
+        }
+        if meta.mode() & 0o777 != 0o700 {
+            return Err(io::Error::other("the state directory's mode is not 0700"));
+        }
+    }
+    dir.canonicalize()
+}
+
 /// Creates `path` as a new directory, mode 0700 on Unix; an error if anything is already there, a symbolic link
 /// included.
 fn create_own(path: &Path) -> io::Result<()> {
@@ -95,17 +125,30 @@ pub fn confine_reader() -> Result<(), String> {
     confine(Role::Provider)
 }
 
+/// Confines the calling process as a light-client reader (`T-031-02` part 5): a provider's confinement, and threads of
+/// its own, timed sleeps and its state directory, which is its working directory, bound in its empty root at
+/// [`Role::STATE_DIRECTORY`] on Linux. What a light client's program calls first.
+pub fn confine_light_client() -> Result<(), String> {
+    confine(Role::LightClient)
+}
+
 /// Holds the reader that `launched` (the process the host started: `unshare` on Linux) to its confinement, from its
 /// status as the kernel reports it: `None` if it holds, else why not. Off Linux the jail is applied from outside before
 /// the reader starts, so there is nothing to read.
 pub fn check_confined(launched: u32) -> Option<&'static str> {
+    check_confined_as(launched, false)
+}
+
+/// [`check_confined`] for a light client (`light`), whose root holds its state directory beside the empty `tmpfs`,
+/// and nothing else.
+pub fn check_confined_as(launched: u32, light: bool) -> Option<&'static str> {
     #[cfg(target_os = "linux")]
     {
-        linux::check(launched)
+        linux::check(launched, light)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = launched;
+        let _ = (launched, light);
         None
     }
 }
@@ -136,6 +179,36 @@ fn root_is_empty(mountinfo: &str) -> bool {
     let [mount] = mounts.as_slice() else {
         return false;
     };
+    is_empty_root(mount)
+}
+
+/// Whether `mountinfo` shows a light client's jail: the empty root, and one mount beside it, its state directory at
+/// [`Role::STATE_DIRECTORY`], `nosuid`, `nodev` and `noexec`; nothing else.
+#[cfg(any(target_os = "linux", test))]
+fn root_holds_its_state_alone(mountinfo: &str) -> bool {
+    let mounts: Vec<&str> = mountinfo
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let [root, state] = mounts.as_slice() else {
+        return false;
+    };
+    let Some((mounted, _)) = state.split_once(" - ") else {
+        return false;
+    };
+    let fields: Vec<&str> = mounted.split_whitespace().collect();
+    let sealed = |options: &str| {
+        ["nosuid", "nodev", "noexec"]
+            .iter()
+            .all(|o| options.split(',').any(|x| x == *o))
+    };
+    is_empty_root(root)
+        && matches!(fields.as_slice(), [_, _, _, _, point, options, ..] if *point == Role::STATE_DIRECTORY && sealed(options))
+}
+
+/// Whether one line of `mountinfo` is the jail's empty root: the root of its file system at `/`, read-only, a `tmpfs`.
+#[cfg(any(target_os = "linux", test))]
+fn is_empty_root(mount: &str) -> bool {
     // `id parent major:minor root mount-point options [optional fields] - type source super-options`.
     let Some((mounted, described)) = mount.split_once(" - ") else {
         return false;
@@ -175,15 +248,37 @@ mod linux {
     }
 
     /// Raises the calling process's `oom_score_adj` to the highest, between `fork` and `exec`: the reader inherits it.
+    ///
+    /// The host is undumpable ([`super::harden_host`]), which a forked child inherits until `exec`, and an undumpable
+    /// process's `/proc/self` files belong to root: the open would be refused (`EACCES`), and the reader never started
+    /// (`T-030-07` (3), found on the deployment, where the release binary hardens itself; the tests' host doesn't). So
+    /// the child is made dumpable for the open alone and undumpable again before it writes: its `exec` of the launcher,
+    /// a moment later, makes it dumpable in any case, with nothing of the host's left in it.
+    ///
+    /// While the child is dumpable it holds a copy of the host's memory, keys resolved so far included, for the few
+    /// instructions of the open: a same-user process could attach in that window. Nothing else makes the host
+    /// dumpable, and this runs on the reader's own pre-exec path alone.
     fn kill_me_first() -> std::io::Result<()> {
-        // SAFETY: open, write and close on a NUL-terminated literal path and a byte buffer, each async-signal-safe.
+        // SAFETY: prctl, open, write and close on plain integers, a NUL-terminated literal path and a byte buffer,
+        // each async-signal-safe.
         unsafe {
+            let dumpable = libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0);
+            if dumpable == 0 && libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
             let fd = libc::open(
                 c"/proc/self/oom_score_adj".as_ptr(),
                 libc::O_WRONLY | libc::O_CLOEXEC,
             );
-            if fd < 0 {
+            let opened = std::io::Error::last_os_error();
+            if dumpable == 0 && libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 {
+                if fd >= 0 {
+                    libc::close(fd);
+                }
                 return Err(std::io::Error::last_os_error());
+            }
+            if fd < 0 {
+                return Err(opened);
             }
             let written = libc::write(fd, KILL_ME_FIRST.as_ptr().cast(), KILL_ME_FIRST.len());
             libc::close(fd);
@@ -226,7 +321,7 @@ mod linux {
             && field("CapAmb:").as_deref().is_none_or(|v| v == none)
     }
 
-    pub(super) fn check(launched: u32) -> Option<&'static str> {
+    pub(super) fn check(launched: u32, light: bool) -> Option<&'static str> {
         // `unshare --fork` starts the reader as its one child.
         let launched_children = children(launched);
         let [reader] = launched_children.as_slice() else {
@@ -261,8 +356,10 @@ mod linux {
             _ => return Some("reader_namespace_unreadable"),
         }
         // Its root is the jail's empty one, with nothing mounted beside it (`T-015-05`).
+        // For a light client, its state directory beside it, alone (`T-031-02` part 5).
         match std::fs::read_to_string(format!("/proc/{reader}/mountinfo")) {
-            Ok(mounts) if super::root_is_empty(&mounts) => None,
+            Ok(mounts) if !light && super::root_is_empty(&mounts) => None,
+            Ok(mounts) if light && super::root_holds_its_state_alone(&mounts) => None,
             Ok(_) => Some("reader_root_not_empty"),
             Err(_) => Some("reader_root_unreadable"),
         }
@@ -283,7 +380,9 @@ pub fn harden_host() -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{address_space_bounded, create_own, root_is_empty, workdir};
+    use super::{
+        address_space_bounded, create_own, root_holds_its_state_alone, root_is_empty, workdir,
+    };
 
     const BOUND: u64 = 4 << 30;
 
@@ -355,6 +454,34 @@ mod tests {
             "the root\n",
         ] {
             assert!(!root_is_empty(not_empty), "{not_empty}");
+        }
+    }
+
+    // verifies: REQ-MDL-7, DEC-28
+    #[test]
+    fn host_reads_a_light_clients_root_as_the_empty_one_and_its_state_directory_alone() {
+        let root = "613 612 0:57 / / ro,nosuid,nodev,noexec,relatime - tmpfs rutent-empty ro,size=4k,mode=555\n";
+        let state = "614 613 8:1 /var/lib/rutent/kreivo /state rw,nosuid,nodev,noexec,relatime - ext4 /dev/sda1 rw\n";
+        assert!(root_holds_its_state_alone(&format!("{root}{state}")));
+        // The provider's check takes no state directory beside the root.
+        assert!(!root_is_empty(&format!("{root}{state}")));
+        for not_held in [
+            // The root alone: no state directory.
+            root.to_owned(),
+            // Bound elsewhere than the state directory's place.
+            format!(
+                "{root}614 613 8:1 /var/lib/rutent/kreivo /data rw,nosuid,nodev,noexec - ext4 /dev/sda1 rw\n"
+            ),
+            // Bound without noexec.
+            format!(
+                "{root}614 613 8:1 /var/lib/rutent/kreivo /state rw,nosuid,nodev - ext4 /dev/sda1 rw\n"
+            ),
+            // A third mount beside them.
+            format!("{root}{state}615 613 0:5 / /proc rw,nosuid,nodev,noexec - proc proc rw\n"),
+            // A writable root.
+            format!("613 612 0:57 / / rw,nosuid - tmpfs rutent-empty rw\n{state}"),
+        ] {
+            assert!(!root_holds_its_state_alone(&not_held), "{not_held}");
         }
     }
 

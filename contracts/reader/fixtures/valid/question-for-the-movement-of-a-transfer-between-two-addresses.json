@@ -1,0 +1,14 @@
+{
+  "request": "9f3c2a7be14d4c0e8a51d6b07e2f9c13",
+  "reader": "kreivo-reader",
+  "network": "kreivo",
+  "deadline": "2026-11-27T10:00:05Z",
+  "asked": {
+    "question": "movement_of",
+    "transaction": "tx-seg-2",
+    "asset": "dusd",
+    "amount": "1000000",
+    "to": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
+    "from": "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty"
+  }
+}

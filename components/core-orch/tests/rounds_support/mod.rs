@@ -21,6 +21,7 @@ use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::Deployment;
 use rutent_contracts::provider_role::{
     Advertisement, EvidenceGrade, JUDGEMENT_SHAPE, PublicKey, RESULT_SHAPE, SafeInteger, Statement,
+    TERMS_SHAPE,
 };
 use rutent_contracts::router_api::{
     FeeFormula, Id, PolicyBounds, Request, Router, Timestamp, TupleKey, Version,
@@ -221,6 +222,8 @@ pub struct Sim {
     pub overclaim: BTreeMap<String, u64>,
     /// Each provider's flat fee on its deposits, in place of `fees`, where set.
     pub deposit_fees: BTreeMap<String, u64>,
+    /// The signed terms a provider hands back in each accepted answer, where set (`signed_terms`).
+    pub terms: BTreeMap<String, Value>,
     /// Providers whose tuple reports gross: their answers give out all they took in, the fee within it.
     pub gross: BTreeSet<String>,
     /// Providers that refuse, finally.
@@ -229,6 +232,10 @@ pub struct Sim {
     pub silent: BTreeSet<String>,
     /// Providers that sign with a key their advertisement doesn't list.
     pub wrong_key: BTreeSet<String>,
+    /// Providers whose answers another provider makes and signs, with its own listed key: provider to maker.
+    pub answer_as: BTreeMap<String, String>,
+    /// Providers that answer about the transaction of the question they were asked before, not the one asked.
+    pub stale_transaction: BTreeSet<String>,
     /// Providers that answer with these bytes instead.
     pub relay: BTreeMap<String, Vec<u8>>,
     /// Verifiers that judge no.
@@ -243,10 +250,13 @@ impl Sim {
             fees: BTreeMap::new(),
             overclaim: BTreeMap::new(),
             deposit_fees: BTreeMap::new(),
+            terms: BTreeMap::new(),
             gross: BTreeSet::new(),
             refuse: BTreeSet::new(),
             silent: BTreeSet::new(),
             wrong_key: BTreeSet::new(),
+            answer_as: BTreeMap::new(),
+            stale_transaction: BTreeSet::new(),
             relay: BTreeMap::new(),
             deny: BTreeSet::new(),
         }
@@ -304,6 +314,25 @@ pub fn answer(
     )
 }
 
+/// `tuple`'s provider's signed terms, its fee formula `flat` plus `numerator` over `denominator` of the amount.
+pub fn signed_terms(tuple: &TupleKey, flat: &str, numerator: &str, denominator: &str) -> Value {
+    let body = json!({
+        "tuple": tuple,
+        "fee": { "flat": flat, "proportional": { "numerator": numerator, "denominator": denominator } },
+    });
+    let bytes = sign(
+        envelope(
+            &deployment(),
+            TERMS_SHAPE,
+            tuple.provider.as_str(),
+            JOINED_AT,
+            body,
+        ),
+        &statements_key(tuple.provider.as_str(), 1),
+    );
+    serde_json::from_slice(&bytes).expect("a terms statement")
+}
+
 impl Providers for Sim {
     fn ask(&mut self, provider: &Id, question: &[u8]) -> Option<Vec<u8>> {
         let question: Value = serde_json::from_slice(question).unwrap();
@@ -332,8 +361,13 @@ impl Providers for Sim {
             Some(fee) if operation["kind"] == "deposit" => *fee,
             _ => self.fees.get(&provider).copied().unwrap_or(0),
         };
+        let maker = self
+            .answer_as
+            .get(&provider)
+            .cloned()
+            .unwrap_or_else(|| provider.clone());
         let value = answer(
-            &provider,
+            &maker,
             &operation,
             now,
             fee,
@@ -341,6 +375,11 @@ impl Providers for Sim {
             self.refuse.contains(&provider),
         );
         let mut value = value;
+        if let Some(terms) = self.terms.get(&provider)
+            && value["statement"]["outcome"]["status"] == "dry_run_accepted"
+        {
+            value["statement"]["outcome"]["terms"] = terms.clone();
+        }
         if let Some(more) = self.overclaim.get(&provider)
             && operation["kind"] == "withdrawal"
             && let Some(out) = value["statement"]["outcome"]["amount_out"].as_str()
@@ -348,12 +387,19 @@ impl Providers for Sim {
             let out: u64 = out.parse().unwrap();
             value["statement"]["outcome"]["amount_out"] = (out + more).to_string().into();
         }
+        if self.stale_transaction.contains(&provider) {
+            let before = self.asked(&provider);
+            let before = before[..before.len() - 1]
+                .last()
+                .expect("a question asked before");
+            value["statement"]["transaction"] = before["transaction"].clone();
+        }
         let n = if self.wrong_key.contains(&provider) {
             2
         } else {
             1
         };
-        Some(sign(value, &statements_key(&provider, n)))
+        Some(sign(value, &statements_key(&maker, n)))
     }
 }
 
@@ -794,17 +840,18 @@ pub fn verifier_ad(provider: &str) -> Advertisement {
 impl Env {
     /// Joins a verifier to the catalogue, granted judgements until 100 000, with an accepted release.
     pub fn add_verifier(&mut self, provider: &str) {
-        let ad = verifier_ad(provider);
-        join(
-            &mut self.catalogue,
-            &format!("g-{provider}"),
-            &ad,
-            Category::Verifier,
-        );
-        self.releases
-            .record(&accepted_release(provider, json!([])))
-            .unwrap();
+        add_verifier_to(&mut self.catalogue, &mut self.releases, provider);
     }
+}
+
+/// Joins a verifier to `catalogue`, granted judgements until 100 000, with an accepted release in `releases`: what
+/// [`Env::add_verifier`] does, for another test's environment (intake's, `T-030-15`).
+pub fn add_verifier_to(catalogue: &mut Catalogue, releases: &mut Releases, provider: &str) {
+    let ad = verifier_ad(provider);
+    join(catalogue, &format!("g-{provider}"), &ad, Category::Verifier);
+    releases
+        .record(&accepted_release(provider, json!([])))
+        .unwrap();
 }
 
 /// A catalogue of a reserve on `polygon`, one on `base`, two ramps from `polygon` to `mid` and one from `mid` to
@@ -816,7 +863,7 @@ pub fn ramp_catalogue() -> Catalogue {
     for node in ["polygon", "mid", "base"] {
         catalogue.add_public_node(node).unwrap();
         catalogue
-            .register_public_holding(node, "wallet-module")
+            .register_public_holding(node, "wallet-module", &format!("{}-holding", node))
             .unwrap();
     }
     let mut base = reserve(BASE_RESERVE, "acme");

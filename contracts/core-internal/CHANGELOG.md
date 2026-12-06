@@ -1,5 +1,107 @@
 # core-internal changelog
 
+## 3.0.0
+- `T-030-16`, the engineer's ruling of 2026-12-04, item 12 (`DEC-4`, `DEC-20`; `REQ-QTE-1`, `REQ-ORD-32`, `REQ-AUD-2`):
+  `answer-follows-its-question` admits a provider's result about no order where its question, under the same
+  transaction, was an `operation` about that transaction alone, as the core host's price refresh asks a tuple's dry
+  run; an arrival question names its order, always (`--an-order-free-arrival-answer-to-an-order-free-arrival-question`,
+  refused, `order`). A question
+  about an order is held as before; an answer about an order to a question about none is refused (`order`), and an
+  answer about no order under another transaction finds no question (`missing`). Fixtures:
+  `answer-follows-its-question--an-order-free-answer-after-its-order-free-question` (admitted),
+  `--an-order-free-answer-under-another-transaction` and `--an-answer-about-an-order-to-an-order-free-question`.
+- A read check may read the advertised versions: `Reads::AdvertisedVersions {}` (`kind: advertised_versions`), the
+  protocol version each provider's accepted advertisement is at and when it was made, for the operator's cutover
+  runner (`T-030-08`, the milestone reviewer's Q2 ruling of 2026-12-04). An operator's permitted read without a
+  permission may be of it (`ReadCheck`'s rule), and policy allows it to a login the register lists for it. One valid
+  fixture, and one invalid one naming a field the read has none of. Folded into the unreleased 3.0.0: an older
+  reader refuses the new kind. (DEC-20, REQ-PRT-4, T-030-08)
+- Breaking, forced by provider-role 5.0.0 / reader 2.0.0 (the contract guard's major rule; the milestone reviewer, 2026-12-03). This contract's schemas name
+  the reader's URNs and its Rust uses `crate::reader` and `crate::provider_role`, so its shapes change with their
+  majors. The unreleased 2.0.0 is not folded in, since the guard compares against `m4`, and a version number costs
+  nothing. (DEC-4, T-031-09)
+- A raise may name an `ambiguous_movement` difference: `Difference::AmbiguousMovement {order, segment, network,
+  candidates}`, whose candidates are the reader's `Ambiguous` (`T-031-09`).
+  - A segment's `movement_of` matched several of its network's movements equally, so none is tied to it. The segment
+    settles nothing on any of them and waits, and it moves nothing (ADR-0009).
+  - Core raises it once per segment, citing the segment's result.
+  - Its candidates follow the reader's rules: two or more, at most eight, each once (`Raise::check`).
+  - One valid fixture, and one invalid one with a single candidate.
+  (DEC-4, DEC-13, REQ-ORD-39, T-031-09)
+- `T-030-03` (#382), the milestone reviewer's ruling of 2026-12-03 on the core host's revocation list (`REQ-AUZ-1`,
+  `REQ-AUD-1`): two verified entries Core writes, observed. `revocations {digest, follows, added, removed}`, the list's digest,
+  the list it follows, and the logins it adds and removes against it, each once and none in both (a Rust rule, fixture
+  `verified-entry-of-revocations-adding-and-removing-one-login`); and `revoked_call {refusal, login, asked, revocations}`, a
+  call the transport refused for a revoked login, under a fresh id, citing the list in force. Neither is ever the same
+  entry as another, which the log would answer with the first one's receipt. A shape change inside this unreleased
+  major, no new version: #379 (`T-031-09`) landed first and took 3.0.0, and this change of #382 joins it, so the two
+  read as one milestone's change of the contract. The relation count is unmoved. (DEC-4, DEC-20, T-030-03)
+- `T-030-03`, the review agent's M1 on #382 (`agents/review-agent/reports/T-030-03.md`) and the engineer's ruling of
+  2026-12-03: `revoked_call` is a login's first refusal under each list in force, its later ones under the same list
+  counted by the core host and not recorded, so a revoked login whose certificate is still valid can't grow the log;
+  a list change records the next one again, and a restart doesn't. The shape is unchanged; the type's, schema's and
+  README's descriptions say so. (DEC-4, DEC-20, T-030-03)
+- `T-030-06`, the milestone reviewer's ruling of 2026-12-04 on the state machine's restore (`NFR-6`, `INV-8`,
+  `REQ-AUZ-1`): a verified entry Core writes, observed, `order_held {order, restore}`, for each order the log holds and
+  a state machine restored from a backup lacks, written before anything is fed; and a decided action,
+  `release_held {order, hold}`, citing the `order_held` entry's receipt, which policy permits the deployment
+  operator's login holding `release_held` alone, after whose `done` result the order is fed and carries on. Fixtures:
+  `verified-entry-of-an-order-held-since-a-restore`, `decision-request-to-release-a-held-order`, and the invalid
+  `verified-entry-of-an-order-held-naming-no-restore`. A shape change inside this unreleased major, no new version.
+  The relation count is unmoved. (DEC-4, DEC-20, DEC-26, T-030-06)
+- `T-030-15`, the milestone reviewer's ruling of 2026-12-03 on the row and on its contract (`REQ-ORD-19`, `NFR-6`): the
+  operator's statement of an order's inputs (`order-inputs`, `OrderInputs`) gains the order's `needs`, as
+  `filing-inputs` holds a filing's (`FilingNeed`). It is kept where the order carries an input or a need, never with
+  both empty: `inputs` and `needs` are each absent or non-empty, and at least one is present (the schema's `anyOf`, and
+  the Rust rule "an order's inputs name at least one input or need", which replaces "an order's inputs name at least
+  one input"). A Core that reopens reads the needs back, holds a repeated request to them, and quotes again with them.
+  A valid fixture with needs and no input, and an invalid one with neither. A shape change inside this unreleased
+  major, no new version. (DEC-4, DEC-20, T-030-15)
+- `T-030-16`, part 1 (the engineer's rulings of 2026-12-03, `agents/builder-b/RULING-T-030-16.md`; `REQ-MDL-4`,
+  `REQ-AUD-1`): a provider's release admitted on the core host is a decided change of its own,
+  `CatalogueChange::AdmitRelease` (`admit_release`), about one release, so it names its version. And a result may say
+  why it failed: `Outcome::FailedFor {why}`, `why` one of `digest_mismatch` (a binary not the one its signed assertion
+  states, the platform never called) and `refused_by_the_platform`, valid on a result alone (the Rust rule "an entry's
+  outcome is one its call can have"; fixture `verified-entry-of-an-effect-failed-for-a-digest-mismatch`), so a refused
+  admission reads apart from a crash between its effect and its result. A variant rather than a field: a field on
+  `What::Result` or `Outcome::Failed` would touch every one of the 52 and 65 files that build them. Fixtures: a decision
+  request to admit a release, a result failed for a digest mismatch. A shape change inside this unreleased major, no new
+  version. The relation count is unmoved. (DEC-4, DEC-20, T-030-16)
+- `T-030-16`, part 2 (the engineer's ruling of 2026-12-04, item 6; `NFR-6`): the operator's statement of a grant's terms,
+  `grant-terms` (`GrantTerms`, shape `GRANT_TERMS_SHAPE`): the provider, its party, the grant's expiry, the categories it
+  is granted in (provider-role's, at least one, each once) and the reversal capacity checked for it (`DEC-11`: its bond,
+  its ceiling never above the bond, who checked it and when), which `change_catalogue` doesn't carry, and the grant
+  they are the terms of (`effects`: the receipt of each of its grant effects, at least one, each once; the review of
+  part 2, M1). Kept in the evidence store and stated about nothing beside the grant's effects, so a Core that reopens
+  hands the terms back to its catalogue's rebuild, for those effects alone. The Rust rules "a grant's terms name at
+  least one category, each once", "a grant's reversal ceiling is never above its bond" and "a grant's terms name the
+  effects of the grant they are for, at least one, each once". Fixtures: a reserve's terms; terms with a ceiling above
+  the bond (a Rust rule), terms in no category, and terms for no effect. A shape change inside this unreleased major, no new version. (DEC-4, DEC-20,
+  T-030-16)
+- `T-030-09`, the milestone reviewer's ruling of 2026-12-04 (`REQ-PRT-1`): `failed_for`'s `why` gains
+  `of_another_deployment`, a typed reason recorded where the platform refused a release because its signed assertion
+  is a statement of another deployment, so the log tells it apart from any other refusal without a reason in free
+  text. Agreed with `T-030-16`'s builder in `agents/ALERTS.md`. Fixture
+  `verified-entry-of-a-result-failed-for-a-statement-of-another-deployment`. A shape change inside this unreleased
+  major, no new version. (DEC-4, DEC-20, T-030-09)
+
+## 2.0.0
+- `T-020-69`, what `M3`'s last checks routed to `M4` (`REQ-AUZ-1`, `REQ-OPS-1`, `THR-3`). Breaking: the log admits
+  fewer histories than 1.0.0 did, and `VerifiedCiting` gains a field.
+  - R-STALE-END (`T-025-05`'s third pass, #359's round-2 residual): `end-requested-rests-on-a-permitted-end` gains the
+    field `latest`. An end's permit is the latest decision, effect or input of its order in the log (`order_of`), so
+    the end is recorded in the same decided step as its permit, and a stale permit a deployment's own id source hands
+    back admits nothing. Admission cases: `--a-stale-permit` and `--a-decision-of-the-order-between` (refused on
+    `latest`), `--another-orders-decision-between` (admitted).
+  - The log's index (the milestone reviewer's check of `T-020-68`): `Index`, `HistoryIndex` and `order_of`, the record
+    ids the log's inputs name and each order's latest decision, effect or input. `admit_indexed` admits over the log's
+    own index, reading it once for the entry (`IndexRead`, `VerifiedCiting.index`), and refuses an index of another
+    history (`INDEX_OF_ANOTHER_HISTORY`). `admit_entry` builds the index from the history in one walk. The end and
+    dispute rows' `once` read the index, not the whole history, for each decision they weigh.
+  - `T-022-12`'s shape: the log records a stated entry's `received_at` from its own clock at the append, in place of
+    the writer's (`Log::append`, `StatedEntry.received_at`, the schema's description). No field is added or dropped.
+  The relation count is unmoved. (DEC-4, DEC-20, T-020-69)
+
 ## 1.0.0
 - `T-020-68`, the review of #359 (`REQ-AUZ-4`, `REQ-ORD-11`): `end-requested-rests-on-a-permitted-end` and
   `dispute-rests-on-a-permitted-dispute` bind each input to its own decision: the input's record id is the decision's

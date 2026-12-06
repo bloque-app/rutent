@@ -1,5 +1,10 @@
 # host changelog
 
+## 4.0.0
+- Breaking, following state-machine 4.0.0, which is forced by provider-role 5.0.0 / reader 2.0.0 (`T-031-09`; the
+  contract guard's major rule; the milestone reviewer, 2026-12-03): the host's schemas reference the state machine's,
+  so their shapes changed with it. No shape, type or rule of its own changed. `VERSION` is `4.0.0`. (DEC-4, T-031-09)
+
 ## 3.0.0
 - Breaking, following state-machine 3.0.0: the host's schemas reference the state machine's order and recorded
   input, so their shapes changed with it. A transition record or snapshot may now hold a `waiting_at_floor`

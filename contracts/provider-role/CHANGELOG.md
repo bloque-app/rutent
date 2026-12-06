@@ -1,5 +1,30 @@
 # provider-role changelog
 
+## 5.0.0
+- Breaking: a succeeded movement or conversion names the on-chain transaction at its public end (`T-031-09`, the
+  milestone reviewer's rulings of 2026-12-02 and 2026-12-03). The only link a reader had from a segment to its movement
+  was `EvidencePiece.reference`, which is free text, and at a public node every order shares one holding wallet that
+  anyone can send to, so the address alone never singles out a segment's transfer (the review of plan PR #375, H1).
+  - `public_transaction` is a new optional field of `MovementSettlement`, `ConversionSettlement` and
+    `ReversalSettlement` (`movement_succeeded`, `conversion_succeeded`, `reversal_succeeded`), typed as
+    `PublicTransaction {hash, log_position}` (`common.schema.json`'s `public_transaction`). The hash is in one canonical
+    spelling, `0x` and 64 lower-case hexadecimal characters (the schema's pattern, `PublicTransaction::is_canonical`),
+    so a provider's casing slip fails certification, not a live segment (the review agent's review of `T-031-03`, M1;
+    the milestone reviewer, 2026-12-03). `log_position` is the transfer's position among its transaction's own logs,
+    counted from zero, and is optional.
+  - A segment that reaches the route's destination or a holding account on a public network names it, or its provider
+    fails certification. So does a reversal back at a public node, since the value reaches the node's holding account
+    (the milestone reviewer, 2026-12-03).
+  - Core passes the field to the network's reader, which verifies the transaction itself, so a provider's word on it
+    proves nothing.
+  - One valid fixture names it, and three invalid ones break its shape: one without its hash, one in upper case (refused
+    by the schema; Rust holds the hash as a string), and one with a negative log position.
+  - `VERSION` is `5.0.0`. Every contract that references this one takes its major (module-interface 6.0.0, router-api
+    5.0.0, state-machine 4.0.0 and core-internal 3.0.0), and so does reader 2.0.0. The test that a statement under the
+    older version is taken only while that version is in force now names 4.0.0 and 5.0.0.
+  - Ignorable: no. Both objects are closed, so an older reader refuses the field. (DEC-4, DEC-13, DEC-20, REQ-PRT-2,
+    T-031-09)
+
 ## 4.0.0
 - A reserve declaration admits the optional fields a later version adds (`T-020-54`, the milestone reviewer's Low of
   2026-11-26): `reserve-declaration.schema.json` no longer closes the object, and `ReserveDeclaration` no longer denies

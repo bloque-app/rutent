@@ -55,6 +55,7 @@ async-trait 0.1.92 MIT OR Apache-2.0 permitted licence-permissive-standing
 atomic-polyfill 1.0.3 MIT OR Apache-2.0 permitted licence-permissive-standing
 atomic-waker 1.1.2 Apache-2.0 OR MIT permitted licence-permissive-standing
 autocfg 1.5.1 Apache-2.0 OR MIT permitted licence-permissive-standing
+base58 0.2.0 MIT permitted licence-permissive-standing
 base64 0.22.1 MIT OR Apache-2.0 permitted licence-permissive-standing
 base64ct 1.8.3 Apache-2.0 OR MIT permitted licence-permissive-standing
 bit-set 0.11.1 Apache-2.0 OR MIT permitted licence-permissive-standing
@@ -63,6 +64,7 @@ bit-vec 0.10.1 Apache-2.0 OR MIT permitted licence-permissive-standing
 bit-vec 0.8.0 Apache-2.0 OR MIT permitted licence-permissive-standing
 bitflags 2.13.0 MIT OR Apache-2.0 permitted licence-permissive-standing
 bitflags 2.13.2 MIT OR Apache-2.0 permitted licence-permissive-standing
+bitvec 1.1.1 MIT permitted licence-permissive-standing
 blake2 0.10.6 MIT OR Apache-2.0 permitted licence-permissive-standing
 blake3 1.8.5 CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception permitted licence-llvm-exception
 block-buffer 0.10.4 MIT OR Apache-2.0 permitted licence-permissive-standing
@@ -72,6 +74,7 @@ borrow-or-share 0.2.4 MIT-0 permitted licence-permissive-standing
 borsh 1.8.1 MIT OR Apache-2.0 permitted licence-permissive-standing
 borsh-derive 1.8.1 Apache-2.0 permitted licence-permissive-standing
 bumpalo 3.20.3 MIT OR Apache-2.0 permitted licence-permissive-standing
+byte-slice-cast 1.2.3 MIT permitted licence-permissive-standing
 bytecount 0.6.9 Apache-2.0 OR MIT permitted licence-permissive-standing
 bytemuck 1.25.0 Zlib OR Apache-2.0 OR MIT permitted licence-permissive-standing
 bytemuck_derive 1.10.2 Zlib OR Apache-2.0 OR MIT permitted licence-permissive-standing
@@ -89,6 +92,8 @@ cobs 0.3.0 MIT OR Apache-2.0 permitted licence-permissive-standing
 compare 0.0.6 MIT/Apache-2.0 permitted licence-permissive-standing
 concurrent-queue 2.5.0 Apache-2.0 OR MIT permitted licence-permissive-standing
 const-oid 0.9.6 Apache-2.0 OR MIT permitted licence-permissive-standing
+const_format 0.2.37 Zlib permitted licence-permissive-standing
+const_format_proc_macros 0.2.37 Zlib permitted licence-permissive-standing
 constant_time_eq 0.4.2 CC0-1.0 OR MIT-0 OR Apache-2.0 permitted licence-permissive-standing
 convert_case 0.7.1 MIT permitted licence-permissive-standing
 core_detect 1.0.0 MIT OR Apache-2.0 permitted licence-permissive-standing
@@ -139,6 +144,8 @@ der 0.7.10 Apache-2.0 OR MIT permitted licence-permissive-standing
 deranged 0.5.8 MIT OR Apache-2.0 permitted licence-permissive-standing
 deranged 0.5.9 MIT OR Apache-2.0 permitted licence-permissive-standing
 derivative 2.2.0 MIT/Apache-2.0 permitted licence-permissive-standing
+derive_more 1.0.0 MIT permitted licence-permissive-standing
+derive_more-impl 1.0.0 MIT permitted licence-permissive-standing
 digest 0.10.7 MIT OR Apache-2.0 permitted licence-permissive-standing
 digest 0.11.3 MIT OR Apache-2.0 permitted licence-permissive-standing
 ed25519 2.2.3 Apache-2.0 OR MIT permitted licence-permissive-standing
@@ -171,6 +178,8 @@ flume 0.12.0 Apache-2.0/MIT permitted licence-permissive-standing
 fnv 1.0.7 Apache-2.0 OR MIT permitted licence-permissive-standing
 foldhash 0.2.0 Zlib permitted licence-permissive-standing
 fraction 0.17.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+frame-metadata 23.0.1 Apache-2.0 permitted licence-permissive-standing
+funty 2.0.0 MIT permitted licence-permissive-standing
 futures 0.3.34 MIT OR Apache-2.0 permitted licence-permissive-standing
 futures-channel 0.3.34 MIT OR Apache-2.0 permitted licence-permissive-standing
 futures-core 0.3.34 MIT OR Apache-2.0 permitted licence-permissive-standing
@@ -213,6 +222,8 @@ jsonschema 0.60.2 MIT permitted licence-permissive-standing
 jsonschema-regex 0.60.2 MIT permitted licence-permissive-standing
 jsonschema-value 0.60.2 MIT permitted licence-permissive-standing
 keccak 0.2.0 Apache-2.0 OR MIT permitted licence-permissive-standing
+konst 0.2.20 Zlib permitted licence-permissive-standing
+konst_macro_rules 0.2.19 Zlib permitted licence-permissive-standing
 leb128fmt 0.1.0 MIT OR Apache-2.0 permitted licence-permissive-standing
 libc 0.2.189 MIT OR Apache-2.0 permitted licence-permissive-standing
 libc 0.2.191 MIT OR Apache-2.0 permitted licence-permissive-standing
@@ -246,6 +257,8 @@ object 0.36.7 Apache-2.0 OR MIT permitted licence-permissive-standing
 object 0.39.1 Apache-2.0 OR MIT permitted licence-permissive-standing
 once_cell 1.21.4 MIT OR Apache-2.0 permitted licence-permissive-standing
 outref 0.5.2 MIT permitted licence-permissive-standing
+parity-scale-codec 3.7.5 Apache-2.0 permitted licence-permissive-standing
+parity-scale-codec-derive 3.7.5 Apache-2.0 permitted licence-permissive-standing
 parking 2.2.1 Apache-2.0 OR MIT permitted licence-permissive-standing
 parking_lot 0.12.5 MIT OR Apache-2.0 permitted licence-permissive-standing
 parking_lot_core 0.9.12 MIT OR Apache-2.0 permitted licence-permissive-standing
@@ -286,6 +299,7 @@ quote 1.0.46 MIT OR Apache-2.0 permitted licence-permissive-standing
 quote 1.0.47 MIT OR Apache-2.0 permitted licence-permissive-standing
 r-efi 5.3.0 MIT OR Apache-2.0 OR LGPL-2.1-or-later permitted licence-permissive-standing
 r-efi 6.0.0 MIT OR Apache-2.0 OR LGPL-2.1-or-later permitted licence-permissive-standing
+radium 0.7.0 MIT permitted licence-permissive-standing
 rand 0.10.3 MIT OR Apache-2.0 permitted licence-permissive-standing
 rand 0.8.6 MIT OR Apache-2.0 permitted licence-permissive-standing
 rand_chacha 0.3.1 MIT OR Apache-2.0 permitted licence-permissive-standing
@@ -326,6 +340,13 @@ rutent-probe-nostd 0.0.0 MIT permitted licence-permissive-standing
 rutent-stm-vos-program 0.0.0 AGPL-3.0-or-later permitted DEC-26,vos-licence-v0
 rutent-vos-journal 0.0.0 MIT permitted licence-permissive-standing
 rutent-vos-program 0.0.0 MIT permitted licence-permissive-standing
+scale-bits 0.7.0 Apache-2.0 permitted licence-permissive-standing
+scale-decode 0.16.2 Apache-2.0 permitted licence-permissive-standing
+scale-encode 0.10.1 Apache-2.0 permitted licence-permissive-standing
+scale-info 2.11.6 Apache-2.0 permitted licence-permissive-standing
+scale-info-derive 2.11.6 Apache-2.0 permitted licence-permissive-standing
+scale-type-resolver 0.2.0 Apache-2.0 permitted licence-permissive-standing
+scale-value 0.18.2 Apache-2.0 permitted licence-permissive-standing
 scopeguard 1.2.0 MIT OR Apache-2.0 permitted licence-permissive-standing
 self_cell 1.3.0 Apache-2.0 OR GPL-2.0-only permitted licence-permissive-standing
 semver 1.0.28 MIT OR Apache-2.0 permitted licence-permissive-standing
@@ -364,6 +385,7 @@ syn 2.0.118 MIT OR Apache-2.0 permitted licence-permissive-standing
 syn 2.0.119 MIT OR Apache-2.0 permitted licence-permissive-standing
 syn 3.0.6 MIT OR Apache-2.0 permitted licence-permissive-standing
 syn 3.0.9 MIT OR Apache-2.0 permitted licence-permissive-standing
+tap 1.0.1 MIT permitted licence-permissive-standing
 target-lexicon 0.13.5 Apache-2.0 WITH LLVM-exception permitted licence-llvm-exception
 tempfile 3.25.0 MIT OR Apache-2.0 permitted licence-permissive-standing
 tempfile 3.27.0 MIT OR Apache-2.0 permitted licence-permissive-standing
@@ -380,8 +402,10 @@ toml_datetime 1.1.1+spec-1.1.0 MIT OR Apache-2.0 permitted licence-permissive-st
 toml_datetime 1.1.3+spec-1.1.0 MIT OR Apache-2.0 permitted licence-permissive-standing
 toml_edit 0.25.12+spec-1.1.0 MIT OR Apache-2.0 permitted licence-permissive-standing
 toml_edit 0.25.19+spec-1.1.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+toml_edit 0.25.21+spec-1.1.0 MIT OR Apache-2.0 permitted licence-permissive-standing
 toml_parser 1.1.4+spec-1.1.0 MIT OR Apache-2.0 permitted licence-permissive-standing
 toml_parser 1.1.5+spec-1.1.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+toml_parser 1.1.7+spec-1.1.0 MIT OR Apache-2.0 permitted licence-permissive-standing
 tracing 0.1.44 MIT permitted licence-permissive-standing
 tracing-attributes 0.1.31 MIT permitted licence-permissive-standing
 tracing-core 0.1.36 MIT permitted licence-permissive-standing
@@ -498,7 +522,9 @@ wit-component 0.254.2 Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT permit
 wit-component 0.258.3 Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT permitted licence-llvm-exception
 wit-parser 0.254.2 Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT permitted licence-llvm-exception
 wit-parser 0.258.3 Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT permitted licence-llvm-exception
+wyz 0.5.1 MIT permitted licence-permissive-standing
 xxhash-rust 0.8.19 BSL-1.0 permitted licence-permissive-standing
+yap 0.12.0 MIT permitted licence-permissive-standing
 yasna 0.5.2 MIT OR Apache-2.0 permitted licence-permissive-standing
 zerocopy 0.8.52 BSD-2-Clause OR Apache-2.0 OR MIT permitted licence-permissive-standing
 zerocopy 0.8.63 BSD-2-Clause OR Apache-2.0 OR MIT permitted licence-permissive-standing
@@ -518,6 +544,125 @@ vos not-adopted AGPL-3.0-or-later permitted DEC-26,vos-licence-v0
 # linked, so it is not a dependency and no BUSL-1.1 code ships; the resolver speaks the API through a transport
 # (T-014-01).
 vault not-adopted BUSL-1.1 permitted DEC-9,ADR-0004,vault-busl
+# The Kreivo reader's lock (T-031-02, readers/kreivo/Cargo.lock): packages the root lock does not hold at these versions.
+aead 0.5.2 MIT OR Apache-2.0 permitted licence-permissive-standing
+ahash 0.8.15 MIT OR Apache-2.0 permitted licence-permissive-standing
+allocator-api2 0.2.22 MIT OR Apache-2.0 permitted licence-permissive-standing
+anyhow 1.0.105 MIT OR Apache-2.0 permitted licence-permissive-standing
+ark-bls12-381 0.6.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+ark-ec 0.6.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+ark-ed-on-bls12-381-bandersnatch 0.6.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+ark-ff 0.6.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+ark-ff-asm 0.6.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+ark-ff-macros 0.6.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+ark-poly 0.6.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+ark-serialize 0.6.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+ark-serialize-derive 0.6.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+ark-std 0.6.0 MIT/Apache-2.0 permitted licence-permissive-standing
+arrayvec 0.4.12 MIT/Apache-2.0 permitted licence-permissive-standing
+arrayvec 0.7.9 MIT OR Apache-2.0 permitted licence-permissive-standing
+async-executor 1.14.1 Apache-2.0 OR MIT permitted licence-permissive-standing
+async-lock 3.5.0 Apache-2.0 OR MIT permitted licence-permissive-standing
+atomic-take 1.1.0 MIT permitted licence-permissive-standing
+base32 0.5.1 MIT OR Apache-2.0 permitted licence-permissive-standing
+bip39 2.2.2 CC0-1.0 permitted licence-permissive-standing
+bitcoin_hashes 0.14.101 CC0-1.0 permitted licence-permissive-standing
+blake2-rfc 0.2.18 MIT OR Apache-2.0 permitted licence-permissive-standing
+block-buffer 0.9.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+bs58 0.5.1 MIT/Apache-2.0 permitted licence-permissive-standing
+bumpalo 3.20.4 MIT OR Apache-2.0 permitted licence-permissive-standing
+byteorder 1.5.1 Unlicense OR MIT permitted licence-permissive-standing
+bytes 1.12.2 MIT permitted licence-permissive-standing
+cc 1.12.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+chacha20 0.9.1 Apache-2.0 OR MIT permitted licence-permissive-standing
+cipher 0.4.4 MIT OR Apache-2.0 permitted licence-permissive-standing
+constant_time_eq 0.1.5 CC0-1.0 permitted licence-permissive-standing
+convert_case 0.10.0 MIT permitted licence-permissive-standing
+cranelift-assembler-x64 0.135.10 Apache-2.0 WITH LLVM-exception permitted licence-permissive-standing
+cranelift-assembler-x64-meta 0.135.10 Apache-2.0 WITH LLVM-exception permitted licence-permissive-standing
+cranelift-codegen-shared 0.135.10 Apache-2.0 WITH LLVM-exception permitted licence-permissive-standing
+cranelift-control 0.135.10 Apache-2.0 WITH LLVM-exception permitted licence-permissive-standing
+cranelift-srcgen 0.135.10 Apache-2.0 WITH LLVM-exception permitted licence-permissive-standing
+crc32fast 1.5.6 MIT OR Apache-2.0 permitted licence-permissive-standing
+crossbeam-queue 0.3.14 MIT OR Apache-2.0 permitted licence-permissive-standing
+crossbeam-utils 0.8.23 MIT OR Apache-2.0 permitted licence-permissive-standing
+crunchy 0.2.4 MIT permitted licence-permissive-standing
+crypto-mac 0.8.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+derive_more 2.1.1 MIT permitted licence-permissive-standing
+derive_more-impl 2.1.1 MIT permitted licence-permissive-standing
+digest 0.9.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+downcast-rs 1.2.1 MIT/Apache-2.0 permitted licence-permissive-standing
+ed25519-zebra 4.2.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+educe 0.6.0 MIT permitted licence-permissive-standing
+email_address 0.2.10 MIT OR Apache-2.0 permitted licence-permissive-standing
+enum-ordinalize 4.4.2 MIT permitted licence-permissive-standing
+enum-ordinalize-derive 4.4.2 MIT permitted licence-permissive-standing
+errno 0.3.15 MIT OR Apache-2.0 permitted licence-permissive-standing
+fastbloom 0.17.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+find-msvc-tools 0.1.16 MIT OR Apache-2.0 permitted licence-permissive-standing
+futures-lite 2.7.0 Apache-2.0 OR MIT permitted licence-permissive-standing
+futures-macro 0.3.34 MIT OR Apache-2.0 permitted licence-permissive-standing
+getrandom_or_panic 0.0.3 BSD-3-Clause permitted licence-permissive-standing
+hashbrown 0.17.2 MIT OR Apache-2.0 permitted licence-permissive-standing
+hex-conservative 0.2.3 CC0-1.0 permitted licence-permissive-standing
+hmac 0.8.1 MIT OR Apache-2.0 permitted licence-permissive-standing
+hmac-drbg 0.3.0 Apache-2.0 permitted licence-permissive-standing
+inout 0.1.4 MIT OR Apache-2.0 permitted licence-permissive-standing
+itoa 1.0.19 MIT OR Apache-2.0 permitted licence-permissive-standing
+keccak 0.1.6 Apache-2.0 OR MIT permitted licence-permissive-standing
+libsecp256k1 0.7.2 Apache-2.0 permitted licence-permissive-standing
+libsecp256k1-core 0.3.0 Apache-2.0 permitted licence-permissive-standing
+libsecp256k1-gen-ecmult 0.3.0 Apache-2.0 permitted licence-permissive-standing
+libsecp256k1-gen-genmult 0.3.0 Apache-2.0 permitted licence-permissive-standing
+lru 0.18.5 MIT permitted licence-permissive-standing
+merlin 3.0.0 MIT permitted licence-permissive-standing
+multi-stash 0.2.0 MIT/Apache-2.0 permitted licence-permissive-standing
+nodrop 0.1.14 MIT/Apache-2.0 permitted licence-permissive-standing
+nom 8.0.0 MIT permitted licence-permissive-standing
+opaque-debug 0.3.1 MIT OR Apache-2.0 permitted licence-permissive-standing
+pbkdf2 0.12.2 MIT OR Apache-2.0 permitted licence-permissive-standing
+pem-rfc7468 0.7.0 Apache-2.0 OR MIT permitted licence-permissive-standing
+pin-project 1.2.0 Apache-2.0 OR MIT permitted licence-permissive-standing
+pin-project-internal 1.2.0 Apache-2.0 OR MIT permitted licence-permissive-standing
+pin-project-lite 0.2.19 Apache-2.0 OR MIT permitted licence-permissive-standing
+poly1305 0.8.0 Apache-2.0 OR MIT permitted licence-permissive-standing
+portable-atomic 1.15.0 Apache-2.0 OR MIT permitted licence-permissive-standing
+postcard 1.2.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+rand 0.8.8 MIT OR Apache-2.0 permitted licence-permissive-standing
+regalloc2 0.15.4 Apache-2.0 WITH LLVM-exception permitted licence-permissive-standing
+regex 1.13.2 MIT OR Apache-2.0 permitted licence-permissive-standing
+regex-automata 0.4.19 MIT OR Apache-2.0 permitted licence-permissive-standing
+regex-syntax 0.8.12 MIT OR Apache-2.0 permitted licence-permissive-standing
+rustls 0.23.48 Apache-2.0 OR ISC OR MIT permitted licence-permissive-standing
+rustls-pki-types 1.16.0 MIT OR Apache-2.0 permitted licence-permissive-standing
+rustls-webpki 0.103.17 ISC permitted licence-permissive-standing
+ruzstd 0.8.3 MIT permitted licence-permissive-standing
+schnorrkel 0.11.5 BSD-3-Clause permitted licence-permissive-standing
+serde_bytes 0.11.19 MIT OR Apache-2.0 permitted licence-permissive-standing
+sha1 0.10.7 MIT OR Apache-2.0 permitted licence-permissive-standing
+sha2 0.9.9 MIT OR Apache-2.0 permitted licence-permissive-standing
+sha3 0.10.9 MIT OR Apache-2.0 permitted licence-permissive-standing
+siphasher 1.0.4 MIT OR Apache-2.0 permitted licence-permissive-standing
+smallvec 1.16.6 MIT OR Apache-2.0 permitted licence-permissive-standing
+smoldot 4.0.0 GPL-3.0-or-later WITH Classpath-exception-2.0 permitted smoldot-licence
+smoldot-light 2.1.0 GPL-3.0-or-later WITH Classpath-exception-2.0 permitted smoldot-licence
+soketto 0.8.1 Apache-2.0 OR MIT permitted licence-permissive-standing
+spin 0.9.9 MIT permitted licence-permissive-standing
+strum 0.27.2 MIT permitted licence-permissive-standing
+strum_macros 0.27.2 MIT permitted licence-permissive-standing
+syn 3.0.10 MIT OR Apache-2.0 permitted licence-permissive-standing
+target-lexicon 0.13.6 Apache-2.0 WITH LLVM-exception permitted licence-permissive-standing
+unicode-xid 0.2.6 MIT OR Apache-2.0 permitted licence-permissive-standing
+universal-hash 0.5.1 MIT OR Apache-2.0 permitted licence-permissive-standing
+wasmi 0.40.0 MIT/Apache-2.0 permitted licence-permissive-standing
+wasmi_collections 0.40.0 MIT/Apache-2.0 permitted licence-permissive-standing
+wasmi_core 0.40.0 MIT/Apache-2.0 permitted licence-permissive-standing
+wasmi_ir 0.40.0 MIT/Apache-2.0 permitted licence-permissive-standing
+wasmparser 0.221.3 Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT permitted licence-permissive-standing
+x25519-dalek 2.0.1 BSD-3-Clause permitted licence-permissive-standing
+zerocopy 0.8.66 BSD-2-Clause OR Apache-2.0 OR MIT permitted licence-permissive-standing
+zerocopy-derive 0.8.66 BSD-2-Clause OR Apache-2.0 OR MIT permitted licence-permissive-standing
+zeroize 1.9.2 Apache-2.0 OR MIT permitted licence-permissive-standing
 
 # ---------------------------------------------------------------------------------------------------------------
 # Per-lock and per-artifact licences (T-001-06). Lines that start with @ are directives, not packages.
@@ -560,6 +705,8 @@ vault not-adopted BUSL-1.1 permitted DEC-9,ADR-0004,vault-busl
 @holds vos-tree 0.1.0 components/stm/vos-program/Cargo.lock,components/stm/vos-program/client/Cargo.lock,experiments/2026-11-06-runtime-host/vos-adapter/adapter/Cargo.lock,experiments/2026-11-06-runtime-host/vos-adapter/journal/Cargo.lock,experiments/2026-11-06-runtime-host/vos-adapter/program/Cargo.lock,experiments/2026-11-06-runtime-host/vos-adapter/rt/Cargo.lock
 @holds vos-venue 0.1.0 components/stm/vos-program/client/Cargo.lock,experiments/2026-11-06-runtime-host/vos-adapter/adapter/Cargo.lock,experiments/2026-11-06-runtime-host/vos-adapter/rt/Cargo.lock
 @holds vos-wire 0.1.0 components/stm/vos-program/Cargo.lock,components/stm/vos-program/client/Cargo.lock,experiments/2026-11-06-runtime-host/vos-adapter/adapter/Cargo.lock,experiments/2026-11-06-runtime-host/vos-adapter/journal/Cargo.lock,experiments/2026-11-06-runtime-host/vos-adapter/program/Cargo.lock,experiments/2026-11-06-runtime-host/vos-adapter/rt/Cargo.lock
+@holds smoldot 4.0.0 readers/kreivo/Cargo.lock
+@holds smoldot-light 2.1.0 readers/kreivo/Cargo.lock
 
 @core rutent-contracts
 @core rutent-stm
@@ -572,10 +719,12 @@ vault not-adopted BUSL-1.1 permitted DEC-9,ADR-0004,vault-busl
 @core rutent-conformance
 @core rutent-scenarios
 @core rutent-reader-host
+@core rutent-core-host
 @noncore rutent-boundary-check a tool of the repository's own checks
 @noncore rutent-records a tool of the repository's own checks
 @noncore rutent-licence-check a tool of the repository's own checks
 @noncore rutent-contract-guard a tool of the repository's own checks
+@noncore rutent-image-labels a tool of the repository's own checks
 
 # The owner's decision stm-inside-agpl-program (allow): the AGPL VOS program and its client may embed rutent-stm
 # and rutent-contracts.
@@ -588,6 +737,7 @@ vault not-adopted BUSL-1.1 permitted DEC-9,ADR-0004,vault-busl
 @exception DEC-6,counsel-licences experiments/2026-11-06-runtime-host/vos-adapter/adapter/Cargo.lock rutent-vos-adapter rutent-stm,rutent-contracts,rutent-conformance
 @exception DEC-6,counsel-licences experiments/2026-11-06-runtime-host/vos-adapter/rt/Cargo.lock rutent-vos-rt rutent-stm,rutent-contracts,rutent-conformance
 @exception DEC-6,counsel-licences experiments/2026-11-06-runtime-host/vos-adapter/program/Cargo.lock rutent-vos-program rutent-contracts
+@exception smoldot-licence readers/kreivo/Cargo.lock rutent-reader-kreivo rutent-contracts,rutent-reader-host,rutent-prov
 
 @artifact Cargo.lock rutent-contracts MIT
 @artifact Cargo.lock rutent-conformance MIT
@@ -600,10 +750,15 @@ vault not-adopted BUSL-1.1 permitted DEC-9,ADR-0004,vault-busl
 @artifact Cargo.lock rutent-core-authz MIT
 @artifact Cargo.lock rutent-core-orch MIT
 @artifact Cargo.lock rutent-reader-host MIT
+@artifact Cargo.lock rutent-core-host MIT
 @artifact Cargo.lock rutent-boundary-check MIT
 @artifact Cargo.lock rutent-records MIT
 @artifact Cargo.lock rutent-licence-check MIT
 @artifact Cargo.lock rutent-contract-guard MIT
+@artifact Cargo.lock rutent-image-labels MIT
+@artifact deployment/Cargo.lock rutent-standalone MIT
+@artifact deployment/Cargo.lock rutent-deployment-bdd MIT
+@artifact deployment/Cargo.lock rutent-cutover MIT
 @artifact components/prov/guests/plain-wallet/Cargo.lock rutent-plain-wallet MIT
 @artifact components/prov/module-guests/Cargo.lock rutent-wasm-guests MIT
 @artifact components/prov/module-guests/Cargo.lock rutent-wasm-standin MIT
@@ -626,3 +781,4 @@ vault not-adopted BUSL-1.1 permitted DEC-9,ADR-0004,vault-busl
 @artifact experiments/2026-11-07-module-format/wasm-binding/Cargo.lock rutent-wasm-sandbox MIT
 @artifact experiments/2026-11-07-module-format/wasm-binding/Cargo.lock rutent-wasm-binding MIT
 @artifact experiments/2026-11-07-module-format/wasm-binding/guests/rust/Cargo.lock rutent-wasm-standin MIT
+@artifact readers/kreivo/Cargo.lock rutent-reader-kreivo GPL-3.0-or-later WITH Classpath-exception-2.0

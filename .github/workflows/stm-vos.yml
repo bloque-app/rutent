@@ -22,6 +22,10 @@ name: STM on VOS
 # DEC-20 path, like the rest of this file.
 # GitHub runs a workflow_dispatch only for a workflow file on the default branch, so until this file reaches main
 # the run is the push of this task's branch; the run id goes in F-010's notes (F-024's for T-024-02's steps).
+# T-030-02 adds its branches: the host server's reattach to an existing cluster, and its test in vos_node.rs (the
+# full-suite step runs it), are F-010's code edited in that row; its run id goes in F-030's notes. T-030-06 adds its
+# branches likewise: the cluster's spare and replacement, and each node's host check before it starts, with their
+# tests in vos_node.rs.
 on:
   push:
     branches:
@@ -30,6 +34,8 @@ on:
       - "f-010/t-010-08-production-host-check"
       - "f-024/t-024-02-assembly"
       - "f-025/t-025-03-secrets-scan-vos"
+      - "f-030/t-030-02*"
+      - "f-030/t-030-06*"
       - "m*"
       - "develop"
     paths:
@@ -109,11 +115,50 @@ jobs:
             rustup run "$GUEST_TOOLCHAIN" rustc --version
           } | tee "$OUT/toolchains.txt"
 
+      # cargo's git database, restored from an earlier run (the engineer, 2026-12-04): VOS's build fetches git sources from
+      # codeberg.org (CipherClerk, s4), which answered 504 often enough to fail runs. The key is the list of sources,
+      # which pins VOS's commit and so its lockfile, and the program's lockfiles: each git source is locked to a commit,
+      # so a restored database changes nothing built, and cargo fetches only what it lacks. A miss behaves as before.
+      # It is saved right after VOS's build (below), not at the job's end, so a later step's failure doesn't lose it.
+      - name: cargo's git database, from an earlier run
+        id: cargo-git
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.cargo/git/db
+          key: cargo-git-${{ runner.os }}-${{ hashFiles('components/stm/vos-program/sources', 'components/stm/vos-program/**/Cargo.lock') }}
+          restore-keys: cargo-git-${{ runner.os }}-
+
       - name: VOS at its pinned commit
         run: $PROGRAM/fetch-vos.sh "$VOS_DIR"
 
+      # VOS's git sources, fetched before the build and tried again with back-off (the engineer, 2026-12-04): codeberg.org
+      # answers 504 at times, and a branch's first run has no cache to restore. The same sources_git_config the build
+      # uses, so the same locked revisions: this builds nothing, and the build that follows fetches nothing new.
+      - name: VOS's git sources, fetched with retries
+        run: |
+          export SOURCES="$GITHUB_WORKSPACE/$PROGRAM/sources"
+          . "$GITHUB_WORKSPACE/$PROGRAM/sources.sh"
+          sources_git_config "$VOS_DIR"
+          for try in 1 2 3 4 5; do
+            if (cd "$VOS_DIR" && cargo fetch --locked) && (cd "$PROGRAM/client" && cargo fetch --locked); then
+              exit 0
+            fi
+            if [ "$try" = 5 ]; then
+              exit 1
+            fi
+            echo "try $try failed: again in $((60 * try)) s"
+            sleep $((60 * try))
+          done
+
       - name: Build on this runner
         run: $PROGRAM/build.sh "$BUILD"
+
+      - name: cargo's git database, kept for the next run
+        if: steps.cargo-git.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.cargo/git/db
+          key: ${{ steps.cargo-git.outputs.cache-primary-key }}
 
       - name: The client's retry tests, which need no node
         run: |

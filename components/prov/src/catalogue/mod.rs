@@ -58,7 +58,7 @@ pub use declaration::{
     RecordOutcome,
 };
 pub use grant::{Endpoint, Grant, GrantError, GrantTerms, Instant, Standing, TupleKey, tuples_of};
-pub use nodes::{HoldingAccount, HoldingSource, NodeBook, NodeError};
+pub use nodes::{HoldingAccount, HoldingSource, NodeBook, NodeError, canonical_address};
 pub use publisher::{Publisher, PublisherError, PublisherIndex};
 pub use reversal::{
     Bond, Observation, Owed, OwedError, OwedReversals, ReversalCapacity, ReversalError,
@@ -364,14 +364,17 @@ impl Catalogue {
 
     /// Registers a public node's holding account, by default a plain wallet, as a module outside the core
     /// (`REQ-CAT-23`). `reference` must be a module the operator publishes ([`Self::publish_operator_module`]):
-    /// a provider's module is never a node's holding account (`T-016-04`).
+    /// a provider's module is never a node's holding account (`T-016-04`). `address` is the account's address on the
+    /// node's network, which Core names to the network's reader (`T-031-09`): one without it, or with an address
+    /// another public node's account holds, is refused.
     pub fn register_public_holding(
         &mut self,
         node: &str,
         reference: &str,
+        address: &str,
     ) -> Result<(), NodeError> {
         let operators = self.publishers.published_by_operator(reference);
-        self.nodes.hold_public(node, reference, operators)
+        self.nodes.hold_public(node, reference, address, operators)
     }
 
     /// Records the way a private node's publisher gave the operator to its holding account (`REQ-CAT-23`).
