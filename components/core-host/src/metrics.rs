@@ -39,6 +39,12 @@ pub struct Snapshot {
     pub backup_late: bool,
     /// How far each store's copy is behind its store.
     pub behind: Behind,
+    /// Checkpoints the store holds that the last tick didn't publish (`OBL-8`).
+    pub checkpoints_unpublished: usize,
+    /// How long the oldest unpublished checkpoint has waited, 0 when none does; known once a tick has tried to publish.
+    pub checkpoint_lag: Option<Duration>,
+    /// The length of time past which an unpublished checkpoint is late: one period of the schedule.
+    pub checkpoint_bound: Duration,
     /// Cutover reports the host waits for and hasn't had.
     pub cutover_reports_missed: usize,
     /// The evidence store's own findings, taken when it was bound to the log, which the outside checker can't read
@@ -63,7 +69,7 @@ pub struct Alert {
 }
 
 /// Every alert, in the order `operations/slos.md` lists them.
-pub const ALERTS: [Alert; 7] = [
+pub const ALERTS: [Alert; 8] = [
     Alert {
         name: "TickLate",
         says: "The last tick ran longer than its bound: check what the tick is waiting on.",
@@ -89,6 +95,10 @@ pub const ALERTS: [Alert; 7] = [
         says: "A protocol cutover's report didn't arrive when due: ask the cutover's runner why.",
     },
     Alert {
+        name: "CheckpointPublicationLate",
+        says: "A checkpoint has waited longer than one period of the schedule to be published: look at the publication point and the host's standard error (`OBL-8`).",
+    },
+    Alert {
         name: "EvidenceFindings",
         says: "The evidence store reports a statement missing, an erasure it refused, or one the log hadn't settled: read the host's standard error at start for which.",
     },
@@ -104,6 +114,8 @@ impl Snapshot {
             self.behind.log > 0 || self.behind.checkpoints > 0,
             self.behind.evidence > 0,
             self.cutover_reports_missed > 0,
+            self.checkpoint_lag
+                .is_some_and(|lag| lag > self.checkpoint_bound),
             self.evidence_missing
                 + self.evidence_refused_erasures
                 + self.evidence_unsettled_erasures
@@ -149,6 +161,16 @@ impl Snapshot {
             self.backup_age.and_then(secs),
         );
         gauge(
+            "rutent_checkpoint_publication_lag_seconds",
+            "How long the oldest unpublished checkpoint has waited, 0 when none does; absent until a tick has tried.",
+            self.checkpoint_lag.and_then(secs),
+        );
+        gauge(
+            "rutent_checkpoint_publication_bound_seconds",
+            "The length of time past which an unpublished checkpoint is late: one period of the schedule.",
+            secs(self.checkpoint_bound),
+        );
+        gauge(
             "rutent_metrics_written_unix_seconds",
             "When this file was written; a monitor alerts when it stops advancing.",
             Some(self.written_at as f64),
@@ -168,6 +190,11 @@ impl Snapshot {
                 "rutent_checkpoints_copy_behind_records",
                 "Checkpoint records its copy isn't known to hold.",
                 self.behind.checkpoints,
+            ),
+            (
+                "rutent_checkpoints_unpublished",
+                "Checkpoints the last tick didn't publish.",
+                self.checkpoints_unpublished,
             ),
             (
                 "rutent_evidence_missing_statements",

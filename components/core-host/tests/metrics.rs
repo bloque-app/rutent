@@ -50,7 +50,7 @@ fn a_healthy_host_fires_no_alert_and_says_so_for_each() {
 // verifies: REQ-OPS-2
 #[test]
 fn each_signal_the_host_keeps_crosses_its_own_alert() {
-    let drills: [(&str, Snapshot); 8] = [
+    let drills: [(&str, Snapshot); 9] = [
         (
             "TickLate",
             Snapshot {
@@ -110,7 +110,26 @@ fn each_signal_the_host_keeps_crosses_its_own_alert() {
                 ..healthy()
             },
         ),
+        (
+            "CheckpointPublicationLate",
+            Snapshot {
+                checkpoints_unpublished: 2,
+                checkpoint_lag: Some(Duration::from_secs(3601)),
+                checkpoint_bound: Duration::from_secs(3600),
+                ..healthy()
+            },
+        ),
     ];
+    let within = Snapshot {
+        checkpoints_unpublished: 2,
+        checkpoint_lag: Some(Duration::from_secs(3600)),
+        checkpoint_bound: Duration::from_secs(3600),
+        ..healthy()
+    };
+    assert!(
+        names(&within).is_empty(),
+        "a checkpoint waiting no longer than its period is not late"
+    );
     for (alert, snapshot) in drills {
         assert_eq!(names(&snapshot), [alert], "only {alert} fires");
         assert!(
