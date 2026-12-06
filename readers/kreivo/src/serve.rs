@@ -7,9 +7,8 @@
 //! it found ([`FromReader::Checked`]); failing, it logs why and stays up **refusing**: every question is answered
 //! unreadable with the failed check's label, which settles nothing and grades nothing down (ADR-0007 as amended).
 //!
-//! Once checked it answers `network_rules`. A `movement_status` or `movement_of` question is answered unreadable
-//! (`movement_not_read`) until the rows that read and decode finalised transfers land; the answer is honest, never a
-//! guess.
+//! Once checked it answers `network_rules`, and `movement_status` and `movement_of` from the finalised blocks it reads
+//! ([`crate::read`]); what it can't stand behind it answers unreadable, with a label, never a guess.
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -24,8 +23,10 @@ use rutent_contracts::reader::{
 };
 use rutent_reader_host::wire::{FromReader, ToReader, read_frame};
 
+use crate::events::Layout;
 use crate::link::Link;
 use crate::pins::{self, METADATA, PINS};
+use crate::read::{BUDGET, Chain, WINDOW};
 use crate::startup::{self, Expected, Node, Refusal};
 use crate::state::{self, Sealer};
 
@@ -171,15 +172,14 @@ fn answer_to(
     start: &Start,
     question: &ReaderQuestion,
     standing: &Result<GenesisHash, &'static str>,
+    movement: impl FnOnce(&Asked) -> Answered,
 ) -> ReaderAnswer {
     let answer = match (standing, &question.asked) {
         (Err(why), _) => Answered::Unreadable { why: reason(why) },
         (Ok(genesis), Asked::NetworkRules(_)) => Answered::NetworkRules {
             rules: rules(genesis.clone()),
         },
-        (Ok(_), _) => Answered::Unreadable {
-            why: reason("movement_not_read"),
-        },
+        (Ok(_), asked) => movement(asked),
     };
     ReaderAnswer {
         request: question.request.clone(),
@@ -261,6 +261,7 @@ fn serve_inner<N: Node>(
     };
 
     let mut node = None;
+    let mut chain = None;
     let standing = match precheck(&start, settings.now) {
         Err((label, line)) => {
             link.log(line);
@@ -271,18 +272,31 @@ fn serve_inner<N: Node>(
                 link.log(format!("the light client did not start: {why}"));
                 Err("client_failed")
             }
-            Ok((mut up, expected)) => match startup::check(&mut up, &expected) {
-                Ok(()) => {
-                    node = Some(up);
-                    let genesis = GenesisHash::new(expected.genesis_hash.clone())
-                        .expect("a pinned genesis is canonical");
-                    link.send(&FromReader::Checked {
-                        identity: NetworkIdentity::GenesisHash {
-                            hash: genesis.clone(),
-                        },
-                    })?;
-                    Ok(genesis)
-                }
+            Ok((mut up, expected)) => match startup::check_metadata(&mut up, &expected) {
+                // The layout is built from the bytes that passed the pin, and from nothing else; one that can't be built
+                // is a refusal, like any other check that fails.
+                Ok(metadata) => match Layout::from_metadata(&metadata, &expected.metadata_sha256) {
+                    Err(e) => {
+                        link.log(format!("the pinned metadata can't be decoded: {e}"));
+                        Err("layout_failed")
+                    }
+                    Ok(layout) => {
+                        let Some(pinned) = expected.pinned.as_ref() else {
+                            link.log("no pinned runtime version to read blocks of".to_owned());
+                            return Err(io::Error::other("no pinned runtime version"));
+                        };
+                        chain = Some(Chain::new(layout, pinned.spec_version, WINDOW, BUDGET));
+                        node = Some(up);
+                        let genesis = GenesisHash::new(expected.genesis_hash.clone())
+                            .expect("a pinned genesis is canonical");
+                        link.send(&FromReader::Checked {
+                            identity: NetworkIdentity::GenesisHash {
+                                hash: genesis.clone(),
+                            },
+                        })?;
+                        Ok(genesis)
+                    }
+                },
                 Err(refusal) => {
                     let (label, line) = refusal_of(&refusal);
                     link.log(line);
@@ -297,7 +311,25 @@ fn serve_inner<N: Node>(
         let wait = next_save.saturating_duration_since(Instant::now());
         match asked.recv_timeout(wait) {
             Ok(question) => {
-                let reply = answer_to(&start, &question, &standing);
+                let reply = answer_to(&start, &question, &standing, |asked| {
+                    match (chain.as_mut(), node.as_mut()) {
+                        (Some(chain), Some(node)) => {
+                            let answered = chain.answer(node, asked);
+                            for line in chain.take_log() {
+                                link.log(line);
+                            }
+                            answered.unwrap_or_else(|line| {
+                                link.log(line);
+                                Answered::Unreadable {
+                                    why: reason("blocks_unreadable"),
+                                }
+                            })
+                        }
+                        _ => Answered::Unreadable {
+                            why: reason("blocks_unreadable"),
+                        },
+                    }
+                });
                 let body = serde_json::to_value(&reply).map_err(io::Error::other)?;
                 link.send(&FromReader::Answer { answer: body })?;
             }

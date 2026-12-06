@@ -113,6 +113,32 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
   serves (`serve::SAVE_EVERY`). It does **not** save on a clean shutdown: the host's end of the wire is closed by then
   and only the host can seal, so that needs a stop frame from the host that leaves the wire open until the reader
   exits. Until the host has one, a restart loses the peers of at most the last hour.
+- **The Kreivo reader's movement answers** (`T-031-02` part 8). It reads only **finalised** blocks, back from the light
+  client's finalised head by parent hashes, and keeps the decoded transfers of the last 200 (`read::WINDOW`, under the 256 blocks of
+  state a default full node keeps) by block hash, so a finalised block is decoded once. A question reads at most 50
+  (`read::BUDGET`) new blocks, so a window not yet full is filled over several questions; a block the client can't give
+  ends the walk and what was read above it is kept (never a hole), and until the window is full a fallback search
+  that finds nothing is `window_filling` (unreadable), not "no movement". A pinned metadata that can't be built into a
+  layout is a start-up refusal (`layout_failed`). A light client can't give a block it no longer tracks, so what is older
+  than the window is not readable and the reader says so: `movement_status` of a block before the window is
+  `outside_window` and of one ahead of the finalised head `block_not_final` (it says neither "pending" nor "unknown" of
+  a block it has not read); `movement_of` with a reported transaction that no transfer in the window carries is
+  `report_not_in_window`, never "no movement", because a report called false only because the reader's memory is short
+  would grade a provider down for nothing. With no report, "no movement" is the fallback's own contract (a bounded
+  window). A spelling that is not canonical (an asset that isn't a plain decimal, an address not in SS58 prefix 2's
+  canonical form, a hash that isn't `0x` and 64 lower-case hex digits, a movement id other than
+  `<block>-<extrinsic>-<event>`) is `non_canonical_spelling`, refused before matching. The events are decoded with the
+  layout built from the live metadata bytes that passed the pin, and from no other: each block's runtime `spec_version`
+  (`state_getRuntimeVersion` at its hash) must be the pinned one, so a runtime upgrade while the reader runs ends the walk
+  at the first block of the new runtime (the window keeps the pinned runtime's blocks, and a node of the new runtime
+  answers nothing it can't decode) until the reader is released against the new metadata. A head that runs more than 50
+  blocks ahead between two questions restarts the window from the new head, which then fills again a budget at a time
+  (`window_filling` meanwhile). The walk ignores a question's deadline (a question is bounded by the 50-block budget
+  instead), and the binding of a block's header to its body and events rests on smoldot; both are to be checked in the
+  live measurement. **Not yet exercised against the
+  live network:** `LightNode::block` uses `chain_getBlock` and `state_getStorage` at the block's hash; whether
+  `smoldot-light` serves those for the whole window is to be measured on the test network (owed with the resume-time
+  measurement).
 - **The reader's refusal loop is not reached through the host.** A reader whose start-up checks fail refuses by
   answering every question unreadable with the failed check's label, but the host hands it no question before
   `Checked` and answers `checks_not_passed` itself, so the label shows in the reader's log only. The loop is covered by

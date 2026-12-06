@@ -15,6 +15,7 @@ pub mod link;
 pub mod movement;
 pub mod pins;
 pub mod platform;
+pub mod read;
 pub mod serve;
 pub mod startup;
 pub mod state;

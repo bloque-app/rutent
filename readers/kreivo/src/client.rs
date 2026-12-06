@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use smoldot_light::{AddChainConfig, AddChainConfigJsonRpc, ChainId, Client, JsonRpcResponses};
 
 use crate::platform::HostPlatform;
-use crate::startup::Node;
+use crate::startup::{Block, Node};
 
 /// The most JSON-RPC requests the client queues for the reader. `aledgent-settle` sets the maximum; the reader asks
 /// one question at a time, so a small queue is enough and a flood is refused.
@@ -68,6 +68,9 @@ pub fn from_hex(text: &str) -> Result<Vec<u8>, String> {
         })
         .collect()
 }
+
+/// The storage key of `System.Events`: the two pallet and item names' 128-bit xxHashes, joined.
+const EVENTS_KEY: &str = "0x26aa394eea5630e07c48ae0c9558cef780d41e5e16056765bc8461851072c9d7";
 
 /// The light client, started.
 pub struct LightNode {
@@ -164,6 +167,60 @@ impl Node for LightNode {
             .to_owned();
         let metadata = self.call("state_getMetadata", json!([head]))?;
         from_hex(metadata.as_str().ok_or("the metadata is not a string")?)
+    }
+
+    fn finalized_head(&mut self) -> Result<String, String> {
+        let head = self.call("chain_getFinalizedHead", json!([]))?;
+        head.as_str()
+            .map(str::to_ascii_lowercase)
+            .ok_or_else(|| "the finalised head is not a string".to_owned())
+    }
+
+    fn spec_version(&mut self, hash: &str) -> Result<u32, String> {
+        let version = self.call("state_getRuntimeVersion", json!([hash]))?;
+        version
+            .get("specVersion")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| "the runtime version has no spec version".to_owned())
+    }
+
+    fn block(&mut self, hash: &str) -> Result<Block, String> {
+        let block = self.call("chain_getBlock", json!([hash]))?;
+        let block = block
+            .get("block")
+            .ok_or_else(|| format!("the client has no block {hash}"))?;
+        let header = block.get("header").ok_or("a block without a header")?;
+        let parent = header
+            .get("parentHash")
+            .and_then(Value::as_str)
+            .ok_or("a header without a parent hash")?
+            .to_ascii_lowercase();
+        let number = header
+            .get("number")
+            .and_then(Value::as_str)
+            .and_then(|n| u64::from_str_radix(n.strip_prefix("0x")?, 16).ok())
+            .ok_or("a header without a number")?;
+        let extrinsics = block
+            .get("extrinsics")
+            .and_then(Value::as_array)
+            .ok_or("a block without extrinsics")?
+            .iter()
+            .map(|e| from_hex(e.as_str().ok_or("an extrinsic is not a string")?))
+            .collect::<Result<Vec<_>, _>>()?;
+        // `System.Events` at that block: null is an error, never an empty block, which would read as "no transfers".
+        let events = self.call("state_getStorage", json!([EVENTS_KEY, hash]))?;
+        let events = from_hex(
+            events
+                .as_str()
+                .ok_or_else(|| format!("the client has no events of block {hash}"))?,
+        )?;
+        Ok(Block {
+            number,
+            parent,
+            extrinsics,
+            events,
+        })
     }
 
     fn database(&mut self) -> Result<String, String> {
