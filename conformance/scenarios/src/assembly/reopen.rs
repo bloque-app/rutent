@@ -310,6 +310,7 @@ impl Core {
                     terms: &terms,
                     tuple_id: &kit::tuple_id,
                     joined: &mut joined,
+                    lifecycle_held: false,
                 },
                 platform: &mut Platformed {
                     fleet: &mut self.fleet,

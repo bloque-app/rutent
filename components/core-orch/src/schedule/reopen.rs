@@ -131,6 +131,8 @@ pub struct Relist<'a> {
     pub tuple_id: &'a dyn Fn(&str, &rutent_prov::catalogue::TupleKey) -> Id,
     /// What the deployment sets on its catalogue once an advertisement, its bytes, is joined.
     pub joined: &'a mut dyn FnMut(&mut Catalogue, &[u8]),
+    /// Whether the platform holds which release stands in force ([`Relisting::lifecycle_held`]).
+    pub lifecycle_held: bool,
 }
 
 /// Core's parts, as a reopened Core rebuilt them from its log.
@@ -292,6 +294,7 @@ pub fn reopen(
                 terms: deployment.relisting.terms,
                 tuple_id: deployment.relisting.tuple_id,
                 joined: deployment.relisting.joined,
+                lifecycle_held: deployment.relisting.lifecycle_held,
             },
         )
         .map_err(ReopenRefused::Catalogue)?;
