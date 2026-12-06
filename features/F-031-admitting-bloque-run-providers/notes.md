@@ -137,11 +137,22 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
   hang limit) for one a question starts, with every call the node makes capped to what is left of it
   (`Node::bound`), and `IDLE_READ_TIME` (1 s) for the one the reader runs every 8 s (`Settings::refresh_every`) while no
   question is asked, so a long pause never leaves the window more than a refresh's reach behind. What is not read in
-  time is read by the next refresh, and until the window is full a search that finds nothing is `window_filling`. The
-  question's own deadline is not read, since the fixed bound is the tighter; and the binding of a block's header to its body and events rests on smoldot; both are to be checked in the
+  time is read by the next refresh. Until the window is full and reaches the head, a no-report search that finds
+  nothing, **or finds one transfer**, is `window_filling`: a unique match among the blocks read could hide an identical
+  second one in the part not yet read. (A reported transaction needs no full window: it lies in one block, and is found
+  or not in what is held.) The blocks read while the head runs ahead of a refresh form a run of their own beside the old
+  window, extended down until it meets it and then joined, so none read is thrown away. **Cold-start arithmetic to
+  check live:** a block costs three round trips (version, block, events); at about 1 s a call, a 4 s question reads
+  about one block, so a cold window of 200 would take on the order of 200 questions, or an hour of idle refreshes, to
+  fill before the first "no movement". The **measured time per block** against the chain's one block every 6 s decides
+  `REFRESH_EVERY` and `IDLE_READ_TIME`: the reader must read faster than the head moves with room to spare, or the window
+  never catches it, and then the fix is fewer round trips (one `chainHead` follow), not a longer bound. `LightNode`'s cap
+  on calls (`Node::bound`) has no test beyond the fake that records it; the live run exercises it. The question's own
+  deadline is not read, since the fixed bound is the tighter; and the binding of a block's header to its body and events rests on smoldot; both are to be checked in the
   live measurement, with `state_getRuntimeVersion` at old hashes, how far 50 blocks per question reaches against the
   200-block window, and the three round trips a block now costs (version, block, events). The hourly save waits at
-  most 5 s for the client's database (`client::DATABASE_TIMEOUT`, to be set from the save's measured latency); the wait for the host's seal is the host's own
+  most 3 s for the client's database (a question that arrives meanwhile waits for it, then reads for up to 4 s, so 7 s
+  at worst against the host's 10 s hang limit) (`client::DATABASE_TIMEOUT`, to be set from the save's measured latency); the wait for the host's seal is the host's own
   deadline. **Not yet exercised against the
   live network:** `LightNode::block` uses `chain_getBlock` and `state_getStorage` at the block's hash; whether
   `smoldot-light` serves those for the whole window is to be measured on the test network (owed with the resume-time

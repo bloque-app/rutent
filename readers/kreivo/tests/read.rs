@@ -490,10 +490,15 @@ fn a_full_window_that_stops_below_the_head_cannot_say_no_movement() {
         "window_behind"
     );
     // What the held blocks hold is still found.
+    let answered = chain
+        .answer(&mut node, &of(Some(report(105)), "105", None, None))
+        .unwrap();
+    assert_eq!(tied(&answered).unwrap().0, "105-0-1");
+    // A search that names no transaction can't call even one match unique from a window behind the head.
     let ask = of(None, "105", Some(who(105)), Some(who(1)));
     assert_eq!(
-        tied(&chain.answer(&mut node, &ask).unwrap()).unwrap().0,
-        "105-0-1"
+        label(&chain.answer(&mut node, &ask).unwrap()),
+        "window_behind"
     );
     // A head block that does not decode is the same.
     node.blocks.insert(
@@ -905,4 +910,23 @@ fn a_cold_window_bigger_than_the_time_answers_window_filling_within_it() {
     chain.answer(&mut node, &ask).unwrap();
     assert!(node.fetched.len() > first);
     assert!(node.fetched[first] < node.fetched[first - 1]);
+}
+
+// verifies: DEC-28
+#[test]
+fn a_match_from_a_window_not_yet_full_is_not_called_unique() {
+    let mut node = chain(0, 110);
+    node.delay = std::time::Duration::ZERO;
+    let mut chain = Chain::new(layout(), pinned_spec(), 100, 5);
+    // Five blocks read: 106 to 110. Block 108's transfer is there, and may have an identical twin in the unread part.
+    let ask = of(None, "108", Some(who(108)), Some(who(1)));
+    assert_eq!(
+        label(&chain.answer(&mut node, &ask).unwrap()),
+        "window_filling"
+    );
+    // The same transfer asked by its reported transaction is found at once: it lies in one block, which is held.
+    let answered = chain
+        .answer(&mut node, &of(Some(report(108)), "108", None, None))
+        .unwrap();
+    assert_eq!(tied(&answered).unwrap().0, "108-0-1");
 }

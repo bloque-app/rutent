@@ -15,7 +15,7 @@
 //!
 //! A window is filled [`BUDGET`] blocks at a time, from the head down, and is never holed: a block the client can't
 //! give ends the walk, and what was read down to it is kept. Until it is full, a fallback search that finds nothing is
-//! `window_filling` (unreadable), as it can't speak for a whole window.
+//! `window_filling` (unreadable), as it can't speak for a whole window; nor can it call a match unique.
 //!
 //! Spellings are refused here, before matching ([`crate::movement`]): an asset that is not a plain decimal number, an
 //! address that is not in SS58's canonical spelling for prefix 2, a transaction hash that is not `0x` and 64 lower-case
@@ -392,14 +392,25 @@ impl Chain {
                         ambiguous: None
                     }
                 );
+                // One match is unique only among the blocks read: a second, identical one could lie in a part not yet
+                // read. A search that names no transaction is settled, by "none" or by one, only over a full window.
+                let settled = none
+                    || matches!(
+                        answered,
+                        Answered::MovementOf {
+                            movement: Some(_),
+                            ..
+                        }
+                    );
                 match reported {
                     Some(r) if none && !transfers.iter().any(|t| t.transaction == r.hash) => {
                         unreadable("report_not_in_window")
                     }
-                    // The fallback's "no movement" is about a whole window: a window still filling, or stopping below the head, can't say it.
-                    None if none && !self.is_full() => unreadable("window_filling"),
+                    // The fallback speaks for a whole window: one still filling can't say "no movement" nor that a match is
+                    // the only one.
+                    None if settled && !self.is_full() => unreadable("window_filling"),
                     // Nor can a window that stops below the head.
-                    None if none && !self.is_current() => unreadable("window_behind"),
+                    None if settled && !self.is_current() => unreadable("window_behind"),
                     _ => answered,
                 }
             }
