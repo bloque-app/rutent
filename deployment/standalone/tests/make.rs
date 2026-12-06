@@ -25,7 +25,7 @@ fn files(dir: &Path) -> Vec<(PathBuf, String)> {
 }
 
 /// A run made in a fresh directory, listing T-031-03's EVM reader or not.
-fn made(name: &str, listed_evm_reader: bool, cgroup: Option<&str>) -> PathBuf {
+fn made(name: &str, listed_evm_reader: bool, cgroup: Option<&str>, sim: Option<&str>) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "rutent-standalone-make-{name}-{}",
         std::process::id()
@@ -47,6 +47,7 @@ fn made(name: &str, listed_evm_reader: bool, cgroup: Option<&str>) -> PathBuf {
             key_store_container: "rutent-standalone-key-store-test".to_owned(),
             listed_evm_reader,
             cgroup: cgroup.map(PathBuf::from),
+            sim_guests: sim.map(PathBuf::from),
         },
     )
     .expect("made");
@@ -60,7 +61,7 @@ fn made(name: &str, listed_evm_reader: bool, cgroup: Option<&str>) -> PathBuf {
 // verifies: DEC-28
 #[test]
 fn make_without_the_ci_switch_writes_no_invalid_endpoint() {
-    let plain = made("plain", false, None);
+    let plain = made("plain", false, None, None);
     for (path, text) in files(&plain) {
         assert!(
             !text.contains(".invalid"),
@@ -73,7 +74,7 @@ fn make_without_the_ci_switch_writes_no_invalid_endpoint() {
         serde_json::from_slice(&std::fs::read(plain.join("reader-host.json")).unwrap()).unwrap();
     assert_eq!(reader_host["readers"], serde_json::json!([]));
 
-    let listed = made("listed", true, None);
+    let listed = made("listed", true, None, None);
     let holding: Vec<PathBuf> = files(&listed)
         .into_iter()
         .filter(|(_, text)| text.contains(".invalid"))
@@ -96,14 +97,86 @@ fn make_names_the_delegated_cgroup_in_the_core_hosts_settings() {
         serde_json::from_slice(&std::fs::read(dir.join("settings.json")).expect("the settings"))
             .expect("JSON")
     };
-    let bounded = made("cgroup", false, Some("/sys/fs/cgroup/rutent-test-run"));
+    let bounded = made(
+        "cgroup",
+        false,
+        Some("/sys/fs/cgroup/rutent-test-run"),
+        None,
+    );
     assert_eq!(
         settings(&bounded)["platform"]["cgroup"],
         serde_json::json!({ "root": "/sys/fs/cgroup/rutent-test-run" })
     );
-    let unbounded = made("no-cgroup", false, None);
+    let unbounded = made("no-cgroup", false, None, None);
     assert_eq!(
         settings(&unbounded)["platform"]["cgroup"],
         serde_json::json!("none")
     );
+}
+
+/// A run made with `--sim-guests DIR` lets the simulated reserve and exchange join (`T-030-02`): the proxy holds a role
+/// for their modules and names each as its provider, the settings name the role's token and give the operator the
+/// permissions a release's acceptance needs, and the seeds sit under the run's
+/// secrets with the harness handed their file, each statement key's public half and the binaries' directory. A run made
+/// without it holds none of that.
+// verifies: REQ-OPS-4
+#[test]
+fn make_with_sim_guests_lets_the_simulated_providers_join() {
+    let json = |dir: &PathBuf, file: &str| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(dir.join(file)).expect(file)).expect("JSON")
+    };
+    let joined = made("sim", false, None, Some("/guests"));
+    let proxy = json(&joined, "proxy.json");
+    assert_eq!(proxy["roles"]["providers"]["keys"], "rutent/providers/keys");
+    assert_eq!(proxy["providers"]["sim-reserve"], "providers");
+    assert_eq!(proxy["providers"]["sim-join-exchange"], "providers");
+    let settings = json(&joined, "settings.json");
+    assert!(settings["platform"]["tokens"]["providers"].is_string());
+    let permissions = settings["registers"]["permissions"].to_string();
+    assert!(
+        permissions.contains("change:accept_module"),
+        "{permissions}"
+    );
+    // The accounts come with `register-sim-providers`, not with the first start: a register that holds them has the
+    // core host read their balances before any provider is admitted.
+    assert_eq!(
+        settings["registers"]["publisher_accounts"],
+        serde_json::json!([])
+    );
+    rutent_standalone::make::register_sim_providers(&Run::at(&joined).expect("the run"))
+        .expect("registered");
+    assert_eq!(
+        json(&joined, "settings.json")["registers"]["publisher_accounts"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+    let harness = json(&joined, "harness.json");
+    assert_eq!(harness["sim_providers"]["guests"], "/guests");
+    for provider in ["sim-reserve", "sim-join-exchange"] {
+        assert!(harness["sim_providers"]["providers"][provider]["statement_key"].is_string());
+        let seeds = json(&joined, "secrets/sim-providers.json");
+        assert!(
+            seeds[provider]["advertising"].is_string() && seeds[provider]["statement"].is_string()
+        );
+    }
+    let seeds = json(&joined, "secrets/sim-providers.json");
+    for provider in ["sim-reserve", "sim-join-exchange"] {
+        for kind in ["advertising", "statement"] {
+            let seed = seeds[provider][kind].as_str().expect("a seed");
+            assert!(
+                !harness.to_string().contains(seed),
+                "a seed is in harness.json"
+            );
+        }
+    }
+
+    let plain = made("no-sim", false, None, None);
+    assert_eq!(json(&plain, "proxy.json")["roles"], serde_json::json!({}));
+    assert_eq!(
+        json(&plain, "settings.json")["platform"]["tokens"],
+        serde_json::json!({})
+    );
+    assert!(json(&plain, "harness.json").get("sim_providers").is_none());
+    assert!(!plain.join("secrets/sim-providers.json").exists());
 }

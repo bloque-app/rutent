@@ -221,6 +221,7 @@ fn harness_reaches_the_deployment_only_through_its_transport() {
             "protocol_version",
             "publication",
             "reader_listing",
+            "sim_providers",
             "transport"
         ]
     );
@@ -246,6 +247,37 @@ fn harness_reaches_the_deployment_only_through_its_transport() {
     // Its name and the operator key's public half, never a key.
     assert_eq!(keys(&file["deployment"]), ["name", "operator_key"]);
     assert_eq!(keys(&file["reader_listing"]), ["listing", "network"]);
+    // And, on this CI run (`--sim-guests`, `T-030-02`), where the simulated providers' binaries are, their seeds' file
+    // and each provider's public statement key: the binaries are there, and no seed is in the file the harness is handed.
+    assert_eq!(
+        keys(&file["sim_providers"]),
+        ["guests", "providers", "seeds"]
+    );
+    let guests = std::path::Path::new(file["sim_providers"]["guests"].as_str().expect("a path"));
+    for binary in [
+        "sim-reserve-sandboxed.wasm",
+        "sim-exchange-sandboxed.wasm",
+        "sim-outside.wasm",
+    ] {
+        assert!(
+            guests.join(binary).exists(),
+            "{} holds no {binary}",
+            guests.display()
+        );
+    }
+    let seeds: Value = serde_json::from_slice(
+        &std::fs::read(file["sim_providers"]["seeds"].as_str().expect("a path"))
+            .expect("the seeds' file"),
+    )
+    .expect("JSON");
+    for (_, kinds) in seeds.as_object().expect("providers") {
+        for (_, seed) in kinds.as_object().expect("a provider's seeds") {
+            assert!(
+                !file.to_string().contains(seed.as_str().expect("a seed")),
+                "a seed is in harness.json"
+            );
+        }
+    }
     assert_eq!(
         keys(&file["transport"]),
         ["address", "call", "host_name", "root"]

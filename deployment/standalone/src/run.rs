@@ -99,6 +99,13 @@ pub struct Plan {
     /// writes `"none"`, which F-030's notes hold as a finding for a test or production deployment.
     #[serde(default)]
     pub cgroup: Option<PathBuf>,
+    /// The directory holding the simulated providers' binaries (`sim-reserve-sandboxed.wasm`,
+    /// `sim-exchange-sandboxed.wasm`, `sim-outside.wasm`, `T-030-02`, `--sim-guests`): the run is then made so the
+    /// simulated reserve and exchange can join it, with a role for their modules at the proxy, a token and a statement
+    /// key each, and the operator holding the permissions a release's admission and acceptance need. A run made
+    /// without it can join none.
+    #[serde(default)]
+    pub sim_guests: Option<PathBuf>,
 }
 
 /// A run's directory.
