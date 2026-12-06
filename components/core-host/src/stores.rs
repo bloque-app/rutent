@@ -62,7 +62,6 @@ pub enum StoreRefused {
     Publication(String),
 }
 
-/// A store's file, synced by `sync`, and its copy's: the copy is opened, and locked, before the store is read.
 /// How the log's copy and the checkpoints' copy are written: the operating system's, which is the only one the host's
 /// binary builds. A test builds others through [`crate::CoreHost::start_with`], to make a copy's write fail. A test
 /// seam, as the syncer is: no setting, verb or environment variable reaches it in a deployment.
@@ -83,6 +82,7 @@ impl Default for CopyWriters {
     }
 }
 
+/// A store's file, synced by `sync`, and its copy's: the copy is opened, and locked, before the store is read.
 fn copied(
     path: &Path,
     copy: &Path,
