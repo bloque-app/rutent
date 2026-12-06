@@ -517,6 +517,20 @@ impl CoreHost {
     pub fn releases_held(&self) -> &[(Id, Id)] {
         &self.releases_held
     }
+
+    /// What the operator reads at start for each release [`CoreHost::releases_held`] names, one line each (`T-033-01`):
+    /// the restart runbook's way of finding out which releases to admit again.
+    pub fn release_hold_notes(&self) -> Vec<String> {
+        self.releases_held
+            .iter()
+            .map(|(provider, version)| {
+                format!(
+                    "the core host holds {provider}'s release {version} until the operator admits it again: its \
+                     stored bytes are missing or changed, or the platform no longer takes it"
+                )
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]

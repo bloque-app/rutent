@@ -486,6 +486,16 @@ fn stored_release_whose_bytes_changed_is_held_at_start() {
             .collect::<Vec<_>>(),
         [(rig::PROVIDER, "1.0.0")]
     );
+    // And the operator is told at start, by name (`T-033-01`'s restart runbook says where to read it).
+    assert_eq!(host.release_hold_notes().len(), 1);
+    assert!(
+        host.release_hold_notes()[0].starts_with(&format!(
+            "the core host holds {}'s release 1.0.0 until the operator admits it again",
+            rig::PROVIDER
+        )),
+        "{:?}",
+        host.release_hold_notes()
+    );
     assert_eq!(rig::in_force(&host), None, "{:?}", rig::in_snapshot(&host));
 }
 

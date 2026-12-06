@@ -79,6 +79,9 @@ fn main() -> ExitCode {
             "the platform holds {provider}'s releases {versions:?} until the operator confirms them"
         );
     }
+    for note in host.release_hold_notes() {
+        eprintln!("{note}");
+    }
     eprintln!(
         "the core host started for {}, its log at {} entries",
         host.deployment().name,
