@@ -1218,7 +1218,6 @@ impl CoreHost {
         let clock = self.backups.clock();
         crate::metrics::Snapshot {
             tick_length: timer.last().map(|ticked| ticked.length),
-            tick_running_for: timer.running().running_for(now),
             tick_bound: timer.late_after(),
             tick_late: timer.signals().late,
             ticks_failing: timer.signals().failing,

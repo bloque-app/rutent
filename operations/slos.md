@@ -26,16 +26,20 @@ Each is `rutent_alert_firing{alert="<name>"}`, 1 while it fires and 0 when it do
 
 | Alert | Fires when | What to do |
 |---|---|---|
-| `TickLate` | The last tick ran past its bound (10 periods by default), or one running now has. | Find what the tick waits on. The host's standard error names the late tick. |
+| `TickLate` | The last tick ran past its bound (10 periods by default). Clears when a tick runs within it. | Find what the tick waits on. The host's standard error names the late tick. |
 | `TicksFailing` | Ticks failed in a row past their bound (3 by default). Clears when one succeeds. | Read the standard error for the job that stops them. |
 | `BackupLate` | No backup of the state machine has completed within its window (15 minutes). | A restore now would lose that much. Find why the backup does not finish. |
 | `LogCopyBehind` | The log's copy, or the checkpoints' copy, lags its store. | A write to the copy failed and stays until the host restarts. Restart it when the copy's volume is healthy. |
 | `EvidenceCopyBehind` | The evidence store's copy lags its store. | As above. |
 | `CutoverReportMissed` | A protocol cutover's report did not arrive when due. | Ask the cutover's runner why. |
 
-The figures behind them: `rutent_tick_length_seconds`, `rutent_tick_running_seconds`, `rutent_tick_bound_seconds`,
+The figures behind them: `rutent_tick_length_seconds`, `rutent_tick_bound_seconds`,
 `rutent_ticks_failing`, `rutent_backup_age_seconds`, `rutent_log_copy_behind_records`,
 `rutent_evidence_copy_behind_records`, `rutent_checkpoints_copy_behind_records`, `rutent_cutover_reports_missed`.
+
+`TickLate` and `TicksFailing` clear on the next healthy tick, and the file is overwritten each tick, so a monitor that
+scrapes less often than the tick period (1 second by default) can miss one. Scrape at least once a period, or read the
+host's standard error, which names each signal when it is raised.
 
 ## Still to come (the row stays partial)
 

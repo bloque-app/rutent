@@ -49,18 +49,11 @@ fn a_healthy_host_fires_no_alert_and_says_so_for_each() {
 #[test]
 fn each_signal_the_host_keeps_crosses_its_own_alert() {
     // verifies: REQ-OPS-2
-    let drills: [(&str, Snapshot); 6] = [
+    let drills: [(&str, Snapshot); 5] = [
         (
             "TickLate",
             Snapshot {
                 tick_late: Some(Duration::from_secs(11)),
-                ..healthy()
-            },
-        ),
-        (
-            "TickLate",
-            Snapshot {
-                tick_running_for: Some(Duration::from_secs(11)),
                 ..healthy()
             },
         ),
@@ -116,18 +109,6 @@ fn each_signal_the_host_keeps_crosses_its_own_alert() {
 }
 
 #[test]
-fn a_tick_running_within_its_bound_is_not_late() {
-    let snapshot = Snapshot {
-        tick_running_for: Some(Duration::from_secs(10)),
-        ..healthy()
-    };
-    assert!(
-        names(&snapshot).is_empty(),
-        "the bound is passed only when it is exceeded"
-    );
-}
-
-#[test]
 fn a_figure_not_yet_known_is_left_out_not_written_as_zero() {
     let text = Snapshot {
         tick_bound: Duration::from_secs(10),
@@ -136,7 +117,6 @@ fn a_figure_not_yet_known_is_left_out_not_written_as_zero() {
     .render();
     assert!(!text.contains("rutent_tick_length_seconds"));
     assert!(!text.contains("rutent_backup_age_seconds"));
-    assert!(!text.contains("rutent_tick_running_seconds"));
     assert!(
         text.contains("rutent_log_copy_behind_records 0"),
         "a lag of nothing is known: it is 0"
@@ -171,6 +151,15 @@ fn the_metrics_file_is_written_whole_and_replaced_without_a_part_left_behind() {
 
 /// The host started on `deployment`, its timer run through `ticks` ticks with no caller.
 fn run(deployment: &Deployment, ticks: u32) {
+    run_with(deployment, ticks, CoreHost::tick);
+}
+
+/// [`run`], each tick's body `body`: the host's own tick, and in a drill one that is held long or given an error.
+fn run_with(
+    deployment: &Deployment,
+    ticks: u32,
+    mut body: impl FnMut(&mut CoreHost) -> rutent_core_orch::schedule::Round,
+) {
     let settings = deployment.settings();
     let mut host = CoreHost::start(&settings).expect("the host starts");
     let mut timer = Timer::new(&settings.tick);
@@ -183,7 +172,7 @@ fn run(deployment: &Deployment, ticks: u32) {
         || done.get() >= ticks,
         |host| {
             done.set(done.get() + 1);
-            host.tick()
+            body(host)
         },
     );
     assert_eq!(served, Served::Ended);
@@ -241,4 +230,87 @@ fn a_metrics_directory_that_cannot_be_written_never_stops_the_host() {
     let mut deployment = quiet("metrics-missing-dir");
     deployment.settings["metrics"] = json!({ "dir": deployment.dir.join("no-such-directory") });
     run(&deployment, 2);
+}
+
+/// The metrics file a host wrote on `deployment`, which names `metrics` in a directory of its own.
+fn written(deployment: &mut Deployment) -> std::path::PathBuf {
+    let dir = deployment.dir.join("metrics");
+    std::fs::create_dir_all(&dir).unwrap();
+    deployment.settings["metrics"] = json!({ "dir": dir });
+    dir
+}
+
+fn fires(dir: &std::path::Path, alert: &str) -> bool {
+    let text = std::fs::read_to_string(dir.join(metrics::FILE)).expect("the file is written");
+    assert!(
+        text.contains(&format!("rutent_alert_firing{{alert=\"{alert}\"}} 0"))
+            || text.contains(&format!("rutent_alert_firing{{alert=\"{alert}\"}} 1")),
+        "{alert} is in the file"
+    );
+    text.contains(&format!("rutent_alert_firing{{alert=\"{alert}\"}} 1"))
+}
+
+#[test]
+fn a_tick_that_outlasts_its_bound_reads_tick_late_in_the_hosts_own_file() {
+    // verifies: REQ-OPS-2
+    // The host's own signal, through its own wiring: the timer's bound is one 50 ms period, and the tick is held 300 ms.
+    let mut deployment = quiet("metrics-late");
+    deployment.settings["tick"] =
+        json!({ "period_ms": 50, "late_after_periods": 1, "failures_in_a_row": 3 });
+    let dir = written(&mut deployment);
+    run_with(&deployment, 1, |host| {
+        std::thread::sleep(Duration::from_millis(300));
+        host.tick()
+    });
+    assert!(fires(&dir, "TickLate"));
+    assert!(
+        !fires(&dir, "TicksFailing"),
+        "only the one signal is raised"
+    );
+    // The next tick, within its bound, clears it, and the file says so.
+    let mut healthy_host = quiet("metrics-late-clears");
+    healthy_host.settings["tick"] =
+        json!({ "period_ms": 1000, "late_after_periods": 1000, "failures_in_a_row": 3 });
+    let dir = written(&mut healthy_host);
+    run(&healthy_host, 1);
+    assert!(!fires(&dir, "TickLate"));
+}
+
+#[test]
+fn ticks_failing_in_a_row_read_ticks_failing_in_the_hosts_own_file_until_one_succeeds() {
+    // verifies: REQ-OPS-2
+    // Failures past a bound of one: the second failing tick raises the signal, and the third, which succeeds, clears it.
+    let mut deployment = quiet("metrics-failing");
+    deployment.settings["tick"] =
+        json!({ "period_ms": 1000, "late_after_periods": 1000, "failures_in_a_row": 1 });
+    let dir = written(&mut deployment);
+    let ticks = std::cell::Cell::new(0);
+    let failing_first_two = |host: &mut CoreHost| {
+        ticks.set(ticks.get() + 1);
+        let mut round = host.tick();
+        if ticks.get() <= 2 {
+            round.notified = Some(Err("the outbox refused the notice".to_owned()));
+        }
+        round
+    };
+    run_with(&deployment, 2, failing_first_two);
+    assert!(fires(&dir, "TicksFailing"));
+    assert!(!fires(&dir, "TickLate"));
+    let mut clears = quiet("metrics-failing-clears");
+    clears.settings["tick"] =
+        json!({ "period_ms": 1000, "late_after_periods": 1000, "failures_in_a_row": 1 });
+    let dir = written(&mut clears);
+    let ticks = std::cell::Cell::new(0);
+    run_with(&clears, 3, |host| {
+        ticks.set(ticks.get() + 1);
+        let mut round = host.tick();
+        if ticks.get() <= 2 {
+            round.notified = Some(Err("the outbox refused the notice".to_owned()));
+        }
+        round
+    });
+    assert!(
+        !fires(&dir, "TicksFailing"),
+        "a tick that succeeds clears it"
+    );
 }

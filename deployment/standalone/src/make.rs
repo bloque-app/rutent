@@ -108,6 +108,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         "logs",
         "lost",
         "notices",
+        "metrics",
     ] {
         std::fs::create_dir_all(run.path(dir)).map_err(|e| failed(dir, e))?;
     }
@@ -337,6 +338,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         },
         "tick": { "period_ms": 1000, "late_after_periods": 10, "failures_in_a_row": 3 },
         "backup": { "dir": at("backups"), "period_ms": BACKUP_PERIOD_MS },
+        "metrics": { "dir": at("metrics") },
         "cold_sweep": { "period_ms": BACKUP_PERIOD_MS },
         "platform": {
             "executables": plan.bin,

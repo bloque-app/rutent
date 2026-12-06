@@ -27,8 +27,6 @@ pub const FILE: &str = "rutent-core-host.prom";
 pub struct Snapshot {
     /// The length of the last tick, once one has run.
     pub tick_length: Option<Duration>,
-    /// The tick running now has run this long, where one is running (what shows a tick that hangs).
-    pub tick_running_for: Option<Duration>,
     /// The bound a tick is late past.
     pub tick_bound: Duration,
     /// The last tick ran past its bound: its length. Cleared by a tick that runs within it.
@@ -61,7 +59,7 @@ pub struct Alert {
 pub const ALERTS: [Alert; 6] = [
     Alert {
         name: "TickLate",
-        says: "A tick ran longer than its bound, or one has been running past it: check what the tick is waiting on.",
+        says: "The last tick ran longer than its bound: check what the tick is waiting on.",
     },
     Alert {
         name: "TicksFailing",
@@ -88,11 +86,8 @@ pub const ALERTS: [Alert; 6] = [
 impl Snapshot {
     /// The alerts firing now.
     pub fn firing(&self) -> Vec<Alert> {
-        let late_now = self
-            .tick_running_for
-            .is_some_and(|ran| ran > self.tick_bound);
         let on = [
-            self.tick_late.is_some() || late_now,
+            self.tick_late.is_some(),
             self.ticks_failing.is_some(),
             self.backup_late,
             self.behind.log > 0 || self.behind.checkpoints > 0,
@@ -122,11 +117,6 @@ impl Snapshot {
             "rutent_tick_length_seconds",
             "How long the last tick ran.",
             self.tick_length.and_then(secs),
-        );
-        gauge(
-            "rutent_tick_running_seconds",
-            "How long the tick running now has run; absent when none is running.",
-            self.tick_running_for.and_then(secs),
         );
         gauge(
             "rutent_tick_bound_seconds",
