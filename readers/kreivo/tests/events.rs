@@ -210,3 +210,29 @@ fn an_extrinsic_hash_is_blake2b_256_of_its_bytes() {
         "0x0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8"
     );
 }
+
+// verifies: DEC-28
+#[test]
+fn a_transfer_beside_its_extrinsics_failure_refuses_the_block() {
+    let body = extrinsics(1);
+    // System.ExtrinsicFailed { dispatch_error: Other, dispatch_info: { weight, class: Normal, pays_fee: Yes } }.
+    let mut failed = vec![0u8, 1, 0];
+    failed.extend(Compact(0u64).encode());
+    failed.extend(Compact(0u64).encode());
+    failed.extend([0u8, 0]);
+    let with_failure = events(&[
+        record(Some(0), transferred(100, 1, 2, 7)),
+        record(Some(0), failed.clone()),
+    ]);
+    assert!(matches!(
+        layout().transfers(1, &with_failure, &body),
+        Err(Error::Events(why)) if why.contains("failed")
+    ));
+    // A failure of another extrinsic, or none, leaves the transfer read.
+    let body = extrinsics(2);
+    let elsewhere = events(&[
+        record(Some(0), transferred(100, 1, 2, 7)),
+        record(Some(1), failed),
+    ]);
+    assert_eq!(layout().transfers(1, &elsewhere, &body).unwrap().len(), 1);
+}
