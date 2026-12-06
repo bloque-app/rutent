@@ -25,6 +25,10 @@ pub const MAX_SUBSCRIPTIONS: u32 = 8;
 /// How long the reader waits for an answer to one question.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// The most bytes of database the reader asks its client for: the peers and the runtime hint are all it keeps, and the
+/// client trims what it gives to fit.
+pub const MAX_DATABASE_BYTES: u64 = 4 << 20;
+
 /// A JSON-RPC 2.0 request.
 pub fn request(id: u64, method: &str, params: Value) -> String {
     json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string()
@@ -160,5 +164,16 @@ impl Node for LightNode {
             .to_owned();
         let metadata = self.call("state_getMetadata", json!([head]))?;
         from_hex(metadata.as_str().ok_or("the metadata is not a string")?)
+    }
+
+    fn database(&mut self) -> Result<String, String> {
+        let database = self.call(
+            "chainHead_unstable_finalizedDatabase",
+            json!([MAX_DATABASE_BYTES]),
+        )?;
+        database
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "the database is not a string".to_owned())
     }
 }

@@ -12,8 +12,10 @@
 //! guess.
 
 use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use rutent_contracts::provider_role::NoDetail;
 use rutent_contracts::reader::{
@@ -25,12 +27,71 @@ use rutent_reader_host::wire::{FromReader, ToReader, read_frame};
 use crate::link::Link;
 use crate::pins::{self, METADATA, PINS};
 use crate::startup::{self, Expected, Node, Refusal};
+use crate::state::{self, Sealer};
 
 /// The longest frame the host may send before the reader's link takes over.
 const MAX_FIRST_FRAME: usize = 1 << 20;
 
 /// The spec file whose pin names Kreivo's genesis.
 const KREIVO_FILE: &str = "kreivo-light.json";
+
+/// How often the reader saves its peers and runtime hint while it serves.
+pub const SAVE_EVERY: Duration = Duration::from_secs(3600);
+
+/// What the reader is run with, beyond what the host tells it.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    /// The clock in seconds since the epoch, `None` if it couldn't be read.
+    pub now: Option<i64>,
+    /// Where the saved state lives (the reader's own directory, `state.rs`); `None` saves nothing.
+    pub state_dir: Option<PathBuf>,
+    /// How often the state is saved while serving.
+    pub save_every: Duration,
+}
+
+impl Settings {
+    /// Settings with the given clock, no saved state and the usual interval.
+    pub fn new(now: Option<i64>) -> Self {
+        Settings {
+            now,
+            state_dir: None,
+            save_every: SAVE_EVERY,
+        }
+    }
+}
+
+/// The host's sealing of a state's digest, asked over the link.
+pub struct LinkSealer(pub Arc<Link>);
+
+impl Sealer for LinkSealer {
+    fn seal(&self, digest: &str) -> Result<String, String> {
+        futures_lite::future::block_on(self.0.seal(digest))
+    }
+    fn check(&self, digest: &str, seal: &str) -> bool {
+        futures_lite::future::block_on(self.0.check_seal(digest, seal))
+    }
+}
+
+/// The saved state in `dir`, as the light client takes it at start: what is there if the host's seal holds and it is of
+/// Kreivo's genesis, else empty (the client then starts from the pinned checkpoint), with the reason logged. It never
+/// trusts a saved state that the host did not seal.
+pub fn saved_state(link: &Arc<Link>, dir: &Path) -> String {
+    let genesis = pins::parse(PINS).ok().and_then(|all| {
+        pins::pin_of(&all, KREIVO_FILE)
+            .ok()
+            .map(|p| p.genesis_hash.clone())
+    });
+    let Some(genesis) = genesis else {
+        return String::new();
+    };
+    match state::load(dir, &genesis, &LinkSealer(link.clone())) {
+        Ok(content) => content,
+        Err(discard) => {
+            link.log(format!("no saved state used: {}", discard.label()));
+            String::new()
+        }
+    }
+}
 
 /// What the host told the reader at the start.
 pub struct Start {
@@ -130,15 +191,15 @@ fn answer_to(
 }
 
 /// Serves the host on `input` and `output`. `boot` starts the light client (or a fake) once the host's start is in and
-/// the link is being read; `now` is the clock in seconds since the epoch, `None` if it couldn't be read. Returns when
-/// the host's end of the wire is gone, or at once with an error if the first frame is not a `Start`.
+/// the link is being read; `settings` carry the clock and where the state is saved. Returns when the host's end of the
+/// wire is gone, or at once with an error if the first frame is not a `Start`.
 pub fn serve<N: Node>(
     input: impl Read + Send + 'static,
     output: impl Write + Send + 'static,
-    now: Option<i64>,
+    settings: &Settings,
     boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
 ) -> io::Result<()> {
-    serve_inner(input, output, now, |expected| expected, boot)
+    serve_inner(input, output, settings, |expected| expected, boot)
 }
 
 /// [`serve`] with what the reader expects of its node adjusted first: for tests only (the `test-hooks` feature).
@@ -146,11 +207,11 @@ pub fn serve<N: Node>(
 pub fn serve_expecting<N: Node>(
     input: impl Read + Send + 'static,
     output: impl Write + Send + 'static,
-    now: Option<i64>,
+    settings: &Settings,
     adjust: impl FnOnce(Expected) -> Expected,
     boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
 ) -> io::Result<()> {
-    serve_inner(input, output, now, adjust, boot)
+    serve_inner(input, output, settings, adjust, boot)
 }
 
 /// The serving loop, with what the reader expects of its node adjusted first. [`serve`] never adjusts it; only
@@ -159,7 +220,7 @@ pub fn serve_expecting<N: Node>(
 fn serve_inner<N: Node>(
     mut input: impl Read + Send + 'static,
     output: impl Write + Send + 'static,
-    now: Option<i64>,
+    settings: &Settings,
     adjust: impl FnOnce(Expected) -> Expected,
     boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
 ) -> io::Result<()> {
@@ -200,7 +261,7 @@ fn serve_inner<N: Node>(
     };
 
     let mut node = None;
-    let standing = match precheck(&start, now) {
+    let standing = match precheck(&start, settings.now) {
         Err((label, line)) => {
             link.log(line);
             Err(label)
@@ -231,12 +292,50 @@ fn serve_inner<N: Node>(
         },
     };
 
-    for question in asked {
-        let reply = answer_to(&start, &question, &standing);
-        let body = serde_json::to_value(&reply).map_err(io::Error::other)?;
-        link.send(&FromReader::Answer { answer: body })?;
+    let mut next_save = Instant::now() + settings.save_every;
+    loop {
+        let wait = next_save.saturating_duration_since(Instant::now());
+        match asked.recv_timeout(wait) {
+            Ok(question) => {
+                let reply = answer_to(&start, &question, &standing);
+                let body = serde_json::to_value(&reply).map_err(io::Error::other)?;
+                link.send(&FromReader::Answer { answer: body })?;
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                save(&link, node.as_mut(), settings, &standing);
+                next_save = Instant::now() + settings.save_every;
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
     }
+    // No save here: the host's end of the wire is closed, and only the host can seal a state. A save on a clean
+    // shutdown needs a stop frame from the host that leaves the wire open until the reader exits; until the host has
+    // one, the peers lost are those of at most the last interval.
     drop(node);
     let _ = reading.join();
     Ok(())
+}
+
+/// Saves the peers and runtime hint, sealed by the host, if the reader is checked and has a directory for them. A
+/// failure is logged and is nothing worse than losing the peers for one start.
+fn save<N: Node>(
+    link: &Arc<Link>,
+    node: Option<&mut N>,
+    settings: &Settings,
+    standing: &Result<GenesisHash, &'static str>,
+) {
+    let (Some(node), Some(dir), Ok(genesis)) = (node, settings.state_dir.as_deref(), standing)
+    else {
+        return;
+    };
+    let database = match node.database() {
+        Ok(database) => database,
+        Err(why) => {
+            link.log(format!("the state was not saved: {why}"));
+            return;
+        }
+    };
+    if let Err(e) = state::save(dir, &database, genesis.as_str(), &LinkSealer(link.clone())) {
+        link.log(format!("the state was not saved: {e:?}"));
+    }
 }
