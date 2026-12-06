@@ -601,6 +601,9 @@ pub fn register_sim_providers(run: &Run) -> Result<(), Failed> {
             }))
             .collect::<Vec<_>>()
     );
+    // Upgrades in force at once, as the core host's own joined tests run them: the simulated reserve's release is the
+    // only one a run of the tests ever stages, and a staged one waits on a share of operations and a window.
+    settings["platform"]["staging"] = json!("at_once");
     settings["registers"]["accounts"] = Value::Object(
         SIM_ACCOUNTS
             .iter()

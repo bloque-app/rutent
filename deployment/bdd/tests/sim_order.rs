@@ -23,19 +23,31 @@ fn customers_order_on_the_simulated_reserve_is_quoted_and_accepted_over_the_tran
         (200, Some("opened")),
         "{session:?}"
     );
-    let opened = reserve.customer(
-        "open",
-        &reserve.order("client-order-1", "session-1", AMOUNT),
-    );
+    // The catalogue's snapshot is taken on the core host's own tick: an order opened before it holds the reserve's
+    // tuples is told no route right now, so a new one is tried (each under a key of its own) until one is quoted.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    let mut tries = 0;
+    let (key, order, quoted) = loop {
+        tries += 1;
+        let key = format!("client-order-{tries}");
+        let opened = reserve.customer("open", &reserve.order(&key, "session-1", AMOUNT));
+        assert_eq!(
+            (opened.0, opened.1["told"].as_str()),
+            (200, Some("exists")),
+            "{opened:?}"
+        );
+        let order = opened.1["order"].as_str().expect("an order").to_owned();
+        let quoted = reserve.customer("quote", &serde_json::json!({ "order": order }));
+        assert_eq!(quoted.0, 200, "{quoted:?}");
+        if quoted.1["status"]["status"] == "quoted" || std::time::Instant::now() > until {
+            break (key, order, quoted);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    };
     assert_eq!(
-        (opened.0, opened.1["told"].as_str()),
-        (200, Some("exists")),
-        "{opened:?}"
+        quoted.1["status"]["status"], "quoted",
+        "after {tries} orders: {quoted:?}"
     );
-    let order = opened.1["order"].as_str().expect("an order").to_owned();
-    let quoted = reserve.customer("quote", &serde_json::json!({ "order": order }));
-    assert_eq!(quoted.0, 200, "{quoted:?}");
-    assert_eq!(quoted.1["status"]["status"], "quoted", "{quoted:?}");
     let digest = quoted.1["status"]["digest"].clone();
     assert!(digest.is_object(), "{quoted:?}");
 
@@ -64,7 +76,7 @@ fn customers_order_on_the_simulated_reserve_is_quoted_and_accepted_over_the_tran
         deployment.transport_listens(),
         "the core host didn't come back"
     );
-    let told = reserve.customer("told", &serde_json::json!({ "key": "client-order-1" }));
+    let told = reserve.customer("told", &serde_json::json!({ "key": key }));
     assert_eq!(told.1["order"], order.as_str(), "{told:?}");
     assert_eq!(told.1["status"]["status"], "accepted", "{told:?}");
 }
