@@ -26,8 +26,8 @@ pub const MAX_SUBSCRIPTIONS: u32 = 8;
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How long the hourly save waits for the light client's database: the serving loop answers no question meanwhile, so
-/// it waits far less than an ordinary call.
-pub const DATABASE_TIMEOUT: Duration = Duration::from_secs(15);
+/// it waits under the host's 10 s hang limit, far less than an ordinary call.
+pub const DATABASE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The most bytes of database the reader asks its client for: the peers and the runtime hint are all it keeps, and the
 /// client trims what it gives to fit.
