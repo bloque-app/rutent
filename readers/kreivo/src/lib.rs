@@ -6,6 +6,7 @@
 //! - [`movement`]: which movement a `movement_of` question names, over the finalised transfers read.
 //! - [`pins`]: the chain specs it trusts, pinned by SHA-256, and the age check on their checkpoint.
 
+pub mod address;
 pub mod client;
 pub mod link;
 pub mod movement;
