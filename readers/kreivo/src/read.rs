@@ -22,6 +22,7 @@
 //! hexadecimal characters.
 
 use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
 
 use rutent_contracts::provider_role::NoDetail;
 use rutent_contracts::reader::{Answered, Asked, Movement, Reason, Standing};
@@ -40,6 +41,14 @@ pub const WINDOW: u64 = 200;
 /// waits on the whole of it.
 pub const BUDGET: u64 = 50;
 
+/// The longest one refresh runs: under the host's hang limit (10 s by default, and an idle refresh may run ahead of it for [`IDLE_READ_TIME`], after which it kills a reader that has
+/// not answered), so a cold first question is answered, from what could be read, and not left to be killed. What was
+/// read is kept for the next question.
+pub const READ_TIME: Duration = Duration::from_secs(4);
+
+/// The longest an idle refresh (`serve`'s timer) runs: a question that arrives meanwhile waits for it, so it is short.
+pub const IDLE_READ_TIME: Duration = Duration::from_secs(1);
+
 /// The decoded window of finalised blocks: always the blocks from some number up to a finalised one, with none missing.
 pub struct Chain {
     layout: Layout,
@@ -47,6 +56,8 @@ pub struct Chain {
     spec_version: u32,
     window: u64,
     budget: u64,
+    /// How long one refresh may run.
+    time: Duration,
     /// The transfers of each block in the window, by number, with the hash they were read at.
     blocks: BTreeMap<u64, (String, Vec<Transfer>)>,
     /// The number of a block in the window, by hash.
@@ -73,12 +84,19 @@ impl Chain {
             spec_version,
             window: window.max(1),
             budget: budget.max(1),
+            time: READ_TIME,
             blocks: BTreeMap::new(),
             by_hash: HashMap::new(),
             below: None,
             head: None,
             log: Vec::new(),
         }
+    }
+
+    /// The same window with another bound on one refresh's time.
+    pub fn with_time(mut self, time: Duration) -> Self {
+        self.time = time;
+        self
     }
 
     /// The lines for the log that answering left, taken.
@@ -132,7 +150,23 @@ impl Chain {
     /// [`BUDGET`] blocks in all, and drops what has left the window. A block the client can't give, or one that can't
     /// be decoded, ends the walk, and what was read down to it is kept: the window then holds fewer blocks, never a
     /// hole. Fails only where nothing could be read and the window holds nothing.
+    ///
+    /// The whole refresh, the node's calls included, ends within `READ_TIME`: what is not read by then is read by the
+    /// next one.
     pub fn refresh(&mut self, node: &mut impl Node) -> Result<(), String> {
+        self.refresh_within(node, self.time)
+    }
+
+    /// [`refresh`](Self::refresh) with its own bound on time.
+    pub fn refresh_within(&mut self, node: &mut impl Node, time: Duration) -> Result<(), String> {
+        let until = Instant::now() + time;
+        node.bound(Some(until));
+        let done = self.refresh_until(node, until);
+        node.bound(None);
+        done
+    }
+
+    fn refresh_until(&mut self, node: &mut impl Node, until: Instant) -> Result<(), String> {
         let mut left = self.budget;
         let mut hash = node.finalized_head()?;
         self.head = Some(hash.clone());
@@ -147,6 +181,11 @@ impl Chain {
                 break;
             }
             if left == 0 {
+                break;
+            }
+            if Instant::now() >= until {
+                self.log
+                    .push("the finalised blocks were read only in part: out of time".to_owned());
                 break;
             }
             match self.read(node, &hash, expected) {
@@ -181,7 +220,11 @@ impl Chain {
             self.blocks.insert(number, (hash, transfers));
         }
         // Fill the window downwards, below the lowest block held.
-        while stopped.is_none() && (self.blocks.len() as u64) < self.window && left > 0 {
+        while stopped.is_none()
+            && (self.blocks.len() as u64) < self.window
+            && left > 0
+            && Instant::now() < until
+        {
             let (Some(next), Some(&lowest)) = (self.below.clone(), self.blocks.keys().next())
             else {
                 break;

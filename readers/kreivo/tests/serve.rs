@@ -435,7 +435,7 @@ fn a_refusing_reader_saves_nothing() {
     };
     let node = Fake {
         database: Some("{}".to_owned()),
-        ..good_node()
+        ..fake_node()
     };
     let served = {
         let sink = sink.clone();
