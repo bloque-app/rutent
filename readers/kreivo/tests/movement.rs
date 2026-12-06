@@ -3,7 +3,7 @@
 use rutent_contracts::provider_role::PublicTransaction;
 use rutent_contracts::reader::{Answered, MOST_CANDIDATES};
 use rutent_contracts::router_api::{Amount, Id};
-use rutent_reader_kreivo::movement::{Ask, Transfer, movement_id, movement_of};
+use rutent_reader_kreivo::movement::{Ask, Kind, Transfer, movement_id, movement_of};
 
 fn id(s: &str) -> Id {
     Id::new(s).unwrap()
@@ -17,13 +17,14 @@ fn hash(n: u8) -> String {
 
 fn transfer(event: u32, tx: u8, position: u32, amt: &str, from: &str, to: &str) -> Transfer {
     Transfer {
+        kind: Kind::Transferred,
         id: movement_id(100, tx.into(), event).unwrap(),
         transaction: hash(tx),
         position,
         asset: id("100"),
         amount: amount(amt),
-        from: id(from),
-        to: id(to),
+        from: Some(id(from)),
+        to: Some(id(to)),
     }
 }
 
@@ -271,6 +272,54 @@ fn a_log_position_counts_every_event_of_the_extrinsic_not_only_its_transfers() {
     let first = report(1, Some(0));
     let ask = Ask {
         reported: Some(&first),
+        ..ask
+    };
+    assert_eq!(answer(&ask, &ts), (None, None, false));
+}
+
+// verifies: DEC-28
+#[test]
+fn a_reported_burn_is_tied_to_the_burned_account_and_a_search_never_finds_a_mint_or_burn() {
+    let mut burn = transfer(1, 1, 0, "500", "holding", "unused");
+    burn.kind = Kind::Burned;
+    burn.to = None;
+    let mut mint = transfer(2, 2, 0, "500", "unused", "alice");
+    mint.kind = Kind::Issued;
+    mint.from = None;
+    let ts = [burn, mint];
+    let (asset, amt, holding, alice) = (id("100"), amount("500"), id("holding"), id("alice"));
+    // Reported: the burn is tied, its destination the account it left.
+    let r = report(1, None);
+    let ask = Ask {
+        asset: &asset,
+        amount: &amt,
+        to: None,
+        from: Some(&holding),
+        reported: Some(&r),
+    };
+    match movement_of(&ask, &ts) {
+        Answered::MovementOf {
+            movement: Some(m), ..
+        } => {
+            assert_eq!(m.id.as_str(), "100-1-1");
+            assert_eq!(m.destination.as_str(), "holding");
+        }
+        other => panic!("{other:?}"),
+    }
+    // Reported mint, naming only its destination.
+    let r = report(2, None);
+    let ask = Ask {
+        to: Some(&alice),
+        from: None,
+        reported: Some(&r),
+        ..ask
+    };
+    assert_eq!(answer(&ask, &ts).0.as_deref(), Some("100-2-2"));
+    // The search needs both addresses on one transfer: a mint or a burn has only one.
+    let ask = Ask {
+        to: Some(&alice),
+        from: Some(&holding),
+        reported: None,
         ..ask
     };
     assert_eq!(answer(&ask, &ts), (None, None, false));
