@@ -698,6 +698,7 @@ zeroize 1.9.2 Apache-2.0 OR MIT permitted licence-permissive-standing
 @noncore rutent-records a tool of the repository's own checks
 @noncore rutent-licence-check a tool of the repository's own checks
 @noncore rutent-contract-guard a tool of the repository's own checks
+@noncore rutent-image-labels a tool of the repository's own checks
 
 # The owner's decision stm-inside-agpl-program (allow): the AGPL VOS program and its client may embed rutent-stm
 # and rutent-contracts.
@@ -728,6 +729,7 @@ zeroize 1.9.2 Apache-2.0 OR MIT permitted licence-permissive-standing
 @artifact Cargo.lock rutent-records MIT
 @artifact Cargo.lock rutent-licence-check MIT
 @artifact Cargo.lock rutent-contract-guard MIT
+@artifact Cargo.lock rutent-image-labels MIT
 @artifact deployment/Cargo.lock rutent-standalone MIT
 @artifact deployment/Cargo.lock rutent-deployment-bdd MIT
 @artifact deployment/Cargo.lock rutent-cutover MIT

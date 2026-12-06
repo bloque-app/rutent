@@ -1571,6 +1571,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rutent-image-labels"
+version = "0.0.0"
+
+[[package]]
 name = "rutent-licence-check"
 version = "0.0.0"
 

@@ -17,6 +17,7 @@ members = [
     "tools/records",
     "tools/licence-check",
     "tools/contract-guard",
+    "tools/image-labels",
 ]
 exclude = ["tools/boundary-check/tests/fixtures/undocumented"]
 

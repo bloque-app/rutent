@@ -19,7 +19,7 @@ asked for the parts that don't need it (2026-12-01):
   - Parts 3 and 4: the reader's half, its saved state.
   - Part 8: finality and matching.
   - The age check on the pinned checkpoint.
-  - The images' labels.
+  - The images' labels (built in `T-031-02`'s labels row, below).
   - The CI job for the reader's workspace.
   - The licence lines for the reader's own lock, which come first, in a records PR of their own citing `smoldot-licence`
     (2026-11-26).
@@ -251,7 +251,9 @@ The module lives outside this repository (`DEC-23`); this repository records its
 - **The records live in the reserve.** One per customer and asset: the account the deposit goes to, who set it and for
   whom (`REQ-AUZ-9`). They are kept with the reserve's own books, so a restart forgets none. A backend that keeps
   nothing between runs leaves the reserve naming none after a restart, until each is set again; the deposit goes to its
-  holder meanwhile (`REQ-ORD-24`).
+  holder meanwhile (`T-020-50`'s filing rule, resolved through `REQ-ORD-24`). The reserve gives no signal of that
+  today: the module should report at start how many records it loaded, so an operator sees a backend that forgot them
+  (a Low of the review of `T-031-01`, left to the module's next change).
 - **Who may set one.** Only an identity the reserve was told is the integrator's or the operator's. The record's setter
   is that identity, never a name the caller gives, and a customer sets none for itself through the reserve. How the
   integrator or the operator reaches the reserve to set one (an operator call or an integrator's request, and which
@@ -262,3 +264,23 @@ The module lives outside this repository (`DEC-23`); this repository records its
   first, waits on `T-030-02`: a *(partial)* follow-up. The module-side tests (set and recorded with who set it for
   whom, refused for another identity, refused where not declared, names none for another holder, kept across a restart)
   run in the module's own suites against the conformance stand-in.
+
+## T-031-02, the images' labels
+
+An image that links `smoldot-light` names this repository's source commit and the fork's commit (`smoldot-licence`,
+`REQ-MOD-5`). This repository builds no image, so what it holds is the tool that makes the labels and refuses to make
+wrong ones: `tools/image-labels`, run from the repository's root as `rutent-image-labels <source commit>`. It prints
+`org.opencontainers.image.revision` (the source commit) and `org.rutent.smoldot-fork.revision` (the fork's), and exits 1
+where:
+
+- the source isn't a full 40-digit commit (a branch or a short hash names nothing fixed);
+- the reader's lock holds `smoldot` or `smoldot-light` from anywhere but the fork, or at no pinned commit, or the two at
+  different commits;
+- the reader's manifest pins another commit than the lock holds.
+
+A test holds the repository's own reader to it, so the pin can't drift from its lock unnoticed. The licence lines of the
+reader's lock and the exception were in `licences/RECORD` already.
+
+- **Left to the image build** (deployment material, outside this repository): passing the tool's output as the image's
+  labels, and checking at build time that the fork's repository stays public with every pinned commit reachable and its
+  `LICENSE` keeping the Classpath exception, which no offline check here can see.
