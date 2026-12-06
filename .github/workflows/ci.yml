@@ -390,7 +390,7 @@ jobs:
   # what the scope file is compared with: its strict switch, and the rows it classes as M3's. The checkout is a hidden
   # directory, which the walk over the tests skips, so the base's tests never count as the head's verifiers.
   evidence:
-    needs: [test, jail]
+    needs: [test, jail, kreivo, store, fuzz]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -417,7 +417,7 @@ jobs:
         run: |
           set -euo pipefail
           # Every piece must be here: a missing one would make its tests read "not run", or worse, nothing.
-          for part in scenarios-0 scenarios-1 scenarios-2 scenarios-3 prov core rest jail; do
+          for part in scenarios-0 scenarios-1 scenarios-2 scenarios-3 prov core rest jail kreivo store fuzz; do
             test -s "$RUNNER_TEMP/results/test-results-$part/test-results.txt"
             cat "$RUNNER_TEMP/results/test-results-$part/test-results.txt"
           done > "$RUNNER_TEMP/test-results.txt"
@@ -527,16 +527,24 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Fuzz the admitting compiler (T-013-05)
         timeout-minutes: 15
+        shell: bash
         run: |
           echo "fuzz run ${RUN_ID}, attempt ${RUN_ATTEMPT}, commit ${GITHUB_SHA}" | tee -a "$GITHUB_STEP_SUMMARY"
           cargo test -p rutent-prov --test module_hardening -- --ignored --exact \
-            fuzzing_for_a_while_never_crashes_the_admitting_compiler --nocapture
+            fuzzing_for_a_while_never_crashes_the_admitting_compiler --nocapture 2>&1 | tee "$RUNNER_TEMP/test-results.txt"
         env:
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           RUTENT_FUZZ_SECONDS: "120"
           RUTENT_FUZZ_SEED: ${{ github.run_id }}
           RUTENT_FUZZ_FINDINGS: ${{ runner.temp }}/fuzz-findings
+      - name: Keep the results for the evidence table
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-results-fuzz
+          path: ${{ runner.temp }}/test-results.txt
+          retention-days: 3
+          if-no-files-found: error
       - name: Keep what the fuzzer found
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -643,7 +651,16 @@ jobs:
           workspaces: |
             readers/kreivo
       - name: Test, Kreivo reader
-        run: cargo test --manifest-path readers/kreivo/Cargo.toml --locked
+        # Its output goes to the evidence table too (as in the single job): `shell: bash` keeps `-o pipefail`.
+        shell: bash
+        run: cargo test --manifest-path readers/kreivo/Cargo.toml --locked 2>&1 | tee "$RUNNER_TEMP/test-results.txt"
+      - name: Keep the results for the evidence table
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-results-kreivo
+          path: ${{ runner.temp }}/test-results.txt
+          retention-days: 3
+          if-no-files-found: error
 
   store:
     runs-on: ubuntu-latest
@@ -663,7 +680,16 @@ jobs:
           workspaces: |
             .
       - name: Test, purpose-built store
-        run: cargo test -p rutent-stm --features rutent-stm/purpose-built-store
+        # Its output goes to the evidence table too (as in the single job): `shell: bash` keeps `-o pipefail`.
+        shell: bash
+        run: cargo test -p rutent-stm --features rutent-stm/purpose-built-store 2>&1 | tee "$RUNNER_TEMP/test-results.txt"
+      - name: Keep the results for the evidence table
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-results-store
+          path: ${{ runner.temp }}/test-results.txt
+          retention-days: 3
+          if-no-files-found: error
 
   # The gate. `main`'s branch protection requires a check named `ci`; this job needs every other job of the old `ci` and
   # fails unless each one succeeded (a skipped or cancelled one fails it too), so that check still gates all of them.
