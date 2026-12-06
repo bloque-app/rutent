@@ -201,10 +201,21 @@ fn run(deployment: &Deployment, ticks: u32) {
 fn run_with(
     deployment: &Deployment,
     ticks: u32,
+    body: impl FnMut(&mut CoreHost) -> rutent_core_orch::schedule::Round,
+) {
+    let settings = deployment.settings();
+    let host = CoreHost::start(&settings).expect("the host starts");
+    run_started(host, deployment, ticks, body);
+}
+
+/// [`run_with`] on a host already started: a drill's, started with a copy's writer that fails.
+fn run_started(
+    mut host: CoreHost,
+    deployment: &Deployment,
+    ticks: u32,
     mut body: impl FnMut(&mut CoreHost) -> rutent_core_orch::schedule::Round,
 ) {
     let settings = deployment.settings();
-    let mut host = CoreHost::start(&settings).expect("the host starts");
     let mut timer = Timer::new(&settings.tick);
     let (_calls, asked) = mpsc::channel::<Asked>();
     let done = Cell::new(0);
@@ -500,6 +511,31 @@ fn another_statement(host: &CoreHost, label: &str) -> Vec<u8> {
     statement.to_string().into_bytes()
 }
 
+/// A copy writer that fails while `broken` is set, and otherwise writes as the operating system does.
+fn writer(
+    broken: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> rutent_core_audit::log::store::Writer {
+    use std::io::Write as _;
+    let broken = broken.clone();
+    std::sync::Arc::new(move |mut file: &std::fs::File, bytes: &[u8]| {
+        if broken.load(std::sync::atomic::Ordering::SeqCst) {
+            Err(std::io::Error::other("the copy's volume is full"))
+        } else {
+            file.write_all(bytes)
+        }
+    })
+}
+
+fn figure(dir: &std::path::Path, name: &str) -> u64 {
+    let text = std::fs::read_to_string(dir.join(metrics::FILE)).expect("the file is written");
+    text.lines()
+        .find_map(|l| l.strip_prefix(&format!("{name} ")))
+        .unwrap_or_else(|| panic!("{name} is in the file: {text}"))
+        .trim()
+        .parse()
+        .expect("a count")
+}
+
 // verifies: REQ-OPS-2, NFR-6
 #[test]
 fn an_evidence_copy_that_cannot_be_written_is_in_the_hosts_own_file_until_it_catches_up() {
@@ -614,4 +650,106 @@ fn every_alert_routes_to_the_incident_contact() {
     ))
     .expect("the operations page");
     assert!(readme.contains("`acknowledge_within` | **15 minutes**"));
+}
+
+// verifies: REQ-OPS-2, NFR-6
+#[test]
+fn a_log_copy_whose_write_fails_is_in_the_hosts_own_file_until_a_restart_reads_it_back() {
+    use rutent_contracts::core_internal::{Actor, ActorKind, Role};
+    use rutent_contracts::router_api::Id;
+    use rutent_core_audit::log::store::os_sync;
+    use rutent_core_host::stores::CopyWriters;
+    let mut deployment = quiet("metrics-log-copy-behind");
+    let dir = written(&mut deployment);
+    let provider = Actor {
+        party: Id::new("provider-party").expect("an identifier"),
+        acts: Id::new("provider-a").expect("an identifier"),
+        role: Role::Provider,
+        kind: ActorKind::Component,
+    };
+    let broken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let copies = CopyWriters {
+        log: writer(&broken),
+        ..CopyWriters::default()
+    };
+    let mut host =
+        CoreHost::start_with(&deployment.settings(), os_sync(), copies).expect("the host starts");
+    // The copy's writes fail; the store goes on and answers.
+    broken.store(true, std::sync::atomic::Ordering::SeqCst);
+    let bytes = a_statement(&host);
+    let kept = host.keep_statement(&bytes).expect("the statement is kept");
+    host.state_kept(&bytes, &kept, &provider)
+        .expect("and stated in the log: the copy's failure never stops the store");
+    let ticks = Cell::new(0);
+    run_started(host, &deployment, 3, |host| {
+        ticks.set(ticks.get() + 1);
+        if ticks.get() >= 2 {
+            assert!(
+                fires(&dir, "LogCopyBehind"),
+                "the file says the log's copy is behind"
+            );
+            assert!(figure(&dir, "rutent_log_copy_behind_records") >= 1);
+            assert!(!fires(&dir, "EvidenceCopyBehind"), "only that copy");
+        }
+        if ticks.get() == 2 {
+            // The volume is healthy again, but the copy's file stays refused until the process reads it back.
+            broken.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        host.tick()
+    });
+    assert!(
+        fires(&dir, "LogCopyBehind"),
+        "healthy again, it stays behind: only a restart clears it"
+    );
+    // A restart reads the disk back, sends the copy what it lacks, and the file says so.
+    let host = CoreHost::start(&deployment.settings()).expect("the host starts again");
+    assert_eq!(
+        host.copies_behind().log,
+        0,
+        "the copy caught up at the start"
+    );
+    run_started(host, &deployment, 1, CoreHost::tick);
+    assert!(!fires(&dir, "LogCopyBehind"));
+    assert_eq!(figure(&dir, "rutent_log_copy_behind_records"), 0);
+}
+
+// verifies: REQ-OPS-2, NFR-6
+#[test]
+fn a_checkpoints_copy_whose_write_fails_is_in_the_hosts_own_file_until_a_restart_reads_it_back() {
+    use rutent_core_audit::log::store::os_sync;
+    use rutent_core_host::stores::CopyWriters;
+    let mut deployment = Deployment::new("metrics-checkpoints-copy-behind");
+    let dir = written(&mut deployment);
+    let broken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let copies = CopyWriters {
+        checkpoints: writer(&broken),
+        ..CopyWriters::default()
+    };
+    let host =
+        CoreHost::start_with(&deployment.settings(), os_sync(), copies).expect("the host starts");
+    let ticks = Cell::new(0);
+    run_started(host, &deployment, 3, |host| {
+        ticks.set(ticks.get() + 1);
+        if ticks.get() >= 2 {
+            assert!(
+                fires(&dir, "LogCopyBehind"),
+                "the alert covers the checkpoints' copy too"
+            );
+            assert!(figure(&dir, "rutent_checkpoints_copy_behind_records") >= 1);
+            assert_eq!(
+                figure(&dir, "rutent_log_copy_behind_records"),
+                0,
+                "the log's copy is fine"
+            );
+        }
+        host.tick()
+    });
+    let host = CoreHost::start(&deployment.settings()).expect("the host starts again");
+    assert_eq!(
+        host.copies_behind().checkpoints,
+        0,
+        "the copy caught up at the start"
+    );
+    run_started(host, &deployment, 1, CoreHost::tick);
+    assert!(!fires(&dir, "LogCopyBehind"));
 }

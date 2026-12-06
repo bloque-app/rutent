@@ -76,6 +76,16 @@ pub fn os_sync() -> Syncer {
     Arc::new(File::sync_all)
 }
 
+/// How a store's file is written: the operating system's write of the whole line ([`os_write`]), or a test's, which
+/// fails where the test says. A test seam, as [`Syncer`] is: nothing in a deployment, no setting, verb or environment
+/// variable, reaches it, and the production writer is the only one the host's binary builds.
+pub type Writer = Arc<dyn Fn(&File, &[u8]) -> std::io::Result<()> + Send + Sync>;
+
+/// The operating system's write of all of `bytes` to the end of a file.
+pub fn os_write() -> Writer {
+    Arc::new(|mut file: &File, bytes: &[u8]| file.write_all(bytes))
+}
+
 /// The mark a [`FileStore`] sets when a write or a sync of its file fails: shared with whoever must stop on it. Once
 /// set it stays set; only a new process, reading the disk back, clears it.
 #[derive(Debug, Clone, Default)]
@@ -107,6 +117,7 @@ const STORE_FAILED: &str = "a write or a sync of the store's file failed: nothin
 pub struct FileStore {
     file: File,
     sync: Syncer,
+    write: Writer,
     failed: Failed,
 }
 
@@ -129,6 +140,16 @@ impl FileStore {
 
     /// The store at `path`, as [`FileStore::open`] opens it, synced to the disk by `sync`.
     pub fn open_syncing(path: impl AsRef<Path>, sync: Syncer) -> Result<Self, StoreError> {
+        Self::open_writing(path, sync, os_write())
+    }
+
+    /// The store at `path`, as [`FileStore::open_syncing`] opens it, its lines written by `write`: a test seam, so a
+    /// copy's write can be made to fail from a test of the host.
+    pub fn open_writing(
+        path: impl AsRef<Path>,
+        sync: Syncer,
+        write: Writer,
+    ) -> Result<Self, StoreError> {
         let path = path.as_ref();
         let file = OpenOptions::new()
             .create(true)
@@ -142,6 +163,7 @@ impl FileStore {
         Ok(FileStore {
             file,
             sync,
+            write,
             failed: Failed::default(),
         })
     }
@@ -200,7 +222,7 @@ impl Store for FileStore {
         let mut line = Vec::with_capacity(record.len() + 1);
         line.extend_from_slice(record);
         line.push(b'\n');
-        self.held((&self.file).write_all(&line))?;
+        self.held((self.write)(&self.file, &line))?;
         self.held((self.sync)(&self.file))
     }
 
