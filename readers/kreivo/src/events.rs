@@ -7,6 +7,12 @@
 //! read, so they never match a question about a local asset. A transfer's transaction is its extrinsic's hash,
 //! `blake2b-256` of the extrinsic's bytes as the block body carries them, length prefix included.
 //!
+//! **An extrinsic's outcome is not read.** A `Transferred` event is taken as a transfer that happened. In FRAME a
+//! call's storage writes, its events among them, are made in a transaction layer that a dispatch error rolls back,
+//! so an extrinsic that failed leaves no `Transferred`; this is the reading the reader rests on, and it is to be
+//! confirmed with the Kreivo runtime developers (the question is on the alerts) before `T-031-02` closes. A
+//! `System.ExtrinsicFailed` event beside a transfer of the same extrinsic would show it wrong.
+//!
 //! The position of a transfer is its event's index among **all** the events of its extrinsic (the contract's "own
 //! logs"); its movement id is the block's number, its extrinsic's index and its event's index among all the block's
 //! events ([`crate::movement::movement_id`]).
@@ -20,6 +26,7 @@ use scale_value::{Composite, Primitive, Value, ValueDef};
 
 use crate::address;
 use crate::movement::{Transfer, movement_id};
+use crate::pins::sha256_hex;
 
 /// Why a block's events could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,8 +59,14 @@ impl Layout {
     /// Reads the layout out of the metadata's raw bytes (what `state_getMetadata` gives): version 14, with a `System`
     /// pallet whose `Events` storage names the event records' type, and an `Assets` pallet whose events include
     /// `Transferred` with the four fields read here.
-    pub fn from_metadata(bytes: &[u8]) -> Result<Self, Error> {
+    ///
+    /// The bytes must be the pinned metadata: `pinned_sha256` (lower-case hex, `specs/METADATA`) is checked first, so
+    /// the layout is only ever read from the metadata the decoding was written against.
+    pub fn from_metadata(bytes: &[u8], pinned_sha256: &str) -> Result<Self, Error> {
         let bad = |why: &str| Error::Metadata(why.to_owned());
+        if sha256_hex(bytes) != pinned_sha256 {
+            return Err(bad("not the pinned metadata"));
+        }
         let prefixed = RuntimeMetadataPrefixed::decode(&mut &bytes[..])
             .map_err(|e| Error::Metadata(format!("{e}")))?;
         let RuntimeMetadata::V14(metadata) = prefixed.1 else {
@@ -153,17 +166,16 @@ impl Layout {
             let Some(transferred) = transferred_of(event) else {
                 continue;
             };
-            let Some(transfer) = transfer_of(
+            if let Some(transfer) = transfer_of(
                 transferred,
                 block,
                 extrinsic,
                 index,
                 position,
                 &extrinsics[extrinsic as usize],
-            ) else {
-                continue;
-            };
-            out.push(transfer);
+            )? {
+                out.push(transfer);
+            }
         }
         Ok(out)
     }
@@ -228,17 +240,22 @@ fn account_of<T>(value: &Value<T>) -> Option<[u8; 32]> {
     bytes?.try_into().ok()
 }
 
-/// An asset's spelling: `n` for the local asset `Here(n)`; none for another location.
-fn asset_of<T>(value: &Value<T>) -> Option<Id> {
+/// An asset's spelling: `n` for the local asset `Here(n)`; `None` for a location that is not a local asset.
+fn asset_of<T>(value: &Value<T>) -> Result<Option<Id>, Error> {
     let ValueDef::Variant(location) = &value.value else {
-        return None;
+        return Err(Error::Events("an asset id is not a location".to_owned()));
     };
     if location.name != "Here" {
-        return None;
+        return Ok(None);
     }
-    Id::new(first_u128(&location.values)?.to_string())
+    first_u128(&location.values)
+        .and_then(|n| Id::new(n.to_string()))
+        .map(Some)
+        .ok_or_else(|| Error::Events("a local asset without its number".to_owned()))
 }
 
+/// The transfer an `Assets.Transferred` event is, `None` only for an asset that is not a local one (its location has
+/// no spelling here); any other field that can't be read is an error, never a silent skip.
 fn transfer_of<T>(
     fields: &Composite<T>,
     block: u64,
@@ -246,20 +263,38 @@ fn transfer_of<T>(
     event: u32,
     position: u32,
     bytes: &[u8],
-) -> Option<Transfer> {
+) -> Result<Option<Transfer>, Error> {
+    let bad = |why: &str| Error::Events(why.to_owned());
     let Composite::Named(fields) = fields else {
-        return None;
+        return Err(bad("a transfer's fields are not named"));
     };
-    let get = |name: &str| fields.iter().find(|(n, _)| n == name).map(|(_, v)| v);
-    Some(Transfer {
-        id: movement_id(block, extrinsic, event)?,
+    let get = |name: &str| {
+        fields
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v)
+            .ok_or_else(|| bad("a transfer lacks a field"))
+    };
+    let Some(asset) = asset_of(get("asset_id")?)? else {
+        return Ok(None);
+    };
+    let account = |name: &str| {
+        account_of(get(name)?)
+            .map(|a| address::encode(&a))
+            .and_then(Id::new)
+            .ok_or_else(|| bad("a transfer's account is not an account id"))
+    };
+    Ok(Some(Transfer {
+        id: movement_id(block, extrinsic, event).ok_or_else(|| bad("a movement id"))?,
         transaction: transaction_hash(bytes),
         position,
-        asset: asset_of(get("asset_id")?)?,
-        amount: Amount::new(u128_of(get("amount")?)?.to_string())?,
-        from: Id::new(address::encode(&account_of(get("from")?)?))?,
-        to: Id::new(address::encode(&account_of(get("to")?)?))?,
-    })
+        asset,
+        amount: u128_of(get("amount")?)
+            .and_then(|n| Amount::new(n.to_string()))
+            .ok_or_else(|| bad("a transfer's amount is not an amount"))?,
+        from: account("from")?,
+        to: account("to")?,
+    }))
 }
 
 /// An extrinsic's hash: `0x` and the lower-case hex of `blake2b-256` over its bytes as the block body carries them.

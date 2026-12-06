@@ -13,7 +13,11 @@ const ISSUED: u8 = 1;
 const TRANSFERRED: u8 = 2;
 
 fn layout() -> Layout {
-    Layout::from_metadata(METADATA).expect("the pinned metadata reads")
+    Layout::from_metadata(METADATA, &pinned()).expect("the pinned metadata reads")
+}
+
+fn pinned() -> String {
+    pins::parse_metadata(pins::METADATA).unwrap().sha256
 }
 
 fn account(n: u8) -> [u8; 32] {
@@ -162,16 +166,37 @@ fn events_that_are_not_what_the_metadata_says_are_refused() {
 
 // verifies: DEC-28
 #[test]
-fn metadata_that_is_not_version_fourteen_or_lacks_the_layout_is_refused() {
-    assert!(matches!(
-        Layout::from_metadata(b"not metadata"),
-        Err(Error::Metadata(_))
-    ));
+fn metadata_that_is_not_the_pinned_one_or_not_version_fourteen_is_refused() {
+    // A hash that is not the pinned one refuses the bytes, whatever they hold.
     let mut other = METADATA.to_vec();
     other[4] = 15;
     assert!(matches!(
-        Layout::from_metadata(&other),
+        Layout::from_metadata(&other, &pinned()),
+        Err(Error::Metadata(why)) if why == "not the pinned metadata"
+    ));
+    // Bytes that are not metadata, even under their own hash, are refused by their shape.
+    assert!(matches!(
+        Layout::from_metadata(b"not metadata", &sha256_hex(b"not metadata")),
         Err(Error::Metadata(_))
+    ));
+    assert!(matches!(
+        Layout::from_metadata(&other, &sha256_hex(&other)),
+        Err(Error::Metadata(_))
+    ));
+}
+
+// verifies: DEC-28
+#[test]
+fn a_local_asset_transfer_with_an_unreadable_field_is_an_error_not_a_skip() {
+    let body = extrinsics(1);
+    // The sender's 32 bytes are cut short: the record can't decode, so the block is refused whole.
+    let mut cut = vec![ASSETS, TRANSFERRED];
+    cut.extend(here(100));
+    cut.extend(&account(1)[..31]);
+    let block = events(&[record(Some(0), cut)]);
+    assert!(matches!(
+        layout().transfers(1, &block, &body),
+        Err(Error::Events(_))
     ));
 }
 
