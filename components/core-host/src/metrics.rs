@@ -5,7 +5,7 @@
 //! plain numbers, writes that as text in the exposition format monitoring tools read ([`Snapshot::render`]), and says
 //! which alerts are firing ([`Snapshot::firing`]).
 //!
-//! The text leaves the host as a file, written whole and then renamed into place once per tick ([`write`]), to a
+//! The text leaves the host as a file, written whole and then renamed into place once per tick ([`write()`]), to a
 //! directory the settings name. The host opens no port and takes no new call for it: a read on the transport would be
 //! recorded in the audit log on every scrape. A reader never sees half a file.
 //!
