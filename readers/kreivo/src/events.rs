@@ -1,7 +1,9 @@
 //! Decoding a finalised block's transfers (`T-031-02` part 8): the block's `System.Events` and its extrinsics, read
 //! with the pinned metadata, give the [`Transfer`]s the matching rules ([`crate::movement`]) work over.
 //!
-//! What it reads is exactly `Assets.Transferred { asset_id, from, to, amount }`, found by name in the metadata that
+//! What it reads is exactly `Assets.Transferred { asset_id, from, to, amount }`, `Assets.Issued { asset_id, owner,
+//! amount }` (a mint: no sender) and `Assets.Burned { asset_id, owner, balance }` (a burn: no destination, and the
+//! answer names the burned account), found by name in the metadata that
 //! start-up pinned by hash, so the decoding can only ever run on the metadata it was written against. An asset is a
 //! local one (`Here(n)`, spelled `n`); an asset of any other location has no spelling here and its transfers are not
 //! read, so they never match a question about a local asset. A transfer's transaction is its extrinsic's hash,
@@ -26,7 +28,7 @@ use scale_info::{PortableRegistry, TypeDef};
 use scale_value::{Composite, Primitive, Value, ValueDef};
 
 use crate::address;
-use crate::movement::{Transfer, movement_id};
+use crate::movement::{Kind, Transfer, movement_id};
 use crate::pins::sha256_hex;
 
 /// Why a block's events could not be read.
@@ -101,20 +103,26 @@ impl Layout {
         else {
             return Err(bad("Assets events are not a variant"));
         };
-        let transferred = variants
-            .variants
-            .iter()
-            .find(|v| v.name == "Transferred")
-            .ok_or_else(|| bad("no Assets.Transferred"))?;
-        let names: Vec<_> = transferred
-            .fields
-            .iter()
-            .map(|f| f.name.as_deref().unwrap_or(""))
-            .collect();
-        if names != ["asset_id", "from", "to", "amount"] {
-            return Err(Error::Metadata(format!(
-                "Assets.Transferred has fields {names:?}"
-            )));
+        for (name, expected) in [
+            ("Transferred", &["asset_id", "from", "to", "amount"][..]),
+            ("Issued", &["asset_id", "owner", "amount"][..]),
+            ("Burned", &["asset_id", "owner", "balance"][..]),
+        ] {
+            let variant = variants
+                .variants
+                .iter()
+                .find(|v| v.name == name)
+                .ok_or_else(|| Error::Metadata(format!("no Assets.{name}")))?;
+            let names: Vec<_> = variant
+                .fields
+                .iter()
+                .map(|f| f.name.as_deref().unwrap_or(""))
+                .collect();
+            if names != expected {
+                return Err(Error::Metadata(format!(
+                    "Assets.{name} has fields {names:?}"
+                )));
+            }
         }
         Ok(Layout {
             registry: metadata.types,
@@ -168,11 +176,12 @@ impl Layout {
             if is_system_event(event, "ExtrinsicFailed") {
                 failed[extrinsic as usize] = true;
             }
-            let Some(transferred) = transferred_of(event) else {
+            let Some((kind, fields)) = asset_event_of(event) else {
                 continue;
             };
             if let Some(transfer) = transfer_of(
-                transferred,
+                kind,
+                fields,
                 block,
                 extrinsic,
                 index,
@@ -235,8 +244,8 @@ fn is_system_event<T>(event: &Value<T>, name: &str) -> bool {
     matches!(inner.first().map(|v| &v.value), Some(ValueDef::Variant(v)) if v.name == name)
 }
 
-/// The fields of an `Assets.Transferred` event, if the runtime event is one.
-fn transferred_of<T>(event: &Value<T>) -> Option<&Composite<T>> {
+/// The kind and fields of an `Assets.Transferred`, `Issued` or `Burned` event, if the runtime event is one.
+fn asset_event_of<T>(event: &Value<T>) -> Option<(Kind, &Composite<T>)> {
     let ValueDef::Variant(pallet) = &event.value else {
         return None;
     };
@@ -249,7 +258,13 @@ fn transferred_of<T>(event: &Value<T>) -> Option<&Composite<T>> {
     let ValueDef::Variant(variant) = &inner.first()?.value else {
         return None;
     };
-    (variant.name == "Transferred").then_some(&variant.values)
+    let kind = match variant.name.as_str() {
+        "Transferred" => Kind::Transferred,
+        "Issued" => Kind::Issued,
+        "Burned" => Kind::Burned,
+        _ => return None,
+    };
+    Some((kind, &variant.values))
 }
 
 /// The 32 bytes of an account id value (a composite of one composite of bytes, or of bytes).
@@ -281,9 +296,10 @@ fn asset_of<T>(value: &Value<T>) -> Result<Option<Id>, Error> {
         .ok_or_else(|| Error::Events("a local asset without its number".to_owned()))
 }
 
-/// The transfer an `Assets.Transferred` event is, `None` only for an asset that is not a local one (its location has
-/// no spelling here); any other field that can't be read is an error, never a silent skip.
+/// The movement an `Assets.Transferred`, `Issued` or `Burned` event is, `None` only for an asset that is not a local
+/// one (its location has no spelling here); any other field that can't be read is an error, never a silent skip.
 fn transfer_of<T>(
+    kind: Kind,
     fields: &Composite<T>,
     block: u64,
     extrinsic: u32,
@@ -293,14 +309,14 @@ fn transfer_of<T>(
 ) -> Result<Option<Transfer>, Error> {
     let bad = |why: &str| Error::Events(why.to_owned());
     let Composite::Named(fields) = fields else {
-        return Err(bad("a transfer's fields are not named"));
+        return Err(bad("an asset event's fields are not named"));
     };
     let get = |name: &str| {
         fields
             .iter()
             .find(|(n, _)| n == name)
             .map(|(_, v)| v)
-            .ok_or_else(|| bad("a transfer lacks a field"))
+            .ok_or_else(|| bad("an asset event lacks a field"))
     };
     let Some(asset) = asset_of(get("asset_id")?)? else {
         return Ok(None);
@@ -309,18 +325,24 @@ fn transfer_of<T>(
         account_of(get(name)?)
             .map(|a| address::encode(&a))
             .and_then(Id::new)
-            .ok_or_else(|| bad("a transfer's account is not an account id"))
+            .ok_or_else(|| bad("an account is not an account id"))
+    };
+    let (from, to, amount) = match kind {
+        Kind::Transferred => (Some(account("from")?), Some(account("to")?), "amount"),
+        Kind::Issued => (None, Some(account("owner")?), "amount"),
+        Kind::Burned => (Some(account("owner")?), None, "balance"),
     };
     Ok(Some(Transfer {
+        kind,
         id: movement_id(block, extrinsic, event).ok_or_else(|| bad("a movement id"))?,
         transaction: transaction_hash(bytes),
         position,
         asset,
-        amount: u128_of(get("amount")?)
+        amount: u128_of(get(amount)?)
             .and_then(|n| Amount::new(n.to_string()))
-            .ok_or_else(|| bad("a transfer's amount is not an amount"))?,
-        from: account("from")?,
-        to: account("to")?,
+            .ok_or_else(|| bad("an amount is not an amount"))?,
+        from,
+        to,
     }))
 }
 
@@ -370,7 +392,7 @@ mod tests {
     }
 
     fn read(c: &Composite<()>) -> Result<Option<Transfer>, Error> {
-        transfer_of(c, 7, 1, 2, 0, b"extrinsic")
+        transfer_of(Kind::Transferred, c, 7, 1, 2, 0, b"extrinsic")
     }
 
     // verifies: DEC-28

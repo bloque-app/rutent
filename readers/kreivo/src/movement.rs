@@ -17,14 +17,31 @@
 //!   address search: the provider said which transaction, and a stranger's transfer is not that one.
 //! - With **no** report, the one transfer of the asset and the exact amount from the one address to the other in the
 //!   list. One is the movement, several are ambiguous, none is no movement.
+//!
+//! A burn has no destination, so its answer names the burned account as `destination`. That reads like a delivery to
+//! that account if Core names no `to`, so **Core names `to` for a delivery** and a burn is only ever tied to a
+//! question that names the account it left (`from`) and no `to`: a `to` that Core names never matches a burn.
 
 use rutent_contracts::provider_role::PublicTransaction;
 use rutent_contracts::reader::{Ambiguous, Answered, MOST_CANDIDATES, Reason, Tied};
 use rutent_contracts::router_api::{Amount, Id};
 
-/// A transfer read from a finalised block.
+/// What kind of asset event a [`Transfer`] was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// `Assets.Transferred`: value moved from one account to another.
+    Transferred,
+    /// `Assets.Issued`: value minted to an account; it has no sender.
+    Issued,
+    /// `Assets.Burned`: value burned from an account; it has no destination.
+    Burned,
+}
+
+/// A movement read from a finalised block: a transfer, a mint or a burn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transfer {
+    /// What kind of event it was.
+    pub kind: Kind,
     /// The movement's id on the network, in its one canonical spelling ([`movement_id`]).
     pub id: Id,
     /// The hash of the extrinsic it happened in, `0x` and 64 lower-case hexadecimal characters.
@@ -37,10 +54,18 @@ pub struct Transfer {
     pub asset: Id,
     /// The amount, in the asset's unit on the network.
     pub amount: Amount,
-    /// The address it left.
-    pub from: Id,
-    /// The address it reached.
-    pub to: Id,
+    /// The address it left; none for a mint.
+    pub from: Option<Id>,
+    /// The address it reached; none for a burn.
+    pub to: Option<Id>,
+}
+
+impl Transfer {
+    /// Where the value went, as an answer names it: the address it reached, or for a burn the account it was burned
+    /// from, since value that is burned reaches none.
+    pub fn destination(&self) -> Option<&Id> {
+        self.to.as_ref().or(self.from.as_ref())
+    }
 }
 
 /// The one canonical spelling of a movement's id: its finalised block's number, its extrinsic's index in the block and
@@ -67,7 +92,8 @@ pub struct Ask<'a> {
 /// The answer to a `movement_of` question over `transfers`.
 pub fn movement_of(ask: &Ask<'_>, transfers: &[Transfer]) -> Answered {
     let addresses_agree = |t: &Transfer| {
-        ask.to.is_none_or(|to| *to == t.to) && ask.from.is_none_or(|from| *from == t.from)
+        ask.to.is_none_or(|to| t.to.as_ref() == Some(to))
+            && ask.from.is_none_or(|from| t.from.as_ref() == Some(from))
     };
     let matches: Vec<&Transfer> = match ask.reported {
         Some(reported) => transfers
@@ -90,20 +116,27 @@ pub fn movement_of(ask: &Ask<'_>, transfers: &[Transfer]) -> Answered {
                 .filter(|t| {
                     t.asset == *ask.asset
                         && t.amount == *ask.amount
-                        && t.to == *to
-                        && t.from == *from
+                        && t.to.as_ref() == Some(to)
+                        && t.from.as_ref() == Some(from)
                 })
                 .collect()
         }
     };
     match matches.as_slice() {
         [] => none(),
-        [one] => Answered::MovementOf {
-            movement: Some(Tied {
-                id: one.id.clone(),
-                destination: one.to.clone(),
-            }),
-            ambiguous: None,
+        [one] => match one.destination() {
+            Some(destination) => Answered::MovementOf {
+                movement: Some(Tied {
+                    id: one.id.clone(),
+                    destination: destination.clone(),
+                }),
+                ambiguous: None,
+            },
+            // A movement with neither address can't be built from an event; one built by hand is unreadable, not a
+            // panic and not "no movement".
+            None => Answered::Unreadable {
+                why: Reason::new("movement_without_address").expect("a label is a valid reason"),
+            },
         },
         many => Answered::MovementOf {
             movement: None,

@@ -40,6 +40,15 @@ fn transferred(asset: u32, from: u8, to: u8, amount: u128) -> Vec<u8> {
     out
 }
 
+fn created(asset: u32, creator: u8, owner: u8) -> Vec<u8> {
+    // Assets.Created, an event of the pallet the reader doesn't read.
+    let mut out = vec![ASSETS, 0];
+    out.extend(here(asset));
+    out.extend(account(creator));
+    out.extend(account(owner));
+    out
+}
+
 fn issued(asset: u32, owner: u8, amount: u128) -> Vec<u8> {
     let mut out = vec![ASSETS, ISSUED];
     out.extend(here(asset));
@@ -88,21 +97,27 @@ fn the_fixture_is_the_pinned_metadata() {
 fn a_transfer_is_read_with_its_ids_and_its_position_among_all_the_extrinsics_events() {
     let body = extrinsics(3);
     let block = events(&[
-        record(None, issued(100, 9, 1)),
-        record(Some(1), issued(100, 9, 5)),
+        record(None, created(100, 9, 9)),
+        record(Some(1), created(100, 9, 8)),
         record(Some(1), transferred(100, 1, 2, 500)),
     ]);
     let got = layout().transfers(41_816_076, &block, &body).unwrap();
     assert_eq!(got.len(), 1);
     let t = &got[0];
-    // Event 2 of the block; extrinsic 1; event 1 among that extrinsic's own events (an Issued came first).
+    // Event 2 of the block; extrinsic 1; event 1 among that extrinsic's own events (a Created came first).
     assert_eq!(t.id.as_str(), "41816076-1-2");
     assert_eq!(t.position, 1);
     assert_eq!(t.transaction, transaction_hash(&body[1]));
     assert_eq!(t.asset.as_str(), "100");
     assert_eq!(t.amount.as_str(), "500");
-    assert_eq!(t.from.as_str(), address::encode(&account(1)));
-    assert_eq!(t.to.as_str(), address::encode(&account(2)));
+    assert_eq!(
+        t.from.as_ref().unwrap().as_str(),
+        address::encode(&account(1))
+    );
+    assert_eq!(
+        t.to.as_ref().unwrap().as_str(),
+        address::encode(&account(2))
+    );
 }
 
 // verifies: DEC-28
@@ -235,4 +250,46 @@ fn a_transfer_beside_its_extrinsics_failure_refuses_the_block() {
         record(Some(1), failed),
     ]);
     assert_eq!(layout().transfers(1, &elsewhere, &body).unwrap().len(), 1);
+}
+
+fn burned(asset: u32, owner: u8, balance: u128) -> Vec<u8> {
+    let mut out = vec![ASSETS, 3];
+    out.extend(here(asset));
+    out.extend(account(owner));
+    out.extend(balance.encode());
+    out
+}
+
+// verifies: DEC-28
+#[test]
+fn a_mint_has_no_sender_and_a_burn_no_destination() {
+    use rutent_reader_kreivo::movement::Kind;
+    let body = extrinsics(1);
+    let block = events(&[
+        record(Some(0), issued(100, 5, 40)),
+        record(Some(0), burned(100, 6, 30)),
+    ]);
+    let got = layout().transfers(9, &block, &body).unwrap();
+    assert_eq!(got.len(), 2);
+    let (mint, burn) = (&got[0], &got[1]);
+    assert_eq!(mint.kind, Kind::Issued);
+    assert_eq!(mint.id.as_str(), "9-0-0");
+    assert_eq!(mint.amount.as_str(), "40");
+    assert_eq!(mint.from, None);
+    assert_eq!(
+        mint.to.as_ref().unwrap().as_str(),
+        address::encode(&account(5))
+    );
+    assert_eq!(burn.kind, Kind::Burned);
+    assert_eq!(burn.id.as_str(), "9-0-1");
+    assert_eq!(burn.position, 1);
+    assert_eq!(burn.amount.as_str(), "30");
+    assert_eq!(burn.to, None);
+    assert_eq!(
+        burn.from.as_ref().unwrap().as_str(),
+        address::encode(&account(6))
+    );
+    // A burn's answer names the burned account as where it went; a mint's, the account minted to.
+    assert_eq!(burn.destination(), burn.from.as_ref());
+    assert_eq!(mint.destination(), mint.to.as_ref());
 }
