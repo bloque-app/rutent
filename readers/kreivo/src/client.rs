@@ -25,6 +25,10 @@ pub const MAX_SUBSCRIPTIONS: u32 = 8;
 /// How long the reader waits for an answer to one question.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// How long the hourly save waits for the light client's database: the serving loop answers no question meanwhile, so
+/// it waits far less than an ordinary call.
+pub const DATABASE_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// The most bytes of database the reader asks its client for: the peers and the runtime hint are all it keeps, and the
 /// client trims what it gives to fit.
 pub const MAX_DATABASE_BYTES: u64 = 4 << 20;
@@ -126,6 +130,16 @@ impl LightNode {
 
     /// Asks one question and waits for its answer, up to [`CALL_TIMEOUT`].
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.call_within(method, params, CALL_TIMEOUT)
+    }
+
+    /// [`call`](Self::call) with its own bound.
+    fn call_within(
+        &mut self,
+        method: &str,
+        params: Value,
+        limit: Duration,
+    ) -> Result<Value, String> {
         self.next += 1;
         let id = self.next;
         self.client
@@ -142,7 +156,7 @@ impl LightNode {
                 Err("the client stopped answering".to_owned())
             };
             let timeout = async {
-                smol::Timer::after(CALL_TIMEOUT).await;
+                smol::Timer::after(limit).await;
                 Err(format!("{method}: no answer in time"))
             };
             smol::future::or(wait, timeout).await
@@ -224,9 +238,10 @@ impl Node for LightNode {
     }
 
     fn database(&mut self) -> Result<String, String> {
-        let database = self.call(
+        let database = self.call_within(
             "chainHead_unstable_finalizedDatabase",
             json!([MAX_DATABASE_BYTES]),
+            DATABASE_TIMEOUT,
         )?;
         database
             .as_str()

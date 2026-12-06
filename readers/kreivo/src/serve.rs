@@ -280,12 +280,15 @@ fn serve_inner<N: Node>(
                         link.log(format!("the pinned metadata can't be decoded: {e}"));
                         Err("layout_failed")
                     }
+                    // Without the pinned runtime version no block can be told to be of the runtime the layout reads: a
+                    // refusal, like any other check that fails.
+                    Ok(_) if expected.pinned.is_none() => {
+                        link.log("no pinned runtime version to read blocks of".to_owned());
+                        Err("pins_invalid")
+                    }
                     Ok(layout) => {
-                        let Some(pinned) = expected.pinned.as_ref() else {
-                            link.log("no pinned runtime version to read blocks of".to_owned());
-                            return Err(io::Error::other("no pinned runtime version"));
-                        };
-                        chain = Some(Chain::new(layout, pinned.spec_version, WINDOW, BUDGET));
+                        let spec_version = expected.pinned.as_ref().map_or(0, |p| p.spec_version);
+                        chain = Some(Chain::new(layout, spec_version, WINDOW, BUDGET));
                         node = Some(up);
                         let genesis = GenesisHash::new(expected.genesis_hash.clone())
                             .expect("a pinned genesis is canonical");
