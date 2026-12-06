@@ -627,3 +627,123 @@ fn core_host_stops_when_the_evidence_stores_write_fails() {
     // The revocation list recorded at the first start (`T-030-03`), and the first statement.
     assert_eq!(host.log().entries().len(), 2);
 }
+
+/// Rewrites the copy at `copy` without its last record.
+fn drop_last_record(copy: &std::path::Path) -> usize {
+    let mut held = lines(copy);
+    held.pop();
+    let mut text = held.join(&b'\n');
+    text.push(b'\n');
+    std::fs::write(copy, text).expect("the copy, one record shorter");
+    held.len()
+}
+
+/// The copies lag independently, so a restore can be taken from copies of different ages (`T-033-01`, the runbook's
+/// first operator case). A log copy behind the checkpoints already issued over it is restored as it is, and the host
+/// started on it is refused before Core reopens: the history it holds no longer holds against every checkpoint issued
+/// for it, which fails closed and needs the operator. A checkpoint copy behind the log is not a hole: the host starts,
+/// the checkpointer issues again the checkpoints the copy lacks, to the same bytes, and the publication point is as it
+/// was.
+// verifies: NFR-6, INV-6
+#[test]
+fn copies_that_lag_differently_fail_closed_when_the_log_is_behind_and_catch_up_when_the_checkpoints_are()
+ {
+    // The log's copy a record behind its checkpoints.
+    let first = deployment("lag-log");
+    let settings = first.settings();
+    let (records, _) = ran(&first, &settings);
+    let full = std::fs::read(first.dir.join("copies/log.jsonl")).expect("the log's copy");
+    first.lose_the_host_volume();
+    let kept = drop_last_record(&first.dir.join("copies/log.jsonl"));
+    assert_eq!(kept, records.len() - 1);
+    let restored = stores::restore(&settings).expect("the restore checks nothing itself");
+    assert_eq!(restored.log, records.len() - 1);
+    assert!(
+        matches!(
+            CoreHost::start(&settings),
+            Err(StartRefused::Checkpoints(_))
+        ),
+        "a log behind the checkpoints issued over it is refused before Core reopens"
+    );
+    // The operator finds the fuller copy (a snapshot of the copies' volume): lost again and restored from it, the
+    // host starts and every entry is there.
+    first.lose_the_host_volume();
+    std::fs::write(first.dir.join("copies/log.jsonl"), full).expect("the fuller copy");
+    stores::restore(&settings).expect("restored from the fuller copy");
+    let host = CoreHost::start(&settings).expect("the fuller copy starts the host");
+    assert_eq!(host.log().entries().len(), records.len());
+    drop(host);
+
+    // The checkpoints' copy a checkpoint behind the log.
+    let second = deployment("lag-checkpoints");
+    let settings = second.settings();
+    let (records, _) = ran(&second, &settings);
+    let checkpoints = lines(&second.dir.join("host/checkpoints.jsonl"));
+    let published = {
+        let host = CoreHost::start(&settings).expect("the host starts");
+        host.publication().checkpoints()
+    };
+    second.lose_the_host_volume();
+    let kept = drop_last_record(&second.dir.join("copies/checkpoints.jsonl"));
+    assert_eq!(kept, checkpoints.len() - 1);
+    stores::restore(&settings).expect("restored");
+    let mut host = CoreHost::start(&settings).expect("a checkpoint copy behind is not a hole");
+    assert_eq!(host.log().entries().len(), records.len());
+    let round = host.tick();
+    assert!(
+        matches!(round.checkpoints, Some(Ok(_))),
+        "{:?}",
+        round.checkpoints
+    );
+    assert_eq!(
+        lines(&second.dir.join("host/checkpoints.jsonl")),
+        checkpoints,
+        "the checkpoints issued again are the ones issued before, to the byte"
+    );
+    assert_eq!(host.publication().checkpoints(), published);
+    assert_eq!(host.copies_behind(), stores::Behind::default());
+}
+
+/// Another file at a tick's place stops every tick at that checkpoint (`T-033-01`, the runbook's second operator
+/// case): it is never overwritten, nothing from it on is published or acknowledged, and every tick keeps failing until
+/// the operator removes it, after which every checkpoint from it on is published, in order.
+// verifies: REQ-AUD-14, OBL-8
+#[test]
+fn another_file_at_a_ticks_place_stops_publication_from_that_tick_until_the_operator_removes_it() {
+    let deployment = deployment("squat");
+    let settings = deployment.settings();
+    let mut host = CoreHost::start(&settings).expect("the host starts");
+    state(&mut host, "a balance");
+    let squatted = deployment
+        .dir
+        .join(format!("publication/checkpoints/{}.json", tick_text(1)));
+    std::fs::create_dir_all(squatted.parent().unwrap()).expect("the directory");
+    std::fs::write(&squatted, b"another word for tick 1").expect("a file at tick 1's place");
+    for round in 0..3 {
+        assert!(
+            matches!(host.tick().checkpoints, Some(Err(_))),
+            "round {round}: every tick stops at it"
+        );
+        assert!(
+            host.publication()
+                .checkpoints()
+                .keys()
+                .all(|t| tick_of(t) <= Some(1)),
+            "round {round}: nothing after the squatted tick is published (tick 1's own place holds the other file): {:?}",
+            host.publication().checkpoints().keys().collect::<Vec<_>>()
+        );
+        assert!(host.checkpoints_pending() >= 3, "none acknowledged");
+    }
+    assert_eq!(
+        std::fs::read(&squatted).expect("still there"),
+        b"another word for tick 1"
+    );
+    std::fs::remove_file(&squatted).expect("the operator removes it");
+    assert!(matches!(host.tick().checkpoints, Some(Ok(_))));
+    assert_eq!(host.checkpoints_pending(), 0);
+    let published = host.publication().checkpoints();
+    assert!(published.len() >= 3);
+    for (k, tick) in published.keys().enumerate() {
+        assert_eq!(tick_of(tick), Some(k as u64), "in order, none skipped");
+    }
+}
