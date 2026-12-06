@@ -14,6 +14,18 @@ fn simulated_reserve_is_granted_admitted_and_accepted_over_the_transport_and_sur
     deployment.up();
     let reserve = deployment.sim("sim-reserve");
 
+    // The publishers' accounts at their ledger nodes go in the register, which the core host reads at its start: the
+    // grant of a provider needs its publisher's account, and a run that held them from the first start would have the
+    // host read their balances at every tick before any provider joined.
+    deployment.controlled("register-sim-providers", &[]);
+    deployment.controlled("kill", &["core-host", "--signal", "KILL"]);
+    assert!(!deployment.transport_listens(), "the core host is down");
+    deployment.controlled("restart", &["core-host"]);
+    assert!(
+        deployment.transport_listens(),
+        "the core host didn't start with the accounts"
+    );
+
     let (grant, advertised) = reserve.join();
     assert!(grant["done"].is_object(), "the grant: {grant}");
     assert!(
