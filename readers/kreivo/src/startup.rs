@@ -3,6 +3,10 @@
 //! was written against. On any failure it declares itself refusing; it never answers on a network it could not
 //! check.
 //!
+//! The metadata is read at the chain's **finalised** block, never the best one, so a block that is later dropped can't
+//! pass or fail the check. The same [`check`] is to be run again whenever the runtime changes: that job is a later row's, and until it lands
+//! the check runs at start-up only (see `RUNBOOK.md`).
+//!
 //! The light client is reached through [`Node`], the one seam to it, so the checks run over a fake in tests and over
 //! `smoldot-light`'s JSON-RPC in the binary.
 
@@ -12,7 +16,7 @@ use crate::pins::{MetadataPin, Pin, sha256_hex};
 pub trait Node {
     /// The genesis hash of the chain the client is on, `0x` and 64 lower-case hex characters, or why it could not say.
     fn genesis_hash(&mut self) -> Result<String, String>;
-    /// The runtime metadata the client holds, as its raw bytes, or why it could not say.
+    /// The runtime metadata at the chain's finalised block, as its raw bytes, or why it could not say.
     fn metadata(&mut self) -> Result<Vec<u8>, String>;
 }
 
@@ -23,12 +27,18 @@ pub struct Expected {
     pub genesis_hash: String,
     /// The SHA-256, lower-case hex, of the metadata the movement decoding relies on.
     pub metadata_sha256: String,
+    /// What the pin says of that metadata, for the refusal's message: its length and the runtime's versions when it
+    /// was taken. `None` where the expectation was built from a bare hash.
+    pub pinned: Option<MetadataPin>,
 }
 
 impl Expected {
     /// The expectation for the chain `pin` names, with the pinned metadata (`specs/METADATA`).
     pub fn pinned(pin: &Pin, metadata: &MetadataPin) -> Self {
-        Self::of(pin, &metadata.sha256)
+        Self {
+            pinned: Some(metadata.clone()),
+            ..Self::of(pin, &metadata.sha256)
+        }
     }
 
     /// The expectation for the chain `pin` names, with the metadata's pinned SHA-256.
@@ -36,6 +46,7 @@ impl Expected {
         Self {
             genesis_hash: pin.genesis_hash.clone(),
             metadata_sha256: metadata_sha256.to_owned(),
+            pinned: None,
         }
     }
 }
@@ -52,6 +63,10 @@ pub enum Refusal {
     WrongMetadata {
         /// The SHA-256 of what the client reported.
         found: String,
+        /// Its length in bytes.
+        length: usize,
+        /// What was pinned, for the operator who has to decide whether the runtime was upgraded.
+        pinned: Option<MetadataPin>,
     },
     /// The client could not answer a check: the reader answers nothing until it can.
     Unchecked(String),
@@ -63,11 +78,23 @@ impl std::fmt::Display for Refusal {
             Refusal::WrongGenesis { found } => {
                 write!(f, "the network's genesis is {found}, not Kreivo's")
             }
-            Refusal::WrongMetadata { found } => {
+            Refusal::WrongMetadata {
+                found,
+                length,
+                pinned,
+            } => {
                 write!(
                     f,
-                    "the network's metadata ({found}) is not the one relied on"
-                )
+                    "the network's metadata ({found}, {length} bytes) is not the one relied on"
+                )?;
+                if let Some(p) = pinned {
+                    write!(
+                        f,
+                        ": pinned {} ({} bytes, spec_version {}, transaction_version {}); see readers/kreivo/RUNBOOK.md",
+                        p.sha256, p.length, p.spec_version, p.transaction_version
+                    )?;
+                }
+                Ok(())
             }
             Refusal::Unchecked(why) => write!(f, "a start-up check could not be made: {why}"),
         }
@@ -85,7 +112,11 @@ pub fn check(node: &mut impl Node, expected: &Expected) -> Result<(), Refusal> {
     let metadata = node.metadata().map_err(Refusal::Unchecked)?;
     let found = sha256_hex(&metadata);
     if found != expected.metadata_sha256 {
-        return Err(Refusal::WrongMetadata { found });
+        return Err(Refusal::WrongMetadata {
+            found,
+            length: metadata.len(),
+            pinned: expected.pinned.clone(),
+        });
     }
     Ok(())
 }

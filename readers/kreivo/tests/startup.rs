@@ -92,3 +92,31 @@ fn kreivo_reader_refuses_when_a_check_cannot_be_made() {
 fn kreivo_reader_starts_on_kreivos_genesis_and_its_metadata() {
     assert_eq!(check(&mut Fake::kreivo(), &expected()), Ok(()));
 }
+
+// verifies: DEC-28
+#[test]
+fn the_metadata_refusal_names_what_was_found_and_what_was_pinned() {
+    use rutent_reader_kreivo::pins::{MetadataPin, parse};
+    let all = parse(PINS).expect("the pins parse");
+    let pin = pins::pin_of(&all, "kreivo-light.json").expect("kreivo's pin");
+    let metadata = MetadataPin {
+        sha256: sha256_hex(METADATA),
+        length: METADATA.len(),
+        spec_version: 136,
+        transaction_version: 14,
+    };
+    let mut node = Fake::kreivo();
+    node.metadata = Ok(b"another runtime".to_vec());
+    let refused = check(&mut node, &Expected::pinned(pin, &metadata)).expect_err("refuses");
+    let Refusal::WrongMetadata { length, pinned, .. } = &refused else {
+        panic!("{refused}")
+    };
+    assert_eq!(*length, b"another runtime".len());
+    assert_eq!(pinned.as_ref(), Some(&metadata));
+    let said = refused.to_string();
+    assert!(
+        said.contains("spec_version 136") && said.contains("transaction_version 14"),
+        "{said}"
+    );
+    assert!(said.contains("RUNBOOK.md"), "{said}");
+}

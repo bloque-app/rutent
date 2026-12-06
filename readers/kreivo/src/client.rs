@@ -152,7 +152,13 @@ impl Node for LightNode {
     }
 
     fn metadata(&mut self) -> Result<Vec<u8>, String> {
-        let metadata = self.call("state_getMetadata", json!([]))?;
+        // At the finalised block: the best block can still be dropped.
+        let head = self.call("chain_getFinalizedHead", json!([]))?;
+        let head = head
+            .as_str()
+            .ok_or("the finalised head is not a string")?
+            .to_owned();
+        let metadata = self.call("state_getMetadata", json!([head]))?;
         from_hex(metadata.as_str().ok_or("the metadata is not a string")?)
     }
 }
