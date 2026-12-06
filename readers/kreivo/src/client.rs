@@ -50,6 +50,10 @@ pub fn answer(text: &str, id: u64) -> Option<Result<Value, String>> {
 /// Bytes of a `0x` hexadecimal string, or why it is not one.
 pub fn from_hex(text: &str) -> Result<Vec<u8>, String> {
     let digits = text.strip_prefix("0x").ok_or("no 0x prefix")?;
+    // Slicing by byte offsets below is only sound on ASCII: a multi-byte character would split.
+    if !digits.is_ascii() {
+        return Err("not hexadecimal".to_owned());
+    }
     if digits.len() % 2 != 0 {
         return Err("an odd number of digits".to_owned());
     }

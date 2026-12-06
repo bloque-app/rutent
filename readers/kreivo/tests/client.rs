@@ -42,4 +42,8 @@ fn hex_is_read_strictly() {
     assert!(from_hex("00ff").is_err());
     assert!(from_hex("0xf").is_err());
     assert!(from_hex("0xzz").is_err());
+    // A multi-byte character is refused, never sliced through.
+    assert!(from_hex("0xé0").is_err());
+    assert!(from_hex("0x0é").is_err());
+    assert!(from_hex("0x€€").is_err());
 }
