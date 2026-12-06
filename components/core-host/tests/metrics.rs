@@ -29,6 +29,7 @@ fn names(snapshot: &Snapshot) -> Vec<&'static str> {
     snapshot.firing().iter().map(|alert| alert.name).collect()
 }
 
+// verifies: REQ-OPS-2
 #[test]
 fn a_healthy_host_fires_no_alert_and_says_so_for_each() {
     let text = healthy().render();
@@ -46,9 +47,9 @@ fn a_healthy_host_fires_no_alert_and_says_so_for_each() {
     assert!(text.contains("rutent_tick_length_seconds 0.04"));
 }
 
+// verifies: REQ-OPS-2
 #[test]
 fn each_signal_the_host_keeps_crosses_its_own_alert() {
-    // verifies: REQ-OPS-2
     let drills: [(&str, Snapshot); 5] = [
         (
             "TickLate",
@@ -108,6 +109,7 @@ fn each_signal_the_host_keeps_crosses_its_own_alert() {
     assert_eq!(names(&evidence), ["EvidenceCopyBehind"]);
 }
 
+// verifies: REQ-OPS-2
 #[test]
 fn a_figure_not_yet_known_is_left_out_not_written_as_zero() {
     let text = Snapshot {
@@ -123,6 +125,7 @@ fn a_figure_not_yet_known_is_left_out_not_written_as_zero() {
     );
 }
 
+// verifies: REQ-OPS-2
 #[test]
 fn the_metrics_file_is_written_whole_and_replaced_without_a_part_left_behind() {
     // The directory is the process's own: the test names nothing outside it.
@@ -186,9 +189,9 @@ fn quiet(name: &str) -> Deployment {
     deployment
 }
 
+// verifies: REQ-OPS-2
 #[test]
 fn the_host_writes_its_metrics_after_each_tick_where_the_settings_name_a_place() {
-    // verifies: REQ-OPS-2
     let mut deployment = quiet("metrics-written");
     let dir = deployment.dir.join("metrics");
     std::fs::create_dir_all(&dir).unwrap();
@@ -218,6 +221,7 @@ fn the_host_writes_its_metrics_after_each_tick_where_the_settings_name_a_place()
     assert_eq!(parts.len(), 1, "only the file stays in the directory");
 }
 
+// verifies: REQ-OPS-2
 #[test]
 fn a_host_whose_settings_name_no_place_writes_no_metrics() {
     let deployment = quiet("metrics-unset");
@@ -225,6 +229,7 @@ fn a_host_whose_settings_name_no_place_writes_no_metrics() {
     assert!(!deployment.dir.join(metrics::FILE).exists());
 }
 
+// verifies: REQ-OPS-2
 #[test]
 fn a_metrics_directory_that_cannot_be_written_never_stops_the_host() {
     let mut deployment = quiet("metrics-missing-dir");
@@ -250,9 +255,9 @@ fn fires(dir: &std::path::Path, alert: &str) -> bool {
     text.contains(&format!("rutent_alert_firing{{alert=\"{alert}\"}} 1"))
 }
 
+// verifies: REQ-OPS-2
 #[test]
 fn a_tick_that_outlasts_its_bound_reads_tick_late_in_the_hosts_own_file() {
-    // verifies: REQ-OPS-2
     // The host's own signal, through its own wiring: the timer's bound is one 50 ms period, and the tick is held 300 ms.
     let mut deployment = quiet("metrics-late");
     deployment.settings["tick"] =
@@ -276,9 +281,9 @@ fn a_tick_that_outlasts_its_bound_reads_tick_late_in_the_hosts_own_file() {
     assert!(!fires(&dir, "TickLate"));
 }
 
+// verifies: REQ-OPS-2
 #[test]
 fn ticks_failing_in_a_row_read_ticks_failing_in_the_hosts_own_file_until_one_succeeds() {
-    // verifies: REQ-OPS-2
     // Failures past a bound of one: the second failing tick raises the signal, and the third, which succeeds, clears it.
     let mut deployment = quiet("metrics-failing");
     deployment.settings["tick"] =
