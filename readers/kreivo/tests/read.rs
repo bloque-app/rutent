@@ -198,7 +198,7 @@ fn tied(answered: &Answered) -> Option<(String, String)> {
 }
 
 fn start(window: u64) -> Chain {
-    Chain::new(layout(), window)
+    Chain::new(layout(), window, 1000)
 }
 
 // verifies: DEC-28
@@ -385,9 +385,29 @@ fn spellings_that_are_not_canonical_are_refused_before_matching() {
     );
 }
 
+fn status_of(n: u64, chain: &mut Chain, node: &mut Fake) -> Answered {
+    chain
+        .answer(
+            node,
+            &Asked::MovementStatus {
+                movement: Id::new(format!("{n}-0-1")).unwrap(),
+            },
+        )
+        .unwrap()
+}
+
+fn is_final(answered: &Answered) -> bool {
+    matches!(
+        answered,
+        Answered::MovementStatus {
+            standing: Standing::Final(_)
+        }
+    )
+}
+
 // verifies: DEC-28
 #[test]
-fn a_client_that_cannot_give_a_block_is_an_error_never_an_empty_window() {
+fn a_client_that_cannot_give_a_block_at_all_is_an_error_never_an_empty_window() {
     let mut node = chain(0, 110);
     let mut chain = start(50);
     node.broken = true;
@@ -396,26 +416,73 @@ fn a_client_that_cannot_give_a_block_is_an_error_never_an_empty_window() {
             .answer(&mut node, &of(Some(report(105)), "105", None, None))
             .is_err()
     );
-    // A hole in the chain: the parent of block 105 is missing.
-    node.broken = false;
+}
+
+// verifies: DEC-28
+#[test]
+fn a_block_missing_deep_in_the_walk_keeps_what_was_read_above_it_and_never_leaves_a_hole() {
+    let mut node = chain(0, 110);
     node.blocks.remove(&hash_of(105));
-    assert!(chain.refresh(&mut node).is_err());
-    // The window stays as it was: nothing half-read is answered from.
-    assert!(
-        chain
-            .answer(&mut node, &of(Some(report(108)), "108", None, None))
-            .is_err()
+    let mut chain = start(50);
+    // Blocks 110 down to 106 are read and kept; 105 is not there, so the walk ends and says so.
+    chain.refresh(&mut node).unwrap();
+    assert!(chain.take_log().iter().any(|l| l.contains("in part")));
+    assert!(is_final(&status_of(106, &mut chain, &mut node)));
+    assert_eq!(
+        label(&status_of(104, &mut chain, &mut node)),
+        "outside_window"
+    );
+    // The window is not full, so a fallback search that finds nothing can't say "no movement".
+    let ask = of(None, "9999", Some(who(103)), Some(who(1)));
+    assert_eq!(
+        label(&chain.answer(&mut node, &ask).unwrap()),
+        "window_filling"
     );
 }
 
 // verifies: DEC-28
 #[test]
-fn a_client_that_hands_back_blocks_that_are_not_a_chain_is_not_read() {
+fn blocks_that_are_not_a_chain_end_the_walk_where_they_break() {
     let mut node = chain(0, 110);
     // Block 108's parent hash points at block 106.
     node.blocks.get_mut(&hash_of(108)).unwrap().parent = hash_of(106);
     let mut chain = start(50);
-    assert!(chain.refresh(&mut node).is_err());
+    chain.refresh(&mut node).unwrap();
+    assert!(!chain.take_log().is_empty());
+    assert!(is_final(&status_of(108, &mut chain, &mut node)));
+    assert_eq!(
+        label(&status_of(107, &mut chain, &mut node)),
+        "outside_window"
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn a_window_is_filled_a_budget_at_a_time_and_never_more_than_it_holds() {
+    let mut node = chain(0, 110);
+    let mut chain = Chain::new(layout(), 8, 3);
+    chain.refresh(&mut node).unwrap();
+    assert_eq!(node.fetched, vec![110, 109, 108]);
+    assert!(!chain.is_full());
+    chain.refresh(&mut node).unwrap();
+    chain.refresh(&mut node).unwrap();
+    // Eight blocks, 103 to 110, and no more: the third refresh stops when the window is full.
+    assert_eq!(node.fetched.len(), 8);
+    assert!(chain.is_full());
+    assert!(is_final(&status_of(103, &mut chain, &mut node)));
+    assert_eq!(
+        label(&status_of(102, &mut chain, &mut node)),
+        "outside_window"
+    );
+    // A full window says "no movement" of what it does not hold.
+    let ask = of(None, "9999", Some(who(103)), Some(who(1)));
+    assert!(matches!(
+        chain.answer(&mut node, &ask).unwrap(),
+        Answered::MovementOf {
+            movement: None,
+            ambiguous: None
+        }
+    ));
 }
 
 // verifies: DEC-28

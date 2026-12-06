@@ -117,11 +117,20 @@ fn read_all(sink: &Sink) -> Vec<FromReader> {
     out
 }
 
+/// A node whose metadata is the pinned one: its layout can be built.
 fn good_node() -> Fake {
     Fake {
         genesis: pinned_genesis(),
-        metadata: b"the metadata the fake node serves".to_vec(),
+        metadata: include_bytes!("fixtures/kreivo-metadata-41816076.scale").to_vec(),
         database: None,
+    }
+}
+
+/// A node whose metadata is not the pinned one, nor any metadata.
+fn fake_node() -> Fake {
+    Fake {
+        metadata: b"the metadata the fake node serves".to_vec(),
+        ..good_node()
     }
 }
 
@@ -149,7 +158,7 @@ fn a_reader_whose_metadata_is_not_the_pinned_one_refuses_every_question() {
         start(&pinned_genesis(), TrustRule::LightClient(NoDetail {})),
         question(1, network_rules()),
     ]);
-    let out = run(input, good_node(), Some(now()));
+    let out = run(input, fake_node(), Some(now()));
     assert!(!out.iter().any(|f| matches!(f, FromReader::Checked { .. })));
     let logged: Vec<_> = out
         .iter()
@@ -202,7 +211,7 @@ fn a_host_that_names_another_genesis_is_refused_without_starting_the_client() {
 
 // verifies: DEC-28
 #[test]
-fn a_checked_reader_answers_its_rules_and_a_movement_it_cannot_read_is_unreadable() {
+fn a_reader_that_cannot_build_the_events_layout_refuses_every_question() {
     let input = frames(&[
         start(&pinned_genesis(), TrustRule::LightClient(NoDetail {})),
         question(1, network_rules()),
@@ -213,13 +222,14 @@ fn a_checked_reader_answers_its_rules_and_a_movement_it_cannot_read_is_unreadabl
             },
         ),
     ]);
-    let node = good_node();
+    let node = fake_node();
     let hash = sha256_hex(&node.metadata);
     let sink = Sink::default();
     serve_expecting(
         Cursor::new(input),
         sink.clone(),
         &Settings::new(Some(now())),
+        // The fake's bytes pass the (adjusted) pin but are no metadata: no layout can be built from them.
         |e| rutent_reader_kreivo::startup::Expected {
             metadata_sha256: hash,
             ..e
@@ -228,17 +238,9 @@ fn a_checked_reader_answers_its_rules_and_a_movement_it_cannot_read_is_unreadabl
     )
     .unwrap();
     let out = read_all(&sink);
-    assert!(
-        out.iter().any(|f| matches!(f, FromReader::Checked { .. })),
-        "{out:?}"
-    );
+    assert!(!out.iter().any(|f| matches!(f, FromReader::Checked { .. })));
     let answered = answers(&out);
-    assert_eq!(answered[0]["answer"]["answer"], "network_rules");
-    assert_eq!(
-        answered[0]["answer"]["rules"]["finality"]["finality"],
-        "checkpoint"
-    );
-    // The fake's metadata is not the real one, so no layout of events can be built from it: nothing is read.
+    assert_eq!(why(answered[0]), "layout_failed");
     assert_eq!(why(answered[1]), "layout_failed");
 }
 

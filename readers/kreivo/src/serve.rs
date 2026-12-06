@@ -26,7 +26,7 @@ use rutent_reader_host::wire::{FromReader, ToReader, read_frame};
 use crate::events::Layout;
 use crate::link::Link;
 use crate::pins::{self, METADATA, PINS};
-use crate::read::{Chain, WINDOW};
+use crate::read::{BUDGET, Chain, WINDOW};
 use crate::startup::{self, Expected, Node, Refusal};
 use crate::state::{self, Sealer};
 
@@ -273,25 +273,26 @@ fn serve_inner<N: Node>(
                 Err("client_failed")
             }
             Ok((mut up, expected)) => match startup::check_metadata(&mut up, &expected) {
-                Ok(metadata) => {
-                    // The layout is built from the bytes that passed the pin, and from nothing else.
-                    chain = match Layout::from_metadata(&metadata, &expected.metadata_sha256) {
-                        Ok(layout) => Some(Chain::new(layout, WINDOW)),
-                        Err(e) => {
-                            link.log(format!("the pinned metadata can't be decoded: {e}"));
-                            None
-                        }
-                    };
-                    node = Some(up);
-                    let genesis = GenesisHash::new(expected.genesis_hash.clone())
-                        .expect("a pinned genesis is canonical");
-                    link.send(&FromReader::Checked {
-                        identity: NetworkIdentity::GenesisHash {
-                            hash: genesis.clone(),
-                        },
-                    })?;
-                    Ok(genesis)
-                }
+                // The layout is built from the bytes that passed the pin, and from nothing else; one that can't be built
+                // is a refusal, like any other check that fails.
+                Ok(metadata) => match Layout::from_metadata(&metadata, &expected.metadata_sha256) {
+                    Err(e) => {
+                        link.log(format!("the pinned metadata can't be decoded: {e}"));
+                        Err("layout_failed")
+                    }
+                    Ok(layout) => {
+                        chain = Some(Chain::new(layout, WINDOW, BUDGET));
+                        node = Some(up);
+                        let genesis = GenesisHash::new(expected.genesis_hash.clone())
+                            .expect("a pinned genesis is canonical");
+                        link.send(&FromReader::Checked {
+                            identity: NetworkIdentity::GenesisHash {
+                                hash: genesis.clone(),
+                            },
+                        })?;
+                        Ok(genesis)
+                    }
+                },
                 Err(refusal) => {
                     let (label, line) = refusal_of(&refusal);
                     link.log(line);
@@ -309,7 +310,11 @@ fn serve_inner<N: Node>(
                 let reply = answer_to(&start, &question, &standing, |asked| {
                     match (chain.as_mut(), node.as_mut()) {
                         (Some(chain), Some(node)) => {
-                            chain.answer(node, asked).unwrap_or_else(|line| {
+                            let answered = chain.answer(node, asked);
+                            for line in chain.take_log() {
+                                link.log(line);
+                            }
+                            answered.unwrap_or_else(|line| {
                                 link.log(line);
                                 Answered::Unreadable {
                                     why: reason("blocks_unreadable"),
@@ -317,7 +322,7 @@ fn serve_inner<N: Node>(
                             })
                         }
                         _ => Answered::Unreadable {
-                            why: reason("layout_failed"),
+                            why: reason("blocks_unreadable"),
                         },
                     }
                 });

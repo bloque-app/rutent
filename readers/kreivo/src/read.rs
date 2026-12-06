@@ -13,6 +13,10 @@
 //!   false because the reader's memory is short would grade a provider down for nothing. With no report, the
 //!   fallback's contract is itself a bounded window, so no match is "no movement".
 //!
+//! A window is filled [`BUDGET`] blocks at a time, from the head down, and is never holed: a block the client can't
+//! give ends the walk, and what was read down to it is kept. Until it is full, a fallback search that finds nothing is
+//! `window_filling` (unreadable), as it can't speak for a whole window.
+//!
 //! Spellings are refused here, before matching ([`crate::movement`]): an asset that is not a plain decimal number, an
 //! address that is not in SS58's canonical spelling for prefix 2, a transaction hash that is not `0x` and 64 lower-case
 //! hexadecimal characters.
@@ -26,19 +30,29 @@ use rutent_contracts::router_api::Id;
 use crate::address;
 use crate::events::Layout;
 use crate::movement::{Ask, Transfer, movement_of};
-use crate::startup::Node;
+use crate::startup::{Block, Node};
 
-/// How many of the latest finalised blocks the reader keeps decoded and answers from.
-pub const WINDOW: u64 = 300;
+/// How many of the latest finalised blocks the reader keeps decoded and answers from. Under the 256 blocks of state a
+/// default full node keeps, which the events of an older block are read from.
+pub const WINDOW: u64 = 200;
 
-/// The decoded window of finalised blocks.
+/// The most blocks one refresh reads: a window not yet filled is filled over several questions, and one question never
+/// waits on the whole of it.
+pub const BUDGET: u64 = 50;
+
+/// The decoded window of finalised blocks: always the blocks from some number up to a finalised one, with none missing.
 pub struct Chain {
     layout: Layout,
     window: u64,
+    budget: u64,
     /// The transfers of each block in the window, by number, with the hash they were read at.
     blocks: BTreeMap<u64, (String, Vec<Transfer>)>,
     /// The number of a block in the window, by hash.
     by_hash: HashMap<String, u64>,
+    /// The hash of the block just below the lowest held, `None` once the window reaches the first block.
+    below: Option<String>,
+    /// Lines for the log that the last answer left.
+    log: Vec<String>,
 }
 
 fn unreadable(label: &str) -> Answered {
@@ -48,44 +62,120 @@ fn unreadable(label: &str) -> Answered {
 }
 
 impl Chain {
-    /// An empty window of `window` blocks over the layout of the pinned metadata.
-    pub fn new(layout: Layout, window: u64) -> Self {
+    /// An empty window of `window` blocks over the layout of the pinned metadata, filled `budget` blocks at a time.
+    pub fn new(layout: Layout, window: u64, budget: u64) -> Self {
         Self {
             layout,
             window: window.max(1),
+            budget: budget.max(1),
             blocks: BTreeMap::new(),
             by_hash: HashMap::new(),
+            below: None,
+            log: Vec::new(),
         }
     }
 
+    /// The lines for the log that answering left, taken.
+    pub fn take_log(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.log)
+    }
+
+    /// Whether the window holds all it is meant to: a full window, or the chain from its first block.
+    pub fn is_full(&self) -> bool {
+        self.blocks.len() as u64 >= self.window || self.blocks.contains_key(&0)
+    }
+
+    /// One block read at `hash`, which must be block `expected` if that is known, with its transfers decoded.
+    fn read(
+        &self,
+        node: &mut impl Node,
+        hash: &str,
+        expected: Option<u64>,
+    ) -> Result<(Block, Vec<Transfer>), String> {
+        let block = node.block(hash)?;
+        // A block's parent is the one below it: a client that hands back anything else is not read.
+        if expected.is_some_and(|n| n != block.number) {
+            return Err("the client's blocks are not a chain".to_owned());
+        }
+        let transfers = self
+            .layout
+            .transfers(block.number, &block.events, &block.extrinsics)
+            .map_err(|e| format!("block {}: {e}", block.number))?;
+        Ok((block, transfers))
+    }
+
     /// Brings the window up to the client's finalised head: reads the blocks it has not read, back from the head until
-    /// it meets one it has or the window is full, and drops what has left the window. Fails, leaving the window as it
-    /// was, if the client can't give a block or one can't be decoded.
+    /// it meets one it has, then goes on below the lowest it holds until the window is full, reading at most
+    /// [`BUDGET`] blocks in all, and drops what has left the window. A block the client can't give, or one that can't
+    /// be decoded, ends the walk, and what was read down to it is kept: the window then holds fewer blocks, never a
+    /// hole. Fails only where nothing could be read and the window holds nothing.
     pub fn refresh(&mut self, node: &mut impl Node) -> Result<(), String> {
+        let mut left = self.budget;
         let mut hash = node.finalized_head()?;
         let mut fresh: Vec<(u64, String, Vec<Transfer>)> = Vec::new();
-        let mut expected_number: Option<u64> = None;
-        while (fresh.len() as u64) < self.window && !self.by_hash.contains_key(&hash) {
-            let block = node.block(&hash)?;
-            // A block's parent is the one below it: a client that hands back anything else is not read.
-            if expected_number.is_some_and(|n| n != block.number) {
-                return Err("the client's blocks are not a chain".to_owned());
-            }
-            let transfers = self
-                .layout
-                .transfers(block.number, &block.events, &block.extrinsics)
-                .map_err(|e| format!("block {}: {e}", block.number))?;
-            let number = block.number;
-            fresh.push((number, hash, transfers));
-            if number == 0 {
+        let mut expected: Option<u64> = None;
+        let mut below: Option<String> = None;
+        let mut joined = false;
+        let mut stopped: Option<String> = None;
+        while (fresh.len() as u64) < self.window {
+            if self.by_hash.contains_key(&hash) {
+                joined = true;
                 break;
             }
-            expected_number = Some(number - 1);
-            hash = block.parent;
+            if left == 0 {
+                break;
+            }
+            match self.read(node, &hash, expected) {
+                Ok((block, transfers)) => {
+                    left -= 1;
+                    fresh.push((block.number, hash, transfers));
+                    if block.number == 0 {
+                        below = None;
+                        break;
+                    }
+                    expected = Some(block.number - 1);
+                    hash = block.parent;
+                    below = Some(hash.clone());
+                }
+                Err(why) => {
+                    stopped = Some(why);
+                    break;
+                }
+            }
+        }
+        if stopped.is_some() && fresh.is_empty() && self.blocks.is_empty() {
+            return Err(stopped.unwrap_or_default());
+        }
+        // A walk that did not reach a block already held leaves a gap above the old ones: they go, so no hole is left.
+        if !joined && !fresh.is_empty() {
+            self.blocks.clear();
+            self.by_hash.clear();
+            self.below = below;
         }
         for (number, hash, transfers) in fresh {
             self.by_hash.insert(hash.clone(), number);
             self.blocks.insert(number, (hash, transfers));
+        }
+        // Fill the window downwards, below the lowest block held.
+        while stopped.is_none() && (self.blocks.len() as u64) < self.window && left > 0 {
+            let (Some(next), Some(&lowest)) = (self.below.clone(), self.blocks.keys().next())
+            else {
+                break;
+            };
+            match self.read(node, &next, lowest.checked_sub(1)) {
+                Ok((block, transfers)) => {
+                    left -= 1;
+                    self.below = (block.number > 0).then(|| block.parent.clone());
+                    self.by_hash.insert(next.clone(), block.number);
+                    self.blocks.insert(block.number, (next, transfers));
+                }
+                Err(why) => stopped = Some(why),
+            }
+        }
+        if let Some(why) = stopped {
+            self.log.push(format!(
+                "the finalised blocks were read only in part: {why}"
+            ));
         }
         if let Some(&top) = self.blocks.keys().next_back() {
             let floor = (top + 1).saturating_sub(self.window);
@@ -93,6 +183,7 @@ impl Chain {
             for n in dropped {
                 if let Some((hash, _)) = self.blocks.remove(&n) {
                     self.by_hash.remove(&hash);
+                    self.below = Some(hash);
                 }
             }
         }
@@ -108,19 +199,20 @@ impl Chain {
     }
 
     /// The answer to a movement question, after refreshing the window. Unreadable, with a label, where the question is
-    /// not in a canonical spelling or what it asks lies outside the window. `Err` is the line for the log where the
-    /// window can't be brought up to date: the caller answers `blocks_unreadable`.
+    /// not in a canonical spelling or what it asks lies outside the window (a spelling is checked before any block is
+    /// read). `Err` is the line for the log where nothing could be read: the caller answers `blocks_unreadable`.
     pub fn answer(&mut self, node: &mut impl Node, asked: &Asked) -> Result<Answered, String> {
         if asked.check().is_err() {
             return Ok(unreadable("invalid_question"));
         }
-        self.refresh(node)
-            .map_err(|why| format!("the finalised blocks could not be read: {why}"))?;
-        Ok(match asked {
-            Asked::MovementStatus { movement } => self.status(movement),
+        match asked {
+            Asked::MovementStatus { movement } => {
+                if parse_id(movement.as_str()).is_none() {
+                    return Ok(unreadable("non_canonical_spelling"));
+                }
+            }
             Asked::MovementOf {
                 asset,
-                amount,
                 to,
                 from,
                 reported,
@@ -139,6 +231,21 @@ impl Chain {
                 {
                     return Ok(unreadable("non_canonical_spelling"));
                 }
+            }
+            Asked::NetworkRules(_) => return Ok(unreadable("not_a_movement_question")),
+        }
+        self.refresh(node)
+            .map_err(|why| format!("the finalised blocks could not be read: {why}"))?;
+        Ok(match asked {
+            Asked::MovementStatus { movement } => self.status(movement),
+            Asked::MovementOf {
+                asset,
+                amount,
+                to,
+                from,
+                reported,
+                ..
+            } => {
                 let transfers = self.transfers();
                 let answered = movement_of(
                     &Ask {
@@ -161,6 +268,8 @@ impl Chain {
                     Some(r) if none && !transfers.iter().any(|t| t.transaction == r.hash) => {
                         unreadable("report_not_in_window")
                     }
+                    // The fallback's "no movement" is about a whole window: a window still filling can't say it.
+                    None if none && !self.is_full() => unreadable("window_filling"),
                     _ => answered,
                 }
             }

@@ -114,8 +114,12 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
   and only the host can seal, so that needs a stop frame from the host that leaves the wire open until the reader
   exits. Until the host has one, a restart loses the peers of at most the last hour.
 - **The Kreivo reader's movement answers** (`T-031-02` part 8). It reads only **finalised** blocks, back from the light
-  client's finalised head by parent hashes, and keeps the decoded transfers of the last 300 (`read::WINDOW`) by block
-  hash, so a finalised block is decoded once. A light client can't give a block it no longer tracks, so what is older
+  client's finalised head by parent hashes, and keeps the decoded transfers of the last 200 (`read::WINDOW`, under the 256 blocks of
+  state a default full node keeps) by block hash, so a finalised block is decoded once. A question reads at most 50
+  (`read::BUDGET`) new blocks, so a window not yet full is filled over several questions; a block the client can't give
+  ends the walk and what was read above it is kept (never a hole), and until the window is full a fallback search
+  that finds nothing is `window_filling` (unreadable), not "no movement". A pinned metadata that can't be built into a
+  layout is a start-up refusal (`layout_failed`). A light client can't give a block it no longer tracks, so what is older
   than the window is not readable and the reader says so: `movement_status` of a block before the window is
   `outside_window` and of one ahead of the finalised head `block_not_final` (it says neither "pending" nor "unknown" of
   a block it has not read); `movement_of` with a reported transaction that no transfer in the window carries is
