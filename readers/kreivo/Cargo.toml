@@ -30,6 +30,8 @@ pin-project = "1"
 event-listener = "5"
 futures-lite = "2"
 rand = "0.8"
+blake2-rfc = "0.2"
+bs58 = "0.5"
 
 # A workspace of its own, so rutent's root lock never sees smoldot.
 [workspace]
