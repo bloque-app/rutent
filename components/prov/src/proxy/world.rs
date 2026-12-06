@@ -36,6 +36,14 @@ pub trait StateStore {
     fn read(&mut self, provider: &str, key: &str) -> Option<String>;
 }
 
+/// A store that is either the files of [`FileState`](super::FileState) or none: with none, every read finds nothing, as
+/// [`NoState`] does, so a deployment whose settings name no state directory is as it was.
+impl StateStore for Option<super::FileState> {
+    fn read(&mut self, provider: &str, key: &str) -> Option<String> {
+        self.as_mut()?.read(provider, key)
+    }
+}
+
 /// A store with no state in it: every read finds nothing.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoState;

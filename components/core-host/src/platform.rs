@@ -39,8 +39,8 @@ use rutent_prov::module::platform::Platform;
 use rutent_prov::module::record::FileRecord;
 use rutent_prov::module::types::{Envelope, Events, Handled};
 use rutent_prov::proxy::{
-    CredentialProxy, HttpsTransport, InvalidSettings, KvResolver, ProxySettings, RouteNotNamed,
-    Token, Use, kv_bucket,
+    CredentialProxy, FileState, HttpsTransport, InvalidSettings, KvResolver, ProxySettings,
+    RouteNotNamed, Token, Use, kv_bucket,
 };
 
 use crate::settings;
@@ -50,6 +50,7 @@ pub type ProductionWorld = rutent_prov::proxy::ProductionWorld<
     KvResolver<HttpsTransport>,
     ThreadedResolver<SystemResolver>,
     TlsConnector,
+    Option<FileState>,
 >;
 
 /// The module platform the core host runs.
@@ -126,10 +127,18 @@ pub fn world(
     .map_err(|e: InvalidSettings| PlatformRefused(e.to_string()))?;
     let connector = TlsConnector::new(&read(&settings.egress_roots)?)
         .map_err(|e| PlatformRefused(format!("the egress roots: {e:?}")))?;
-    Ok(rutent_prov::proxy::ProductionWorld::new(
+    // The simulated providers' scripts, where the proxy's settings name a directory of state files (`T-032-05` (d)).
+    let state = proxy_settings
+        .state
+        .as_ref()
+        .map(FileState::open)
+        .transpose()
+        .map_err(|e| PlatformRefused(e.to_string()))?;
+    Ok(rutent_prov::proxy::ProductionWorld::with_state(
         proxy,
         ThreadedResolver::new(SystemResolver),
         connector,
+        state,
     ))
 }
 

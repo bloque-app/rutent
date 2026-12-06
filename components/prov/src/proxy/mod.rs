@@ -50,6 +50,7 @@ pub(crate) mod resolver;
 pub(crate) mod settings;
 mod shared;
 mod signing;
+mod state_files;
 // The reader host's facade over a role's statement keys alone (`T-015-05`), which `crate::keys` re-exports.
 pub(crate) mod statement_keys;
 pub(crate) mod transport;
@@ -71,5 +72,8 @@ pub use settings::{
 };
 pub use shared::{Caller, CredentialProxy, InFlight, Refusal, Use, UseOf, answer, judge};
 pub use signing::{AboutAsked, Answering, SigningError, check_key, sign_result};
+pub use state_files::{
+    DEFAULT_MAX_FILE_BYTES, FileState, StateRefusal, StateRefused, StateSettings, escape,
+};
 pub use transport::{Header, Request, Response, Transport, TransportError};
 pub use world::{NoState, ProductionWorld, StateStore};
