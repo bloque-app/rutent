@@ -25,7 +25,8 @@
         "scheme": "wss",
         "host": "rpc.polygon.example",
         "port": 443,
-        "addresses": "public"
+        "addresses": "public",
+        "response_cap_bytes": 1048576
       }
     ],
     "secrets": [
@@ -37,6 +38,11 @@
         "kinds": []
       }
     ],
-    "statement_key": "wFQCr4dszHUWh5CKZdeWqgRqZCPQdIL3KmQm_kkqPrs"
+    "statement_key": "wFQCr4dszHUWh5CKZdeWqgRqZCPQdIL3KmQm_kkqPrs",
+    "sensitive_response_headers": [],
+    "state": {
+      "max_keys": 0,
+      "max_bytes": 0
+    }
   }
 }

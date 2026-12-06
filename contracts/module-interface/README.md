@@ -91,6 +91,11 @@ rule it is named for:
     - `destinations`, the allow-list (`REQ-MDL-7`);
     - `secrets`, by name only (`REQ-MDL-6`, `REQ-MDL-17`);
     - `calls` to other providers' modules (`REQ-MDL-21`);
+    - `sensitive_response_headers`, the response header names, in lower case, that are credentials of this module's
+      own beyond the ones every response drops (`set-cookie`, `authorization`, `proxy-*`); the platform strips them
+      before the module sees an answer (`T-031-11`);
+    - `state`, the most keys and bytes it may keep as its own state (`max_keys`, `max_bytes`; zero declares a module
+      that writes none) (`T-031-11`);
     - `statement_key`, the public half of its statement-signing key (see "Signing a result").
   - **Every list is required**, and so is `statement_key`. An empty list declares none, so nothing is implied, and whatever isn't declared is
     refused.
@@ -262,6 +267,10 @@ again on every redirect. A destination declaration carries what those checks nee
 - `scheme`, `https` or `wss`: TLS only, so a connection is to the endpoint the name certifies (`THR-79`);
 - `host`, an exact DNS name with no wildcard and no address literal;
 - `port`;
+- `response_cap_bytes`, the most bytes of a response body the platform hands the module from this endpoint
+  (`T-031-11`). It is declared for each endpoint and never defaulted: a destination without one, or with zero, is not
+  admitted. A response past it is refused as `response_too_large`, always `refused_after_delivery`, since the
+  request was sent;
 - `addresses`, what the connected address may be:
   - `"public"`: any globally routable address the host resolves to at call time, never a loopback, private,
     link-local or other special-purpose one;
@@ -322,6 +331,10 @@ The platform's egress layer writes it, not the module, since the outside part is
 - the names of the secrets resolved for the call, never their values (`REQ-MDL-6`);
 - `started_at`;
 - the `hops`;
+- the `response`, when one came (`T-031-11`): the HTTP status, the body's size and its digest, never the body. The
+  platform writes it before the module sees the answer;
+- the `state_writes` the module made during the call (`T-031-11`): each write's key digest, size and the version it
+  made, never a key or a value;
 - an `outcome`: `completed`, `failed` or `unknown` as the destination answered or didn't; `refused` with the
   reason, when the platform refused the call before anything of it was sent; or, since 4.0.0,
   `refused_after_delivery` with the reason, when the platform refused a hop after a destination was sent the
@@ -431,6 +444,7 @@ governs.
 | It handles at least one kind, each a provider-role kind | schema | `declaration-sandboxed-part-handling-nothing`, `declaration-sandboxed-part-handling-an-unknown-kind` |
 | A declaration names the interface version it implements, and lists every outside declaration, its statement-signing key included | schema | `declaration-without-its-interface-version`, `declaration-without-calls`, `declaration-without-its-statement-key` |
 | A destination is an exact host name over TLS, with its addresses declared as `public` or as address blocks | schema, and Rust except the host pattern | `declaration-destination-with-a-wildcard-host`, `declaration-destination-at-an-address-literal`, `declaration-destination-over-plain-http`, `declaration-destination-without-addresses`, `declaration-destination-pinned-to-a-host-name` |
+| A destination declares a response cap above zero, and the declaration its state bounds (`T-031-11`) | schema, and Rust (the cap is non-zero) | `declaration-destination-without-a-response-cap`, `declaration-destination-with-a-zero-response-cap`, `declaration-without-its-state-bounds` |
 | An outside operation reaches at least one destination | schema | `declaration-operation-reaching-no-destination` |
 | A secret name is declared once | schema (`uniqueItems`) | `declaration-secret-declared-twice` |
 | An operation's destinations and secrets are declared by the outside part | Rust, `UndeclaredDestination`, `UndeclaredSecret` | `declaration-operation-naming-an-undeclared-destination`, `declaration-operation-using-an-undeclared-secret` |
