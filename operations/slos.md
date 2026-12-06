@@ -35,6 +35,8 @@ Each is `rutent_alert_firing{alert="<name>"}`, 1 while it fires and 0 when it do
 | `CheckpointPublicationLate` | A checkpoint the store holds has waited longer than one period of the checkpoint schedule to be published (`OBL-8`). Clears when a tick publishes every one. | Look at the publication point (a file in a tick's place, a volume that is full or unwritable) and the host's standard error; the host hands the checkpoint out again every tick until it is published. |
 | `EvidenceFindings` | The evidence store reports a statement missing, an erasure it refused, or one the log had not settled (`REQ-AUD-13`). The outside checker cannot read these. | Read the host's standard error at start: it names each receipt and, for an erasure, why. The findings are taken when the host starts, so the alert clears only on a restart after the cause is fixed. |
 
+The lag of `CheckpointPublicationLate` counts from when this process first saw a checkpoint left unpublished, not from the checkpoint's own age, so a restart resets it; and "oldest" means the oldest of the backlog as the host last held it, so a backlog that empties and fills again starts counting afresh.
+
 The figures behind them: `rutent_tick_length_seconds`, `rutent_tick_bound_seconds`,
 `rutent_ticks_failing`, `rutent_backup_age_seconds`, `rutent_log_copy_behind_records`,
 `rutent_evidence_copy_behind_records`, `rutent_checkpoints_copy_behind_records`, `rutent_cutover_reports_missed`,
