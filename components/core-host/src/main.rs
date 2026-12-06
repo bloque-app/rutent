@@ -84,6 +84,26 @@ fn main() -> ExitCode {
         host.deployment().name,
         host.log().entries().len()
     );
+    // The evidence store's own findings reach the operator's review here, once, at start (`REQ-AUD-13`, `T-033-02`):
+    // the outside checker can't read them. The metrics file carries their counts and an alert.
+    let findings = host.evidence_findings();
+    if !findings.is_empty() {
+        eprintln!(
+            "rutent-core-host: signal: the evidence store reports {} statements missing, {} erasures refused and {} erasures the log hadn't settled",
+            findings.missing.len(),
+            findings.refused_erasures.len(),
+            findings.unsettled_erasures.len()
+        );
+        for (what, lines) in [
+            ("missing", &findings.missing),
+            ("refused erasure", &findings.refused_erasures),
+            ("unsettled erasure", &findings.unsettled_erasures),
+        ] {
+            for line in lines {
+                eprintln!("rutent-core-host:   {what}: {line}");
+            }
+        }
+    }
     let tls = match TransportTls::from_settings(&settings) {
         Ok(tls) => tls,
         Err(e) => {

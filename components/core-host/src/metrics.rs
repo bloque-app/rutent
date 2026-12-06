@@ -41,6 +41,13 @@ pub struct Snapshot {
     pub behind: Behind,
     /// Cutover reports the host waits for and hasn't had.
     pub cutover_reports_missed: usize,
+    /// The evidence store's own findings, taken when it was bound to the log, which the outside checker can't read
+    /// (`REQ-AUD-13`): statements of stated entries whose bytes are gone with no erasure.
+    pub evidence_missing: usize,
+    /// Erasures the log decided that the store refused.
+    pub evidence_refused_erasures: usize,
+    /// Erasures carried out that the log hadn't settled.
+    pub evidence_unsettled_erasures: usize,
     /// When the snapshot was taken, in seconds since the epoch. A monitor alerts on a file that stops advancing: a tick
     /// that hangs holds the thread that writes it.
     pub written_at: u64,
@@ -56,7 +63,7 @@ pub struct Alert {
 }
 
 /// Every alert, in the order `operations/slos.md` lists them.
-pub const ALERTS: [Alert; 6] = [
+pub const ALERTS: [Alert; 7] = [
     Alert {
         name: "TickLate",
         says: "The last tick ran longer than its bound: check what the tick is waiting on.",
@@ -81,6 +88,10 @@ pub const ALERTS: [Alert; 6] = [
         name: "CutoverReportMissed",
         says: "A protocol cutover's report didn't arrive when due: ask the cutover's runner why.",
     },
+    Alert {
+        name: "EvidenceFindings",
+        says: "The evidence store reports a statement missing, an erasure it refused, or one the log hadn't settled: read the host's standard error at start for which.",
+    },
 ];
 
 impl Snapshot {
@@ -93,6 +104,10 @@ impl Snapshot {
             self.behind.log > 0 || self.behind.checkpoints > 0,
             self.behind.evidence > 0,
             self.cutover_reports_missed > 0,
+            self.evidence_missing
+                + self.evidence_refused_erasures
+                + self.evidence_unsettled_erasures
+                > 0,
         ];
         ALERTS
             .iter()
@@ -153,6 +168,21 @@ impl Snapshot {
                 "rutent_checkpoints_copy_behind_records",
                 "Checkpoint records its copy isn't known to hold.",
                 self.behind.checkpoints,
+            ),
+            (
+                "rutent_evidence_missing_statements",
+                "Statements of stated entries whose bytes are gone with no erasure.",
+                self.evidence_missing,
+            ),
+            (
+                "rutent_evidence_refused_erasures",
+                "Erasures the log decided that the store refused.",
+                self.evidence_refused_erasures,
+            ),
+            (
+                "rutent_evidence_unsettled_erasures",
+                "Erasures carried out that the log hadn't settled.",
+                self.evidence_unsettled_erasures,
             ),
             (
                 "rutent_cutover_reports_missed",
