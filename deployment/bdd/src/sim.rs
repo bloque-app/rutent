@@ -439,6 +439,7 @@ impl Sim<'_> {
 mod tests {
     use super::civil;
 
+    // verifies: REQ-OPS-4
     #[test]
     fn a_second_is_written_as_its_utc_date_and_time() {
         assert_eq!(civil(0), "1970-01-01T00:00:00Z");
