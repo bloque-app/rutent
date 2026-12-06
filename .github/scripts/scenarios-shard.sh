@@ -9,7 +9,7 @@
 #   - a target the file lists that the package no longer has FAILS the job, so a rename or a removal cannot drop a test
 #     without someone noticing and editing the file.
 # Shard 0 also runs the library's unit tests, the binaries, the examples and the doc tests, which `cargo test -p` runs
-# beside the integration targets. What `cargo test` prints is passed through unchanged: the evidence table reads it.
+# beside the integration targets (the doc tests in a second call). What `cargo test` prints is passed through unchanged: the evidence table reads it.
 set -euo pipefail
 
 shard="${1:?usage: scenarios-shard.sh <shard>}"
@@ -46,7 +46,14 @@ args=()
 while read -r target; do
   [ -n "$target" ] && args+=(--test "$target")
 done <<< "$mine"
-if [ "$shard" -eq 0 ]; then args+=(--lib --bins --examples --doc); fi
+# `--doc` can't be mixed with other target options, so shard 0 runs it in a second call. Both calls run whatever the
+# first does, and the shard fails if either did.
+if [ "$shard" -eq 0 ]; then args+=(--lib --bins --examples); fi
 echo "shard $shard of $shards: ${#args[@]} arguments"
 
-cargo test -p rutent-scenarios --no-fail-fast "${args[@]}"
+status=0
+cargo test -p rutent-scenarios --no-fail-fast "${args[@]}" || status=$?
+if [ "$shard" -eq 0 ]; then
+  cargo test -p rutent-scenarios --no-fail-fast --doc || status=$?
+fi
+exit "$status"
