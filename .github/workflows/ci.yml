@@ -658,10 +658,22 @@ jobs:
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/m4' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
           workspaces: |
             readers/kreivo
+      # A runner setting, as in the `jail` job: the reader host's launcher starts the reader in user namespaces of its
+      # own (`unshare --user`), which Ubuntu 24.04 restricts through AppArmor (T-031-02 part 5's probe).
+      - name: Allow unprivileged user namespaces on this runner
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Test, Kreivo reader
         # Its output goes to the evidence table too (as in the single job): `shell: bash` keeps `-o pipefail`.
         shell: bash
         run: cargo test --manifest-path readers/kreivo/Cargo.toml --locked 2>&1 | tee "$RUNNER_TEMP/test-results.txt"
+      # The jail probe must have run and held: it is ignored off Linux and prints its verdict on Linux, so a skipped or
+      # filtered probe fails this step instead of passing by not running.
+      - name: The reader's jail probe held (T-031-02 part 5)
+        shell: bash
+        run: |
+          cargo test --manifest-path readers/kreivo/Cargo.toml --locked --test jail -- --nocapture --test-threads=1 2>&1 \
+            | tee "$RUNNER_TEMP/kreivo-jail.txt"
+          grep -q "kreivo reader: confines_itself_as_a_light_client: held" "$RUNNER_TEMP/kreivo-jail.txt"
       - name: Keep the results for the evidence table
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

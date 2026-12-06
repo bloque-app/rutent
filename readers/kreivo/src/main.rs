@@ -9,6 +9,13 @@ use rutent_reader_kreivo::platform::HostPlatform;
 use rutent_reader_kreivo::serve::serve;
 
 fn main() -> std::process::ExitCode {
+    // The jail, from inside, before anything is read (`T-031-02` part 5): a light client's own role, with threads and
+    // timed sleeps, and its state directory, which is its working directory, bound at `/state`. The host serves a
+    // reader that hasn't done this nothing, so a reader that can't confine itself stops here, with the reason.
+    if let Err(e) = rutent_reader_host::jail::confine_light_client() {
+        eprintln!("the reader could not confine itself: {e}");
+        return std::process::ExitCode::from(5);
+    }
     // An unreadable clock is `None`, which the reader refuses on: never a stand-in time that passes the age check.
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)

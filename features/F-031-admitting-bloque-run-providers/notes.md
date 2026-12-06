@@ -290,3 +290,22 @@ reader's lock and the exception were in `licences/RECORD` already.
 - **Left to the image build** (deployment material, outside this repository): passing the tool's output as the image's
   labels, and checking at build time that the fork's repository stays public with every pinned commit reachable and its
   `LICENSE` keeping the Classpath exception, which no offline check here can see.
+
+## T-031-02, the reader's own half of its jail role
+
+The host's half (the role, the state directory's mount, the host's check) was in m4 already. The reader's half is its
+first call: `readers/kreivo/src/main.rs` calls `confine_light_client()` before it reads a frame, and stops with exit code
+5 and the reason if it can't, so a reader that isn't confined is never served.
+
+- **The probe** is `readers/kreivo/tests/jail.rs`: the reader binary, started by the reader host's launcher in a light
+  client's jail with its state directory as its working directory, is held by the host's check (`check_confined_as`
+  with `light`), and is still running a second later, so its own `seccomp` filter didn't kill it on the way. It is a
+  Linux test (ignored elsewhere, and failing if run by hand elsewhere), and the `kreivo` job in `ci.yml` runs it and
+  fails unless it prints its `held` line. That job gained the runner setting the `jail` job has (user namespaces), a
+  `.github/` change, so a `DEC-20` path.
+- **What it doesn't prove.** The reader is started and waits for the host's first frame; no light client syncs in this
+  probe, since that needs the host's relay and a network. Whether smoldot's own runtime needs a call outside a light
+  client's `seccomp` list shows first in the first test-network run (`T-030-02`), and `jail-probes.yml` isn't the place
+  for it. A call that list lacks kills the reader at that call, which the host sees as a crash and restarts.
+- A second test, on every platform, holds the probe's configuration to the host's own parser, so the Linux probe can't
+  fail on its set-up alone.
