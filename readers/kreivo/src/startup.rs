@@ -6,7 +6,7 @@
 //! The light client is reached through [`Node`], the one seam to it, so the checks run over a fake in tests and over
 //! `smoldot-light`'s JSON-RPC in the binary.
 
-use crate::pins::{Pin, sha256_hex};
+use crate::pins::{MetadataPin, Pin, sha256_hex};
 
 /// What the reader asks of its light client at start-up.
 pub trait Node {
@@ -26,6 +26,11 @@ pub struct Expected {
 }
 
 impl Expected {
+    /// The expectation for the chain `pin` names, with the pinned metadata (`specs/METADATA`).
+    pub fn pinned(pin: &Pin, metadata: &MetadataPin) -> Self {
+        Self::of(pin, &metadata.sha256)
+    }
+
     /// The expectation for the chain `pin` names, with the metadata's pinned SHA-256.
     pub fn of(pin: &Pin, metadata_sha256: &str) -> Self {
         Self {

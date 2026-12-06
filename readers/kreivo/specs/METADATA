@@ -1,0 +1,10 @@
+# The runtime metadata the Kreivo reader's movement decoding relies on (T-031-02 part 1). Read by the reader's start-up
+# check (`startup::check`): the SHA-256 of the raw `state_getMetadata` bytes (magic and version byte included) must be
+# this one. Changing a line is a reviewed commit, made when Kreivo's runtime changes what the decoding reads.
+#
+# Taken by the engineer from a live Kreivo node at a finalized block (ALERTS.md, 2026-12-06, re-checked at the same
+# block): 429322 bytes, spec_version 136, transaction_version 14, finalized block 41816076
+# 0xa7b0081761e2933ae4ab2299cd23cb5de205085f65b1235bb4c77836f300e48e.
+#
+# sha256  length-in-bytes  spec_version  transaction_version
+c964f3521dee9e1140ac3bbc6d79a9a3214080b08c99c4d9e5cfdb08b74c9778 429322 136 14

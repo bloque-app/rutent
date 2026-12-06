@@ -18,6 +18,55 @@ pub const KREIVO_SPEC: &str = include_str!("../specs/kreivo-light.json");
 /// Kusama's chain spec, the relay chain, with the checkpoint the light client starts from.
 pub const KUSAMA_SPEC: &str = include_str!("../specs/kusama-light.json");
 
+/// The metadata pin: `specs/METADATA`.
+pub const METADATA: &str = include_str!("../specs/METADATA");
+
+/// The runtime metadata the decoding relies on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetadataPin {
+    /// The SHA-256 of the raw `state_getMetadata` bytes, lower-case hex.
+    pub sha256: String,
+    /// Their length in bytes.
+    pub length: usize,
+    /// The runtime's `spec_version` when the pin was taken.
+    pub spec_version: u32,
+    /// The runtime's `transaction_version` when the pin was taken.
+    pub transaction_version: u32,
+}
+
+/// Reads the metadata pin: one line, `<sha256> <length> <spec_version> <transaction_version>`, blank lines and `#`
+/// lines ignored.
+pub fn parse_metadata(text: &str) -> Result<MetadataPin, PinError> {
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'));
+    let line = lines
+        .next()
+        .ok_or_else(|| PinError::Malformed(String::new()))?;
+    if lines.next().is_some() {
+        return Err(PinError::Malformed("more than one metadata pin".to_owned()));
+    }
+    let bad = || PinError::Malformed(line.to_owned());
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    let [sha256, length, spec, transaction] = fields[..] else {
+        return Err(bad());
+    };
+    let hex = sha256.len() == 64
+        && sha256
+            .bytes()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
+    if !hex {
+        return Err(bad());
+    }
+    Ok(MetadataPin {
+        sha256: sha256.to_owned(),
+        length: length.parse().map_err(|_| bad())?,
+        spec_version: spec.parse().map_err(|_| bad())?,
+        transaction_version: transaction.parse().map_err(|_| bad())?,
+    })
+}
+
 /// One line of the pins file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pin {
