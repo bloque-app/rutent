@@ -32,10 +32,12 @@ Each is `rutent_alert_firing{alert="<name>"}`, 1 while it fires and 0 when it do
 | `LogCopyBehind` | The log's copy, or the checkpoints' copy, lags its store. | A write to the copy failed and stays until the host restarts. Restart it when the copy's volume is healthy. |
 | `EvidenceCopyBehind` | The evidence store's copy lags its store. | As above. |
 | `CutoverReportMissed` | A protocol cutover's report did not arrive when due. | Ask the cutover's runner why. |
+| `EvidenceFindings` | The evidence store reports a statement missing, an erasure it refused, or one the log had not settled (`REQ-AUD-13`). The outside checker cannot read these. | Read the host's standard error at start: it names each receipt and, for an erasure, why. |
 
 The figures behind them: `rutent_tick_length_seconds`, `rutent_tick_bound_seconds`,
 `rutent_ticks_failing`, `rutent_backup_age_seconds`, `rutent_log_copy_behind_records`,
-`rutent_evidence_copy_behind_records`, `rutent_checkpoints_copy_behind_records`, `rutent_cutover_reports_missed`.
+`rutent_evidence_copy_behind_records`, `rutent_checkpoints_copy_behind_records`, `rutent_cutover_reports_missed`,
+`rutent_evidence_missing_statements`, `rutent_evidence_refused_erasures`, `rutent_evidence_unsettled_erasures`.
 
 `TickLate` and `TicksFailing` clear on the next healthy tick, and the file is overwritten each tick, so a monitor that
 scrapes less often than the tick period (1 second by default) can miss one. Scrape at least once a period, or read the
@@ -46,8 +48,6 @@ host's standard error, which names each signal when it is raised.
 - Each replica's health and the journal's size; the cold store's share of its volume (`T-030-06`); checkpoint
   publication's lag (`OBL-8`).
 - Each reader's start-up and answers.
-- The evidence store's own findings (`missing`, `refused_erasures`, `unsettled_erasures`), which the outside checker
-  cannot read (`REQ-AUD-13`).
 - Orders by state and age; stuck orders by value and age (`REQ-OPS-2`); value in flight against each ceiling
   (`OBL-5`). These wait on the order path (`T-030-16`, `T-030-02`).
 - The load figures and each SLO's target.

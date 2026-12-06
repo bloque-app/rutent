@@ -205,6 +205,27 @@ pub(crate) fn authorised(
         .cloned()
 }
 
+/// The evidence store's own findings (`CoreHost::evidence_findings`): what it reports of the log's evidence that the
+/// outside checker can't read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EvidenceFindings {
+    /// Statements of stated entries whose bytes are gone with no erasure.
+    pub missing: Vec<String>,
+    /// Erasures the log decided that the store refused, with why.
+    pub refused_erasures: Vec<String>,
+    /// Erasures carried out that the log hadn't settled, with why.
+    pub unsettled_erasures: Vec<String>,
+}
+
+impl EvidenceFindings {
+    /// Whether the store reports nothing.
+    pub fn is_empty(&self) -> bool {
+        self.missing.is_empty()
+            && self.refused_erasures.is_empty()
+            && self.unsettled_erasures.is_empty()
+    }
+}
+
 /// The core host.
 pub struct CoreHost {
     pub(crate) clock: SystemClock,
@@ -1211,6 +1232,32 @@ impl CoreHost {
         }
     }
 
+    /// The evidence store's own findings, taken when it was bound to the log (`T-022-04`): the outside checker can't
+    /// read them, so the operator's review reads them here (`REQ-AUD-13`, `T-033-02`). Each is written as the receipt
+    /// it names, and for an erasure with why.
+    pub fn evidence_findings(&self) -> EvidenceFindings {
+        EvidenceFindings {
+            missing: self
+                .bound
+                .missing()
+                .iter()
+                .map(|r| format!("{r:?}"))
+                .collect(),
+            refused_erasures: self
+                .bound
+                .refused_erasures()
+                .iter()
+                .map(|(r, why)| format!("{r:?}: {}", why.0))
+                .collect(),
+            unsettled_erasures: self
+                .bound
+                .unsettled_erasures()
+                .iter()
+                .map(|(r, why)| format!("{r:?}: {}", why.0))
+                .collect(),
+        }
+    }
+
     /// What the host's signals say now, with `timer`'s (`T-033-02`).
     pub fn metrics_snapshot(
         &self,
@@ -1227,6 +1274,9 @@ impl CoreHost {
             backup_late: clock.late(now),
             behind: self.copies_behind(),
             cutover_reports_missed: self.report_watch.missed().len(),
+            evidence_missing: self.bound.missing().len(),
+            evidence_refused_erasures: self.bound.refused_erasures().len(),
+            evidence_unsettled_erasures: self.bound.unsettled_erasures().len(),
             written_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs()),

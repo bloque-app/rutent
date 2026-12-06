@@ -50,7 +50,7 @@ fn a_healthy_host_fires_no_alert_and_says_so_for_each() {
 // verifies: REQ-OPS-2
 #[test]
 fn each_signal_the_host_keeps_crosses_its_own_alert() {
-    let drills: [(&str, Snapshot); 5] = [
+    let drills: [(&str, Snapshot); 8] = [
         (
             "TickLate",
             Snapshot {
@@ -79,6 +79,27 @@ fn each_signal_the_host_keeps_crosses_its_own_alert() {
                     log: 3,
                     ..Behind::default()
                 },
+                ..healthy()
+            },
+        ),
+        (
+            "EvidenceFindings",
+            Snapshot {
+                evidence_missing: 1,
+                ..healthy()
+            },
+        ),
+        (
+            "EvidenceFindings",
+            Snapshot {
+                evidence_refused_erasures: 2,
+                ..healthy()
+            },
+        ),
+        (
+            "EvidenceFindings",
+            Snapshot {
+                evidence_unsettled_erasures: 3,
                 ..healthy()
             },
         ),
@@ -318,4 +339,26 @@ fn ticks_failing_in_a_row_read_ticks_failing_in_the_hosts_own_file_until_one_suc
         !fires(&dir, "TicksFailing"),
         "a tick that succeeds clears it"
     );
+}
+
+// verifies: REQ-AUD-13
+#[test]
+fn a_host_with_nothing_wrong_in_its_evidence_store_reports_no_findings_and_says_so_in_its_file() {
+    let mut deployment = quiet("metrics-evidence-clean");
+    let dir = written(&mut deployment);
+    run(&deployment, 1);
+    let text = std::fs::read_to_string(dir.join(metrics::FILE)).expect("the file is written");
+    for gauge in [
+        "rutent_evidence_missing_statements",
+        "rutent_evidence_refused_erasures",
+        "rutent_evidence_unsettled_erasures",
+    ] {
+        assert!(
+            text.contains(&format!("{gauge} 0")),
+            "{gauge} is written as a known 0"
+        );
+    }
+    assert!(!fires(&dir, "EvidenceFindings"));
+    let host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    assert!(host.evidence_findings().is_empty());
 }
