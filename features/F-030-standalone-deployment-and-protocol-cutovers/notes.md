@@ -1801,8 +1801,8 @@ property-based suites, not by a guided fuzzer.
   `"none"` (ruling Q1).
 - **`"none"` in a test or production deployment's settings is a finding**, as with `apart_from` (ruling Q1). The core
   host's test support says `"none"`: its providers' cgroups are tested in `rutent-prov` under a delegated subtree.
-  Until `make --cgroup` lands, the standalone deployment's `make` also writes `"none"`. That is this row's open finding,
-  closed when the deployment workflow delegates a subtree and `make` names it.
+  The standalone deployment's `make` writes `"none"` too unless given `--cgroup DIR`; the deployment workflow gives
+  each deployment a subtree of its own (below), so no deployment it runs has `"none"`.
 - The row's two tests are in `components/prov/tests/module_cgroup.rs`. They run on Linux under a subtree that a
   `ci.yml` step delegates to the runner's user, with the step's shell in a leaf of its own under it. The memory test
   lowers the provider's `memory.max` to 4 MiB above what it holds once started, and its stand-in writes 12 MiB
@@ -1852,8 +1852,22 @@ keep Ubuntu's restriction on unprivileged user namespaces on, and lift it only f
 - **Not yet probed.** The reader host's profile isn't probed under the profile yet. Its readers' path is a release
   layout (`@{rutent_bin}/readers/*`) that CI's build doesn't have. The record goes to `T-033-05`.
 
+### (1b) `make --cgroup` and the deployment's delegated subtree
+
+- `rutent-standalone make RUN ... --cgroup DIR` writes `platform.cgroup` as `{"root": DIR}`, at the platform's default
+  bounds; without it, `"none"`. The path is kept in the run's plan.
+- `deployment.yml` delegates `/sys/fs/cgroup/rutent-deployments` to the runner's user (memory, cpu and pids on), with a
+  leaf `ci` for the steps' shells and a directory each for the test and the production deployment. A step that starts
+  or restarts a process enters `ci` first, so each core host can move itself into `<dir>/host`: the common ancestor is
+  the delegated root.
+- Tests: `make_names_the_delegated_cgroup_in_the_core_hosts_settings` (the settings) and, against the running
+  deployment, `core_host_runs_in_a_cgroup_under_the_delegated_subtree` (the core host in `host`, the controllers on).
+  **Not reached:** a provider's own cgroup in the deployment. The platform admits no release yet, so the deployment
+  runs no provider; that half waits for one. `rutent-prov`'s `module_cgroup` tests cover the providers' cgroups
+  meanwhile.
+- Green runs' ids: to be added when the row closes.
+
 ### Still to build
 
-- (1) `make --cgroup`, and the deployment workflow's delegated subtree.
 - (2) The reader host's jail probed under its own profile.
 - (3) `T-025-03`'s scan of the deployment's stores after a full run.

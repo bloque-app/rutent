@@ -104,6 +104,50 @@ fn deployments_processes_start_from_the_release_binaries_alone() {
     assert!(leads("reader-host", "rutent-reader-host"));
 }
 
+/// The cgroup v2 directory `pid` is in, by `/proc/PID/cgroup`, on the usual mount.
+fn cgroup_of(pid: u32) -> PathBuf {
+    let text =
+        std::fs::read_to_string(format!("/proc/{pid}/cgroup")).expect("the process's cgroup");
+    let path = text
+        .lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .expect("a cgroup v2 line");
+    PathBuf::from("/sys/fs/cgroup").join(path.trim_start_matches('/'))
+}
+
+/// The core host runs in a cgroup of its own under the subtree the deployment's workflow delegated (`make --cgroup`,
+/// `T-030-10`), and the subtree turns the memory, cpu and pids controllers on for its children. The providers' own
+/// cgroups are not reached here: the platform admits no release yet, so this deployment runs no provider. The row's
+/// provider half waits for a deployment that runs one (`rutent-prov`'s `module_cgroup` tests cover it meanwhile).
+// verifies: NFR-3
+#[test]
+fn core_host_runs_in_a_cgroup_under_the_delegated_subtree() {
+    let deployment = Deployment::from_env();
+    deployment.up();
+    let live = deployment.live_processes();
+    let (_, host) = live
+        .iter()
+        .find(|(name, _)| name == "core-host")
+        .expect("core-host isn't running");
+    let host_cgroup = cgroup_of(*host);
+    assert_eq!(
+        host_cgroup.file_name().and_then(|f| f.to_str()),
+        Some("host"),
+        "the core host isn't in the leaf `host` of a delegated subtree: {}",
+        host_cgroup.display()
+    );
+    let root = host_cgroup.parent().expect("a subtree");
+    let controls =
+        std::fs::read_to_string(root.join("cgroup.subtree_control")).expect("its controllers");
+    for controller in ["memory", "cpu", "pids"] {
+        assert!(
+            controls.split_whitespace().any(|c| c == controller),
+            "the subtree {} doesn't turn {controller} on: {controls}",
+            root.display()
+        );
+    }
+}
+
 /// The names of the dependencies a manifest's `[dependencies]`, `[dev-dependencies]` and `[build-dependencies]`
 /// tables name.
 fn dependencies(manifest: &str) -> Vec<String> {
