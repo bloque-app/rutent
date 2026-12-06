@@ -7,7 +7,15 @@
 
 use rutent_deployment_bdd::Deployment;
 
-// verifies: REQ-MDL-3, REQ-CAT-23, REQ-OPS-4
+fn held(deployment: &Deployment, acceptance: &str) -> bool {
+    let permission = deployment.grant_the_trail();
+    deployment
+        .read_the_trail(&permission)
+        .iter()
+        .any(|entry| entry.to_string().contains(acceptance))
+}
+
+// verifies: REQ-OPS-4
 #[test]
 fn simulated_reserve_is_granted_admitted_and_accepted_over_the_transport_and_survives_a_restart() {
     let deployment = Deployment::from_env();
@@ -36,6 +44,14 @@ fn simulated_reserve_is_granted_admitted_and_accepted_over_the_transport_and_sur
     assert!(admitted["done"].is_object(), "the admission: {admitted}");
     let accepted = reserve.accept("1.0.0");
     assert!(accepted["done"].is_string(), "the acceptance: {accepted}");
+    let acceptance = accepted["done"]
+        .as_str()
+        .expect("the acceptance")
+        .to_owned();
+    assert!(
+        held(&deployment, &acceptance),
+        "the acceptance isn't in the trail before the restart"
+    );
 
     // The core host starts again on the log that holds the grant, the advertisement, the admission and the acceptance:
     // every accepted release is admitted again at start (`T-030-16`), which fails the start if one can't be.
@@ -45,5 +61,9 @@ fn simulated_reserve_is_granted_admitted_and_accepted_over_the_transport_and_sur
     assert!(
         deployment.transport_listens(),
         "the core host didn't come back on a log holding an accepted release"
+    );
+    assert!(
+        held(&deployment, &acceptance),
+        "the acceptance {acceptance} is not in the trail after the restart"
     );
 }

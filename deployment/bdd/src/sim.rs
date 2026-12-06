@@ -74,11 +74,17 @@ fn from_base64url(text: &str) -> Vec<u8> {
 
 /// A time `ahead` seconds from now, as the contracts write one: `YYYY-MM-DDTHH:MM:SSZ`.
 fn now_and(ahead: u64) -> String {
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("the clock")
-        .as_secs()
-        + ahead;
+    civil(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock")
+            .as_secs()
+            + ahead,
+    )
+}
+
+/// The second `seconds` after 1970-01-01T00:00:00Z, as the contracts write one.
+fn civil(seconds: u64) -> String {
     let (days, rest) = (
         i64::try_from(seconds / 86_400).expect("days"),
         seconds % 86_400,
@@ -279,7 +285,7 @@ impl Sim<'_> {
                 "bond": { "asset": "COP", "amount": 1_000_000, "held_by": "escrow-holder" },
                 "ceiling": 500_000,
                 "checked_by": "operator-login",
-                "checked_at": "2026-12-04T09:00:00Z",
+                "checked_at": now_and(0),
             },
         })
     }
@@ -426,5 +432,18 @@ impl Sim<'_> {
                 "accept": { "version": version, "statement_key": self.statement_key },
             } }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::civil;
+
+    #[test]
+    fn a_second_is_written_as_its_utc_date_and_time() {
+        assert_eq!(civil(0), "1970-01-01T00:00:00Z");
+        assert_eq!(civil(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(civil(1_785_000_000), "2026-07-25T17:20:00Z");
+        assert_eq!(civil(4_070_908_799), "2098-12-31T23:59:59Z");
     }
 }
