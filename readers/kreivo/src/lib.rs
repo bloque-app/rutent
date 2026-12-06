@@ -10,6 +10,7 @@
 
 pub mod address;
 pub mod client;
+pub mod events;
 pub mod link;
 pub mod movement;
 pub mod pins;

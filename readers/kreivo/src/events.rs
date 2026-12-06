@@ -1,0 +1,273 @@
+//! Decoding a finalised block's transfers (`T-031-02` part 8): the block's `System.Events` and its extrinsics, read
+//! with the pinned metadata, give the [`Transfer`]s the matching rules ([`crate::movement`]) work over.
+//!
+//! What it reads is exactly `Assets.Transferred { asset_id, from, to, amount }`, found by name in the metadata that
+//! start-up pinned by hash, so the decoding can only ever run on the metadata it was written against. An asset is a
+//! local one (`Here(n)`, spelled `n`); an asset of any other location has no spelling here and its transfers are not
+//! read, so they never match a question about a local asset. A transfer's transaction is its extrinsic's hash,
+//! `blake2b-256` of the extrinsic's bytes as the block body carries them, length prefix included.
+//!
+//! The position of a transfer is its event's index among **all** the events of its extrinsic (the contract's "own
+//! logs"); its movement id is the block's number, its extrinsic's index and its event's index among all the block's
+//! events ([`crate::movement::movement_id`]).
+
+use blake2_rfc::blake2b::blake2b;
+use frame_metadata::{RuntimeMetadata, RuntimeMetadataPrefixed};
+use parity_scale_codec::Decode;
+use rutent_contracts::router_api::{Amount, Id};
+use scale_info::{PortableRegistry, TypeDef};
+use scale_value::{Composite, Primitive, Value, ValueDef};
+
+use crate::address;
+use crate::movement::{Transfer, movement_id};
+
+/// Why a block's events could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// The metadata is not one this decoding is written for.
+    Metadata(String),
+    /// The events (or the block) are not what the metadata says they are.
+    Events(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Metadata(why) => write!(f, "the metadata is not readable for transfers: {why}"),
+            Error::Events(why) => write!(f, "the block's events are not readable: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Where transfers sit in the pinned metadata.
+pub struct Layout {
+    registry: PortableRegistry,
+    /// The type of `System.Events`: a sequence of event records.
+    events: u32,
+}
+
+impl Layout {
+    /// Reads the layout out of the metadata's raw bytes (what `state_getMetadata` gives): version 14, with a `System`
+    /// pallet whose `Events` storage names the event records' type, and an `Assets` pallet whose events include
+    /// `Transferred` with the four fields read here.
+    pub fn from_metadata(bytes: &[u8]) -> Result<Self, Error> {
+        let bad = |why: &str| Error::Metadata(why.to_owned());
+        let prefixed = RuntimeMetadataPrefixed::decode(&mut &bytes[..])
+            .map_err(|e| Error::Metadata(format!("{e}")))?;
+        let RuntimeMetadata::V14(metadata) = prefixed.1 else {
+            return Err(bad("not version 14"));
+        };
+        let system = metadata
+            .pallets
+            .iter()
+            .find(|p| p.name == "System")
+            .ok_or_else(|| bad("no System pallet"))?;
+        let events = system
+            .storage
+            .as_ref()
+            .and_then(|s| s.entries.iter().find(|e| e.name == "Events"))
+            .ok_or_else(|| bad("no System.Events storage"))?;
+        let frame_metadata::v14::StorageEntryType::Plain(ty) = &events.ty else {
+            return Err(bad("System.Events is not a plain value"));
+        };
+        let events = ty.id;
+        let assets = metadata
+            .pallets
+            .iter()
+            .find(|p| p.name == "Assets")
+            .and_then(|p| p.event.as_ref())
+            .ok_or_else(|| bad("no Assets events"))?;
+        let TypeDef::Variant(variants) = &metadata
+            .types
+            .resolve(assets.ty.id)
+            .ok_or_else(|| bad("Assets events type missing"))?
+            .type_def
+        else {
+            return Err(bad("Assets events are not a variant"));
+        };
+        let transferred = variants
+            .variants
+            .iter()
+            .find(|v| v.name == "Transferred")
+            .ok_or_else(|| bad("no Assets.Transferred"))?;
+        let names: Vec<_> = transferred
+            .fields
+            .iter()
+            .map(|f| f.name.as_deref().unwrap_or(""))
+            .collect();
+        if names != ["asset_id", "from", "to", "amount"] {
+            return Err(Error::Metadata(format!(
+                "Assets.Transferred has fields {names:?}"
+            )));
+        }
+        Ok(Layout {
+            registry: metadata.types,
+            events,
+        })
+    }
+
+    /// The transfers of a finalised block: `events` is the raw value of `System.Events` at that block, `extrinsics` the
+    /// block body's extrinsics as it carries them (each its own bytes). They come in the network's order.
+    pub fn transfers(
+        &self,
+        block: u64,
+        events: &[u8],
+        extrinsics: &[Vec<u8>],
+    ) -> Result<Vec<Transfer>, Error> {
+        let bad = |why: String| Error::Events(why);
+        let mut cursor = events;
+        let records = scale_value::scale::decode_as_type(&mut cursor, self.events, &self.registry)
+            .map_err(|e| bad(format!("{e}")))?;
+        if !cursor.is_empty() {
+            return Err(bad("bytes left after the events".to_owned()));
+        }
+        let ValueDef::Composite(Composite::Unnamed(records)) = records.value else {
+            return Err(bad("the events are not a sequence".to_owned()));
+        };
+        let mut seen_in_extrinsic: Vec<u32> = vec![0; extrinsics.len()];
+        let mut out = Vec::new();
+        for (index, record) in records.iter().enumerate() {
+            let index = u32::try_from(index).map_err(|_| bad("too many events".to_owned()))?;
+            let phase =
+                field(record, "phase").ok_or_else(|| bad("an event without a phase".to_owned()))?;
+            let ValueDef::Variant(phase) = &phase.value else {
+                return Err(bad("a phase is not a variant".to_owned()));
+            };
+            if phase.name != "ApplyExtrinsic" {
+                continue;
+            }
+            let extrinsic = first_u128(&phase.values)
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| bad("an extrinsic phase without its index".to_owned()))?;
+            let slot = seen_in_extrinsic
+                .get_mut(extrinsic as usize)
+                .ok_or_else(
+                    || bad("an event of an extrinsic the block does not have".to_owned()),
+                )?;
+            let position = *slot;
+            *slot += 1;
+            let event = field(record, "event")
+                .ok_or_else(|| bad("a record without its event".to_owned()))?;
+            let Some(transferred) = transferred_of(event) else {
+                continue;
+            };
+            let Some(transfer) = transfer_of(
+                transferred,
+                block,
+                extrinsic,
+                index,
+                position,
+                &extrinsics[extrinsic as usize],
+            ) else {
+                continue;
+            };
+            out.push(transfer);
+        }
+        Ok(out)
+    }
+}
+
+/// The named field of a composite value.
+fn field<'a, T>(value: &'a Value<T>, name: &str) -> Option<&'a Value<T>> {
+    match &value.value {
+        ValueDef::Composite(Composite::Named(fields)) => {
+            fields.iter().find(|(n, _)| n == name).map(|(_, v)| v)
+        }
+        _ => None,
+    }
+}
+
+fn first_u128<T>(values: &Composite<T>) -> Option<u128> {
+    match values {
+        Composite::Unnamed(v) => match &v.first()?.value {
+            ValueDef::Primitive(Primitive::U128(n)) => Some(*n),
+            _ => None,
+        },
+        Composite::Named(_) => None,
+    }
+}
+
+fn u128_of<T>(value: &Value<T>) -> Option<u128> {
+    match &value.value {
+        ValueDef::Primitive(Primitive::U128(n)) => Some(*n),
+        _ => None,
+    }
+}
+
+/// The fields of an `Assets.Transferred` event, if the runtime event is one.
+fn transferred_of<T>(event: &Value<T>) -> Option<&Composite<T>> {
+    let ValueDef::Variant(pallet) = &event.value else {
+        return None;
+    };
+    if pallet.name != "Assets" {
+        return None;
+    }
+    let Composite::Unnamed(inner) = &pallet.values else {
+        return None;
+    };
+    let ValueDef::Variant(variant) = &inner.first()?.value else {
+        return None;
+    };
+    (variant.name == "Transferred").then_some(&variant.values)
+}
+
+/// The 32 bytes of an account id value (a composite of one composite of bytes, or of bytes).
+fn account_of<T>(value: &Value<T>) -> Option<[u8; 32]> {
+    let ValueDef::Composite(Composite::Unnamed(items)) = &value.value else {
+        return None;
+    };
+    if let [inner] = items.as_slice() {
+        return account_of(inner);
+    }
+    let bytes: Option<Vec<u8>> = items
+        .iter()
+        .map(|b| u128_of(b).and_then(|n| u8::try_from(n).ok()))
+        .collect();
+    bytes?.try_into().ok()
+}
+
+/// An asset's spelling: `n` for the local asset `Here(n)`; none for another location.
+fn asset_of<T>(value: &Value<T>) -> Option<Id> {
+    let ValueDef::Variant(location) = &value.value else {
+        return None;
+    };
+    if location.name != "Here" {
+        return None;
+    }
+    Id::new(first_u128(&location.values)?.to_string())
+}
+
+fn transfer_of<T>(
+    fields: &Composite<T>,
+    block: u64,
+    extrinsic: u32,
+    event: u32,
+    position: u32,
+    bytes: &[u8],
+) -> Option<Transfer> {
+    let Composite::Named(fields) = fields else {
+        return None;
+    };
+    let get = |name: &str| fields.iter().find(|(n, _)| n == name).map(|(_, v)| v);
+    Some(Transfer {
+        id: movement_id(block, extrinsic, event)?,
+        transaction: transaction_hash(bytes),
+        position,
+        asset: asset_of(get("asset_id")?)?,
+        amount: Amount::new(u128_of(get("amount")?)?.to_string())?,
+        from: Id::new(address::encode(&account_of(get("from")?)?))?,
+        to: Id::new(address::encode(&account_of(get("to")?)?))?,
+    })
+}
+
+/// An extrinsic's hash: `0x` and the lower-case hex of `blake2b-256` over its bytes as the block body carries them.
+pub fn transaction_hash(extrinsic: &[u8]) -> String {
+    let digest = blake2b(32, &[], extrinsic);
+    let mut text = String::from("0x");
+    for byte in digest.as_bytes() {
+        text.push_str(&format!("{byte:02x}"));
+    }
+    text
+}

@@ -32,6 +32,10 @@ futures-lite = "2"
 rand = "0.8"
 blake2-rfc = "0.2"
 bs58 = "0.5"
+frame-metadata = { version = "23", features = ["current", "decode"] }
+parity-scale-codec = { version = "3", features = ["derive"] }
+scale-value = "0.18.2"
+scale-info = { version = "2.11.6", default-features = false, features = ["std"] }
 
 # A workspace of its own, so rutent's root lock never sees smoldot.
 [workspace]
