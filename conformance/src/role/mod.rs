@@ -163,6 +163,13 @@ pub trait RoleHarness: RoleProvider {
         false
     }
 
+    /// Forgets `session`, which [`RoleHarness::open_session`] told it of: it answers in it no more. False where the
+    /// provider holds no sessions.
+    fn close_session(&mut self, session: &str) -> bool {
+        let _ = session;
+        false
+    }
+
     /// Makes the provider's next real operation end with outcome unknown.
     fn force_outcome_unknown(&mut self) -> bool {
         false

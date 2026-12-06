@@ -14,6 +14,9 @@
 //!   `conflicting`, with nothing recorded. A Core that reopened holds a repeat to what the log and the operator's kept
 //!   statement of the order's inputs and needs hold.
 //!
+//! A session policy opens is handed to the catalogue's register of sessions at once, as the start hands it every one
+//! policy's register holds: a reserve's balance check is begun only in a session the catalogue holds.
+//!
 //! Each answer is 200 once Core is reached: the `intake` contract's `told`, or its `not_told` where Core told
 //! nothing.
 
@@ -226,6 +229,16 @@ impl CoreHost {
         let Ok(answer) = self.policy.clone().open_session(&request) else {
             return (503, refusal("policy couldn't be asked now: send it again"));
         };
+        // The session opened is handed to the catalogue's register of sessions, as the start hands it each one policy's
+        // register holds (`T-030-16`, part 4a): a reserve's balance check, the withdrawal dry run an order's quote asks
+        // in the order's session among them, is begun only in a session the catalogue holds, and refused otherwise.
+        if matches!(answer.outcome, SessionOutcome::Opened { .. }) {
+            self.policy
+                .engine()
+                .borrow()
+                .register()
+                .open_in(&mut self.catalogue);
+        }
         let told = match answer.outcome {
             SessionOutcome::Opened {
                 session,

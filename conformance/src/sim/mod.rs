@@ -885,6 +885,8 @@ pub struct Simulated {
     seen: BTreeSet<String>,
     /// The entries its books hold, in order: what a rebuild replays.
     log: Vec<Entry>,
+    /// The sessions the world named, which it was told of ([`Simulated::open_sessions`]).
+    opened: BTreeSet<String>,
 }
 
 impl Simulated {
@@ -898,6 +900,7 @@ impl Simulated {
             applied: 0,
             seen: BTreeSet::new(),
             log: Vec::new(),
+            opened: BTreeSet::new(),
         }
     }
 
@@ -911,7 +914,38 @@ impl Simulated {
     pub fn open_sessions(&mut self, sessions: &[String]) {
         for session in sessions {
             self.provider.open_session(session);
+            self.opened.insert(session.clone());
         }
+    }
+
+    /// Answers `operation` as `behaviour` says ([`Simulated::answer`]), the holder's register standing as the world
+    /// holds it: `sessions`, the sessions it issued, which the provider is told of first.
+    ///
+    /// Where the world names no session, as a production world, such as the core host's, holds no such state
+    /// (`T-030-16`, the engineer's ruling item 11), a withdrawal's session is taken as the holder's for that operation
+    /// only: the provider is told of it, answers, and forgets it, so nothing is kept between operations. A withdrawal
+    /// that names no session is answered as before, its dry run refused; and where the world names sessions, a session
+    /// it doesn't name is another session, refused as the role suite's probe expects (`REQ-CAT-4`).
+    pub fn answer_in(
+        &mut self,
+        operation: &Statement<Operation>,
+        behaviour: &Behaviour,
+        sessions: &[String],
+    ) -> Answer {
+        self.open_sessions(sessions);
+        let taken = match &operation.statement {
+            Operation::Withdrawal(w) if sessions.is_empty() => w.session.clone(),
+            _ => None,
+        }
+        .filter(|session| *session != self.context.session && !self.opened.contains(session));
+        if let Some(session) = &taken {
+            self.provider.open_session(session);
+        }
+        let answer = self.answer(operation, behaviour);
+        if let Some(session) = &taken {
+            self.provider.close_session(session);
+        }
+        answer
     }
 
     /// Its advertisement, as the stand-in signs it.
@@ -984,6 +1018,7 @@ impl Simulated {
         self.provider = self.spec.make(&self.context);
         self.seen.clear();
         self.log.clear();
+        self.opened.clear();
         for entry in entries {
             self.answer(&entry.operation, &entry.behaviour);
         }
@@ -1130,6 +1165,7 @@ impl Simulated {
             deliver(&mut body, behaviour.delivery);
         }
         show_fault(&mut body, behaviour.fault);
+        valid_from_the_question(&mut body, &operation.made_at);
         if let Some(fee) = &behaviour.terms {
             self.hand_back_terms(operation, &mut body, fee);
         }
@@ -1514,6 +1550,25 @@ fn later_by(time: &str, seconds: u64) -> Option<String> {
         rest % 3_600 / 60,
         rest % 60
     ))
+}
+
+/// How long a dry run's answer holds from its question, where the stand-in's own fixed validity has passed by then.
+pub const DRY_RUN_VALID_SECONDS: u64 = 3_600;
+
+/// Holds a dry run's answer valid from its question (`T-030-16`, part 4a): the stand-ins state a fixed `valid_until`,
+/// which a question asked after it, on a deployment's own clock rather than a scenario's, would find already passed, and
+/// no quote could be made from it. Where the answer's validity ends before `asked`, the question's time, it ends
+/// [`DRY_RUN_VALID_SECONDS`] after it; a question asked before the fixed time, as every scenario's is, keeps it.
+fn valid_from_the_question(body: &mut Value, asked: &str) {
+    let Some(valid_until) = body["outcome"]["valid_until"].as_str() else {
+        return;
+    };
+    if let (Some(until), Some(at)) = (seconds_of(valid_until), seconds_of(asked))
+        && until < at
+        && let Some(later) = later_by(asked, DRY_RUN_VALID_SECONDS)
+    {
+        body["outcome"]["valid_until"] = later.into();
+    }
 }
 
 /// `amount` less `bps` basis points of it, where it is a number.

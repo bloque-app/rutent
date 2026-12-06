@@ -342,6 +342,9 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             "executables": plan.bin,
             "record": at("platform.record"),
             "deadline_ms": 5000,
+            // The most a module's answer may carry, a mebibyte (`T-030-16`, part 4a): the platform's own default passes
+            // none.
+            "output_limit_bytes": 1_048_576,
             "staging": { "staged": {
                 "share_percent": 25, "window_seconds": 3600, "minimum_operations": 20,
             } },

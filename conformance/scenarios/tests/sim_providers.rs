@@ -636,6 +636,42 @@ fn a_reserve_confirms_a_reversal_through_the_platform_only_when_scripted_to() {
     assert_eq!(again["outcome"]["status"], "confirmed");
 }
 
+/// A simulated provider whose world names no deployment takes the one its operation's envelope names (`T-030-16`, the
+/// engineer's ruling item 10): what it nests in its answer is in that deployment. The platform's signer still refuses
+/// a nested statement for another deployment than the platform's: a verifier asked under another deployment gets its
+/// judgement signed by no one (malformed output), and one asked under the platform's own is answered and signed.
+// verifies: REQ-PRT-1, THR-8
+#[test]
+fn nested_statement_for_another_deployment_than_the_platforms_is_refused_where_the_world_names_none()
+ {
+    let mut fleet = fleet_of(&[Spec::of(Role::Verifier, "sim-verifier")]);
+    fleet
+        .world()
+        .forget_state("sim-verifier", rutent_conformance::sim::DEPLOYMENT_KEY);
+    let ask = |context: &SuiteContext| {
+        operation(
+            context,
+            json!({
+                "kind": "judgement",
+                "provider": "sim-verifier",
+                "subject": context.subject,
+                "class": "kyc.natural_person",
+            }),
+        )
+    };
+    let mut elsewhere = SuiteContext::default();
+    elsewhere.deployment.name = "another-deployment".into();
+    // A fresh process each time, so the provider is built from the first operation it is handed.
+    assert!(fleet.platform.restart("sim-verifier"));
+    match fleet.handle("sim-verifier", &ask(&elsewhere)) {
+        Handled::Refused(PlatformRefusal::MalformedOutput) => {}
+        other => panic!("another deployment's judgement was signed: {other:?}"),
+    }
+    assert!(fleet.platform.restart("sim-verifier"));
+    let own = answered(fleet.handle("sim-verifier", &ask(&SuiteContext::default())));
+    assert_eq!(own["outcome"]["status"], "judged", "{own}");
+}
+
 // verifies: DEC-24, REQ-ORD-41
 #[test]
 fn two_private_nodes_each_record_their_inner_segments() {
