@@ -88,7 +88,7 @@ fn frames(items: &[ToReader]) -> Vec<u8> {
     bytes
 }
 
-fn run(input: Vec<u8>, node: Fake, now: i64) -> Vec<FromReader> {
+fn run(input: Vec<u8>, node: Fake, now: Option<i64>) -> Vec<FromReader> {
     let sink = Sink::default();
     serve(Cursor::new(input), sink.clone(), now, |_, _| Ok(node)).unwrap();
     read_all(&sink)
@@ -134,7 +134,7 @@ fn a_reader_whose_metadata_is_not_the_pinned_one_refuses_every_question() {
         start(&pinned_genesis(), TrustRule::LightClient(NoDetail {})),
         question(1, network_rules()),
     ]);
-    let out = run(input, good_node(), now());
+    let out = run(input, good_node(), Some(now()));
     assert!(!out.iter().any(|f| matches!(f, FromReader::Checked { .. })));
     let logged: Vec<_> = out
         .iter()
@@ -160,7 +160,7 @@ fn a_reader_on_another_chain_refuses_before_it_reads_metadata() {
         genesis: format!("0x{}", "ab".repeat(32)),
         metadata: Vec::new(),
     };
-    let out = run(input, node, now());
+    let out = run(input, node, Some(now()));
     assert_eq!(why(answers(&out)[0]), "wrong_network");
 }
 
@@ -176,7 +176,7 @@ fn a_host_that_names_another_genesis_is_refused_without_starting_the_client() {
     serve(
         Cursor::new(input),
         sink.clone(),
-        now(),
+        Some(now()),
         |_, _| -> Result<Fake, String> { panic!("the client must not start") },
     )
     .unwrap();
@@ -203,7 +203,7 @@ fn a_checked_reader_answers_its_rules_and_reads_no_movement_yet() {
     serve_expecting(
         Cursor::new(input),
         sink.clone(),
-        now(),
+        Some(now()),
         |e| rutent_reader_kreivo::startup::Expected {
             metadata_sha256: hash,
             ..e
@@ -231,7 +231,7 @@ fn a_stale_checkpoint_refuses() {
         start(&pinned_genesis(), TrustRule::LightClient(NoDetail {})),
         question(1, network_rules()),
     ]);
-    let out = run(input, good_node(), made + 90 * 86_400);
+    let out = run(input, good_node(), Some(made + 90 * 86_400));
     assert_eq!(why(answers(&out)[0]), "pins_stale");
 }
 
@@ -243,8 +243,27 @@ fn a_first_frame_that_is_not_a_start_is_an_error() {
     let result = serve(
         Cursor::new(input),
         sink,
-        now(),
+        Some(now()),
         |_, _| -> Result<Fake, String> { panic!("no client") },
     );
     assert!(result.is_err());
+}
+
+// verifies: DEC-28
+#[test]
+fn a_clock_that_cannot_be_read_or_is_before_the_checkpoint_refuses() {
+    let pins = pins::parse(PINS).unwrap();
+    let made = pins.iter().filter_map(|p| p.checkpoint_at).max().unwrap();
+    for (clock, label) in [
+        (None, "clock_unreadable"),
+        (Some(0), "clock_wrong"),
+        (Some(made - 1), "clock_wrong"),
+    ] {
+        let input = frames(&[
+            start(&pinned_genesis(), TrustRule::LightClient(NoDetail {})),
+            question(1, network_rules()),
+        ]);
+        let out = run(input, good_node(), clock);
+        assert_eq!(why(answers(&out)[0]), label, "{clock:?}");
+    }
 }

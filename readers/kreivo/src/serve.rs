@@ -60,11 +60,20 @@ fn refusal_of(refusal: &Refusal) -> (&'static str, String) {
     (label, refusal.to_string())
 }
 
-/// The checks that need no node: the host's start against what the reader is. `now` is seconds since the epoch.
-fn precheck(start: &Start, now: i64) -> Result<Expected, (&'static str, String)> {
+/// The checks that need no node: the host's start against what the reader is. `now` is seconds since the epoch, or
+/// `None` where the clock couldn't be read.
+fn precheck(start: &Start, now: Option<i64>) -> Result<Expected, (&'static str, String)> {
     let pins = pins::parse(PINS).map_err(|e| ("pins_invalid", e.to_string()))?;
     pins::verify_compiled_in().map_err(|e| ("pins_invalid", e.to_string()))?;
-    pins::check_age(&pins, now).map_err(|e| ("pins_stale", e.to_string()))?;
+    // A clock that can't be read is a refusal, never a pass: the checkpoint's age can't be told without it.
+    let now = now.ok_or((
+        "clock_unreadable",
+        "the system clock could not be read".to_owned(),
+    ))?;
+    pins::check_age(&pins, now).map_err(|e| match e {
+        pins::PinError::ClockBeforeCheckpoint { .. } => ("clock_wrong", e.to_string()),
+        other => ("pins_stale", other.to_string()),
+    })?;
     if !matches!(start.trust, TrustRule::LightClient(_)) {
         return Err((
             "wrong_trust_rule",
@@ -121,12 +130,12 @@ fn answer_to(
 }
 
 /// Serves the host on `input` and `output`. `boot` starts the light client (or a fake) once the host's start is in and
-/// the link is being read; `now` is the clock in seconds since the epoch. Returns when the host's end of the wire is
+/// the link is being read; `now` is the clock in seconds since the epoch, `None` if it couldn't be read. Returns when the host's end of the wire is
 /// gone, or at once with an error if the first frame is not a `Start`.
 pub fn serve<N: Node>(
     input: impl Read + Send + 'static,
     output: impl Write + Send + 'static,
-    now: i64,
+    now: Option<i64>,
     boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
 ) -> io::Result<()> {
     serve_expecting(input, output, now, |expected| expected, boot)
@@ -137,7 +146,7 @@ pub fn serve<N: Node>(
 pub fn serve_expecting<N: Node>(
     mut input: impl Read + Send + 'static,
     output: impl Write + Send + 'static,
-    now: i64,
+    now: Option<i64>,
     adjust: impl FnOnce(Expected) -> Expected,
     boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
 ) -> io::Result<()> {
@@ -166,6 +175,8 @@ pub fn serve_expecting<N: Node>(
         }
     };
     let link = Link::new(output);
+    // Unbounded, and bounded in fact: the host holds every question until `Checked` and hands over one at a time
+    // (`worker.rs`, "ready"), so at most one is ever queued here.
     let (questions, asked) = mpsc::channel::<ReaderQuestion>();
     // Read the host from now on: the light client's start-up checks need its frames.
     let reading = {

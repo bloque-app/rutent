@@ -9,9 +9,11 @@ use rutent_reader_kreivo::platform::HostPlatform;
 use rutent_reader_kreivo::serve::serve;
 
 fn main() -> std::process::ExitCode {
+    // An unreadable clock is `None`, which the reader refuses on: never a stand-in time that passes the age check.
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok());
     let served = serve(std::io::stdin(), std::io::stdout(), now, |link, start| {
         let platform = HostPlatform::new(
             link,

@@ -105,8 +105,9 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
   movement's id is `<block number>-<extrinsic index>-<event index>`, in decimal, joined by dashes, the block being a
   finalised one and the event index counted among all the block's events (`readers/kreivo/src/movement.rs`,
   `movement_id`). Addresses are SS58 with Kreivo's prefix 2 and nothing else (`address.rs`); a transaction hash is `0x`
-  and 64 lower-case hex characters. A `log_position` counts every event of the extrinsic, transfers or not. The reader
-  answers a question in any other spelling unreadable, never "no movement".
+  and 64 lower-case hex characters. A `log_position` counts every event of the extrinsic, transfers or not. The wiring row, which
+  reads and decodes the transfers, refuses a question or a report in any other spelling (unreadable, never "no
+  movement") before it asks the matching rules.
 - **The EVM reader's matching.** By the reported transaction's receipt: the transfers of the asset among its own logs,
   to and from the addresses the question names, of at least the amount, or the one at the reported log position.
   Otherwise, the fallback, by `eth_getLogs` over the last 10,000 blocks, filtered by the token's contract and both
