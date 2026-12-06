@@ -92,6 +92,12 @@ struct Fake {
     broken: bool,
     /// Blocks from this number on are of another runtime.
     upgraded_at: Option<u64>,
+    /// How long each block takes to give.
+    delay: std::time::Duration,
+    /// Each bound the chain set on the node: `true` for one set, `false` for one lifted.
+    bounds: Vec<bool>,
+    /// How many blocks were given, counted where the test can read it while the fake is in `serve`.
+    seen: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Node for Fake {
@@ -126,7 +132,12 @@ impl Node for Fake {
         }
         Ok(hash_of(self.head))
     }
+    fn bound(&mut self, until: Option<std::time::Instant>) {
+        self.bounds.push(until.is_some());
+    }
     fn block(&mut self, hash: &str) -> Result<Block, String> {
+        std::thread::sleep(self.delay);
+        self.seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let block = self
             .blocks
             .get(hash)
@@ -166,6 +177,9 @@ fn chain(from: u64, to: u64) -> Fake {
         fetched: Vec::new(),
         broken: false,
         upgraded_at: None,
+        delay: std::time::Duration::ZERO,
+        bounds: Vec::new(),
+        seen: Arc::default(),
     }
 }
 
@@ -708,4 +722,108 @@ fn a_checked_reader_answers_movement_questions_from_the_blocks_it_reads() {
     assert_eq!(answers[1]["answer"]["movement"]["id"], "5-0-1");
     // A `to` that is not the one the transfer reached: the transaction is read, and holds no such movement.
     assert!(answers[2]["answer"]["movement"].is_null());
+}
+
+// verifies: DEC-28
+#[test]
+fn a_refresh_ends_within_its_time_and_keeps_what_it_read() {
+    let mut node = chain(0, 110);
+    node.delay = std::time::Duration::from_millis(20);
+    let mut chain = Chain::new(layout(), pinned_spec(), 100, 1000);
+    let began = std::time::Instant::now();
+    chain
+        .refresh_within(&mut node, std::time::Duration::from_millis(100))
+        .unwrap();
+    // About five blocks fit in 100 ms; certainly not all hundred.
+    assert!(began.elapsed() < std::time::Duration::from_secs(2));
+    assert!(
+        !node.fetched.is_empty() && node.fetched.len() < 20,
+        "{:?}",
+        node.fetched
+    );
+    assert!(chain.take_log().iter().any(|l| l.contains("out of time")));
+    // The node was bounded for the refresh and freed after it.
+    assert_eq!(node.bounds, vec![true, false]);
+    // What was read stays, and the next refresh goes on from there.
+    let first = node.fetched.len();
+    chain
+        .refresh_within(&mut node, std::time::Duration::from_millis(100))
+        .unwrap();
+    assert!(node.fetched.len() > first);
+    assert!(is_final(&status_of(110, &mut chain, &mut node)));
+}
+
+// verifies: DEC-28
+#[test]
+fn an_idle_reader_reads_new_blocks_on_its_timer() {
+    use rutent_contracts::provider_role::NoDetail;
+    use rutent_contracts::reader::{GenesisHash, NetworkIdentity, TrustRule};
+    use rutent_contracts::router_api::Version;
+    use rutent_reader_host::wire::{ToReader, write_frame};
+    use rutent_reader_kreivo::serve::{Settings, serve};
+    use std::sync::atomic::Ordering;
+
+    struct Feed(std::sync::mpsc::Receiver<Vec<u8>>, Cursor<Vec<u8>>);
+    impl std::io::Read for Feed {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            loop {
+                let n = self.1.read(out)?;
+                if n > 0 {
+                    return Ok(n);
+                }
+                match self.0.recv() {
+                    Ok(more) => self.1 = Cursor::new(more),
+                    Err(_) => return Ok(0),
+                }
+            }
+        }
+    }
+
+    let node = chain(0, 30);
+    let seen = node.seen.clone();
+    let genesis = Node::genesis_hash(&mut chain(0, 0)).unwrap();
+    let mut first = Vec::new();
+    write_frame(
+        &mut first,
+        &serde_json::to_vec(&ToReader::Start {
+            reader: Id::new("kreivo-reader").unwrap(),
+            network: Id::new("kreivo").unwrap(),
+            version: Version::new("0.1.0").unwrap(),
+            identity: NetworkIdentity::GenesisHash {
+                hash: GenesisHash::new(&genesis).unwrap(),
+            },
+            trust: TrustRule::LightClient(NoDetail {}),
+            light_client: None,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let pins = pins::parse(pins::PINS).unwrap();
+    let now = pins.iter().filter_map(|p| p.checkpoint_at).max().unwrap() + 86_400;
+    let settings = Settings {
+        refresh_every: std::time::Duration::from_millis(20),
+        ..Settings::new(Some(now))
+    };
+    let (feed, input) = std::sync::mpsc::channel();
+    let sink = Sink::default();
+    let served = std::thread::spawn(move || {
+        serve(
+            Feed(input, Cursor::new(Vec::new())),
+            sink,
+            &settings,
+            |_, _| Ok(node),
+        )
+    });
+    feed.send(first).unwrap();
+    // No question is asked, and the blocks are read all the same.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while seen.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    drop(feed);
+    served.join().unwrap().unwrap();
+    assert!(
+        seen.load(Ordering::SeqCst) > 0,
+        "no block was read while idle"
+    );
 }

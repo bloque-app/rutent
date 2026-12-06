@@ -23,6 +23,9 @@ pub trait Node {
     fn finalized_head(&mut self) -> Result<String, String> {
         Err("this node does not read blocks".to_owned())
     }
+    /// Bounds every call the node makes from now to `until` (`None` lifts the bound): a call that would run past it
+    /// fails instead. The reading of blocks is bounded this way, so a question is answered inside the host's hang limit.
+    fn bound(&mut self, _until: Option<std::time::Instant>) {}
     /// The runtime's `spec_version` at the block with the given hash, or why it could not say.
     fn spec_version(&mut self, _hash: &str) -> Result<u32, String> {
         Err("this node does not read blocks".to_owned())

@@ -133,8 +133,12 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
   at or just before the first block of the new runtime (`state_getRuntimeVersion` reports the code after the block ran, so the check may stop one block early, never late) (the window keeps the pinned runtime's blocks, and a node of the new runtime
   answers nothing it can't decode) until the reader is released against the new metadata. A head that runs more than 50
   blocks ahead between two questions restarts the window from the new head, which then fills again a budget at a time
-  (`window_filling` meanwhile). The walk ignores a question's deadline (a question is bounded by the 50-block budget
-  instead), and the binding of a block's header to its body and events rests on smoldot; both are to be checked in the
+  (`window_filling` meanwhile). A refresh is bounded in time as well as in blocks: `read::READ_TIME` (4 s, under the host's 10 s
+  hang limit) for one a question starts, with every call the node makes capped to what is left of it
+  (`Node::bound`), and `IDLE_READ_TIME` (1 s) for the one the reader runs every 60 s (`Settings::refresh_every`) while no
+  question is asked, so a long pause never leaves the window more than a refresh's reach behind. What is not read in
+  time is read by the next refresh, and until the window is full a search that finds nothing is `window_filling`. The
+  question's own deadline is not read, since the fixed bound is the tighter; and the binding of a block's header to its body and events rests on smoldot; both are to be checked in the
   live measurement, with `state_getRuntimeVersion` at old hashes, how far 50 blocks per question reaches against the
   200-block window, and the three round trips a block now costs (version, block, events). The hourly save waits at
   most 15 s for the client's database (`client::DATABASE_TIMEOUT`, to be set from the save's measured latency); the wait for the host's seal is the host's own
