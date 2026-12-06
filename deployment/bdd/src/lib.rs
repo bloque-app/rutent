@@ -11,6 +11,8 @@
 //! It is handed a run's `harness.json` and nothing else of it: the run's directory is named by `RUTENT_STANDALONE`.
 //! A test run without it fails: there is no deployment to pass against.
 
+pub mod sim;
+
 use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
