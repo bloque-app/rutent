@@ -1653,7 +1653,7 @@ impl Core {
     /// finds it up on a later tick.
     pub fn reader_host_comes_up_at(&mut self, address: std::net::SocketAddr) {
         self.readers
-            .set_host(crate::sim::readers::HOST_SETTING, address);
+            .put_host(crate::sim::readers::HOST_SETTING, address);
     }
 
     /// The endpoints the world serves its networks' readers.
