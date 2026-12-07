@@ -3,6 +3,10 @@
 //! checkpoint withheld from it shows as missing at its next run. The checker is handed what `audit-check` needs and no
 //! secret (`harness.json`'s `checker`); the appointment's own record is a later pull request's, and so is the customer's
 //! reading of it. Fails without a deployment.
+//!
+//! The deployment publishes a checkpoint every `CHECKPOINT_EVERY_SECONDS` of the standalone settings (five seconds), so
+//! three take fifteen seconds and a runner's slowness a little more: the wait for them is two minutes, and a timeout
+//! here reads as timing, the host not publishing, not as a finding of the checker's.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -102,8 +106,11 @@ fn audit_check(
         std::fs::write(&path, body).expect("the checker's copy");
         path
     };
-    let checkpoints = write("checkpoints.jsonl", lines(&kept.checkpoints, skipping));
-    let openings = write("openings.jsonl", lines(&kept.openings, None));
+    let checkpoints = write(
+        "checkpoints.jsonl",
+        lines(&kept.checkpoints, checkpoint_out),
+    );
+    let openings = write("openings.jsonl", lines(&kept.openings, opening_out));
     let output = Command::new(text(checker, "/program"))
         .args(["--history"])
         .arg(kept.dir.join("history.jsonl"))
@@ -138,7 +145,7 @@ fn appointed_checker_runs_audit_check_on_the_published_checkpoints() {
     let deployment = Deployment::from_env();
     deployment.up();
     let kept = received(&deployment, 3);
-    let (status, said) = audit_check(&deployment, &kept, None);
+    let (status, said) = audit_check(&deployment, &kept, Withheld::Nothing);
     forget(&kept.dir);
     assert_eq!(status, Some(0), "{said}");
     assert!(
@@ -161,11 +168,34 @@ fn checkpoint_withheld_from_the_checker_shows_as_missing_at_its_next_run() {
     let kept = received(&deployment, 3);
     // Not the first or the last published: a tick between two the checker holds.
     let (middle, _) = kept.checkpoints[1].clone();
-    let (status, said) = audit_check(&deployment, &kept, Some(middle));
+    let (status, said) = audit_check(&deployment, &kept, Withheld::Checkpoint(middle));
     forget(&kept.dir);
     assert_eq!(status, Some(1), "{said}");
     assert!(
         said.contains(&format!("Missing {{ from: {middle}, to: {middle} }}")),
+        "{said}"
+    );
+    assert!(
+        !said.contains("the history holds against every checkpoint"),
+        "{said}"
+    );
+}
+
+/// An opening the operator withheld from the checker shows at its next run too: a checkpoint held with no opening is
+/// reported for its tick (`NoOpening`), and the exit is 1. The openings are kept apart at the publication point, and a
+/// checker without one can not test the checkpoint against the history.
+// verifies: REQ-AUD-10, OBL-8
+#[test]
+fn opening_withheld_from_the_checker_shows_as_a_checkpoint_with_no_opening() {
+    let deployment = Deployment::from_env();
+    deployment.up();
+    let kept = received(&deployment, 3);
+    let (middle, _) = kept.openings[1].clone();
+    let (status, said) = audit_check(&deployment, &kept, Withheld::Opening(middle));
+    forget(&kept.dir);
+    assert_eq!(status, Some(1), "{said}");
+    assert!(
+        said.contains(&format!("NoOpening {{ tick: {middle} }}")),
         "{said}"
     );
     assert!(
