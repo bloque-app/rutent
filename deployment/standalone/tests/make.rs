@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use rutent_standalone::make::make;
 use rutent_standalone::run::{Plan, Ports, Run, StateMachine};
+use serde_json::Value;
 
 /// Every file under `dir`, with its text.
 fn files(dir: &Path) -> Vec<(PathBuf, String)> {
@@ -216,6 +217,24 @@ fn the_harness_hands_the_checker_the_log_copy_the_public_key_and_the_schedule() 
     assert!(
         checker["key"].as_str().is_some_and(|k| !k.is_empty()),
         "{checker}"
+    );
+    // The checker's tool is the checker's, never a process of the deployment: neither the supervisor's list nor the
+    // processes the harness is told it may control name it, so a later edit cannot quietly start it inside the run.
+    assert!(
+        rutent_standalone::run::PROCESSES
+            .iter()
+            .all(|process| !process.contains("audit-check")),
+        "audit-check is among the run's managed processes"
+    );
+    let named: Vec<&str> = harness["control"]["processes"]
+        .as_array()
+        .expect("the harness's processes")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        named.iter().all(|p| !p.contains("audit-check")),
+        "{named:?}"
     );
     let seeds = json("secrets/seeds.json");
     for (_, seed) in seeds.as_object().expect("the seeds") {
