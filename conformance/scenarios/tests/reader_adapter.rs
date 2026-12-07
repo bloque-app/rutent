@@ -505,12 +505,18 @@ fn reader_answer_not_signed_by_the_catalogued_reader_is_refused() {
         &Plan::everywhere(&listed, "unlisted-key"),
     );
     let (_, read) = readers.ask(&bank, Asked::NetworkRules(NoDetail {}));
-    assert_eq!(read, Read::Unreadable(Unreadable::NotSigned));
+    assert_eq!(
+        read,
+        Read::Unreadable(Unreadable::NotSigned),
+        "the reader host's own start (its stderr is in this run's output above)"
+    );
     // The deployment's own host signing so: Core's start-up check refuses it, and the network doesn't start.
     core.plant_readers(&Plan::everywhere(&listed, "unlisted-key"));
     assert_eq!(
         core.readers().standing(&bank),
-        Standing::NotStarted(NotStarted::Unread(Unreadable::NotSigned))
+        Standing::NotStarted(NotStarted::Unread(Unreadable::NotSigned)),
+        "{}",
+        reader_standings(&core)
     );
     core.plant_readers(&Plan::default());
     assert_eq!(core.readers().standing(&bank), Standing::Started);
@@ -552,7 +558,12 @@ fn unreadable_reader_settles_nothing_and_grades_nothing_down() {
     // The bank's reader answers its rules, so the route is taken and the withdrawal handed over, but can't stand behind
     // any movement: every movement it is asked of is unreadable.
     core.plant_readers(&Plan::everywhere(&listed, "unread-movements"));
-    assert_eq!(core.readers().standing(&bank()), Standing::Started);
+    assert_eq!(
+        core.readers().standing(&bank()),
+        Standing::Started,
+        "{}",
+        reader_standings(&core)
+    );
     let (order, _) = run(&mut core, within("req-1", &session, AMOUNT, RESERVE, OTHER));
     assert_ne!(after_ticks(&mut core, &order, 3), OrderState::Complete);
     let evidence = evidence_of(&core, &order);
@@ -592,7 +603,7 @@ fn final_deposit_to_a_network_whose_reader_is_unreadable_is_not_routed_to() {
     // Core's own grading says so too: a deposit to it can't close.
     core.plant_readers(&Plan::default());
     let (_, told) = quoted_or_not(&mut core, within("req-2", &session, AMOUNT, RESERVE, OTHER));
-    assert!(is_quoted(&told), "{told:?}");
+    assert!(is_quoted(&told), "{told:?}; {}", reader_standings(&core));
 }
 
 // verifies: REQ-ORD-39
