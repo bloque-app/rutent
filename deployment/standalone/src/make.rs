@@ -40,6 +40,11 @@ pub const SIM_READER: &str = "sim-reader";
 pub const SIM_PEER_PUBLIC: &str = "203.0.113.7";
 /// The network's p2p port, which the reader's rule names.
 pub const SIM_PEER_PORT: u16 = 30333;
+
+/// The host name the sim reserve's outside part posts a movement to: its network's chain (`T-030-02`).
+pub fn sim_chain_host() -> String {
+    format!("{SIM_NETWORK}.chain.example")
+}
 /// The EVM reader a CI run lists (`T-030-07`, `--listed-reader invalid-evm-pool`): `T-031-03`'s reader, its name.
 pub const EVM_READER: &str = "evm-reader";
 /// The network it reads, which Core lists.
@@ -172,6 +177,21 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         )?;
         write_secret(
             &run.path(&format!("secrets/{name}.key.pem")),
+            leaf.key_pem().as_bytes(),
+        )?;
+    }
+    // The sim chain's ingest, a test run's alone (`T-030-02`, `--sim-reader`): the guest posts https to the network's
+    // chain host, so the chain speaks TLS under a leaf for that name, which a CA of its own issues. That CA is the one the
+    // core host's test profile trusts besides the operator's (`platform.extra_ca`), and no other certificate is issued
+    // under it.
+    if plan.sim_reader.is_some() {
+        let chain_ca = ca::authority("sim chain CA", None)?;
+        write(&run.path("ca/sim-chain.pem"), chain_ca.certificate.pem())?;
+        let name = sim_chain_host();
+        let leaf = ca::leaf(&chain_ca, &[name.as_str()], &[])?;
+        write(&run.path("certs/sim-chain.pem"), leaf.certificate.pem())?;
+        write_secret(
+            &run.path("secrets/sim-chain.key.pem"),
             leaf.key_pem().as_bytes(),
         )?;
     }
@@ -590,6 +610,15 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 .ok_or("the permissions")?
                 .push(json!({ "acts": CALLERS[0].1, "permission": permission }));
         }
+    }
+    // A test run's core host is in the test profile, which alone admits the egress layer's name override and extra CA
+    // (`T-030-02`): the sim chain's host name goes to its ingest, and its CA is trusted besides the operator's. A run made
+    // without `--sim-reader` sets none of the three, and is a production-profile run.
+    if let Some(sim) = &plan.sim_reader {
+        settings["platform"]["profile"] = json!("test");
+        settings["platform"]["egress_names"] =
+            json!({ sim_chain_host(): sim.chain_ingest().to_string() });
+        settings["platform"]["extra_ca"] = json!(at("ca/sim-chain.pem"));
     }
     write(&run.path("settings.json"), pretty(&settings)?)?;
 
