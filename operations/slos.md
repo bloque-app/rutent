@@ -43,6 +43,14 @@ The figures behind them: `rutent_tick_length_seconds`, `rutent_tick_bound_second
 scrapes less often than the tick period (1 second by default) can miss one. Scrape at least once a period, or read the
 host's standard error, which names each signal when it is raised.
 
+**What is drilled for the copies' lag.** The evidence store's copy is drilled through the host's own file
+(`an_evidence_copy_that_cannot_be_written_is_in_the_hosts_own_file_until_it_catches_up`): the copy's directory can't be
+written, the store goes on, `EvidenceCopyBehind` is in the file on every tick the copy stays broken, and it clears when the
+copy takes a change again. The log's and the checkpoints' copies are files the host opens itself, with no seam to make
+their writes fail from a test of the host: their lag count and its alert are checked at the store (`Copied::behind`, in
+`core-audit`'s tests) and as numbers fed to the alert (`each_signal_the_host_keeps_crosses_its_own_alert`), and a
+deployment-level drill of them waits on such a seam.
+
 ## Still to come (the row stays partial)
 
 - Each replica's health and the journal's size; the cold store's share of its volume (`T-030-06`); checkpoint
