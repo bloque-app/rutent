@@ -1,0 +1,262 @@
+//! A test profile's name override for the egress layer (`T-030-02`, the engineer's ruling of 2026-12-07): a declared
+//! name that resolves to a stand-in address the egress layer's checks pass as public, which the dialer connects to the
+//! address it stands for. The stand-in is never dialled itself, since the dialer is built from the same map.
+//!
+//! This is a power only a test profile is given ([`crate::profile`]): a host reads it from its configuration, hands the
+//! profile its [`Power`](crate::profile::Power) before anything opens, and a production host refuses it at start. The
+//! egress layer's own checks still run on the stand-in as on any address: the declared addresses, the TLS check for
+//! the declared host against the roots (the run's own CA among them where the configuration adds it). Names are exact:
+//! no wildcard, no suffix, no empty name.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::num::NonZeroU16;
+use std::time::Duration;
+
+use rutent_contracts::module_interface::Host;
+
+use super::resolve::NameResolver;
+use super::tls::{Dialer, DirectDialer};
+
+/// The names a test profile maps, each to the address its connection goes to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NameMap {
+    /// Each exact name, the stand-in address it resolves to, and where that address is dialled.
+    entries: Vec<(String, IpAddr, SocketAddr)>,
+}
+
+/// Why a name map was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameMapRefused(pub String);
+
+impl core::fmt::Display for NameMapRefused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl core::error::Error for NameMapRefused {}
+
+/// The most names one map holds: each takes one stand-in address of a /24.
+const STANDIN: [u8; 3] = [93, 184, 230];
+
+/// The most names one map holds.
+const MAX_NAMES: usize = 250;
+
+impl NameMap {
+    /// The map of `names`, each an exact host name and where its connection is dialled.
+    ///
+    /// # Errors
+    ///
+    /// A name that is empty, holds a wildcard or a character a host name has no use for, begins or ends with a dot
+    /// (a bare suffix), or is not lower case; or more names than a map holds.
+    pub fn new(
+        names: impl IntoIterator<Item = (String, SocketAddr)>,
+    ) -> Result<Self, NameMapRefused> {
+        let mut entries: Vec<(String, IpAddr, SocketAddr)> = Vec::new();
+        for (name, to) in names {
+            check_name(&name)?;
+            if entries.iter().any(|(n, _, _)| *n == name) {
+                return Err(NameMapRefused(format!("{name} is mapped twice")));
+            }
+            let number = u8::try_from(entries.len() + 1)
+                .ok()
+                .filter(|n| usize::from(*n) <= MAX_NAMES)
+                .ok_or_else(|| NameMapRefused("more names than a map holds".to_owned()))?;
+            entries.push((
+                name,
+                IpAddr::V4(Ipv4Addr::new(STANDIN[0], STANDIN[1], STANDIN[2], number)),
+                to,
+            ));
+        }
+        Ok(NameMap { entries })
+    }
+
+    /// Whether it maps nothing.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Each name and the address its connection is dialled, as a profile's start line names them.
+    pub fn mapped(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .map(|(name, _, to)| format!("{name} -> {to}"))
+            .collect()
+    }
+
+    /// `inner`, answering a mapped name with its stand-in address and every other name as `inner` does.
+    pub fn resolver<R>(&self, inner: R) -> MappedNames<R> {
+        MappedNames {
+            inner,
+            entries: self
+                .entries
+                .iter()
+                .map(|(name, standin, _)| (name.clone(), *standin))
+                .collect(),
+        }
+    }
+
+    /// A dialer that connects each stand-in address to the address it stands for and every other address directly.
+    pub fn dialer(&self) -> MappedDialer {
+        MappedDialer {
+            entries: self
+                .entries
+                .iter()
+                .map(|(_, standin, to)| (*standin, *to))
+                .collect(),
+        }
+    }
+}
+
+fn check_name(name: &str) -> Result<(), NameMapRefused> {
+    let refused = |why: &str| Err(NameMapRefused(format!("the name {name:?} {why}")));
+    if name.is_empty() {
+        return refused("is empty");
+    }
+    if name.starts_with('.') || name.ends_with('.') {
+        return refused("is a bare suffix");
+    }
+    if name.contains('*') {
+        return refused("holds a wildcard");
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+    {
+        return refused("is not an exact lower-case host name");
+    }
+    Ok(())
+}
+
+/// A resolver answering a mapped name with its stand-in address and every other name through `R`.
+#[derive(Debug, Clone)]
+pub struct MappedNames<R> {
+    inner: R,
+    entries: Vec<(String, IpAddr)>,
+}
+
+impl<R: NameResolver> NameResolver for MappedNames<R> {
+    fn resolve(&self, host: &Host, port: NonZeroU16) -> Vec<IpAddr> {
+        match self
+            .entries
+            .iter()
+            .find(|(name, _)| name.as_str() == host.as_str())
+        {
+            Some((_, standin)) => vec![*standin],
+            None => self.inner.resolve(host, port),
+        }
+    }
+
+    fn resolve_for(
+        &self,
+        lookup: &super::resolve::Lookup<'_>,
+    ) -> Result<Vec<IpAddr>, super::resolve::LookupRefused> {
+        match self
+            .entries
+            .iter()
+            .find(|(name, _)| name.as_str() == lookup.host.as_str())
+        {
+            Some((_, standin)) => Ok(vec![*standin]),
+            None => self.inner.resolve_for(lookup),
+        }
+    }
+}
+
+/// A dialer connecting each stand-in address to the address it stands for, and every other address as [`DirectDialer`]
+/// does. The egress layer has held the address to the destination's declared addresses before it asks.
+#[derive(Debug, Clone, Default)]
+pub struct MappedDialer {
+    entries: Vec<(IpAddr, SocketAddr)>,
+}
+
+impl Dialer for MappedDialer {
+    fn connect(&self, to: SocketAddr, timeout: Duration) -> std::io::Result<TcpStream> {
+        let target = self
+            .entries
+            .iter()
+            .find(|(standin, _)| *standin == to.ip())
+            .map_or(to, |(_, real)| *real);
+        DirectDialer.connect(target, timeout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    fn host(name: &str) -> Host {
+        Host::new(name).expect("a host")
+    }
+
+    struct Nowhere;
+
+    impl NameResolver for Nowhere {
+        fn resolve(&self, _: &Host, _: NonZeroU16) -> Vec<IpAddr> {
+            vec![IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1))]
+        }
+    }
+
+    fn map(names: &[(&str, &str)]) -> Result<NameMap, NameMapRefused> {
+        NameMap::new(
+            names
+                .iter()
+                .map(|(n, a)| ((*n).to_owned(), a.parse().expect("an address"))),
+        )
+    }
+
+    // verifies: DEC-28, NFR-6
+    #[test]
+    fn a_mapped_name_resolves_to_its_stand_in_and_no_other_name_does() {
+        let names = map(&[("a.chain.example", "127.0.0.1:9001")]).unwrap();
+        let resolver = names.resolver(Nowhere);
+        let port = NonZeroU16::new(443).unwrap();
+        assert_eq!(
+            resolver.resolve(&host("a.chain.example"), port),
+            vec![IpAddr::V4(Ipv4Addr::new(93, 184, 230, 1))]
+        );
+        assert_eq!(
+            resolver.resolve(&host("b.chain.example"), port),
+            vec![IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1))],
+            "another name goes through the real resolver"
+        );
+        assert_eq!(names.mapped(), vec!["a.chain.example -> 127.0.0.1:9001"]);
+    }
+
+    // verifies: DEC-28, NFR-6
+    #[test]
+    fn a_wildcard_an_empty_name_a_bare_suffix_and_a_repeat_are_refused() {
+        for bad in [
+            "",
+            "*",
+            "*.chain.example",
+            ".chain.example",
+            "chain.example.",
+            "A.example",
+            "a b",
+        ] {
+            assert!(map(&[(bad, "127.0.0.1:1")]).is_err(), "{bad:?} is taken");
+        }
+        assert!(
+            map(&[("a.example", "127.0.0.1:1"), ("a.example", "127.0.0.1:2")]).is_err(),
+            "a name mapped twice"
+        );
+    }
+
+    // verifies: DEC-28
+    #[test]
+    fn the_dialer_connects_a_stand_in_to_what_it_stands_for_and_nothing_else_is_mapped() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let names = map(&[(
+            "a.chain.example",
+            &listener.local_addr().unwrap().to_string(),
+        )])
+        .unwrap();
+        let dialer = names.dialer();
+        let standin: SocketAddr = "93.184.230.1:443".parse().unwrap();
+        let stream = dialer
+            .connect(standin, Duration::from_secs(2))
+            .expect("the stand-in reaches the listener");
+        assert_eq!(stream.peer_addr().unwrap(), listener.local_addr().unwrap());
+    }
+}

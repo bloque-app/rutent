@@ -680,6 +680,44 @@ fn tls_check_through_the_rustls_connector_refuses_a_wrong_name_and_no_certificat
     );
 }
 
+/// A test profile's name override, through the egress layer's own checks and the production connector (`T-030-02`): the
+/// declared name resolves to a stand-in the layer holds to `public`, the dialer takes the stand-in to the TLS server
+/// it stands for, and the connector verifies it for the declared name against the roots, the run's own authority
+/// among them. A name that is not mapped is resolved as before, and the record names the stand-in as the address
+/// connected to.
+// verifies: REQ-MDL-7, REQ-MDL-8, DEC-28
+#[test]
+fn mapped_name_reaches_the_server_it_stands_for_through_the_egress_checks() {
+    let pki = tls::Pki::new();
+    let server = tls::TlsServer::serve(pki.server_for("api.acme.example"));
+    let names =
+        rutent_prov::egress::NameMap::new([("api.acme.example".to_owned(), server.address)])
+            .expect("a map of one exact name");
+    let connector =
+        rutent_prov::egress::TlsConnector::with_dialer(&pki.roots_pem(), names.dialer())
+            .expect("a connector over the generated authority")
+            .with_timeout(Duration::from_secs(5));
+    let resolver = TableResolver::default();
+    resolver.then("status.acme.example", &["93.184.216.40"]);
+    let resolver = names.resolver(&resolver);
+    let egress = Egress::new(&resolver, &connector);
+    let flight = Flight::payout("tx-names");
+    let mut log = Vec::new();
+    let outcome = egress.send(
+        &flight.call(),
+        https("api.acme.example"),
+        post("/p"),
+        &mut log,
+    );
+    assert!(
+        matches!(outcome, Outcome::Completed(ref r) if r.status == 200),
+        "{outcome:?}"
+    );
+    assert_eq!(server.requests().len(), 1);
+    assert_eq!(log[0].hops[0].address, Address::new("93.184.230.1"));
+    valid(&log[0]);
+}
+
 /// The production connector returns a redirect rather than following it, and the egress layer, not the
 /// connector, refuses one to an undeclared host; a server certified by an authority the deployment doesn't trust
 /// is refused like one for a wrong name.
