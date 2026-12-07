@@ -797,3 +797,40 @@ fn a_checkpoint_that_cannot_be_published_is_counted_and_timed_in_the_metrics_unt
             .all(|a| a.name != "CheckpointPublicationLate")
     );
 }
+
+/// A write the kill cut off leaves a `<tick>.json.part` at the publication point. It is never published: the listing of
+/// published checkpoints doesn't hold it, and the host that starts again completes it from the checkpoint the
+/// checkpointer hands out again (`Publication::publish`, at least once), writing the whole checkpoint over whatever the
+/// part held and renaming it into place only then: a half-written or altered part is never promoted unverified, and no
+/// `.part` remains.
+// verifies: REQ-AUD-14, NFR-6
+#[test]
+fn a_part_the_kill_cut_off_is_never_published_and_is_completed_from_the_checkpoint_handed_out_again()
+ {
+    let dir = std::env::temp_dir().join(format!("rutent-part-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let publication =
+        rutent_core_host::stores::Publication::open(&dir).expect("the publication point");
+    let (checkpoint, opening) = (br#"{"tick":"0000000000000014"}"#.to_vec(), b"{}".to_vec());
+    // The kill landed after the first bytes of the checkpoint were written to its part.
+    let part = dir.join("checkpoints/0000000000000014.json.part");
+    std::fs::write(&part, b"{\"tick\":\"00000").expect("a stray part");
+    assert!(
+        publication.checkpoints().is_empty(),
+        "a part is not a published checkpoint"
+    );
+    publication
+        .publish("0000000000000014", &checkpoint, &opening)
+        .expect("published again, at least once");
+    assert_eq!(
+        publication.checkpoints().get("0000000000000014"),
+        Some(&checkpoint),
+        "the whole checkpoint, not what the part held"
+    );
+    assert!(!part.exists(), "no part remains");
+    // Again: the same bytes are a no-op.
+    publication
+        .publish("0000000000000014", &checkpoint, &opening)
+        .expect("a no-op");
+    let _ = std::fs::remove_dir_all(&dir);
+}
