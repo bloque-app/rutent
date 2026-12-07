@@ -901,6 +901,7 @@ fn every_permission_held() -> Vec<Permission> {
         Permission::GrantRead,
         Permission::RevokeRead,
         Permission::ReleaseHeld,
+        Permission::Takeover,
     ]);
     for permission in &all {
         match permission {
@@ -928,7 +929,8 @@ fn every_permission_held() -> Vec<Permission> {
             | Permission::EraseOverridingCitations
             | Permission::GrantRead
             | Permission::RevokeRead
-            | Permission::ReleaseHeld => {}
+            | Permission::ReleaseHeld
+            | Permission::Takeover => {}
         }
     }
     all
@@ -1095,6 +1097,13 @@ fn every_call() -> Vec<Call> {
         "release a held order".into(),
         Permission::ReleaseHeld,
         release_asked(&operator()),
+        true,
+    ));
+    // Taking over the providers' state journal (`T-031-11`): the deployment operator's permission of its own.
+    calls.push(decide(
+        "take over the state journal".into(),
+        Permission::Takeover,
+        takeover_asked(&operator()),
         true,
     ));
     // The operator's acceptance of a showing of its fault, decided under a permission of its own and never an effect
@@ -1461,9 +1470,9 @@ fn every_call() -> Vec<Call> {
 #[test]
 fn each_permission_alone_allows_only_its_own_action() {
     let all = every_permission_held();
-    assert_eq!(all.len(), 47, "every permission of the register's");
+    assert_eq!(all.len(), 48, "every permission of the register's");
     let calls = every_call();
-    assert_eq!(calls.len(), 50, "every call a permission lets through");
+    assert_eq!(calls.len(), 51, "every call a permission lets through");
     for permission in &all {
         assert!(
             calls.iter().any(|c| &c.owner == permission),
@@ -4752,6 +4761,114 @@ fn release_of_a_held_order_is_refused_to_all_but_the_deployment_operators_login_
     let mut policy = engine(
         Kept::with_a_decision_record(),
         Register::holding(&operator(), &[Permission::ReleaseHeld]).of_the_operator(&operator()),
+    );
+    for (permission, request) in every_permission(&operator()) {
+        assert_eq!(
+            policy.decide(&request).unwrap().outcome,
+            NOT_PERMITTED,
+            "{permission:?}"
+        );
+    }
+}
+
+fn takeover_asked(caller: &Actor) -> DecisionRequest {
+    let mut request: DecisionRequest = valid!("decision-request-to-take-over-the-state-journal");
+    request.request = id(&format!("req-takeover-{}", caller.acts.as_str()));
+    request.caller = caller.clone();
+    request
+}
+
+/// The deployment operator's login that the register lists for `takeover` is permitted to take over the providers'
+/// state journal (`T-031-11`, the milestone reviewer's ruling of 2026-12-07): the decision is recorded with its actor
+/// and the request whole, the copy and both terms with it, and the log takes the takeover's effect on its permit.
+// verifies: REQ-AUZ-1, NFR-6
+#[test]
+fn deployment_operator_with_the_takeover_permission_is_permitted_to_take_over_the_state_journal() {
+    let asked = takeover_asked(&operator());
+    let mut policy = engine(
+        Kept::with_a_decision_record(),
+        Register::holding(&operator(), &[Permission::Takeover]).of_the_operator(&operator()),
+    );
+    let decision = policy.decide(&asked).unwrap();
+    assert_eq!(decision.outcome, Answer::Permit {});
+    let entry = policy.log().entry_of(&decision).clone();
+    assert_eq!(entry.who, operator(), "recorded with its actor");
+    assert!(
+        matches!(&entry.what, What::Decide { request, .. } if request == &asked),
+        "recorded with the copy and both terms"
+    );
+    assert!(
+        policy
+            .log
+            .effect(&asked, decision.permit().unwrap())
+            .is_ok(),
+        "the takeover's effect rests on the permit"
+    );
+}
+
+/// A takeover is the deployment operator's authority alone, and no other grant implies it (`T-031-11`): the operator's
+/// login holding every other permission, another of its logins, another party's login the register lists in the
+/// operator's role holding it, Core's own actor, a customer, a provider and a regulator holding it are each refused
+/// before the deployment's policy is asked, and the log takes no effect; holding it permits nothing else.
+// verifies: REQ-AUZ-1
+#[test]
+fn takeover_is_refused_to_all_but_the_deployment_operators_login_holding_it() {
+    let every_other: Vec<Permission> = every_permission_held()
+        .into_iter()
+        .filter(|p| *p != Permission::Takeover)
+        .collect();
+    let outsider = actor(
+        "bridge-pay",
+        "bridge-pay-ops",
+        Role::Operator,
+        ActorKind::Person,
+    );
+    let others = [
+        outsider.clone(),
+        core(),
+        actor("cust-1", "cust-1", Role::Customer, ActorKind::Person),
+        actor(
+            "bridge-pay",
+            "bridge-pay",
+            Role::Provider,
+            ActorKind::Component,
+        ),
+        actor(
+            "fin-regulator",
+            "examiner-3",
+            Role::Regulator,
+            ActorKind::Person,
+        ),
+    ];
+    let mut register = Register::holding(&operator(), &every_other)
+        .listing(&outsider)
+        .listing(&operator())
+        .of_the_operator(&operator());
+    for other in &others {
+        register = register.and_holding(other, &[Permission::Takeover]);
+    }
+    let mut policy = engine(Kept::with_a_decision_record(), register);
+    let other_login = actor("operator", "op-login-9", Role::Operator, ActorKind::Person);
+    for caller in [operator(), other_login].iter().chain(&others) {
+        let decision = policy.decide(&takeover_asked(caller)).unwrap();
+        assert_eq!(decision.outcome, NOT_PERMITTED, "{caller:?}");
+        assert_eq!(
+            policy
+                .log
+                .effect(&takeover_asked(caller), forged(&decision)),
+            no_permitting_decision(),
+            "{caller:?}"
+        );
+    }
+    assert_eq!(
+        policy.policy.1.ruled, 0,
+        "none reached the deployment's policy"
+    );
+
+    // The permission to take over allows nothing else.
+    let mut policy = engine(
+        Kept::with_a_decision_record(),
+        Register::holding(&operator(), &[Permission::Takeover]).of_the_operator(&operator()),
     );
     for (permission, request) in every_permission(&operator()) {
         assert_eq!(

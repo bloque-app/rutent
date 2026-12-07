@@ -1,0 +1,16 @@
+{
+  "request": "req-142",
+  "caller": {
+    "party": "operator",
+    "acts": "op-login-2",
+    "role": "operator",
+    "kind": "person"
+  },
+  "action": {
+    "kind": "takeover",
+    "copy": "copy-east",
+    "old_term": 1,
+    "new_term": 2
+  },
+  "at": "2026-12-04T09:30:00Z"
+}

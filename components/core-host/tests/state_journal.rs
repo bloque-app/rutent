@@ -333,6 +333,7 @@ fn a_takeover_a_majority_did_not_confirm_is_refused() {
 
 fn state(profile: StateProfile, journal: &str, replicas: &[&str]) -> ProviderState {
     ProviderState {
+        copy: "copy-east".into(),
         profile,
         journal: journal.into(),
         replicas: replicas.iter().map(Into::into).collect(),
@@ -365,6 +366,14 @@ fn a_production_set_below_three_is_refused_and_a_labelled_one_of_one_is_not() {
             .check()
             .is_err()
     );
+}
+
+// verifies: REQ-MDL-11
+#[test]
+fn a_copy_name_that_is_no_identifier_is_refused() {
+    let mut set = state(StateProfile::Standalone, "/a/j", &[]);
+    set.copy = "not an identifier".into();
+    assert!(set.check().is_err());
 }
 
 // verifies: REQ-MDL-11

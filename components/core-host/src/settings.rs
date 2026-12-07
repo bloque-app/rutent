@@ -298,6 +298,8 @@ pub struct Platform {
 pub struct ProviderState {
     /// What the deployment is: a production one needs a set of three, each on a device of its own.
     pub profile: StateProfile,
+    /// The name of this host's copy of the journal, which a takeover names and the log records (an identifier).
+    pub copy: String,
     /// The journal's file: a write is durable in it before it is answered.
     pub journal: PathBuf,
     /// The replicas' files, off the core host's host: a write is acknowledged once a majority of the set (the journal
@@ -326,6 +328,9 @@ impl ProviderState {
     ///
     /// Where a production profile's set is smaller than three, or a path is named twice.
     pub fn check(&self) -> Result<(), String> {
+        if rutent_contracts::router_api::Id::new(self.copy.as_str()).is_none() {
+            return Err("the state journal's copy name is not an identifier".to_owned());
+        }
         let mut paths: Vec<_> = std::iter::once(&self.journal)
             .chain(&self.replicas)
             .collect();

@@ -9,16 +9,20 @@ hold it: 2 of 3 in production.
 - `profile`: `production`, `standalone` or `test`. A production deployment's set holds at least three (the journal and
   two replicas), each on a device of its own: a majority on one disk isn't durable, and the host refuses to start
   otherwise. A set of one is for standalone and test only; the host says so when it starts.
+- `copy`: the name of this host's copy of the journal (an identifier), which a takeover names and the log records.
 - `journal`: the journal's file. `replicas`: the replicas' files, off the core host's host.
 - There is no term setting. The term is the highest in the journal, and only a takeover raises it.
 
 ## Takeover (manual; there is no automatic election)
 
 1. Confirm the primary is gone. While it is, state writes are refused, never accepted locally.
-2. On the replica that is to be the primary, run the takeover. It refuses a replica that is missing any frame another
-   replica holds: take over on the one that holds the highest acknowledged frame.
-3. The takeover appends a frame under the next term, naming who ran it, and needs a majority to confirm it. Raise the
-   term, never lower it.
+2. On the replica that is to be the primary, call `takeover` with its `copy` name. Only a login of the deployment
+   operator the register lists for the `takeover` permission may; no other grant implies it, and the decision is one
+   person's own act. It refuses a copy that is missing any frame another replica holds: take over on the one that holds
+   the highest acknowledged frame.
+3. The log holds the decision (who, when, the copy, the old and the new term; a refusal too) and the effect before the
+   journal appends a frame under the next term, naming who ran it, which a majority must confirm; the effect's result
+   is `done`, or `failed` where the journal refused. Raise the term, never lower it.
 4. The old primary rejoins only as a replica. If it is still running, its next write is refused (a replica follows a
    higher term) and it writes nothing more.
 
@@ -27,4 +31,4 @@ refused.
 
 Cost: before each write the journal re-reads each replica's whole file to catch it up and to see a higher term, so a long journal makes writes slower; compaction is not built.
 
-Not built yet: the takeover's own permission and its record in the log; Core's command for it.
+A set of one (standalone or test) is written to the platform's record when the platform opens (`state_set`).

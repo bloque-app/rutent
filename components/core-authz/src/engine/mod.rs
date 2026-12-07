@@ -1311,6 +1311,8 @@ mod tests {
                 Action::EraseStatement { .. } => {}
                 // In policy's tables since `T-030-06`: the deployment operator's permission alone.
                 Action::ReleaseHeld { .. } => {}
+                // In policy's tables since `T-031-11`: the deployment operator's permission alone.
+                Action::Takeover { .. } => {}
                 Action::AskReversal { .. } => {}
                 // In policy's tables since `T-021-09`: asked as a reversal is.
                 Action::AskStatus { .. } => {}

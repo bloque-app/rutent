@@ -934,6 +934,20 @@ pub enum Action {
         /// The receipt of the `order_held` entry.
         hold: Receipt,
     },
+    /// Taking over the providers' state journal on this host's copy (`T-031-11`, the milestone reviewer's ruling of
+    /// 2026-12-07): a manual operator action that raises the journal's term from `old_term` to `new_term`, so the host
+    /// whose copy is taken over becomes the primary and the old one is fenced. Only the deployment operator's login
+    /// holding `takeover` is permitted, one login for each takeover, and no other grant implies it. The effect is
+    /// recorded before the journal's term frame is appended; a takeover the journal refuses (this copy lacks a frame a
+    /// replica holds) ends in a `failed` result.
+    Takeover {
+        /// The copy taken over: the name the deployment's settings give this host's copy of the journal.
+        copy: Id,
+        /// The term the journal held.
+        old_term: u64,
+        /// The term the takeover raises it to: `old_term` and one.
+        new_term: u64,
+    },
     /// Erasing a kept statement's bytes from the evidence store, a decided action like any other (`REQ-AUD-13`): the
     /// operator asks it of policy, the log admits its effect on the permit, and the store erases only on the effect's
     /// `done` result, which the `erasure` entry then records. The commitment stays in the log.
