@@ -26,6 +26,17 @@ fn files(dir: &Path) -> Vec<(PathBuf, String)> {
 
 /// A run made in a fresh directory, listing T-031-03's EVM reader or not.
 fn made(name: &str, listed_evm_reader: bool, cgroup: Option<&str>, sim: Option<&str>) -> PathBuf {
+    made_with(name, listed_evm_reader, cgroup, sim, None)
+}
+
+/// [`made`], with the simulated network's reader and the sim chain it reads, as `--sim-reader` and `--sim-chain` make it.
+fn made_with(
+    name: &str,
+    listed_evm_reader: bool,
+    cgroup: Option<&str>,
+    sim: Option<&str>,
+    sim_reader: Option<rutent_standalone::run::SimReader>,
+) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "rutent-standalone-make-{name}-{}",
         std::process::id()
@@ -48,6 +59,7 @@ fn made(name: &str, listed_evm_reader: bool, cgroup: Option<&str>, sim: Option<&
             listed_evm_reader,
             cgroup: cgroup.map(PathBuf::from),
             sim_guests: sim.map(PathBuf::from),
+            sim_reader,
         },
     )
     .expect("made");
@@ -185,4 +197,63 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
     );
     assert!(json(&plain, "harness.json").get("sim_providers").is_none());
     assert!(!plain.join("secrets/sim-providers.json").exists());
+}
+
+/// A run made with `--sim-reader` and `--sim-chain` is a test run: the reader host's configuration says `test` and maps
+/// the one TEST-NET-3 address the simulated network's peer is named by to the sim chain's, exactly, the reader is the
+/// simulated reader in light-client mode under a rule that names that port, and the harness's file holds the listing
+/// Core is asked for. A run made without them is a production-profile run: no profile, no mapped address, no
+/// TEST-NET-3 address and no simulated reader anywhere in it (`T-030-02`, the engineer's ruling of 2026-12-07).
+// verifies: DEC-28, NFR-6
+#[test]
+fn a_sim_reader_run_is_a_test_profile_run_and_a_plain_run_maps_nothing() {
+    let sim = rutent_standalone::run::SimReader {
+        program: PathBuf::from("/bin/sim_reader"),
+        chain_peer: "127.0.0.1:41000".parse().unwrap(),
+    };
+    let test = made_with("with-sim-reader", false, None, Some("/sim"), Some(sim));
+    let host: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(test.join("reader-host.json")).unwrap()).unwrap();
+    assert_eq!(host["profile"], "test");
+    assert_eq!(
+        host["sim_dial"],
+        serde_json::json!([{ "address": "203.0.113.7:30333", "to": "127.0.0.1:41000" }])
+    );
+    let reader = &host["readers"][0];
+    assert_eq!(reader["name"], "sim-reader");
+    assert_eq!(reader["network"], "sim-reserve-a-bank");
+    assert_eq!(
+        reader["args"],
+        serde_json::json!(["light-client", "--peer", "203.0.113.7:p2p:30333"])
+    );
+    assert_eq!(
+        reader["light_client"]["ports"],
+        serde_json::json!([{ "protocol": "p2p", "port": 30333 }])
+    );
+    let harness: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(test.join("harness.json")).unwrap()).unwrap();
+    assert_eq!(
+        harness["sim_reader_listing"]["network"],
+        "sim-reserve-a-bank"
+    );
+    assert!(
+        std::fs::read_to_string(test.join("secrets/reader-seeds.json"))
+            .unwrap()
+            .contains("sim-reader"),
+        "its statement key's seed is under the run's secrets"
+    );
+
+    let plain = made("plain-test-run", false, None, Some("/sim"));
+    for (path, text) in files(&plain) {
+        assert!(
+            !text.contains("203.0.113.")
+                && !text.contains("sim_dial")
+                && !text.contains("\"sim-reader\""),
+            "{} holds a simulated reader's power",
+            path.display()
+        );
+    }
+    let host: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(plain.join("reader-host.json")).unwrap()).unwrap();
+    assert!(host.get("profile").is_none(), "no profile: production");
 }
