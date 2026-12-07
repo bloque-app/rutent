@@ -18,6 +18,8 @@
 //! | `change_release` | `provider`, `change`: one of `accept` (`version`, `statement_key`), `withdraw`, `revoke`, `declare_exploited`, `mark_stale` (`version`), `confirm` (`versions`) | `Segments::change_release` (`T-020-49`) |
 //! | `decide_stuck` | `order`, `resolution`, `evidence` | `stuck::decide_stuck` (`T-020-61`) |
 //! | `move_stuck` | `order`, `carries_out`, the decide step's decision | `stuck::move_stuck` (`T-020-61`) |
+//! | `report_stuck_outcome` | `order`, `carries_out`, `outcome` (`done` or `failed`), `statement` (base64 of a provider's signed statement) | `stuck::report_stuck_outcome` (`T-030-18`) |
+//! | `confirm_stuck_outcome`, `decline_stuck_outcome` | `order`, `carries_out`, `report`: `outcome`, `version`, `evidence` (the receipt the report named); `statement` (base64, the caller's own) | `stuck::confirm_stuck_outcome`, `stuck::decline_stuck_outcome` (`T-030-18`) |
 //! | `erase_statement` | `commitment`, `reason` | `erasure::erase_statement` (`T-020-42`) |
 //! | `grant_permission`, `revoke_permission` | `permission`, `grantee`, `scope` | policy's `grant_permission`, `revoke_permission` (`T-021-14`) |
 //! | `read_trail` | `permission`, where the read rests on one | `trail::hand_trail` (`T-020-55`) |
@@ -27,6 +29,7 @@
 
 use std::collections::BTreeSet;
 
+use base64::Engine as _;
 use rutent_contracts::core_internal::calls::{AppendFailure, GeneralEntry, Log as _, Reads as _};
 use rutent_contracts::core_internal::{
     Actor, Decided, Entry, OperatorSetting, Outcome, PermissionChange, Reads, Receipt, Resolution,
@@ -44,7 +47,10 @@ use rutent_core_orch::segments::lifecycle::{Judged, ReleaseAsked, ReleaseChange}
 use rutent_core_orch::segments::roll_back::RollBackAsked;
 use rutent_core_orch::settings::{SettingAsked, Targets};
 use rutent_core_orch::snapshot::Clock as _;
-use rutent_core_orch::stuck::{decide_stuck, move_stuck};
+use rutent_core_orch::stuck::{
+    ConfirmedReport, Moved, Resolved, confirm_stuck_outcome, decide_stuck, decline_stuck_outcome,
+    move_stuck, report_stuck_outcome,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -198,6 +204,71 @@ struct MoveStuck {
     carries_out: Decided,
 }
 
+/// The outcome a report states of a move that was unknown: it moved, or it did not. "Unknown" is no outcome to report.
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum ReportedOutcome {
+    Done,
+    Failed,
+}
+
+impl From<ReportedOutcome> for Resolved {
+    fn from(outcome: ReportedOutcome) -> Self {
+        match outcome {
+            ReportedOutcome::Done => Resolved::Done,
+            ReportedOutcome::Failed => Resolved::Failed,
+        }
+    }
+}
+
+/// A report of a stuck move's outcome (`T-030-18`): the statement is the standard base64 of a provider's signed
+/// statement. The core host never reads it; Core's mover does.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReportStuckOutcome {
+    order: Id,
+    carries_out: Decided,
+    outcome: ReportedOutcome,
+    statement: String,
+}
+
+/// The report a confirmation or a decline names, as its caller read it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NamedReport {
+    outcome: ReportedOutcome,
+    version: u64,
+    evidence: Receipt,
+}
+
+/// A confirmation or a decline of a stuck move's reported outcome (`T-030-18`), on its caller's own statement.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettleStuckOutcome {
+    order: Id,
+    carries_out: Decided,
+    report: NamedReport,
+    statement: String,
+}
+
+/// What a step of settling an unknown move did, as the transport answers it.
+fn moved_json(moved: &Moved) -> Value {
+    match moved {
+        Moved::NotPermitted(answer) => json!({ "not_permitted": format!("{answer:?}") }),
+        Moved::AwaitsConfirmation { report } => {
+            json!({ "awaits_confirmation": { "report": report } })
+        }
+        Moved::Declined { report } => json!({ "declined": { "report": report } }),
+        Moved::CarriedOut {
+            effect,
+            resolved,
+            result,
+        } => json!({ "carried_out": {
+            "effect": effect, "resolved": format!("{resolved:?}"), "result": result,
+        }}),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReleaseHeld {
@@ -294,6 +365,9 @@ impl CoreHost {
             "change_release" => self.change_release(&caller, body),
             "decide_stuck" => self.decide_stuck(&caller, body),
             "move_stuck" => self.move_stuck(&caller, body),
+            "report_stuck_outcome" => self.report_stuck_outcome(&caller, body),
+            "confirm_stuck_outcome" => self.settle_stuck_outcome(&caller, body, true),
+            "decline_stuck_outcome" => self.settle_stuck_outcome(&caller, body, false),
             "erase_statement" => self.erase_statement(&caller, body),
             "release_held" => self.release_held(&caller, body),
             "grant_permission" => self.permission(&caller, body, true),
@@ -567,6 +641,73 @@ impl CoreHost {
         let MoveStuck { order, carries_out } = fields(body)?;
         let moved = move_stuck(&mut Due(self), &order, &carries_out, caller);
         Ok(moved.map_or_else(|e| not_done(&e), |m| done(&format!("{m:?}"))))
+    }
+
+    /// The report of an unknown move's outcome (`T-030-18`): Core's entry point decides it by policy, and a permitted
+    /// one settles nothing until another actor confirms it.
+    fn report_stuck_outcome(&mut self, caller: &Actor, body: Value) -> Result<Answered, Answered> {
+        let ReportStuckOutcome {
+            order,
+            carries_out,
+            outcome,
+            statement,
+        } = fields(body)?;
+        let Ok(statement) = base64::engine::general_purpose::STANDARD.decode(statement) else {
+            return Err(malformed("the statement is not standard base64"));
+        };
+        let reported = report_stuck_outcome(
+            &mut Due(self),
+            &order,
+            &carries_out,
+            caller,
+            outcome.into(),
+            &statement,
+        );
+        Ok(reported.map_or_else(|e| not_done(&e), |m| done(&moved_json(&m))))
+    }
+
+    /// The confirmation (`confirm`) or the decline of the report of an unknown move's outcome (`T-030-18`): Core's
+    /// entry point decides it by policy, under the actors' parties and logins; this carries the call and nothing more.
+    fn settle_stuck_outcome(
+        &mut self,
+        caller: &Actor,
+        body: Value,
+        confirm: bool,
+    ) -> Result<Answered, Answered> {
+        let SettleStuckOutcome {
+            order,
+            carries_out,
+            report,
+            statement,
+        } = fields(body)?;
+        let Ok(statement) = base64::engine::general_purpose::STANDARD.decode(statement) else {
+            return Err(malformed("the statement is not standard base64"));
+        };
+        let named = ConfirmedReport {
+            outcome: report.outcome.into(),
+            version: report.version,
+            evidence: &report.evidence,
+        };
+        let settled = if confirm {
+            confirm_stuck_outcome(
+                &mut Due(self),
+                &order,
+                &carries_out,
+                caller,
+                named,
+                &statement,
+            )
+        } else {
+            decline_stuck_outcome(
+                &mut Due(self),
+                &order,
+                &carries_out,
+                caller,
+                named,
+                &statement,
+            )
+        };
+        Ok(settled.map_or_else(|e| not_done(&e), |m| done(&moved_json(&m))))
     }
 
     fn erase_statement(&mut self, caller: &Actor, body: Value) -> Result<Answered, Answered> {

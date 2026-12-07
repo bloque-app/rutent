@@ -12,11 +12,13 @@
 //! everywhere.
 
 use rutent_contracts::core_internal::calls::AppendFailure;
-use rutent_contracts::core_internal::{Actor, Decided, Decision, Resolution};
+use rutent_contracts::core_internal::{Actor, Decided, Decision, Receipt, Resolution};
 use rutent_contracts::module_interface::Digest;
 use rutent_contracts::router_api::Id;
 
-use super::{Deciding, Moved, Moving, ResolveError};
+use super::{
+    Carrying, Confirming, Deciding, Declining, Moved, Moving, ResolveError, Resolved, Stated,
+};
 use crate::schedule::Ports;
 
 /// The decide step of `order`'s stuck part, by `decider`, naming `resolution` and the evidence relied on, asked of policy
@@ -91,4 +93,188 @@ pub fn move_stuck(
     });
     ports.fed();
     moved
+}
+
+/// The report a confirmation or a decline names, as the confirmer or decliner read it: its outcome, its version and the
+/// receipt of the evidence it named (`REQ-AUZ-4`): all three must be the current report's, so a mover can't change its
+/// word after the other actor committed.
+#[derive(Debug, Clone, Copy)]
+pub struct ConfirmedReport<'a> {
+    /// The outcome the report states.
+    pub outcome: Resolved,
+    /// Its version.
+    pub version: u64,
+    /// The receipt of the evidence it named.
+    pub evidence: &'a Receipt,
+}
+
+/// The part of `order` Core holds stuck, and the effect of the move whose outcome is unknown, for `carries_out`.
+fn unknown_move(
+    ports: &mut dyn Ports,
+    order: &Id,
+    carries_out: &Decided,
+) -> Result<(Id, Receipt), ResolveError> {
+    let part = ports
+        .intake()
+        .started(order)
+        .map(crate::intake::Started::parts)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|placed| placed.part)
+        .find(|part| ports.stuck().is_stuck(order, part))
+        .ok_or(ResolveError::NotStuck)?;
+    let effect = ports
+        .stuck()
+        .unknown_move_effect(carries_out)
+        .ok_or(ResolveError::NoDecision)?;
+    Ok((part, effect))
+}
+
+/// The statement `bytes` taken through the mover as evidence about the move `effect` of `order`'s `part`: Core parses and
+/// verifies it, and the log records it, so the history read after it holds the entry the evidence names.
+fn taken(
+    ports: &mut dyn Ports,
+    order: &Id,
+    part: &Id,
+    effect: &Receipt,
+    bytes: &[u8],
+) -> Result<Stated, ResolveError> {
+    let core = ports.actors().core;
+    let mut taken = Err(ResolveError::Append(AppendFailure::Unavailable));
+    ports.with_mover(&mut |_, parts, _, delivering| {
+        taken = delivering
+            .statement(
+                parts,
+                &Carrying {
+                    order,
+                    part,
+                    core: &core,
+                    again: false,
+                },
+                effect,
+                bytes,
+            )
+            .map_err(ResolveError::StatementNotTaken);
+    });
+    taken
+}
+
+/// The report of a move's outcome, now known, by `reporter`: `outcome` (done or failed), on `statement`, the bytes of a
+/// provider's signed statement about the move. Core alone parses and verifies them through the mover
+/// ([`Delivering::statement`](super::Delivering::statement)); the caller never says what they state (`T-030-18`).
+/// Policy decides the report, and a permitted one settles nothing until another actor confirms it.
+///
+/// # Errors
+///
+/// [`ResolveError::StatementNotTaken`] where the statement isn't taken as evidence; otherwise as
+/// [`Stuck::known_outcome`](super::Stuck::known_outcome).
+pub fn report_stuck_outcome(
+    ports: &mut dyn Ports,
+    order: &Id,
+    carries_out: &Decided,
+    reporter: &Actor,
+    outcome: Resolved,
+    statement: &[u8],
+) -> Result<Moved, ResolveError> {
+    let (part, effect) = unknown_move(ports, order, carries_out)?;
+    let core = ports.actors().core;
+    let evidence = taken(ports, order, &part, &effect, statement)?;
+    let history = ports.history();
+    let mut reported = Err(ResolveError::Append(AppendFailure::Unavailable));
+    ports.with_mover(&mut |stuck, parts, policy, _| {
+        reported = stuck.known_outcome(
+            parts,
+            policy,
+            Moving {
+                order,
+                carries_out,
+                mover: reporter,
+                core: &core,
+            },
+            outcome,
+            &evidence,
+            &history,
+        )
+    });
+    ports.fed();
+    reported
+}
+
+/// The confirmation of the report `report` of a move's outcome, by `confirmer`, on its own `statement` (bytes, as
+/// [`report_stuck_outcome`] takes them): only an actor of another party and login than the mover. Policy decides it
+/// (`ConfirmOutcome`), and a permitted one settles the move (`T-030-18`).
+///
+/// # Errors
+///
+/// As [`report_stuck_outcome`], and [`Stuck::confirm_outcome`](super::Stuck::confirm_outcome)'s.
+pub fn confirm_stuck_outcome(
+    ports: &mut dyn Ports,
+    order: &Id,
+    carries_out: &Decided,
+    confirmer: &Actor,
+    report: ConfirmedReport<'_>,
+    statement: &[u8],
+) -> Result<Moved, ResolveError> {
+    let (part, effect) = unknown_move(ports, order, carries_out)?;
+    let core = ports.actors().core;
+    let evidence = taken(ports, order, &part, &effect, statement)?;
+    let history = ports.history();
+    let mut confirmed = Err(ResolveError::Append(AppendFailure::Unavailable));
+    ports.with_mover(&mut |stuck, parts, policy, _| {
+        confirmed = stuck.confirm_outcome(
+            parts,
+            policy,
+            Confirming {
+                order,
+                carries_out,
+                confirmer,
+                outcome: report.outcome,
+                report: report.version,
+                reported_with: report.evidence,
+                evidence: &evidence,
+                core: &core,
+            },
+            &history,
+        )
+    });
+    ports.fed();
+    confirmed
+}
+
+/// The decline of the report `report` of a move's outcome, by `decliner`, on its own `statement`: a decline settles
+/// nothing and frees nothing, the part stays held, and a new report is admitted in its place (`T-030-18`).
+///
+/// # Errors
+///
+/// As [`confirm_stuck_outcome`], with [`Stuck::decline_outcome`](super::Stuck::decline_outcome)'s.
+pub fn decline_stuck_outcome(
+    ports: &mut dyn Ports,
+    order: &Id,
+    carries_out: &Decided,
+    decliner: &Actor,
+    report: ConfirmedReport<'_>,
+    statement: &[u8],
+) -> Result<Moved, ResolveError> {
+    let (part, effect) = unknown_move(ports, order, carries_out)?;
+    let evidence = taken(ports, order, &part, &effect, statement)?;
+    let history = ports.history();
+    let mut declined = Err(ResolveError::Append(AppendFailure::Unavailable));
+    ports.with_mover(&mut |stuck, parts, policy, _| {
+        declined = stuck.decline_outcome(
+            parts,
+            policy,
+            Declining {
+                order,
+                carries_out,
+                decliner,
+                outcome: report.outcome,
+                report: report.version,
+                reported_with: report.evidence,
+                evidence: &evidence,
+            },
+            &history,
+        )
+    });
+    ports.fed();
+    declined
 }

@@ -378,6 +378,32 @@ impl Core {
         rutent_core_audit::log::kept::from_base64url(held.kept.bytes.as_str())
     }
 
+    /// The latest provider result Core kept about `order`, of any of its segments or its stuck part's move, as its bytes
+    /// (`T-030-18`): what a caller of the operator transport holds of a move's statement.
+    pub fn kept_result_about(&mut self, order: &Id) -> Option<Vec<u8>> {
+        let commitment = self
+            .log
+            .borrow()
+            .entries()
+            .iter()
+            .rev()
+            .find_map(|(_, e)| match e {
+                Entry::Stated(s)
+                    if s.what.statement.as_str()
+                        == rutent_contracts::provider_role::RESULT_SHAPE
+                        && s.about.as_ref().and_then(|a| a.order.as_ref()) == Some(order) =>
+                {
+                    Some(s.commitment.clone())
+                }
+                _ => None,
+            })?;
+        let kept = rutent_core_audit::receipts::store::Shelf::load(&mut self.disk.shelf())
+            .ok()?
+            .kept;
+        let held = kept.iter().find(|k| k.kept.commitment == commitment)?;
+        rutent_core_audit::log::kept::from_base64url(held.kept.bytes.as_str())
+    }
+
     /// Who carries the reversal of `segment` of `order`, as Core holds it.
     pub fn reversal_carrier(&self, order: &Id, segment: &Id) -> Option<reversal::Carrier> {
         self.life.reversals.carrier(order, segment).cloned()

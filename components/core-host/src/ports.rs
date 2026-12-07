@@ -520,7 +520,7 @@ impl Ports for Due<'_> {
         with(
             &mut host.stuck,
             &mut parts,
-            &mut policy as &mut dyn StuckOrders,
+            &mut policy as &mut dyn rutent_core_orch::schedule::StuckPolicy,
             &mut delivering,
         );
     }
