@@ -13,9 +13,8 @@ every call, and each refusal fails a segment of an order that was carried on.
   every order on (`operations/runbooks/restart-and-reopen.md`).
 - **It does not hold what each provider requires of the operator.** A provider's approved source address, a credential
   bound to an address, a contact for approving a new one, are the provider's and the operator's own, kept in the
-  operator's private repository with the other deployment data. This runbook names the steps; the entries are the
-  operator's, and `operations/obligations.md` (`T-033-05`) records, for `OBL-6`, that they are kept and the check that
-  shows it.
+  operator's private repository with the other deployment data. `OBL-6`'s entry in `operations/obligations.md` is
+  `T-033-05`'s and is not written yet: until it is, the record is the operator's private repository alone.
 - **Core has no way to tell a refusal for a changed source address from any other refusal** by a provider. It records
   what the provider said and the segment fails as any failed segment does (`REQ-ORD-11`: the reversal owed, then the
   stuck order's two actors, `operations/runbooks/stuck-order.md`).
@@ -48,23 +47,29 @@ every call, and each refusal fails a segment of an order that was carried on.
    `confirm`; each order held after a restore, released only after looking at it.
 4. **Start the reader host and read each listed network's start-up check** (`operations/runbooks/reader-host-and-readers.md`).
    A network that does not start waits, and moves nothing.
-5. **Make the first calls from the new source on purpose**, before the traffic of customers does: one read of each
-   provider that needs one. A refusal here is the provider's answer about the new address, and costs no order.
+5. **Watch the first calls from the new source, and the check the schedule already makes.** Core has no operator
+   verb that calls a provider without an order. What it asks on its own is the schedule's holding check: each
+   account of the register is read once a check, through its provider, by a decided read, and an account whose
+   module cannot give its balance is raised to the operator (`HoldingNotRead`), never left silent
+   (`components/core-orch/src/schedule/jobs.rs`). After the start, wait for that check and read its readings, or
+   its raise, in the log. A deployment with no holding account has no such call: the first orders' own calls are
+   the check, so make the first move at a quiet hour and watch it.
 
 ## After the move
 
 - Read the log's entries about the first orders to cross: a segment that failed with a provider's refusal in the
   first minutes is a source address not approved. Stop, put the old environment back (its volumes are as they were) and
   go to the provider.
-- Record in the operator's private repository the date, the new addresses, and each provider's approval; point
-  `operations/obligations.md`'s `OBL-6` entry at them.
+- Record in the operator's private repository the date, the new addresses, and each provider's approval (`T-033-05`
+  will point `OBL-6`'s entry at that record).
 - Remove the old environment only when a day's orders have closed on the new one.
 
 ## Drills
 
 | Drill | Where |
 |---|---|
-| The state machine restored onto fresh nodes, the core host up on it, and a restart brings every process back with every order carried on | `deployment/bdd/tests/backup.rs`, `deployment/bdd/tests/restart.rs`, on the deployment |
+| The state machine restored onto fresh nodes, the core host up on it | `deployment/bdd/tests/backup.rs`, on the deployment |
+| A killed core host is started again and rebuilds from the log, its stores and copies unchanged | `deployment/bdd/tests/restart.rs`, on the deployment |
 | The log and the checkpoints restored from their copies keep every receipt and the publication point | `deployment/bdd/tests/restore.rs`, on the deployment |
 
 ## Not covered here
