@@ -67,6 +67,15 @@ fn main() -> ExitCode {
             }
         };
     }
+    // A test profile's mapped names and extra CA (`T-030-02`): the line names every one, and a production host has
+    // refused them already, in `CoreHost::start`.
+    if let Some(line) = settings
+        .platform
+        .profile
+        .sim_line("rutent-core-host", &settings.platform.powers())
+    {
+        eprintln!("{line}");
+    }
     let mut host = match CoreHost::start(&settings) {
         Ok(host) => host,
         Err(e) => {
