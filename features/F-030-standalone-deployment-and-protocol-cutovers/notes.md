@@ -1940,6 +1940,19 @@ and shows it in its cgroup. Green run id: to be added when the row closes.
   the credential, so the test (tried in #504, with its run's kinds) was withdrawn rather than loosened. It waits on an
   order that reaches the reserve's withdrawal (the same the public-rail end-to-end order needs), which the customer's
   five intake calls don't drive; the in-process proof of the drain stays in `prov` and `core-orch`.
+  **Why it doesn't run (read 2026-12-07, by ticking the core host in process on `joined.rs`'s accepted private-rail
+  order):** Core's run does pick the accepted order up on the host's ticks, and the route guard refuses it every tick,
+  `NoPublicRecord(1)`, class `no_route_right_now`, at the order's final deposit (`segments/mod.rs`'s `closable`:
+  `Evidenced::can_close` is false, because the deposit's destination is the sim reserve's outer node, which is no private
+  rail with a public source (its inner ledger is private), and its network has no reader rules on the host). Nothing is
+  handed to the reserve, so no withdrawal and no proxy use. The order that reaches the reserve's withdrawal on the
+  deployment is a **public-rail** one: a destination network with a started reader. It is not blocked by `T-030-21`'s
+  pull (which matters once a withdrawal is handed over and the reserve answers with no result). The ruled design
+  (the engineer, 2026-12-07): one sim chain service (`sim_chain`, #530: the chain alone keeps the network's record; a
+  provider's movement is reported at its ingest endpoint, a reader reads it at its peer endpoint), a sim reader the
+  reader host starts for the network, the provider host's egress name override and one named trusted CA (test profile
+  only; the production start check refuses either, with a test), then `sim_run.rs`. Parts: the chain (merged), the egress
+  half (builder B), the standalone wiring and `sim_run.rs` (this row).
   The credential's scan is only as strong as that test: until a run shows the module resolving `api-key` and the use
   recorded, `stores_scan` shows the value is in no file, not that anything ever held it in a path a record could leak.
 
