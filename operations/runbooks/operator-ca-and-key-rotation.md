@@ -7,9 +7,12 @@ Where Vault paths, accounts and the ceremony's place are, is the operator's priv
 ## What the repository's code holds the CA to
 
 - **One anchor, and the intermediates by fingerprint.** `operator_ca.root` is the root's certificate; `operator_ca.intermediates`
-  lists each accepted intermediate by the SHA-256 digest of its certificate (DER), in lower-case hexadecimal. Both the
-  core host's transport and Core's link to the reader host hold a chain to the root **through a listed intermediate**:
-  one under any other is refused, even one the root signed, and a leaf the root signed itself fails too.
+  lists each accepted intermediate by the SHA-256 digest of its certificate (DER), in lower-case hexadecimal. The core
+  host's transport holds a caller's chain to the root **through a listed intermediate**, and Core's link holds the reader
+  host's certificate the same way: one under any other is refused, even one the root signed, and a leaf the root signed
+  itself fails too. **The reader host's own check of Core's client certificate holds no list**: it takes a chain to the
+  operator's root, the one anchor, for the subject name it names for Core (`components/reader-host/src/link.rs`), through
+  any intermediate. See case 3.
 - **Read at start.** The list is read when the core host starts, so a change to it is in force from the next start
   (`operations/runbooks/restart-and-reopen.md`).
 - **A caller's leaf names one login**, exactly one URI subject alternative name `urn:rutent:login:<login>`; a certificate
@@ -47,8 +50,9 @@ The root's key is brought out **by the owner alone and never onto a host, a pipe
    new certificate's SHA-256 digest (DER, lower-case hexadecimal), the root's certificate fingerprint (unchanged), and
    that the root's key went back where it was kept. No private key is recorded or sent anywhere.
 3. **Accept the new intermediate beside the old one**: add its digest to `operator_ca.intermediates` through the
-   deployment's reviewed path, and restart the core host (and the reader host, which reads its own chain at start). While
-   both are listed, a leaf under either is accepted.
+   deployment's reviewed path, and restart the core host, which reads the list at start. While both are listed, a leaf
+   under either is accepted. The reader host is restarted when its own leaf is replaced (step 4), not for a list: it
+   holds none.
 4. **Reissue the leaves under the new intermediate**: the core host's chain and key, each caller's, the reader host's (case
    1), and put each in place.
 5. **Withdraw the old one** once every leaf is under the new: take its digest off the list through the reviewed path and
@@ -65,8 +69,16 @@ Contain first, then replace. The root is not compromised in this case: if it is,
 runbook's.
 
 1. **Withdraw it at once**: take its digest off `operator_ca.intermediates` through the reviewed path and **restart the
-   core host immediately**. From that start no certificate under it reaches an entry point, even one the root signed, and
-   Core's reader link refuses a host certificate through it.
+   core host immediately**. From that start no certificate under it reaches an entry point of the core host, even one
+   the root signed, and Core refuses a reader host's certificate through it.
+   **The reader host's side is not stopped by this.** Its check of Core's client certificate holds no intermediates
+   list, only the root, so a leaf under the withdrawn intermediate for Core's subject name is still accepted there,
+   and there is no withdraw on that side, because its anchor is the root. What a holder of such a leaf gets from the
+   reader host: the reader's signed answers to public-record questions, and connection slots (bounded, with one kept for
+   Core). It moves no value and reaches no entry point of the core host. What contains it is that the reader host's
+   port is reachable from Core's network alone (`link.rs`): confirm that it is, and where it is not, close it to other
+   networks first. A leaf for Core's name that was issued under the compromised intermediate is a leaf nothing on the
+   reader host's side can end until the root is replaced, which is the owner's decision, not this runbook's.
 2. **Revoke every login whose leaf was issued under it and may be in the wrong hands** (case 1), without waiting for
    the replacement: a login revoked is refused from the next call.
 3. **Make the replacement** (case 2, steps 1 to 4) and put the reissued leaves in place, the reader host's and the core
