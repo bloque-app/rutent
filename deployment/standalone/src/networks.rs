@@ -30,7 +30,13 @@ fn endpoint_ok(endpoint: &str) -> bool {
         Some((host, port)) => (host, Some(port)),
         None => (rest, None),
     };
-    if port.is_some_and(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
+    // A port is digits in 1 to 65535, with no leading zero.
+    if port.is_some_and(|p| {
+        p.is_empty()
+            || p.starts_with('0')
+            || !p.bytes().all(|b| b.is_ascii_digit())
+            || p.parse::<u32>().map_or(true, |n| n > 65_535)
+    }) {
         return false;
     }
     let labels: Vec<&str> = host.split('.').collect();
@@ -583,6 +589,9 @@ mod tests {
             "https://localhost",
             "https://[::1]",
             "https://a.example:",
+            "https://a.example:99999",
+            "https://a.example:0",
+            "https://a.example:080",
             "https://a..example",
             "http://a.example",
         ] {
