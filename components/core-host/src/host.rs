@@ -353,7 +353,13 @@ impl CoreHost {
     ///
     /// As [`CoreHost::start`].
     pub fn start_syncing(settings: &Settings, sync: Syncer) -> Result<Self, StartRefused> {
-        // 0. Held apart from the deployments the settings name (`REQ-PRT-1`, `T-030-09`): its name before any key is
+        // 0. The profile admits the test-only powers the settings ask for, before anything opens (`T-030-02`): a
+        //    production host that is given one refuses to start.
+        settings
+            .platform
+            .check_profile()
+            .map_err(|e| StartRefused::Platform(crate::platform::PlatformRefused(e.to_string())))?;
+        //    Held apart from the deployments the settings name (`REQ-PRT-1`, `T-030-09`): its name before any key is
         //    read, since the key store's bucket is under the name.
         if let Some(other) = settings
             .deployment

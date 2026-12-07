@@ -27,6 +27,7 @@
 
 mod connector;
 mod layer;
+mod names;
 mod resolve;
 mod tls;
 
@@ -38,6 +39,7 @@ pub use connector::{
     CREDENTIALS, ConnectError, Connector, Dial, Header, InvalidRequest, Method, Request, Response,
 };
 pub use layer::{Call, CallLog, Egress, Endpoint, MAX_HOPS, Outcome, Refusal};
+pub use names::{MappedDialer, MappedNames, NameMap, NameMapRefused};
 pub use resolve::{
     Lookup, LookupRefused, MAX_LOOKUPS_IN_FLIGHT, NameResolver, SystemResolver, ThreadedResolver,
 };
