@@ -6,11 +6,11 @@
 use alloc::{boxed::Box, format, string::String, vec::Vec};
 use serde::{Deserialize, Serialize};
 
+use super::arrival::ArrivalNotice;
 use super::envelope::{
     ContextMismatch, Deployment, JUDGEMENT_SHAPE, ProtocolVersions, RESULT_SHAPE,
     REVERSAL_CONFIRMATION_SHAPE, ShapeMismatch, Statement, StatementShape,
 };
-use super::arrival::ArrivalNotice;
 use super::inner::InnerSegments;
 use super::operation::Operation;
 use super::stated::{Hold, TupleTerms};
