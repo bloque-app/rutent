@@ -93,3 +93,35 @@ fn the_mapped_dialer_connects_a_mapped_address_to_its_target_and_no_other_addres
         "only the exact address is mapped"
     );
 }
+
+/// The configuration `rutent-standalone make --sim-reader` writes (`deployment/standalone/src/make.rs`, `T-030-02`) is
+/// one the host reads and admits under its test profile, and refuses once the profile is gone.
+// verifies: DEC-28
+#[test]
+fn the_configuration_make_writes_for_a_sim_reader_run_reads_and_is_refused_without_its_profile() {
+    let genesis = format!("0x{}", "ab".repeat(32));
+    let key = common::listed_key("sim-reader");
+    let text = serde_json::json!({
+        "deployment": { "name": "rutent-standalone", "operator_key": common::deployment().operator_key },
+        "protocol_version": "0.1.0",
+        "memory": { "task_bytes": 2_000_000_000u64, "host_bytes": 512u64 << 20 },
+        "readers": [{
+            "name": "sim-reader",
+            "network": "sim-reserve-a-bank",
+            "version": "0.1.0",
+            "identity": { "kind": "genesis_hash", "hash": genesis },
+            "trust": { "rule": "light_client" },
+            "program": "/bin/sim_reader",
+            "args": ["light-client", "--peer", "203.0.113.7:p2p:30333"],
+            "statement_key": key,
+            "light_client": { "ports": [{ "protocol": "p2p", "port": 30333 }], "max_connections": 2 },
+        }],
+        "profile": "test",
+        "sim_dial": [{ "address": "203.0.113.7:30333", "to": "127.0.0.1:41000" }],
+    });
+    let mut config: rutent_reader_host::HostConfig =
+        serde_json::from_value(text).expect("the host reads it");
+    assert!(config.check().is_ok());
+    config.profile = Profile::Production;
+    assert!(config.check().is_err(), "a production host refuses it");
+}

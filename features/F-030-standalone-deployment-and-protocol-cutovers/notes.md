@@ -1989,3 +1989,20 @@ listing on a running deployment is the operator's own `list_public_network` thro
 tests cover (`T-020-49`). The reader host's own-address check and its port probe are one test (`reader_host.rs`), so no
 order among the file's tests matters: the check reads the log's first link, Core's own, made at the run's first start; a test
 that probes the host with Core's certificate (rotation, the port test) logs a later link Core never opened.
+
+## The simulated network's reader on the deployment (`T-030-02`, the sim reader PR, 2026-12-07)
+
+A stand-in, named as one: the reader host of a **test** run (`make --sim-guests DIR --sim-reader PROGRAM --sim-chain
+ADDR:PORT`) runs `rutent-scenarios`' `sim_reader` example in light-client mode for the simulated reserve's network
+(`sim-reserve-a-bank`), which reads that network only through the host's light-client rule, at the sim chain service's
+peer endpoint (`sim_chain`, #530), and never from a provider host's records: a movement is confirmed only where the chain
+recorded it at its ingest endpoint. The egress layer holds a light client's peer to a public address, so the network's
+peer is named by a TEST-NET-3 address (`203.0.113.7:30333`, which routes nowhere) that the reader host's test-profile
+dialer maps, exactly, to the chain's own. That mapping is the reader host's one test-only power, `sim_dial`, and it is
+checked with every other such power by one setting, `profile` (`rutent_prov::profile`: production unless the
+configuration says `test`): a production-profile host refuses `sim_dial` at start naming the address
+(`HostConfig::check`, `components/reader-host/tests/profile.rs`), and a test one prints a `SIM` line naming each mapped
+address. `make` writes no profile and no mapping on a run made without the flags (`deployment/standalone/tests/make.rs`).
+The reader's key is seeded like the EVM reader's. The test `sim_chain_reader.rs` shows, through a real reader host and
+Core's own adapter, that the reader passes its start-up checks against the chain, that a movement the chain never
+recorded is unknown whatever a provider says, and that one the chain recorded is final.
