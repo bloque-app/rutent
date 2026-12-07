@@ -546,3 +546,72 @@ fn an_evidence_copy_that_cannot_be_written_is_in_the_hosts_own_file_until_it_cat
         host.tick()
     });
 }
+
+/// The rule names and, for each, whether its block carries the label that routes it to the incident contact.
+fn rules() -> Vec<(String, bool)> {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../operations/monitoring/rutent-alerts.rules.yml"
+    );
+    let text = std::fs::read_to_string(path).expect("the alert rules file");
+    let mut out: Vec<(String, bool)> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(name) = line.strip_prefix("- alert:") {
+            out.push((name.trim().to_string(), false));
+        } else if line == "route: incident" {
+            out.last_mut().expect("a label inside a rule").1 = true;
+        }
+    }
+    out
+}
+
+// verifies: DEC-19
+#[test]
+fn every_alert_routes_to_the_incident_contact() {
+    let rules = rules();
+    // The host's alerts, and the one the operator's monitoring raises (`operations/slos.md`).
+    let mut expected: Vec<&str> = ALERTS.iter().map(|alert| alert.name).collect();
+    expected.push("MetricsStale");
+    for name in &expected {
+        let rule = rules.iter().find(|(rule, _)| rule == name);
+        assert!(
+            rule.is_some(),
+            "alert {name} has no rule in the monitoring directory"
+        );
+        assert!(
+            rule.unwrap().1,
+            "alert {name}'s rule is not labelled `route: incident`"
+        );
+    }
+    for (rule, _) in &rules {
+        assert!(
+            expected.contains(&rule.as_str()),
+            "the rule {rule} is for no alert the host raises"
+        );
+    }
+    assert_eq!(rules.len(), expected.len(), "a rule is written twice");
+
+    // The route sends to the one receiver, and the bound is the README's.
+    let route = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../operations/monitoring/alertmanager.example.yml"
+    ))
+    .expect("the alertmanager route");
+    let receivers: Vec<&str> = route
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("receiver:"))
+        .map(str::trim)
+        .collect();
+    assert!(
+        !receivers.is_empty() && receivers.iter().all(|r| *r == "incident"),
+        "{receivers:?}"
+    );
+    assert!(route.contains("repeat_interval: 15m"));
+    let readme = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../operations/README.md"
+    ))
+    .expect("the operations page");
+    assert!(readme.contains("`acknowledge_within` | **15 minutes**"));
+}

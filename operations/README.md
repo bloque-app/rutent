@@ -46,6 +46,13 @@ operator's monitoring tool's; the host does not know who is on call. So the two 
 
 Neither is a test of this repository, and neither has been run: there is no deployment yet (`T-030-12`).
 
+What this repository does hold is the routing those checks look for, in [`monitoring/`](monitoring/): Prometheus rules,
+one for each alert of `slos.md` and `MetricsStale`, each labelled `route: incident`, and an Alertmanager route that sends
+that label to the one `incident` receiver and to no other, with `repeat_interval` set to the acknowledgement bound. The
+address in it is a placeholder, and the escalation to the next on the rotation is the paging service's own setting. The
+core host's test `every_alert_routes_to_the_incident_contact` holds the rules to the host's list of alerts in both
+directions, so an alert cannot be added without a route.
+
 ## Security reports
 
 Reports of a weakness are meant to go to the same contact, but no reporting channel is published yet; see
