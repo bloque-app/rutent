@@ -769,7 +769,8 @@ pub struct Segments {
     /// Each part's waits at its floor, in order, by order and part (`T-020-10b`).
     floor_waits: BTreeMap<(String, String), Vec<FloorWait>>,
     /// The refusal each part's guard recorded before a segment's first hand-over, by order and part: recorded once,
-    /// and answered as recorded while the guard refuses for the same reason (`T-020-09`).
+    /// and answered as recorded while the guard refuses for the same reason (`T-020-09`). Cleared when the guard
+    /// passes at a hand-over: a later refusal is a new episode.
     refused: BTreeMap<(String, String), (RouteRefused, Receipt)>,
     /// The guard's refusals a Core that reopened found in the log, by order and the decision record of the route
     /// refused (`T-020-46`): the entry names no reason, so while the guard refuses that route the entry the log took
@@ -2441,6 +2442,17 @@ impl Segments {
                             .insert(held, (refused.clone(), receipt.clone()));
                         return Ok(Ran::Refused { refused, receipt });
                     }
+                    // The guard passes: a refusal it gave this part before is history, in the log, and no longer
+                    // what the part is read as (`guard_refused`, so `failed`), nor what a later refusal is answered
+                    // with: one now is a new episode and is recorded.
+                    self.refused.remove(&(
+                        live.order.as_str().to_owned(),
+                        live.part.as_str().to_owned(),
+                    ));
+                    self.refused_in_log.remove(&(
+                        live.order.as_str().to_owned(),
+                        live.record.record_id().as_str().to_owned(),
+                    ));
                     self.hand_over(parts, live, place, &amount)?
                 }
             };
