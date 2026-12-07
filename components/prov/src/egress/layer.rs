@@ -4,8 +4,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroU16;
 
 use rutent_contracts::module_interface::{
-    Address, Addresses, CallOutcome, Declaration, Hop, Host, Identifier, Name, Nothing,
-    OutboundCallRecord, RefusalReason, Refused, SPECIAL_PURPOSE, Scheme, Time,
+    Address, Addresses, CallOutcome, Declaration, Digest, DigestAlgorithm, DigestValue, Hop, Host,
+    Identifier, Name, Nothing, OutboundCallRecord, RefusalReason, Refused, ResponseRecord,
+    SPECIAL_PURPOSE, Scheme, Time,
 };
 
 use super::connector::{ConnectError, Connector, Dial, Request, Response, origin_form};
@@ -13,6 +14,13 @@ use super::resolve::{Lookup, LookupRefused, NameResolver};
 
 /// The most connections one outbound call makes, the first and each redirect followed.
 pub const MAX_HOPS: usize = 5;
+
+/// The most bytes of a response body the platform ever hands an outside part, whatever cap a destination declares
+/// (`T-031-11`): a cap above it is lowered to it. The answer travels to the provider's process hex-encoded in one
+/// frame, so the ceiling keeps it well inside the frame bound. It is half the connector's default largest answer
+/// (head and body, `1 << 20`): an answer past the ceiling is still read whole by the connector, so it is refused
+/// and recorded as `response_too_large`, never lost as an answer the connector gave up on.
+pub const MAX_RESPONSE_BYTES: u64 = 1 << 19;
 
 /// An endpoint an outside part asks to reach: a scheme, an exact host and a port.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -75,6 +83,9 @@ pub enum Refusal {
     NotVerified,
     /// The provider had as many name lookups in flight as it may (`REQ-MDL-11`).
     LimitReached,
+    /// The answer's body was longer than the cap its destination declares (`T-031-11`). The request was sent, so
+    /// the call is [`Outcome::RefusedAfterDelivery`] with it.
+    ResponseTooLarge,
 }
 
 impl Refusal {
@@ -90,6 +101,7 @@ impl Refusal {
             }
             Refusal::AddressNotAllowed => RefusalReason::AddressNotAllowed,
             Refusal::LimitReached => RefusalReason::LimitReached,
+            Refusal::ResponseTooLarge => RefusalReason::ResponseTooLarge,
         }
     }
 }
@@ -141,7 +153,13 @@ impl<R: NameResolver, C: Connector> Egress<R, C> {
         request: Request,
         log: &mut impl CallLog,
     ) -> Outcome {
-        let (hops, outcome) = self.hops(call, endpoint, request);
+        let (hops, outcome, seen) = self.hops(call, endpoint, request);
+        // What the last hop answered, whether or not the module is handed it: its status, the body's size and its
+        // digest, never the body. Written before the module sees the answer (`T-031-11`).
+        let response = match &outcome {
+            Outcome::Completed(r) | Outcome::Failed(r) => Some(summary(r)),
+            _ => seen,
+        };
         let recorded = match &outcome {
             Outcome::Completed(_) => CallOutcome::Completed(Nothing {}),
             Outcome::Failed(_) => CallOutcome::Failed(Nothing {}),
@@ -163,7 +181,7 @@ impl<R: NameResolver, C: Connector> Egress<R, C> {
             started_at: call.started_at.clone(),
             hops,
             outcome: recorded,
-            response: None,
+            response,
             state_writes: Vec::new(),
         });
         outcome
@@ -171,14 +189,19 @@ impl<R: NameResolver, C: Connector> Egress<R, C> {
 
     /// Makes the call's connections, each checked, and returns them as hops with how the call ended. A refusal once
     /// a hop connected, so once a destination was sent the request, is [`Outcome::RefusedAfterDelivery`].
-    fn hops(&self, call: &Call<'_>, endpoint: Endpoint, request: Request) -> (Vec<Hop>, Outcome) {
-        let (hops, outcome) = self.connect(call, endpoint, request);
+    fn hops(
+        &self,
+        call: &Call<'_>,
+        endpoint: Endpoint,
+        request: Request,
+    ) -> (Vec<Hop>, Outcome, Option<ResponseRecord>) {
+        let (hops, outcome, seen) = self.connect(call, endpoint, request);
         let delivered = hops.iter().any(|hop| hop.address.is_some());
         let outcome = match outcome {
             Outcome::Refused(refusal) if delivered => Outcome::RefusedAfterDelivery(refusal),
             other => other,
         };
-        (hops, outcome)
+        (hops, outcome, seen)
     }
 
     /// The call's connections, each checked, as hops, with how the call ended.
@@ -187,7 +210,7 @@ impl<R: NameResolver, C: Connector> Egress<R, C> {
         call: &Call<'_>,
         endpoint: Endpoint,
         request: Request,
-    ) -> (Vec<Hop>, Outcome) {
+    ) -> (Vec<Hop>, Outcome, Option<ResponseRecord>) {
         let mut hops = Vec::new();
         let listed = call
             .declaration
@@ -199,7 +222,7 @@ impl<R: NameResolver, C: Connector> Egress<R, C> {
             .map(|o| o.destinations.as_slice());
         let Some(listed) = listed else {
             hops.extend(unconnected(&endpoint));
-            return (hops, Outcome::Refused(Refusal::UndeclaredOperation));
+            return (hops, Outcome::Refused(Refusal::UndeclaredOperation), None);
         };
         let (mut current, mut request) = (endpoint, request);
         loop {
@@ -216,7 +239,7 @@ impl<R: NameResolver, C: Connector> Egress<R, C> {
             });
             let Some(destination) = destination else {
                 hops.extend(unconnected(&current));
-                return (hops, Outcome::Refused(undeclared));
+                return (hops, Outcome::Refused(undeclared), None);
             };
             let mut hop = Hop {
                 scheme: destination.scheme,
@@ -237,11 +260,11 @@ impl<R: NameResolver, C: Connector> Egress<R, C> {
                 Ok(answer) => answer,
                 Err(LookupRefused::DeadlinePassed) => {
                     hops.push(hop);
-                    return (hops, Outcome::Unreachable);
+                    return (hops, Outcome::Unreachable, None);
                 }
                 Err(LookupRefused::TooManyInFlight) => {
                     hops.push(hop);
-                    return (hops, Outcome::Refused(Refusal::LimitReached));
+                    return (hops, Outcome::Refused(Refusal::LimitReached), None);
                 }
             };
             let checked = answer
@@ -251,7 +274,7 @@ impl<R: NameResolver, C: Connector> Egress<R, C> {
                 .and_then(|a| Address::new(a.to_string()).map(|text| (a, text)));
             let Some((checked, text)) = checked else {
                 hops.push(hop);
-                return (hops, Outcome::Refused(Refusal::AddressNotAllowed));
+                return (hops, Outcome::Refused(Refusal::AddressNotAllowed), None);
             };
             let dial = Dial {
                 scheme: destination.scheme,
@@ -272,31 +295,81 @@ impl<R: NameResolver, C: Connector> Egress<R, C> {
             let response = match answer {
                 Ok(response) => response,
                 Err(ConnectError::NotVerified) => {
-                    return (hops, Outcome::Refused(Refusal::NotVerified));
+                    return (hops, Outcome::Refused(Refusal::NotVerified), None);
                 }
-                Err(ConnectError::Unreachable) => return (hops, Outcome::Unreachable),
-                Err(ConnectError::NoAnswer) => return (hops, Outcome::NoAnswer),
+                Err(ConnectError::Unreachable) => return (hops, Outcome::Unreachable, None),
+                Err(ConnectError::NoAnswer) => return (hops, Outcome::NoAnswer, None),
             };
-            if (200..300).contains(&response.status) {
-                return (hops, Outcome::Completed(response));
+            // An answer past the cap its destination declares is not handed over, and the call is refused: the
+            // request was sent, so the call is refused after delivery, and its record says what the answer was.
+            let cap = u64::from(destination.response_cap_bytes.get()).min(MAX_RESPONSE_BYTES);
+            let over = response.body.len() as u64 > cap;
+            let redirect = redirect_location(&response).filter(|_| hops.len() < MAX_HOPS);
+            let final_answer = (200..300).contains(&response.status) || redirect.is_none();
+            if over && final_answer {
+                let seen = summary(&response);
+                return (
+                    hops,
+                    Outcome::Refused(Refusal::ResponseTooLarge),
+                    Some(seen),
+                );
             }
-            let location = match response.status {
-                301 | 302 | 303 | 307 | 308 => response.header("location"),
-                _ => None,
-            };
-            let Some(location) = location.filter(|_| hops.len() < MAX_HOPS) else {
-                return (hops, Outcome::Failed(response));
+            if (200..300).contains(&response.status) {
+                return (hops, Outcome::Completed(response), None);
+            }
+            let Some(location) = redirect else {
+                return (hops, Outcome::Failed(response), None);
             };
             let Some((next, target)) = follow(&current, location) else {
                 return (
                     hops,
                     Outcome::Refused(Refusal::RedirectToUndeclaredDestination),
+                    None,
                 );
             };
             request = request.redirected(response.status, target, next == current);
             current = next;
         }
     }
+}
+
+/// Where `response` redirects to, if it is a redirect that names a place.
+fn redirect_location(response: &Response) -> Option<&str> {
+    match response.status {
+        301 | 302 | 303 | 307 | 308 => response.header("location"),
+        _ => None,
+    }
+}
+
+/// What a call's last hop answered, as its record keeps it: the status, the body's size and its digest.
+fn summary(response: &Response) -> ResponseRecord {
+    ResponseRecord {
+        status: response.status,
+        size: response.body.len() as u64,
+        digest: Digest {
+            algorithm: DigestAlgorithm::Sha256,
+            value: DigestValue::new(crate::module::wire::sha256(&response.body))
+                .expect("a SHA-256 digest is in its one text form"),
+        },
+    }
+}
+
+/// The headers of `response` the outside part may see (`T-031-11`): not `set-cookie`, `authorization` or any
+/// `proxy-*` header, which every answer loses, nor a name the declaration lists as sensitive. Names match in any
+/// case, and the rest keep their order and their spelling.
+pub fn kept_headers(response: &Response, sensitive: &[String]) -> Vec<(String, String)> {
+    response
+        .headers
+        .iter()
+        .filter(|(name, _)| {
+            let lower = name.to_ascii_lowercase();
+            lower != "set-cookie"
+                && lower != "authorization"
+                && !lower.starts_with("proxy-")
+                && !sensitive.iter().any(|s| s.eq_ignore_ascii_case(&lower))
+        })
+        .cloned()
+        .collect()
 }
 
 /// The hop of an endpoint no connection was made to, if the contract can record it: a host and a non-zero port.

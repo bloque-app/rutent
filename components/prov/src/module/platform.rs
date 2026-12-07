@@ -56,7 +56,7 @@ use crate::module::types::{
     LookupOutcome, PlatformRefusal, ProcessId, StartId, StateEvent, UnknownOutcome,
 };
 use crate::module::wire::{
-    FromProvider, OUTPUT_TOO_LARGE, Reply, ToProvider, WireHeader, sha256, unhex,
+    FromProvider, OUTPUT_TOO_LARGE, Reply, ToProvider, WireHeader, WireResponse, hex, sha256, unhex,
 };
 use crate::proxy::{self, CallAsked, Caller, InFlight, RouteCalls};
 
@@ -342,6 +342,17 @@ pub trait World {
         self.deliver(endpoint, &String::from_utf8_lossy(request.body()));
     }
 
+    /// What `endpoint` answers a request that reached it and that it doesn't redirect (`T-031-11`). The default is
+    /// an empty `200`. Only the default [`World::send`] asks it.
+    fn answer(&mut self, endpoint: &Endpoint) -> egress::Response {
+        let _ = endpoint;
+        egress::Response {
+            status: 200,
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+
     /// The release `artefact` now runs for its provider: its process started.
     fn running(&mut self, artefact: &AdmissionArtefact) {
         let _ = artefact;
@@ -483,11 +494,7 @@ impl<W: World + ?Sized> Connector for Served<'_, W> {
         }
         world.receive(&endpoint, request);
         Ok(match redirect {
-            None => egress::Response {
-                status: 200,
-                headers: Vec::new(),
-                body: Vec::new(),
-            },
+            None => world.answer(&endpoint),
             Some(next) => egress::Response {
                 status: 307,
                 headers: vec![(
@@ -1844,6 +1851,7 @@ impl<W: World> Platform<W> {
                 .sum::<usize>();
         let refused = || Reply::Egress {
             outcome: "refused".to_owned(),
+            response: None,
         };
         // The call, its size and its names are judged before anything else, so that a module past its bound is
         // refused and its call recorded as refused for it, never delivered (`REQ-MDL-11`).
@@ -1958,18 +1966,29 @@ impl<W: World> Platform<W> {
         if sent && let Some(context) = self.stack.last_mut() {
             context.passed_out = true;
         }
-        Reply::Egress {
-            outcome: match outcome {
-                Outcome::Completed(_) => "completed",
-                Outcome::Failed(_) => "failed",
-                // A refusal after a hop that delivered the request is told as unknown: that destination may have
-                // acted on it (`REQ-ORD-1`).
-                Outcome::Unreachable | Outcome::NoAnswer | Outcome::RefusedAfterDelivery(_) => {
-                    "unknown"
+        match outcome {
+            // The module is handed the answer, a failure's too, within the cap and without the credential headers
+            // (`T-031-11`). The record of the call, with the answer's status, size and digest, is already written.
+            Outcome::Completed(answer) | Outcome::Failed(answer) => Reply::Egress {
+                outcome: "answered".to_owned(),
+                response: Some(WireResponse {
+                    status: answer.status,
+                    headers: egress::kept_headers(
+                        &answer,
+                        &declaration.outside.sensitive_response_headers,
+                    ),
+                    body: hex(&answer.body),
+                }),
+            },
+            // A refusal after a hop that delivered the request is told as unknown, an answer past its cap among
+            // them: that destination may have acted on it (`REQ-ORD-1`).
+            Outcome::Unreachable | Outcome::NoAnswer | Outcome::RefusedAfterDelivery(_) => {
+                Reply::Egress {
+                    outcome: "unknown".to_owned(),
+                    response: None,
                 }
-                Outcome::Refused(_) => "refused",
             }
-            .to_owned(),
+            Outcome::Refused(_) => refused(),
         }
     }
 

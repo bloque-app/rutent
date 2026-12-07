@@ -426,3 +426,87 @@ fn outbound_request_past_the_byte_bound_in_its_path_headers_or_body_is_stopped_a
         }
     }
 }
+
+/// A `spec` whose declaration caps `api`'s answers at `cap` bytes and lists `sensitive` as response headers of its
+/// own that the platform strips.
+fn spec_with_answer_bounds(provider: &str, cap: u32, sensitive: &[&str]) -> ModuleSpec {
+    let mut spec = spec(provider);
+    let mut value = serde_json::to_value(&spec.declaration).expect("JSON");
+    value["outside"]["destinations"][0]["response_cap_bytes"] = json!(cap);
+    value["outside"]["sensitive_response_headers"] = json!(sensitive);
+    spec.declaration = serde_json::from_value(value).expect("a valid declaration");
+    spec
+}
+
+// verifies: REQ-MDL-6, REQ-MDL-11, THR-50
+#[test]
+fn outside_part_is_handed_the_answer_without_its_credential_headers_and_within_its_cap() {
+    for language in languages() {
+        let provider = format!("answers-{language}");
+        let api = Endpoint::https(&format!("api.{provider}.example"));
+        let spec = spec_with_answer_bounds(&provider, 8, &["x-session"]);
+        let (mut binding, _, _, _) = run(
+            &language,
+            &provider,
+            &spec,
+            &[fetch(&api, "/a", Vec::new())],
+        );
+        binding.world.answer_with(
+            &api,
+            201,
+            &[
+                ("Set-Cookie", "s=1"),
+                ("Authorization", "Bearer x"),
+                ("X-Session", "t"),
+                ("X-Id", "p1"),
+            ],
+            b"created!",
+        );
+        binding.take_events();
+        let handled = binding.handle(&provider, &withdrawal(&provider, 2));
+        let events = binding.take_events();
+        assert_eq!(
+            reference(handled, &provider),
+            format!("{provider}-1.0.0-answer 201 X-Id created!"),
+            "{language}: the answer, as the module got it"
+        );
+        let record = &events.records[0];
+        assert!(
+            matches!(record.outcome, CallOutcome::Completed(_)),
+            "{language}"
+        );
+        let kept = record.response.as_ref().expect("the answer's summary");
+        assert_eq!((kept.status, kept.size), (201, 8), "{language}");
+        validate_record(record).expect("a valid record");
+
+        // One byte past the cap is not handed over: the module is told nothing came, and the record says why.
+        binding.world.answer_with(&api, 200, &[], b"too long!!");
+        binding.take_events();
+        let handled = binding.handle(&provider, &withdrawal(&provider, 3));
+        let events = binding.take_events();
+        assert_eq!(
+            reference(handled, &provider),
+            format!("{provider}-1.0.0"),
+            "{language}: an answer past its cap reached the module"
+        );
+        let record = &events.records[0];
+        assert_eq!(
+            record.outcome,
+            CallOutcome::RefusedAfterDelivery(Refused {
+                reason: RefusalReason::ResponseTooLarge
+            }),
+            "{language}"
+        );
+        assert_eq!(
+            record.response.as_ref().map(|r| r.size),
+            Some(10),
+            "{language}"
+        );
+        validate_record(record).expect("a valid record");
+        let text = serde_json::to_string(&events.records).expect("JSON");
+        assert!(
+            !text.contains("too long"),
+            "{language}: the body reached a record"
+        );
+    }
+}

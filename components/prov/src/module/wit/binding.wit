@@ -3,7 +3,7 @@
 /// A module is two components, one per part. Nothing here is the contract: it is how this binding carries the
 /// contract's shapes to and from each part. Every import is served by the platform, outside the provider's process,
 /// and attributed to the provider by the process the call came from, never by anything in the call (`DEC-9`).
-package rutent:binding@0.2.0;
+package rutent:binding@0.3.0;
 
 /// The sandboxed part's one route outward: an outside request, the contract's
 /// `urn:rutent:module-interface:outside-request` as JSON, answered with an outside response as JSON. The platform
@@ -42,16 +42,21 @@ interface state {
 /// The egress layer (item `exp2-outside-egress`): one outbound call for the outside operation being served. The call
 /// carries a whole request. The platform checks every hop against the running declaration, frames the message itself
 /// (a request never sets `Host` or what delimits its body), drops every credential header when a redirect leaves the
-/// endpoint, and writes the outbound call record; the module sees only the outcome.
+/// endpoint, and writes the outbound call record. What the module gets back is what the destination answered, within
+/// the response cap the declaration gives that endpoint and with the credential headers taken out (`T-031-11`); where
+/// no answer reaches it, it gets an outcome only.
 interface egress {
     enum scheme {
         https,
         wss,
     }
+    /// How a call that brought no answer back ended. It is never told that a call completed or failed: an answer
+    /// carries its status, and a destination's answer past its cap is `unknown`, as the platform can't tell what the
+    /// destination did with the request (`REQ-ORD-1`).
     enum outcome {
-        completed,
-        failed,
+        /// The platform sent the request, or may have, and no usable answer came back: it may have been acted on.
         unknown,
+        /// The platform sent nothing.
         refused,
     }
     /// An HTTP method an outside part may use.
@@ -77,7 +82,20 @@ interface egress {
         headers: list<header>,
         body: string,
     }
-    call: func(operation: string, scheme: scheme, host: string, port: u16, request: request) -> outcome;
+    /// One response header. The platform drops `set-cookie`, `authorization` and every `proxy-*` header, and each
+    /// name the declaration lists as sensitive, before the module sees the answer.
+    record response-header {
+        name: string,
+        value: string,
+    }
+    /// What a destination answered: the status of its last hop, the headers it kept and the body, whole and no longer
+    /// than the endpoint's cap. A status outside `2xx` is an answer too, as an error's body is the module's to read.
+    record response {
+        status: u16,
+        headers: list<response-header>,
+        body: list<u8>,
+    }
+    call: func(operation: string, scheme: scheme, host: string, port: u16, request: request) -> result<response, outcome>;
 }
 
 /// Cross-module calls (`REQ-MDL-21`): ask another provider's module one operation kind, through the platform. The

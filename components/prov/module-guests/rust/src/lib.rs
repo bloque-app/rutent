@@ -565,10 +565,12 @@ mod outside {
                     if told {
                         obtained.push(
                             match outcome {
-                                egress::Outcome::Completed => "completed",
-                                egress::Outcome::Failed => "failed",
-                                egress::Outcome::Unknown => "unknown",
-                                egress::Outcome::Refused => "refused",
+                                Ok(response) if (200..300).contains(&response.status) => {
+                                    "completed"
+                                }
+                                Ok(_) => "failed",
+                                Err(egress::Outcome::Unknown) => "unknown",
+                                Err(egress::Outcome::Refused) => "refused",
                             }
                             .to_owned(),
                         );
@@ -605,7 +607,9 @@ mod outside {
                             })
                         })
                         .collect();
-                    egress::call(
+                    // What the destination answered is told as `answer <status> <header names> <body>`; a call
+                    // that brought no answer back tells nothing.
+                    if let Ok(response) = egress::call(
                         operation,
                         Scheme::Https,
                         &host,
@@ -616,7 +620,20 @@ mod outside {
                             headers,
                             body: carried.join("\n"),
                         },
-                    );
+                    ) {
+                        let names: Vec<&str> =
+                            response.headers.iter().map(|h| h.name.as_str()).collect();
+                        obtained.push(format!(
+                            "answer {} {} {}",
+                            response.status,
+                            if names.is_empty() {
+                                "-".to_owned()
+                            } else {
+                                names.join(",")
+                            },
+                            String::from_utf8_lossy(&response.body)
+                        ));
+                    }
                 }
                 Some(Step::Reason { name, .. }) => {
                     if let Err(refusal) = proxy::look_up(transaction, operation, &name) {
