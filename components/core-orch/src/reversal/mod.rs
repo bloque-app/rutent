@@ -1367,7 +1367,11 @@ impl Reversals {
         again: bool,
     ) -> Result<Option<StatusAsked>, ReversalError> {
         let at_key = key(at.order, at.segment);
-        if parts.segments.unknown_move(at.order, at.segment).is_none()
+        if (parts.segments.unknown_move(at.order, at.segment).is_none()
+            && parts
+                .segments
+                .awaiting_withdrawal_proof(at.order, at.segment)
+                .is_none())
             || (!again
                 && self.unknown_asked.contains(&at_key)
                 && !self.statuses.contains_key(&at_key))
