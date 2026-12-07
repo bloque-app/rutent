@@ -144,6 +144,11 @@ fn take(world: &Endpoints, network: &str, stream: TcpStream) -> std::io::Result<
             ),
             None => match world.record(network, &movement) {
                 None => ("200 OK", json!({ "recorded": true })),
+                // A concurrent report of the same movement got there between the check and the record: the network
+                // holds it as reported, so this one is told so, as the repeat above is.
+                Some(_) if held(world, network, &movement) == Some(true) => {
+                    ("200 OK", json!({ "recorded": true, "already": true }))
+                }
                 Some(why) => (
                     "422 Unprocessable Entity",
                     json!({ "recorded": false, "refused": format!("{why:?}") }),

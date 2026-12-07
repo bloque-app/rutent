@@ -195,6 +195,23 @@ fn ingest_takes_only_movements_of_its_network_and_records_each_once() {
         ask(&chain, "rutent_movementsIn", json!(["0x2"])),
         json!(["0x2:0"])
     );
+    // The same id with other figures is refused (422), and changes nothing the network recorded: the record is
+    // append-only, so only the original is read back.
+    let (status, refused) = report(&chain, &movement("0x2:0", "99999"));
+    assert_eq!(status, "HTTP/1.1 422 Unprocessable Entity");
+    assert_eq!(refused["recorded"], json!(false));
+    assert_eq!(
+        ask(&chain, "rutent_movementsIn", json!(["0x2"])),
+        json!(["0x2:0"])
+    );
+    assert_eq!(
+        ask(&chain, "rutent_movementsTo", json!(["dest-acct", "9"])),
+        json!(["0x2:0"])
+    );
+    assert_eq!(
+        ask(&chain, "rutent_movementsTo", json!(["dest-acct", "99999"])),
+        json!([])
+    );
 }
 
 /// A client that connects and sends nothing holds only its own connection: a second report is taken meanwhile.
