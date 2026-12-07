@@ -864,6 +864,10 @@ impl Ports for Due<'_> {
         self.0.with_arrivals(|arrivals, desk| with(arrivals, desk));
     }
 
+    fn open_orders(&mut self) -> Vec<rutent_core_orch::arrival::OpenOrder> {
+        self.0.open_orders()
+    }
+
     fn with_notices(
         &mut self,
         with: &mut dyn FnMut(&mut Notices, &mut dyn NoticeKey, &mut dyn Transport),

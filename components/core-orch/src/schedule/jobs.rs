@@ -48,7 +48,7 @@ use super::{
     Duties, HoldingChecked, Late, LateTaken, Priced, Published, Reported, StatusTried, Unknown,
     WalletCompared, Watched,
 };
-use crate::arrival::Arrivals;
+use crate::arrival::{Arrivals, Arrived, OpenOrder, Report};
 use crate::closing::{PriceDesk, report_logged_price};
 use crate::hand_on::{HandOn, Parts as HandParts};
 use crate::intake::Desk;
@@ -281,6 +281,24 @@ pub trait Ports {
     fn with_prices(&mut self, with: &mut dyn FnMut(PriceDesk<'_>, &Segments));
     /// Lends the arrivals with intake's desk.
     fn with_arrivals(&mut self, with: &mut dyn FnMut(&mut Arrivals, &mut Desk<'_, '_>));
+    /// The orders open at a reserve, as Core derives them from intake and the log (`arrival::open::OpenAt`), the
+    /// deployment answering only which account a session speaks for, from policy's register of sessions, every session
+    /// the log opened, an ended one too: a notice may arrive after the session ends, and the order is still open
+    /// (`T-030-21`).
+    fn open_orders(&mut self) -> Vec<OpenOrder>;
+    /// Takes the reserve's signed arrival notice as `report` gives it, as Core's arrivals take any (`T-030-21`): the
+    /// notice unchanged, every check of [`Arrivals::arrive`] run, and the same notice again a no-op.
+    fn arrive(&mut self, report: &Report) -> Result<Arrived, String> {
+        let mut open = crate::arrival::open::Listed(self.open_orders());
+        let mut taken = Err("the arrivals weren't lent".to_owned());
+        self.with_arrivals(&mut |arrivals, desk| {
+            taken = arrivals
+                .arrive(desk, &mut open, report)
+                .map_err(|why| format!("{why:?}"));
+        });
+        self.fed();
+        taken
+    }
     /// Lends the notices with the notice key and the transport.
     fn with_notices(
         &mut self,
@@ -1403,10 +1421,9 @@ impl Duties for Jobs<'_> {
     }
 
     fn ask_status_again(&mut self, unknown: &Unknown) -> StatusTried {
-        let placed = self
-            .ports
-            .intake()
-            .started(&unknown.order)
+        let started = self.ports.intake().started(&unknown.order).cloned();
+        let placed = started
+            .as_ref()
             .and_then(|s| s.placed(&unknown.segment));
         let Some(placed) = placed else {
             return StatusTried {
@@ -1414,6 +1431,7 @@ impl Duties for Jobs<'_> {
                 asked: Err("the order didn't start".to_owned()),
                 kept: None,
                 status: None,
+                proof: None,
             };
         };
         let history = self.ports.history();
@@ -1435,11 +1453,25 @@ impl Duties for Jobs<'_> {
             };
         });
         self.ports.fed();
+        let proof = match (asked.as_ref().ok().and_then(|a| a.proof.clone()), started) {
+            (Some(proof), Some(started)) => Id::new(&unknown.provider).and_then(|provider| {
+                self.act_on_proof(
+                    &unknown.order,
+                    &started,
+                    &placed,
+                    &unknown.segment,
+                    &provider,
+                    &proof,
+                )
+            }),
+            _ => None,
+        };
         StatusTried {
             unknown: unknown.clone(),
             kept: asked.as_ref().ok().and_then(|a| a.answer.clone()),
             status: asked.as_ref().ok().cloned(),
             asked: asked.map(|a| a.effect),
+            proof,
         }
     }
 
@@ -1731,6 +1763,9 @@ mod tests {
         }
         fn with_prices(&mut self, _: &mut dyn FnMut(PriceDesk<'_>, &Segments)) {}
         fn with_arrivals(&mut self, _: &mut dyn FnMut(&mut Arrivals, &mut Desk<'_, '_>)) {}
+        fn open_orders(&mut self) -> Vec<OpenOrder> {
+            Vec::new()
+        }
         fn with_notices(
             &mut self,
             _: &mut dyn FnMut(&mut Notices, &mut dyn NoticeKey, &mut dyn Transport),
