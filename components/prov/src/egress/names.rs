@@ -175,20 +175,25 @@ pub struct MappedDialer {
     entries: Vec<(IpAddr, SocketAddr)>,
 }
 
+impl MappedDialer {
+    /// Where a connection to `to` goes: the address a stand-in stands for, `to` itself otherwise, and an error for an
+    /// address of the stand-ins' range that no name maps, which nothing resolved to. Only where a name is mapped: a
+    /// production host's map is empty, and the range is a real one it may dial.
+    fn target(&self, to: SocketAddr) -> std::io::Result<SocketAddr> {
+        match self.entries.iter().find(|(standin, _)| *standin == to.ip()) {
+            Some((_, real)) => Ok(*real),
+            None if !self.entries.is_empty() && is_standin(to.ip()) => Err(std::io::Error::new(
+                std::io::ErrorKind::AddrNotAvailable,
+                "an address of the name override's stand-in range that no name maps",
+            )),
+            None => Ok(to),
+        }
+    }
+}
+
 impl Dialer for MappedDialer {
     fn connect(&self, to: SocketAddr, timeout: Duration) -> std::io::Result<TcpStream> {
-        let target = match self.entries.iter().find(|(standin, _)| *standin == to.ip()) {
-            Some((_, real)) => *real,
-            // An address of the stand-ins' range that no name maps is never dialled: nothing resolved to it.
-            None if is_standin(to.ip()) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AddrNotAvailable,
-                    "an address of the name override's stand-in range that no name maps",
-                ));
-            }
-            None => to,
-        };
-        DirectDialer.connect(target, timeout)
+        DirectDialer.connect(self.target(to)?, timeout)
     }
 }
 
@@ -257,14 +262,19 @@ mod tests {
 
     // verifies: DEC-28, NFR-6
     #[test]
-    fn an_address_of_the_stand_in_range_that_no_name_maps_is_never_dialled() {
-        let names = map(&[("a.chain.example", "127.0.0.1:9")]).unwrap();
+    fn an_address_of_the_stand_in_range_that_no_name_maps_is_refused_only_where_a_name_is_mapped() {
         let unmapped: SocketAddr = "93.184.230.200:443".parse().unwrap();
-        let err = names
-            .dialer()
-            .connect(unmapped, Duration::from_millis(200))
-            .expect_err("refused, not dialled");
+        let mapped = map(&[("a.chain.example", "127.0.0.1:9")]).unwrap();
+        let err = mapped.dialer().target(unmapped).expect_err("refused");
         assert_eq!(err.kind(), std::io::ErrorKind::AddrNotAvailable);
+        // A production host's map is empty: the range is a real one, and its address goes where it names.
+        assert_eq!(
+            NameMap::default().dialer().target(unmapped).unwrap(),
+            unmapped
+        );
+        // And an address outside the range is never touched, mapped or not.
+        let elsewhere: SocketAddr = "93.184.216.36:443".parse().unwrap();
+        assert_eq!(mapped.dialer().target(elsewhere).unwrap(), elsewhere);
     }
 
     // verifies: DEC-28
