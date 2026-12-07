@@ -91,6 +91,21 @@ fn read(path: &Path) -> Result<Vec<u8>, PlatformRefused> {
     std::fs::read(path).map_err(|e| PlatformRefused(format!("{}: {e}", path.display())))
 }
 
+/// The PEM the egress layer's connector trusts: `egress_roots`, and under a test profile `extra_ca` after it
+/// (`T-030-02`), trusted for every destination.
+///
+/// # Errors
+///
+/// Where either file can't be read.
+pub fn egress_roots(settings: &settings::Platform) -> Result<Vec<u8>, PlatformRefused> {
+    let mut roots = read(&settings.egress_roots)?;
+    if let Some(extra) = &settings.extra_ca {
+        roots.push(b'\n');
+        roots.extend(read(extra)?);
+    }
+    Ok(roots)
+}
+
 /// The production world `settings` describe, for the deployment `envelope` names: the proxy's settings read and checked,
 /// each role's bucket reached over HTTPS with its token, and the egress layer over the system's resolver and the roots.
 ///
@@ -133,11 +148,7 @@ pub fn world(
         .map_err(|e| PlatformRefused(e.to_string()))?;
     let names =
         NameMap::new(settings.egress_names.clone()).map_err(|e| PlatformRefused(e.to_string()))?;
-    let mut roots = read(&settings.egress_roots)?;
-    if let Some(extra) = &settings.extra_ca {
-        roots.push(b'\n');
-        roots.extend(read(extra)?);
-    }
+    let roots = egress_roots(settings)?;
     let connector = TlsConnector::with_dialer(&roots, names.dialer())
         .map_err(|e| PlatformRefused(format!("the egress roots: {e:?}")))?;
     Ok(rutent_prov::proxy::ProductionWorld::new(

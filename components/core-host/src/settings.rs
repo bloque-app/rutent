@@ -295,7 +295,8 @@ pub struct Platform {
     #[serde(default)]
     pub egress_names: BTreeMap<String, std::net::SocketAddr>,
     /// The PEM file of one more certificate authority the egress layer trusts, beside `egress_roots`: the run's own CA,
-    /// which issued the sim chain ingest's leaf (`T-030-02`). Refused at start under production.
+    /// which issued the sim chain ingest's leaf (`T-030-02`). It is trusted for every destination of the host, not only
+    /// a mapped name's: a test profile's power, refused at start under production.
     #[serde(default)]
     pub extra_ca: Option<PathBuf>,
 }

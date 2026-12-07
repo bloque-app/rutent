@@ -5,7 +5,8 @@
 //! This is a power only a test profile is given ([`crate::profile`]): a host reads it from its configuration, hands the
 //! profile its [`Power`](crate::profile::Power) before anything opens, and a production host refuses it at start. The
 //! egress layer's own checks still run on the stand-in as on any address: the declared addresses, the TLS check for
-//! the declared host against the roots (the run's own CA among them where the configuration adds it). Names are exact:
+//! the declared host against the roots (the run's own CA among them where the configuration adds it: that CA is then
+//! trusted for every destination of the host, not only a mapped one). Names are exact:
 //! no wildcard, no suffix, no empty name.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
@@ -108,6 +109,11 @@ impl NameMap {
     }
 }
 
+/// Whether `ip` is in the stand-ins' range.
+fn is_standin(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(v4) if v4.octets()[..3] == STANDIN)
+}
+
 fn check_name(name: &str) -> Result<(), NameMapRefused> {
     let refused = |why: &str| Err(NameMapRefused(format!("the name {name:?} {why}")));
     if name.is_empty() {
@@ -171,11 +177,17 @@ pub struct MappedDialer {
 
 impl Dialer for MappedDialer {
     fn connect(&self, to: SocketAddr, timeout: Duration) -> std::io::Result<TcpStream> {
-        let target = self
-            .entries
-            .iter()
-            .find(|(standin, _)| *standin == to.ip())
-            .map_or(to, |(_, real)| *real);
+        let target = match self.entries.iter().find(|(standin, _)| *standin == to.ip()) {
+            Some((_, real)) => *real,
+            // An address of the stand-ins' range that no name maps is never dialled: nothing resolved to it.
+            None if is_standin(to.ip()) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AddrNotAvailable,
+                    "an address of the name override's stand-in range that no name maps",
+                ));
+            }
+            None => to,
+        };
         DirectDialer.connect(target, timeout)
     }
 }
@@ -241,6 +253,18 @@ mod tests {
             map(&[("a.example", "127.0.0.1:1"), ("a.example", "127.0.0.1:2")]).is_err(),
             "a name mapped twice"
         );
+    }
+
+    // verifies: DEC-28, NFR-6
+    #[test]
+    fn an_address_of_the_stand_in_range_that_no_name_maps_is_never_dialled() {
+        let names = map(&[("a.chain.example", "127.0.0.1:9")]).unwrap();
+        let unmapped: SocketAddr = "93.184.230.200:443".parse().unwrap();
+        let err = names
+            .dialer()
+            .connect(unmapped, Duration::from_millis(200))
+            .expect_err("refused, not dialled");
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrNotAvailable);
     }
 
     // verifies: DEC-28
