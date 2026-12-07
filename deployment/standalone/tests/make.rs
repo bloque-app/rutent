@@ -46,8 +46,40 @@ fn made(name: &str, listed_evm_reader: bool, cgroup: Option<&str>, sim: Option<&
             key_store_image: "key-store:0@sha256:00".to_owned(),
             key_store_container: "rutent-standalone-key-store-test".to_owned(),
             listed_evm_reader,
+            networks: None,
             cgroup: cgroup.map(PathBuf::from),
             sim_guests: sim.map(PathBuf::from),
+        },
+    )
+    .expect("made");
+    dir
+}
+
+/// A run made with the network list `networks` (`--networks`), or none.
+fn made_with_networks(name: &str, networks: Option<PathBuf>) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "rutent-standalone-make-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let run = Run::at(&dir).expect("the run");
+    make(
+        &run,
+        &Plan {
+            name: "rutent-standalone".to_owned(),
+            bin: dir.join("bin"),
+            state_machine: StateMachine::PurposeBuilt,
+            ports: Ports {
+                transport: 18_440,
+                reader: 18_441,
+                key_store: 18_442,
+            },
+            key_store_image: "key-store:0@sha256:00".to_owned(),
+            key_store_container: "rutent-standalone-key-store-test".to_owned(),
+            listed_evm_reader: false,
+            networks,
+            cgroup: None,
+            sim_guests: None,
         },
     )
     .expect("made");
@@ -82,7 +114,10 @@ fn make_without_the_ci_switch_writes_no_invalid_endpoint() {
         .collect();
     let mut holding: Vec<String> = holding.iter().map(|p| p.display().to_string()).collect();
     holding.sort();
-    assert_eq!(holding, ["harness.json", "reader-host.json"]);
+    assert_eq!(
+        holding,
+        ["harness.json", "networks.json", "reader-host.json"]
+    );
     assert!(listed.join("secrets/reader-seeds.json").exists());
     let _ = std::fs::remove_dir_all(plain);
     let _ = std::fs::remove_dir_all(listed);
@@ -185,4 +220,72 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
     );
     assert!(json(&plain, "harness.json").get("sim_providers").is_none());
     assert!(!plain.join("secrets/sim-providers.json").exists());
+}
+
+/// A run made with a network list configures exactly the readers its networks name and writes exactly its listings, one for
+/// each network (`T-030-11`, `REQ-CAT-22`); a network whose reader the run has no program for refuses the make; a run made
+/// with no list writes none.
+// verifies: REQ-CAT-22, DEC-28
+#[test]
+fn make_with_a_network_list_configures_and_lists_exactly_its_networks() {
+    let dir = std::env::temp_dir().join(format!("rutent-networks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let list = dir.join("one.json");
+    std::fs::write(
+        &list,
+        r#"{"deployment":"test","networks":[{"network":"evm-a","identity":{"kind":"chain_id","id":"137"},
+        "reader":{"name":"evm-reader","version":"0.1.0"},
+        "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://a.example","https://b.example"]},"confirmations":3}]}"#,
+    )
+    .unwrap();
+    let run = made_with_networks("with-a-list", Some(list.clone()));
+    let host: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(run.join("reader-host.json")).unwrap()).unwrap();
+    let readers = host["readers"].as_array().unwrap();
+    assert_eq!(readers.len(), 1);
+    assert_eq!(readers[0]["network"], "evm-a");
+    assert_eq!(
+        readers[0]["identity"],
+        serde_json::json!({ "kind": "chain_id", "id": "137" })
+    );
+    assert_eq!(
+        readers[0]["args"],
+        serde_json::json!(["--confirmations", "3"])
+    );
+    let listed: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(run.join("networks.json")).unwrap()).unwrap();
+    let networks: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["network"].as_str().unwrap())
+        .collect();
+    assert_eq!(networks, ["evm-a"], "exactly the list's networks");
+    assert_eq!(listed[0]["listing"]["trust"]["quorum"], 2);
+    assert!(
+        std::fs::read_to_string(run.join("secrets/reader-seeds.json"))
+            .unwrap()
+            .contains("evm-reader")
+    );
+
+    // A network whose reader this run has no program for refuses the make, rather than being left off the list.
+    let other = dir.join("other.json");
+    std::fs::write(
+        &other,
+        std::fs::read_to_string(&list)
+            .unwrap()
+            .replace("evm-reader", "no-such-reader"),
+    )
+    .unwrap();
+    let refused =
+        std::panic::catch_unwind(|| made_with_networks("with-an-unknown-reader", Some(other)));
+    assert!(
+        refused.is_err(),
+        "the make refuses a network with no reader program"
+    );
+
+    // No list, no switch: no listings.
+    let plain = made_with_networks("without-a-list", None);
+    assert!(!plain.join("networks.json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
 }

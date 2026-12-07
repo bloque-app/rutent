@@ -308,46 +308,108 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             format!("{}\n", base64url(&random::<24>()?)).as_bytes(),
         )?;
     }
-    // The reader host: with no reader, but on a CI run (`--listed-reader invalid-evm-pool`, `T-030-07`) T-031-03's EVM
-    // reader at a pool that never resolves, its statement key's seed kept for the key store to hold under the readers'
-    // path, and the listing the harness asks Core for.
-    let (readers, reader_listing) = if plan.listed_evm_reader {
+    // The reader host's readers and the listings of their networks (`T-030-11`): from the network list the run is made
+    // with (`--networks FILE`), or, on a CI run (`--listed-reader invalid-evm-pool`, `T-030-07`), from T-031-03's EVM reader
+    // at a pool that never resolves, which is that list's one entry. No list and no switch: no reader. Each reader's
+    // statement key's seed is kept for the key store to hold under the readers' path, and the listings are the ones `up`
+    // sends Core at the run's first start and the harness asks for.
+    let list = match (&plan.networks, plan.listed_evm_reader) {
+        (Some(path), _) => {
+            let text = std::fs::read_to_string(path).map_err(|e| failed(path.display(), e))?;
+            Some(crate::networks::List::parse(&text).map_err(|e| failed(path.display(), e))?)
+        }
+        (None, true) => Some(crate::networks::List {
+            deployment: "test".to_owned(),
+            networks: vec![crate::networks::Network {
+                network: EVM_NETWORK.to_owned(),
+                identity: crate::networks::Identity::ChainId {
+                    id: "424242".to_owned(),
+                },
+                reader: crate::networks::Reader {
+                    name: EVM_READER.to_owned(),
+                    version: "0.1.0".to_owned(),
+                },
+                trust: crate::networks::Trust::RpcPool {
+                    quorum: 2,
+                    endpoints: INVALID_POOL.iter().map(|e| (*e).to_owned()).collect(),
+                },
+                confirmations: Some(2),
+            }],
+            deferred: Vec::new(),
+        }),
+        (None, false) => None,
+    };
+    let mut readers = Vec::new();
+    let mut listings = Vec::new();
+    let mut reader_seeds = serde_json::Map::new();
+    for network in list.iter().flat_map(|l| &l.networks) {
+        // The reader's program, by its name: the release's own where it is one of the release's.
+        let (program, args) = match network.reader.name.as_str() {
+            EVM_READER => (
+                plan.bin.join("rutent-evm-reader"),
+                network
+                    .confirmations
+                    .map(|n| vec!["--confirmations".to_owned(), n.to_string()])
+                    .unwrap_or_default(),
+            ),
+            other => {
+                return Err(format!(
+                    "the network {} names the reader {other}, which this run has no program for",
+                    network.network
+                ));
+            }
+        };
         let seed = base64url(&random::<32>()?);
         let statement_key = public_key(&seed)?;
-        write_secret(
-            &run.path("secrets/reader-seeds.json"),
-            json!({ EVM_READER: seed }).to_string().as_bytes(),
-        )?;
-        let identity = json!({ "kind": "chain_id", "id": "424242" });
-        let trust = json!({ "rule": "rpc_pool", "quorum": 2, "endpoints": INVALID_POOL });
-        let reader = json!({
-            "name": EVM_READER,
-            "network": EVM_NETWORK,
-            "version": "0.1.0",
+        reader_seeds.insert(network.reader.name.clone(), json!(seed));
+        let identity =
+            serde_json::to_value(&network.identity).map_err(|e| failed("an identity", e))?;
+        let trust = match &network.trust {
+            crate::networks::Trust::LightClient => json!({ "rule": "light_client" }),
+            crate::networks::Trust::RpcPool { quorum, endpoints } => {
+                json!({ "rule": "rpc_pool", "quorum": quorum, "endpoints": endpoints })
+            }
+        };
+        readers.push(json!({
+            "name": network.reader.name,
+            "network": network.network,
+            "version": network.reader.version,
             "identity": identity,
             "trust": trust,
-            "program": plan.bin.join("rutent-evm-reader"),
-            "args": ["--confirmations", "2"],
+            "program": program,
+            "args": args,
             "statement_key": statement_key,
-        });
-        let listing = json!({
-            "network": EVM_NETWORK,
+        }));
+        listings.push(json!({
+            "network": network.network,
             "listing": {
                 "identity": identity,
-                "endpoint": { "host_setting": READER_HOST_SETTING, "reader": EVM_READER },
+                "endpoint": { "host_setting": READER_HOST_SETTING, "reader": network.reader.name },
                 "reader": {
                     "ca": { "algorithm": "sha-256", "value": crate::util::sha256(root.certificate.der()) },
                     "subject_name": READER_SUBJECT,
                     "statement_key": statement_key,
                 },
-                "version": "0.1.0",
+                "version": network.reader.version,
                 "trust": trust,
             },
-        });
-        (vec![reader], Some(listing))
-    } else {
-        (Vec::new(), None)
-    };
+        }));
+    }
+    if !reader_seeds.is_empty() {
+        write_secret(
+            &run.path("secrets/reader-seeds.json"),
+            Value::Object(reader_seeds).to_string().as_bytes(),
+        )?;
+    }
+    let reader_listing = listings.first().cloned().filter(|_| plan.listed_evm_reader);
+    // The listings `up` sends Core at the run's first start, one decided `list_public_network` each, exactly the networks the
+    // list names (`T-030-11`).
+    if !listings.is_empty() {
+        write(
+            &run.path("networks.json"),
+            pretty(&Value::Array(listings.clone()))?,
+        )?;
+    }
     write(
         &run.path("reader-host.json"),
         json!({
