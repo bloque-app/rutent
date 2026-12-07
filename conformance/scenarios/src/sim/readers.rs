@@ -665,6 +665,10 @@ pub struct Plan {
     /// The hostile acts planted in each network's reader, by network: `crash`, `malformed`, `other-movement`,
     /// `undeclared`.
     pub hostile: BTreeMap<String, Vec<String>>,
+    /// The networks whose light client reads a real peer endpoint, by network: a sim chain service as a process of its
+    /// own (`T-030-02`), which alone keeps its network's record. The reader's peer address, which the world serves, is
+    /// mapped to it, and the world's own record of that network is never read.
+    pub peer: BTreeMap<String, std::net::SocketAddr>,
     /// The networks whose reader host signs with a key the listing doesn't name.
     pub unlisted_key: BTreeSet<String>,
 }
@@ -709,6 +713,8 @@ impl Plan {
             ties: value["ties"].as_bool()?,
             hostile: serde_json::from_value(value["hostile"].clone()).ok()?,
             unlisted_key: serde_json::from_value(value["unlisted_key"].clone()).ok()?,
+            // The reader host's process of the assembly reads the world's own record, never a peer process's.
+            peer: BTreeMap::new(),
         })
     }
 }
