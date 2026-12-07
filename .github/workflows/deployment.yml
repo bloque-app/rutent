@@ -56,7 +56,7 @@ on:
       - ".github/workflows/deployment.yml"
   workflow_dispatch:
 
-# T-030-22: `actions: read` lets the step that downloads the git database's artifact list another run's artifacts.
+# T-030-22: `actions: read` lets the step that downloads the git database's artifact, from a run of m4's, list it.
 permissions:
   contents: read
   actions: read
