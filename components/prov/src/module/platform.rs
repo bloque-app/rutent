@@ -2021,6 +2021,8 @@ impl<W: World> Platform<W> {
                 address: None,
             }],
             outcome: CallOutcome::Refused(Refused { reason }),
+            response: None,
+            state_writes: Vec::new(),
         });
     }
 

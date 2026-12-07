@@ -163,6 +163,8 @@ impl<R: NameResolver, C: Connector> Egress<R, C> {
             started_at: call.started_at.clone(),
             hops,
             outcome: recorded,
+            response: None,
+            state_writes: Vec::new(),
         });
         outcome
     }

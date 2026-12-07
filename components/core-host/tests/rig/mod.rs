@@ -426,7 +426,7 @@ impl Joiner {
     pub fn declaration(&self, version: &str, widened: bool) -> Value {
         let mut destinations = vec![json!({
             "name": "rail", "scheme": "https", "host": format!("rail.{}.example", self.provider),
-            "port": 443, "addresses": "public",
+            "port": 443, "response_cap_bytes": 1048576, "addresses": "public",
         })];
         let mut operations = vec![
             json!({ "name": BEGIN, "destinations": [], "secrets": [] }),
@@ -437,7 +437,7 @@ impl Joiner {
         if self.role == "reserve" {
             destinations.push(json!({
                 "name": format!("chain-{BANK}"), "scheme": "https", "host": format!("{BANK}.chain.example"),
-                "port": 443, "addresses": "public",
+                "port": 443, "response_cap_bytes": 1048576, "addresses": "public",
             }));
             operations.push(json!({
                 "name": CHAIN, "destinations": [format!("chain-{BANK}")], "secrets": [],
@@ -446,7 +446,7 @@ impl Joiner {
         if widened {
             destinations.push(json!({
                 "name": "audit-sink", "scheme": "https", "host": "audit-sink.example",
-                "port": 443, "addresses": "public",
+                "port": 443, "response_cap_bytes": 1048576, "addresses": "public",
             }));
         }
         json!({
@@ -459,6 +459,7 @@ impl Joiner {
                 "destinations": destinations,
                 "secrets": [CREDENTIAL],
                 "calls": [],
+                "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
                 "statement_key": public(&self.statement_key()),
             },
         })

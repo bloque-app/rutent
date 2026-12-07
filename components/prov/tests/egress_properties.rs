@@ -168,7 +168,7 @@ fn case(rng: &mut Rng) -> Case {
         endpoints.push((scheme, host, port));
         destinations.push(json!({
             "name": format!("d{i}"), "scheme": scheme_text(scheme), "host": host, "port": port,
-            "addresses": addresses,
+            "response_cap_bytes": 1048576, "addresses": addresses,
         }));
     }
     let names: Vec<Value> = destinations.iter().map(|d| d["name"].clone()).collect();
@@ -189,6 +189,7 @@ fn case(rng: &mut Rng) -> Case {
             "destinations": destinations,
             "secrets": ["s0"],
             "calls": [],
+            "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
             "statement_key": placeholder_key(2),
         },
     }))

@@ -136,10 +136,11 @@ fn declaration(provider: &str) -> Declaration {
                 "scheme": "https",
                 "host": format!("api.{provider}.example"),
                 "port": 443,
-                "addresses": "public",
+                "response_cap_bytes": 1048576, "addresses": "public",
             }],
             "secrets": [SHARED_SECRET],
             "calls": [],
+            "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
             "statement_key": public_key(&statements_key(provider)),
         },
     }))
