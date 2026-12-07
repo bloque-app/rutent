@@ -5,12 +5,17 @@ name: CI
 # now the gate: it needs every other job and fails unless each succeeded, so the required check of that name still gates
 # all of them. `rederive` and `deployment-settings` are as they were.
 #
+# A draft pull request whose head is a milestone branch (`m4`, `m5`, ...) runs nothing here: every push to that branch
+# already runs this workflow as a push, so its pull_request run would only repeat it. Marking it ready for review runs it.
+# A branch whose name starts with `m` is a milestone branch; ours start with `f-`, `fix/` or the like.
+#
 # Cargo caches: rust-cache, keyed by Cargo.lock and the pinned rustc, restored on every run and saved only by pushes to
 # m4, develop and main (a pull request never writes one). A build whose binary or digest feeds the jail scan, the
 # release build or the re-derivation (`jail`, `fuzz`) restores only the registry and git caches and builds from source.
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches:
       - main
@@ -40,6 +45,7 @@ env:
 jobs:
   # Fast checks first: they fail in a minute or two, before the long jobs have built.
   fmt:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || !startsWith(github.head_ref, 'm')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -66,6 +72,7 @@ jobs:
         run: cargo fmt --manifest-path readers/kreivo/Cargo.toml --all -- --check
 
   lint:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || !startsWith(github.head_ref, 'm')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -128,6 +135,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --features rutent-stm/purpose-built-store -- -D warnings
 
   docs:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || !startsWith(github.head_ref, 'm')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -200,6 +208,7 @@ jobs:
           RUSTDOCFLAGS: -D warnings
 
   build:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || !startsWith(github.head_ref, 'm')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -245,6 +254,7 @@ jobs:
   # 4000 seconds) by test target (`.github/ci-shards.json`). `rest` is the workspace minus every package named here, so a
   # package added later runs in it; a scenarios target not in the shard file runs in the last shard.
   test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || !startsWith(github.head_ref, 'm')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -319,6 +329,7 @@ jobs:
   # file the evidence table reads. This job builds from source: no restored target directory, because the release binary
   # is what the scan probe reads (GUA-5, T-024-19).
   jail:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || !startsWith(github.head_ref, 'm')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -455,6 +466,7 @@ jobs:
   # seeds (1, 2 and 3); a failing run names its seed, and `RUTENT_SCENARIO_SEEDS=<seed>` replays it.
   # T-024-18: `invariants` (T-024-08's `INV-1` to `INV-10` over seeded runs) is run under these seeds beside `assembly`.
   seeded:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || !startsWith(github.head_ref, 'm')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -501,6 +513,7 @@ jobs:
   # and F-013's notes cite it. A crash writes its binaries to the findings artefact. This job builds from source (the
   # re-derivation's reference is made from what it builds).
   fuzz:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || !startsWith(github.head_ref, 'm')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -582,6 +595,7 @@ jobs:
           if-no-files-found: error
 
   live-resolvers:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || !startsWith(github.head_ref, 'm')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -645,6 +659,7 @@ jobs:
   # the root's `cargo test --workspace` never runs (the review agent's M1 on #446): without this job its tests,
   # including the saved-state ones, run nowhere in CI.
   kreivo:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || !startsWith(github.head_ref, 'm')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -674,6 +689,7 @@ jobs:
           if-no-files-found: error
 
   store:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || !startsWith(github.head_ref, 'm')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -705,7 +721,7 @@ jobs:
   # The gate. `main`'s branch protection requires a check named `ci`; this job needs every other job of the old `ci` and
   # fails unless each one succeeded (a skipped or cancelled one fails it too), so that check still gates all of them.
   ci:
-    if: always()
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft || !startsWith(github.head_ref, 'm'))
     needs: [fmt, lint, docs, build, test, jail, evidence, seeded, fuzz, live-resolvers, kreivo, store]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -792,6 +808,7 @@ jobs:
   # deployment's workflow runs only on pushes). `check` reads the settings and writes nothing; nothing of ours links
   # the core host's crate (`T-030-01`), so the job runs both binaries.
   deployment-settings:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || !startsWith(github.head_ref, 'm')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
