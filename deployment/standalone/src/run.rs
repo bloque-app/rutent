@@ -114,6 +114,22 @@ pub struct Plan {
     /// without it can join none.
     #[serde(default)]
     pub sim_guests: Option<PathBuf>,
+    /// The simulated network's reader and the sim chain it reads (`T-030-02`, `--sim-reader`, `--sim-chain`): a test
+    /// run's alone, made with `--sim-guests`. The reader host then runs under the `test` profile and lists the
+    /// simulated reserve's network, whose peer a light client dials at a public-looking address the host maps to the
+    /// chain's. A run made without it is a production-profile run, and its reader host refuses any such mapping.
+    #[serde(default)]
+    pub sim_reader: Option<SimReader>,
+}
+
+/// The simulated reader's program and the sim chain it reads (`Plan::sim_reader`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimReader {
+    /// The reader program the reader host starts: `rutent-scenarios`' `sim_reader` example, in its light-client mode.
+    pub program: PathBuf,
+    /// The sim chain's peer endpoint (`sim_chain --peer`), which the reader host's dialer maps the network's public
+    /// address to.
+    pub chain_peer: std::net::SocketAddr,
 }
 
 /// A run's directory.
