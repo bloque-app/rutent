@@ -174,10 +174,15 @@ fn reader_that_comes_up_after_core_checked_it_is_listed_on_a_tick_without_a_rest
     assert_eq!(core.readers().standing(&bank), Standing::Started);
     assert!(core.catalogue().nodes().is_started_network(&bank));
     assert!(!core.catalogue().nodes().is_withheld_network(&bank));
+    assert_eq!(core.reader_raises().len(), 1, "no second failure is raised");
+    // The log says it started, citing the listing the reader passed under (`T-030-17b`).
+    let started = core.reader_started_raises();
+    assert_eq!(started.len(), 1, "told once, when it started");
+    assert_eq!(started[0].0, bank);
     assert_eq!(
-        core.reader_raises().len(),
-        1,
-        "nothing raised for the recovery"
+        started[0].1,
+        core.reader_raises()[0].2,
+        "it cites the listing the failure cited"
     );
     // A network that started is never asked again.
     core.advance(10_000);
@@ -1003,4 +1008,37 @@ fn askable(transaction: &str) -> rutent_core_orch::closing::Matching {
             log_position: None,
         }),
     }
+}
+
+/// The log's say-so comes before the listing: where the log can't take the raise that the reader started, the network
+/// stays off the catalogue's public list, and the next tick says it again; the network is listed once the log has it,
+/// and told once (`T-030-17b`; `REQ-CAT-22`, `DEC-28`).
+// verifies: REQ-CAT-22, DEC-28
+#[test]
+fn network_whose_started_raise_the_log_cannot_take_stays_unlisted_until_it_can() {
+    let (mut core, _, _) = bank_only();
+    let bank = bank();
+    let host = core.reader_service().address();
+    let nowhere = TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("a port");
+    core.move_reader_host(nowhere);
+    assert!(!core.catalogue().nodes().is_started_network(&bank));
+    core.reader_host_comes_up_at(host);
+    // The log turns away every try of the next raise.
+    core.refuse_log_appends("raise", rutent_core_orch::segments::APPEND_TRIES);
+    let tried = core.recheck_readers();
+    assert_eq!(tried.len(), 1);
+    assert!(
+        !core.catalogue().nodes().is_started_network(&bank),
+        "not listed while the log does not say it started"
+    );
+    assert!(core.reader_started_raises().is_empty());
+    // The next tick says it again, the log takes it, and the network is listed.
+    core.tick();
+    assert!(core.catalogue().nodes().is_started_network(&bank));
+    assert_eq!(core.reader_started_raises().len(), 1, "told once");
+    core.advance(10_000);
+    assert!(core.recheck_readers().is_empty());
+    assert_eq!(core.reader_started_raises().len(), 1);
 }

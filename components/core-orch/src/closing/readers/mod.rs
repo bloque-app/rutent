@@ -40,7 +40,7 @@ pub mod raise;
 pub mod tls;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
@@ -223,6 +223,9 @@ pub struct Readers {
     /// Each network the re-check is trying again: how many attempts it has made in this spell, and when the next is due,
     /// in whole seconds of Core's clock ([`Readers::recheck`]).
     retry: BTreeMap<String, (u32, u64)>,
+    /// Networks whose reader passed while the log still says it didn't start, and whose raise of it the log has not
+    /// taken yet (`T-030-17b`): held off every route until it does.
+    pending_started: BTreeSet<String>,
     /// The local address each recent link to a reader host left from, for the deployment to record (`T-030-07` (2)),
     /// at most [`LINK_SOURCES`].
     sources: RefCell<VecDeque<SocketAddr>>,
@@ -286,6 +289,7 @@ impl Readers {
             sources: RefCell::new(VecDeque::new()),
             raised: Raised::default(),
             retry: BTreeMap::new(),
+            pending_started: BTreeSet::new(),
         }
     }
 
@@ -535,7 +539,7 @@ impl Readers {
         &mut self,
         history: &[(Receipt, Entry)],
         catalogue: &mut Catalogue,
-        desk: RaiseDesk<'_>,
+        mut desk: RaiseDesk<'_>,
     ) -> Result<Vec<(String, NotStarted)>, AppendFailure> {
         let in_force = listings_of(history);
         let gone: Vec<String> = self
@@ -560,7 +564,14 @@ impl Readers {
                 }
                 _ => true,
             };
-            let _ = catalogue.list_public_network(name, network.listing.is_some(), started);
+            // A reader that passes where the log still says it didn't start is listed only once the log says it did
+            // (`T-030-17b`); where it can't now, the network stays off every route and the next re-check says so.
+            let announced = !started || self.announce_started(name, history, desk.lent()).is_ok();
+            let _ = catalogue.list_public_network(
+                name,
+                network.listing.is_some(),
+                started && announced,
+            );
         }
         let names: Vec<String> = self.listed.keys().cloned().collect();
         self.raised
@@ -588,9 +599,24 @@ impl Readers {
         now: u64,
         history: &[(Receipt, Entry)],
         catalogue: &mut Catalogue,
-        desk: RaiseDesk<'_>,
+        mut desk: RaiseDesk<'_>,
     ) -> (Vec<Rechecked>, Result<(), AppendFailure>) {
         let mut tried = Vec::new();
+        // A network whose reader passed and whose raise of it the log has not taken: that is this call's one network.
+        if let Some(network) = self.pending_started.iter().next().cloned() {
+            let attempts = self.retry.get(&network).map_or(1, |(n, _)| *n);
+            let said = self.announce_started(&network, history, desk.lent());
+            if said.is_ok() && self.listed.contains_key(&network) {
+                let _ = catalogue.list_public_network(&network, true, true);
+            }
+            tried.push(Rechecked {
+                network,
+                attempt: attempts,
+                started: said.is_ok(),
+                why: None,
+            });
+            return (tried, said);
+        }
         let mut due: Vec<String> = self
             .standing
             .iter()
@@ -610,6 +636,7 @@ impl Readers {
         // asked, before any), so a network never starves another.
         due.sort_by_key(|network| self.retry.get(network).map_or(0, |(_, next)| *next));
         due.truncate(1);
+        let mut announce_failed = Ok(());
         for network in due {
             let attempts = self.retry.get(&network).map_or(0, |(n, _)| *n) + 1;
             let passed = matches!(self.check(&network), Standing::Started);
@@ -619,7 +646,13 @@ impl Readers {
             };
             if passed {
                 self.retry.remove(&network);
-                let _ = catalogue.list_public_network(&network, true, true);
+                // The log is told it started before the network is listed again, where it says it did not.
+                match self.announce_started(&network, history, desk.lent()) {
+                    Ok(()) => {
+                        let _ = catalogue.list_public_network(&network, true, true);
+                    }
+                    Err(failure) => announce_failed = Err(failure),
+                }
             } else {
                 let wait = RECHECK_FIRST
                     .saturating_mul(1 << attempts.saturating_sub(1).min(16))
@@ -649,7 +682,30 @@ impl Readers {
             .raised
             .raise(&names, &not_started, history, desk)
             .map(|_| ());
-        (tried, raised)
+        (tried, announce_failed.and(raised))
+    }
+
+    /// Tells the operator `network`'s reader started, where the log's last raise about it says it didn't, or where an
+    /// earlier try could not be taken (`T-030-17b`). Nothing to tell, nothing appended.
+    fn announce_started(
+        &mut self,
+        network: &str,
+        history: &[(Receipt, Entry)],
+        desk: RaiseDesk<'_>,
+    ) -> Result<(), AppendFailure> {
+        if !self.pending_started.contains(network) && !Raised::says_not_started(history, network) {
+            return Ok(());
+        }
+        match Raised::started(history, network, desk) {
+            Ok(_) => {
+                self.pending_started.remove(network);
+                Ok(())
+            }
+            Err(failure) => {
+                self.pending_started.insert(network.to_owned());
+                Err(failure)
+            }
+        }
     }
 
     /// The deployment moved its host setting `setting` to `address`: Core checks each listed reader again there, as on
