@@ -305,3 +305,29 @@ fn a_sim_reader_run_is_a_test_profile_run_and_a_plain_run_maps_nothing() {
         "a run made without --sim-reader has no sim chain"
     );
 }
+
+/// The sim chain's ingest takes no client authentication, so a run made with a `--sim-chain` address that is not loopback
+/// is refused, and the loopback ones (v4 and v6) are made (`T-030-02`, the review of #541).
+// verifies: NFR-6
+#[test]
+fn make_refuses_a_sim_chain_that_is_not_on_loopback() {
+    let sim = |at: &str| rutent_standalone::run::SimReader {
+        program: PathBuf::from("/bin/sim_reader"),
+        chain_peer: at.parse().unwrap(),
+    };
+    for ok in ["127.0.0.1:41000", "[::1]:41000"] {
+        let run = made_with("loopback-chain", false, None, Some("/sim"), Some(sim(ok)));
+        let _ = std::fs::remove_dir_all(run);
+    }
+    for bad in [
+        "0.0.0.0:41000",
+        "10.0.0.7:41000",
+        "[::]:41000",
+        "203.0.113.9:41000",
+    ] {
+        let refused = std::panic::catch_unwind(|| {
+            made_with("public-chain", false, None, Some("/sim"), Some(sim(bad)))
+        });
+        assert!(refused.is_err(), "{bad} was made");
+    }
+}

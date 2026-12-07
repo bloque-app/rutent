@@ -380,6 +380,14 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     let mut sim_reader_listing = None;
     let mut host_profile = json!({});
     if let Some(sim) = &plan.sim_reader {
+        // The sim chain's ingest takes no client authentication (a test service), so it binds loopback and nothing else:
+        // the peer's address is the ingest's too, and `make` refuses any that is not (`T-030-02`, the review of #541).
+        if !sim.chain_peer.ip().is_loopback() {
+            return Err(format!(
+                "--sim-chain {} is not a loopback address: the sim chain's ingest takes no client authentication",
+                sim.chain_peer
+            ));
+        }
         let seed = base64url(&random::<32>()?);
         let statement_key = public_key(&seed)?;
         seeds.insert(SIM_READER.to_owned(), json!(seed));
