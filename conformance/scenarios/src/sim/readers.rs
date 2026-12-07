@@ -341,7 +341,7 @@ impl Endpoints {
     /// Serves `network` under `rules`, if it isn't served yet, and its reader its endpoints: its pool's three, or its
     /// peer, each at an address of its own, in a range of the readers' own (`185.12.71.0/24`, public), apart from the
     /// providers' hosts.
-    pub(crate) fn serve(&self, network: &str, rules: NetworkRules) {
+    pub fn serve(&self, network: &str, rules: NetworkRules) {
         self.with(|s| {
             s.networks
                 .entry(network.to_owned())
@@ -366,7 +366,7 @@ impl Endpoints {
 
     /// Records `movement`, delivered to `network`, on it: the network's own record of it, and the movement among those
     /// delivered to it, in the order first delivered. Why the network refused it, where it did.
-    pub(crate) fn record(
+    pub fn record(
         &self,
         network: &str,
         movement: &rutent_conformance::sim::Movement,
