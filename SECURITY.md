@@ -2,8 +2,8 @@
 
 **No channel for reporting a weakness is published yet.** This repository names no operator, the address of a deployment
 is the operator's to publish, and GitHub's private vulnerability reporting is not enabled here. Until one of them is in
-place, a report has no private place to go, and this page will say where when it does (the decision is open on the
-decision form, `m4-security-report-channel`).
+place, a report has no private place to go, and this page will say where when it does (the decision has been raised with
+the engineer for the decision form, as `m4-security-report-channel`).
 
 Please do not open a public issue for a weakness, and do not include a customer's data in a report.
 
