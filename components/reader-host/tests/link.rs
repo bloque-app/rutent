@@ -63,7 +63,7 @@ impl Authority {
     /// The fingerprint the host's list names intermediate `which` by: the SHA-256 digest of its certificate (DER), in
     /// lower-case hexadecimal.
     fn fingerprint(&self, which: usize) -> String {
-        rutent_prov::module::wire::sha256(self.intermediates[which].0.der().as_ref())
+        rutent_reader_host::link::fingerprint_of(self.intermediates[which].0.der().as_ref())
     }
 
     /// The list the host accepts: intermediate 0 alone.
