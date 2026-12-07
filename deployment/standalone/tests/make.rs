@@ -312,6 +312,7 @@ fn make_with_a_network_list_configures_and_lists_exactly_its_networks() {
     rutent_standalone::list_networks(&Run::at(&plain).expect("the run")).expect("nothing to list");
     assert!(!plain.join("networks.listed").exists());
     let _ = std::fs::remove_dir_all(&dir);
+}
 
 /// The appointed checker is handed what `audit-check` needs and nothing of the run's secrets (`T-033-06`): the release
 /// binary, the log's copy off the core host, the checkpoints' public key, the log's name and the schedule the core host's
