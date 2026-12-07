@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! sim_chain --network <name> [--ingest <addr:port>] [--tls-cert <pem> --tls-key <pem>] [--peer <addr:port>]
+//!     [--until-stdin-closes]
 //! ```
 //!
 //! It keeps the network's record, and nothing else keeps it (the milestone reviewer's and the engineer's ruling of
@@ -16,7 +17,8 @@
 //! `amount`), answers `200` with `{"recorded": true}` where the network took it and `422` with the refusal where it
 //! didn't, and closes. With `--tls-cert` and `--tls-key` (PEM files) the ingest speaks TLS, as a provider's egress calls
 //! it (`https`, the name the leaf holds). On its standard output it prints one JSON line,
-//! `{"ingest": "<addr>", "peer": "<addr>"}`, once both listen, and serves until its standard input closes.
+//! `{"ingest": "<addr>", "peer": "<addr>"}`, once both listen, and serves until it is killed, or, with
+//! `--until-stdin-closes`, until its standard input closes.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -36,7 +38,12 @@ fn main() {
     let (mut network, mut ingest, mut peer) =
         (None, "127.0.0.1:0".to_owned(), "127.0.0.1:0".to_owned());
     let (mut tls_cert, mut tls_key) = (None::<String>, None::<String>);
+    let mut until_stdin_closes = false;
     while let Some(flag) = args.next() {
+        if flag == "--until-stdin-closes" {
+            until_stdin_closes = true;
+            continue;
+        }
         let value = args
             .next()
             .unwrap_or_else(|| panic!("{flag} takes a value"));
@@ -114,9 +121,17 @@ fn main() {
             }
         });
     }
-    // Served until the standard input closes.
-    let mut sink = Vec::new();
-    let _ = std::io::stdin().read_to_end(&mut sink);
+    // Served until killed: a process a supervisor starts has no standard input (`/dev/null`), which would end it at once
+    // if it served until the input closed. With `--until-stdin-closes`, as a harness that owns the process wants, it
+    // ends when its input does.
+    if until_stdin_closes {
+        let mut sink = Vec::new();
+        let _ = std::io::stdin().read_to_end(&mut sink);
+    } else {
+        loop {
+            thread::park();
+        }
+    }
 }
 
 /// One light-client exchange: a request line in, an answer line out; silence where the network gives none.

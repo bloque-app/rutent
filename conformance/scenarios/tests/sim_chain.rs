@@ -15,7 +15,7 @@ const NETWORK: &str = "sim-reserve-a-bank";
 
 struct Chain {
     child: Child,
-    _stdin: ChildStdin,
+    _stdin: Option<ChildStdin>,
     ingest: String,
     peer: String,
 }
@@ -77,7 +77,7 @@ fn start() -> Chain {
 
 fn start_with(extra: &[&str]) -> Chain {
     let mut child = Command::new(program())
-        .args(["--network", NETWORK])
+        .args(["--network", NETWORK, "--until-stdin-closes"])
         .args(extra)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -91,7 +91,7 @@ fn start_with(extra: &[&str]) -> Chain {
     let ready: Value = serde_json::from_str(&line).expect("a ready line");
     Chain {
         child,
-        _stdin: stdin,
+        _stdin: Some(stdin),
         ingest: ready["ingest"]
             .as_str()
             .expect("an ingest address")
@@ -308,4 +308,40 @@ fn ingest_over_tls_records_a_movement_for_a_client_that_trusts_the_leafs_ca() {
         "final"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Started as a supervisor starts a process, with no standard input, it keeps serving: the peer still answers after a
+/// second. (It ended at once when it served until its input closed.)
+// verifies: REQ-OPS-4
+#[test]
+fn chain_started_with_no_standard_input_keeps_serving() {
+    let mut child = Command::new(program())
+        .args(["--network", NETWORK])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the sim chain starts");
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().expect("its output"))
+        .read_line(&mut line)
+        .expect("its ready line");
+    let ready: Value = serde_json::from_str(&line).expect("a ready line");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(
+        child.try_wait().expect("a status").is_none(),
+        "it still runs after a second"
+    );
+    let chain = Chain {
+        child,
+        _stdin: None,
+        ingest: ready["ingest"]
+            .as_str()
+            .expect("an ingest address")
+            .to_owned(),
+        peer: ready["peer"].as_str().expect("a peer address").to_owned(),
+    };
+    assert_eq!(
+        ask(&chain, "rutent_movementsIn", json!(["0xabc"])),
+        json!([])
+    );
 }
