@@ -28,6 +28,9 @@ Give `change:lift_halt` to at least two logins on different desks, or no halt ca
 1. Call `halt` as a login that holds `change:halt`. The answer is `done` with the decision's receipt. Nothing restarts.
 2. Check: a release's `admit_release` and `promote` now answer `not_done`, and the metrics file says
    `rutent_publishing_halted 1` (alert `PublishingHalted`, `slos.md`).
+   An answer of `not_done` with class `not_permitted` to an admission, an acceptance or a promotion while
+   `rutent_publishing_halted` is 1 **is the halt**, not a missing permission in the register: the halt refuses with the
+   same class a missing permission does.
 
 Halting again while halted is allowed, and cancels a pending proposal to lift.
 
@@ -50,7 +53,7 @@ one desk (`REQ-AUZ-4`, the rule a stuck order's two steps are held to). The halt
    halt: releases are admitted and promoted again, and nothing else changes; the releases staged meanwhile are the
    operator's to promote or roll back as before.
 
-A confirmation after the 15 minutes is itself a new proposal, and a new `halt` cancels a pending proposal: propose again.
+After the 15 minutes the proposal is gone: `rutent_halt_lift_proposed` goes back to 0 and the halt stands. A confirmation after them is itself a new proposal, and a new `halt` cancels a pending proposal: propose again.
 The same actor calling `lift_halt` twice is refused as the same actor. A `lift_halt` when nothing is halted is refused.
 
 ## Drills

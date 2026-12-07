@@ -46,6 +46,8 @@ pub enum Stance {
     },
     /// Halted, and a lift proposed that a second actor may confirm until it expires.
     Lifting {
+        /// The actor that halted.
+        halted_by: Actor,
         /// The actor that proposed the lift.
         proposed_by: Actor,
         /// When it was proposed, in nanoseconds since the epoch, by Core's clock.
@@ -57,6 +59,20 @@ impl Stance {
     /// Whether a halt stands.
     pub fn is_halted(&self) -> bool {
         *self != Stance::Open
+    }
+
+    /// The stance as of `now`, in nanoseconds since the epoch: a proposal past its window is no proposal, and the halt
+    /// stands as it did before it. The engine reads an expired proposal the same way (`halt_check`), so what the host
+    /// reports of the halt is what the engine would decide.
+    pub fn at(self, now: i128) -> Stance {
+        match self {
+            Stance::Lifting {
+                halted_by,
+                proposed_at,
+                ..
+            } if expired(proposed_at, now) => Stance::Halted { by: halted_by },
+            other => other,
+        }
     }
 }
 
@@ -87,24 +103,26 @@ pub fn stance_in<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Stance {
             },
             // Nothing to lift: a lift of an open state is refused, so a permitted one can't be read here.
             (CatalogueChange::LiftHalt, Stance::Open) => Stance::Open,
-            (CatalogueChange::LiftHalt, Stance::Halted { .. }) => Stance::Lifting {
+            (CatalogueChange::LiftHalt, Stance::Halted { by }) => Stance::Lifting {
+                halted_by: by,
                 proposed_by: request.caller.clone(),
                 proposed_at: now,
             },
             (
                 CatalogueChange::LiftHalt,
                 Stance::Lifting {
-                    proposed_by,
+                    halted_by,
                     proposed_at,
+                    ..
                 },
             ) => {
                 if expired(proposed_at, now) {
                     Stance::Lifting {
+                        halted_by,
                         proposed_by: request.caller.clone(),
                         proposed_at: now,
                     }
                 } else {
-                    let _ = proposed_by;
                     Stance::Open
                 }
             }
@@ -146,6 +164,7 @@ impl<L: PolicyLog + Receipted, P, S: Sources> Engine<L, P, S> {
                 Stance::Lifting {
                     proposed_by,
                     proposed_at,
+                    ..
                 },
             ) => {
                 if expired(proposed_at, request.at.unix_nanos()) {
@@ -487,6 +506,26 @@ mod tests {
             after(&[halt, proposed, rehalt]),
             Stance::Halted { .. }
         ));
+    }
+
+    // verifies: REQ-OPS-3
+    #[test]
+    fn a_proposal_past_its_window_is_reported_as_the_halt_standing() {
+        let log = log_of(&[
+            request(&alice(), "halt", T0),
+            request(&alice(), "lift_halt", T1),
+        ]);
+        let stance = stance_in(log.entries.iter().map(|(_, e)| e));
+        let nanos = |at: &str| request(&alice(), "halt", at).at.unix_nanos();
+        // Within the window the proposal stands, and the metrics' reading is the engine's.
+        assert!(matches!(
+            stance.clone().at(nanos("2026-12-07T09:10:00Z")),
+            Stance::Lifting { .. }
+        ));
+        // Past it the halt stands with no proposal, and it was the first actor that halted.
+        let late = stance.at(nanos(LATE));
+        assert_eq!(late, Stance::Halted { by: alice() });
+        assert!(late.is_halted());
     }
 
     // verifies: REQ-AUZ-5
