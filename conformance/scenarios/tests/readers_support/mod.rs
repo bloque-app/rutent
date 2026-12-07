@@ -517,6 +517,8 @@ impl Readers {
                         + configs.len().max(1) as u64 * rutent_reader_host::config::READER_BOUND,
                     host_bytes: 512 << 20,
                 },
+                profile: rutent_prov::profile::Profile::Production,
+                sim_dial: Vec::new(),
             },
             Services {
                 keys,
