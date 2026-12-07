@@ -1519,7 +1519,12 @@ impl Intake {
                 .filter_map(|segment| segment.declared_seconds)
                 .max();
             // A session already ended is refused by policy's own check below, as before.
-            if left > 0 && first_takes.is_some_and(|seconds| i128::from(seconds) > left) {
+            // A route shown without a firm rate has a segment over three days, which the customer accepts knowing it
+            // (`REQ-QTE-10`): it is no session's to finish, so it is not refused here.
+            if left > 0
+                && offered.quote.price.no_firm_rate.is_empty()
+                && first_takes.is_some_and(|seconds| i128::from(seconds) > left)
+            {
                 let class = OrderRefusalClass::NoRouteRightNow;
                 refuse(desk, &request.request, Some(order), class)?;
                 kept.status = Status::CantProceed { class };
