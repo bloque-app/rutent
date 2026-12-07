@@ -10,6 +10,7 @@ use super::envelope::{
     ContextMismatch, Deployment, JUDGEMENT_SHAPE, ProtocolVersions, RESULT_SHAPE,
     REVERSAL_CONFIRMATION_SHAPE, ShapeMismatch, Statement, StatementShape,
 };
+use super::arrival::ArrivalNotice;
 use super::inner::InnerSegments;
 use super::operation::Operation;
 use super::stated::{Hold, TupleTerms};
@@ -105,6 +106,10 @@ impl StatementShape for ResultBody {
                 outcome: StatusOutcome::Answered(answered),
                 ..
             }) => answered.result.check_shape(),
+            Self::StatusQuery(StatusQueryResult {
+                outcome: StatusOutcome::Arrived(arrived),
+                ..
+            }) => arrived.notice.check_shape(),
             Self::Hold(HoldResult {
                 outcome: HoldOutcome::Held(held),
                 ..
@@ -141,6 +146,12 @@ impl StatementShape for ResultBody {
                 ..
             }) => answered
                 .result
+                .check_as_nested(maker, deployment, versions, at),
+            Self::StatusQuery(StatusQueryResult {
+                outcome: StatusOutcome::Arrived(arrived),
+                ..
+            }) => arrived
+                .notice
                 .check_as_nested(maker, deployment, versions, at),
             Self::Hold(HoldResult {
                 outcome: HoldOutcome::Held(held),
@@ -831,10 +842,24 @@ pub enum StatusOutcome {
     /// The provider's own result for the transaction asked about, whole: what it answers of the operation it was
     /// handed under it, as it would have answered it then.
     Answered(StatusAnswered),
+    /// The value the transaction asked about moves arrived: the reserve's own signed arrival notice of it, whole and
+    /// unchanged, so Core takes it as it takes one the reserve sends of its own accord (`REQ-ORD-40`, `T-030-21`).
+    Arrived(StatusArrived),
+    /// The reserve's signed word that the transaction asked about failed and will not arrive. It says nothing else.
+    /// Core cancels the order on it only while nothing of the order has moved (`REQ-ORD-20`).
+    Failed(NoDetail),
     /// The provider knows no outcome of it yet, or no such transaction. It says nothing else.
     NotKnown(NoDetail),
     /// The provider refused, with its class (`REQ-CAT-18`).
     Refused(Refused),
+}
+
+/// A status that arrived, carried whole (`T-030-21`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusArrived {
+    /// The reserve's own enveloped arrival notice, made by the answer's maker.
+    pub notice: Box<Statement<ArrivalNotice>>,
 }
 
 /// A status answered, carried whole.

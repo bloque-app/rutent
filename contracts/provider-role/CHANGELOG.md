@@ -1,5 +1,15 @@
 # provider-role changelog
 
+## Unreleased
+- A status query can be answered with proof of a withdrawal (`T-030-21`, the milestone reviewer's PULL ruling): the
+  operator pulls the arrival notice instead of waiting for a push.
+  - `StatusOutcome` gains `arrived` (carries the provider's own signed `ArrivalNotice`, whole) and `failed` (no
+    detail). Both are closed objects in `result.schema.json` (`status_arrived`, `status_failed`).
+  - A carried notice of another maker than the provider asked is refused (`NestedMaker`).
+  - Four valid fixtures and three invalid ones.
+  - Ignorable: no. `StatusOutcome` is a closed enum, so this needs a major; the version bump and the cascade to
+    the contracts that reference this one are held for the milestone's chain.
+
 ## 5.0.0
 - Breaking: a succeeded movement or conversion names the on-chain transaction at its public end (`T-031-09`, the
   milestone reviewer's rulings of 2026-12-02 and 2026-12-03). The only link a reader had from a segment to its movement

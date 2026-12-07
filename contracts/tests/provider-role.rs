@@ -262,6 +262,14 @@ fn schema_rule_fixtures() -> Vec<(&'static str, Vec<(&'static str, &'static str)
             vec![("/statement", "required")],
         ),
         (
+            "result-status-query-arrived-without-its-notice",
+            vec![("/statement/outcome", "required")],
+        ),
+        (
+            "result-status-query-failed-with-a-detail",
+            vec![("/statement/outcome", "additionalProperties")],
+        ),
+        (
             "result-hold-held-without-its-hold",
             vec![("/statement/outcome", "required")],
         ),
@@ -934,6 +942,10 @@ fn rust_rule_fixtures() -> Vec<(&'static str, String)> {
         ),
         (
             "result-status-query-carrying-another-makers-result",
+            "NestedMaker".to_owned(),
+        ),
+        (
+            "answered-status-query-carrying-another-makers-notice",
             "NestedMaker".to_owned(),
         ),
         (
