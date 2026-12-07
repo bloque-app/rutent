@@ -33,7 +33,10 @@ reader host that comes back while Core runs does not by itself start a network t
 
 1. **Read the raise.** It names the network, the reason and the listing it cites. The reasons are the check's:
    unreachable (the host could not be reached, or the link's handshake failed), no answer, another identity, another
-   trust rule, another depth, and the others the log's raise names.
+   trust rule, no host address (`no_host`: the host setting the listing names holds none), another CA than the
+   operator's (`other_ca`), and the others the log's raise names. A reader that answers another finality depth than the
+   operator's `confirmations` is raised as `listing_breaks_its_rules`, the same word as a listing that breaks the reader
+   contract's rules: read the reader's answer to tell them apart.
 2. **Unreachable or no answer:** look at the reader host first. Is it running? Does its certificate chain to the
    operator's CA, and carry the subject name the listing names? Does the address the host setting holds still reach
    it? A rotated leaf under the same CA and name needs no listing change; a leaf under another root is refused by Core
