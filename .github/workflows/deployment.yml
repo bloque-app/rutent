@@ -31,6 +31,8 @@ on:
       - "f-030/t-030-09*"
       # T-030-16: its parts change the core host and the scenarios the deployment runs; #454 never ran this job.
       - "f-030/t-030-16*"
+      # T-030-22: the git database's artifact, which only this job's run on a branch shows.
+      - "f-030/t-030-22*"
       - "f-030/t-030-10*"
       - "f-030/t-030-08*"
       # The supervisor's kill race (restart.rs), which only this job sees.
@@ -71,6 +73,10 @@ jobs:
   standalone:
     runs-on: ubuntu-latest
     timeout-minutes: 240
+    # T-030-22: `actions: read` lets the step that downloads the git database's artifact list another run's artifacts.
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -138,6 +144,33 @@ jobs:
       - name: VOS at its pinned commit
         run: $PROGRAM/fetch-vos.sh "$VOS_DIR"
 
+      # T-030-22: a branch's cache is read from its own and the default branch's, never from m4's, so a new branch's
+      # first run has none and the fetch below meets every Codeberg outage alone (three on 2026-12-07). m4's push run
+      # uploads the git database as an artifact (below); a run whose cache missed takes the newest one of those, so the
+      # fetch below asks Codeberg only for what it lacks. No artifact, or a failed download, behaves as before: the
+      # fetch below still runs, with its retries. The artifact holds git objects the locked revisions name, so a
+      # database from another commit of m4 changes nothing built.
+      - name: cargo's git database, from m4's latest run
+        if: steps.cargo-git.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIT_DB_SOURCE_BRANCH: m4
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=cargo-git-db&per_page=100" \
+            --jq "[.artifacts[] | select(.expired == false and .workflow_run.head_branch == \"$GIT_DB_SOURCE_BRANCH\")] | first | .id // empty") || id=
+          if [ -z "$id" ]; then
+            echo "no artifact of $GIT_DB_SOURCE_BRANCH's: the fetch below asks Codeberg for everything"
+            exit 0
+          fi
+          mkdir -p "$HOME/.cargo/git/db"
+          if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/git-db.zip" \
+              && unzip -q -o "$RUNNER_TEMP/git-db.zip" -d "$HOME/.cargo/git/db"; then
+            echo "git database from artifact $id: $(du -sh "$HOME/.cargo/git/db" | cut -f1)"
+          else
+            echo "artifact $id could not be taken: the fetch below asks Codeberg for everything"
+            rm -rf "$HOME/.cargo/git/db"
+          fi
+
       # VOS's git sources, fetched before the build and tried again with back-off (the engineer, 2026-12-04): codeberg.org
       # answers 504 at times, and a branch's first run has no cache to restore. The same sources_git_config the build
       # uses, so the same locked revisions: this builds nothing, and the build that follows fetches nothing new.
@@ -166,6 +199,16 @@ jobs:
         with:
           path: ~/.cargo/git/db
           key: ${{ steps.cargo-git.outputs.cache-primary-key }}
+
+      # T-030-22: m4's push run keeps the git database for the branches whose runs have no cache (above).
+      - name: cargo's git database, as an artifact for the branches
+        if: github.ref == 'refs/heads/m4' || startsWith(github.ref_name, 'f-030/t-030-22')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cargo-git-db
+          path: ~/.cargo/git/db
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: The production-host check passes on this runner (G-37)
         run: |
