@@ -2900,7 +2900,11 @@ fn held_to_its_question(
     match answer.statement {
         ResultBody::StatusQuery(answered) => match answered.outcome {
             StatusOutcome::Answered(carried) => serde_json::to_vec(&*carried.result).ok(),
-            StatusOutcome::NotKnown(_) | StatusOutcome::Refused(_) => None,
+            // An arrival notice or a failure answers the arrival question, not the reversal's (`T-030-21`).
+            StatusOutcome::Arrived(_)
+            | StatusOutcome::Failed(_)
+            | StatusOutcome::NotKnown(_)
+            | StatusOutcome::Refused(_) => None,
         },
         _ => None,
     }
