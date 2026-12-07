@@ -318,6 +318,8 @@ pub fn host_config(readers: Vec<ReaderConfig>) -> HostConfig {
             task_bytes,
             host_bytes,
         },
+        // Any intermediate fingerprint: a test that builds a link passes its own list to `LinkTls`.
+        operator_ca_intermediates: vec!["0".repeat(64)],
     }
 }
 

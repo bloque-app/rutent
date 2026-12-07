@@ -73,12 +73,18 @@ const CA_SEED: [u8; 32] = *b"rutent-scenarios-test-ca-seed-01";
 pub struct TestCa {
     certificate: Certificate,
     key: KeyPair,
+    /// The intermediate the CA's root signed, which issues every leaf (`m4-operator-ca`, `T-030-23`): the reader host
+    /// takes Core's certificate only through an intermediate its configuration lists.
+    intermediate: (Certificate, KeyPair),
 }
 
 /// A certificate the test CA issued, with its key.
 pub struct Leaf {
     pub chain: Vec<CertificateDer<'static>>,
+    /// The leaf, then the intermediate that issued it, PEM.
     pub chain_pem: String,
+    /// The leaf alone, PEM: what a test hands as a certificate that is no CA.
+    pub leaf_pem: String,
     pub key_der: Vec<u8>,
     pub key_pem: String,
 }
@@ -115,7 +121,25 @@ impl TestCa {
         params.serial_number = Some(SerialNumber::from(vec![0x01]));
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         let certificate = params.self_signed(&key).expect("the test CA");
-        TestCa { certificate, key }
+        let issuing = KeyPair::generate().expect("the intermediate's key");
+        let mut intermediate = CertificateParams::new(Vec::<String>::new()).expect("parameters");
+        intermediate.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let intermediate = intermediate
+            .signed_by(&issuing, &certificate, &key)
+            .expect("the test CA's intermediate");
+        TestCa {
+            certificate,
+            key,
+            intermediate: (intermediate, issuing),
+        }
+    }
+
+    /// The fingerprints the reader host's configuration lists its accepted intermediates by: the one intermediate that
+    /// issues this CA's leaves, as the SHA-256 digest of its certificate (DER) in lower-case hexadecimal.
+    pub fn intermediates(&self) -> Vec<String> {
+        vec![rutent_prov::module::wire::sha256(
+            self.intermediate.0.der().as_ref(),
+        )]
     }
 
     /// Its certificate, DER.
@@ -134,11 +158,12 @@ impl TestCa {
         let mut params = CertificateParams::new(vec![name.to_owned()]).expect("parameters");
         params.extended_key_usages = vec![purpose];
         let leaf = params
-            .signed_by(&key, &self.certificate, &self.key)
+            .signed_by(&key, &self.intermediate.0, &self.intermediate.1)
             .expect("a leaf");
         Leaf {
-            chain: vec![leaf.der().clone()],
-            chain_pem: leaf.pem(),
+            chain: vec![leaf.der().clone(), self.intermediate.0.der().clone()],
+            chain_pem: leaf.pem() + &self.intermediate.0.pem(),
+            leaf_pem: leaf.pem(),
             key_der: key.serialize_der(),
             key_pem: key.serialize_pem(),
         }
@@ -393,6 +418,9 @@ pub struct Readers {
     core: rutent_core_orch::closing::Readers,
     /// The test CA's certificate, PEM: what the deployment hands Core as the operator's CA.
     pub ca_pem: String,
+    /// The operator's intermediates the reader host lists (`T-030-23`): what a link served in a rotated leaf's place holds
+    /// Core's certificate to, whatever CA issued that leaf.
+    pub operator_intermediates: Vec<String>,
     /// Further links to the same host, each under a leaf of its own ([`Readers::serve_leaf`]).
     others: Vec<Link>,
     /// The client certificate the test CA issued Core, and its key, PEM.
@@ -517,6 +545,7 @@ impl Readers {
                         + configs.len().max(1) as u64 * rutent_reader_host::config::READER_BOUND,
                     host_bytes: 512 << 20,
                 },
+                operator_ca_intermediates: ca.intermediates(),
             },
             Services {
                 keys,
@@ -544,6 +573,7 @@ impl Readers {
             host_leaf.chain_pem.as_bytes(),
             host_leaf.key_pem.as_bytes(),
             CORE_NAME,
+            &ca.intermediates(),
         )
         .expect("the link's TLS");
         let link = Link::serve(
@@ -581,6 +611,7 @@ impl Readers {
             core,
             others: Vec::new(),
             ca_pem: ca.pem(),
+            operator_intermediates: ca.intermediates(),
             core_chain_pem: core_leaf.chain_pem.clone(),
             core_key_pem: core_leaf.key_pem.clone(),
         }
@@ -652,6 +683,7 @@ impl Readers {
             leaf.chain_pem.as_bytes(),
             leaf.key_pem.as_bytes(),
             CORE_NAME,
+            &self.operator_intermediates,
         )
         .expect("the link's TLS");
         let link = Link::serve(
