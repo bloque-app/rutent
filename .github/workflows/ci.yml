@@ -20,12 +20,15 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request's branch, or a new commit under an open pull request into `main`, makes the run on the
-# older head pointless, and twelve jobs each of them queue behind one another for the repository's runners (after the
-# split, a push run to `m4` sat queued for 45 minutes). So a run of a pull request cancels the older run of the same pull
-# request. A run for a push to `m4`, `develop` or `main` is never cancelled: each commit keeps its own result.
+# One group for each workflow and ref, so a new run waits for or replaces the one before it on the same ref instead of
+# joining a queue of twelve-job runs for the repository's runners (after the split, a push run to `m4` sat queued for
+# 45 minutes, and again with several pull requests open).
+# - A pull request's run cancels the older run of the same pull request: the older head is pointless.
+# - A push to `m4`, `develop` or `main` never cancels a run in progress, so a run that has started always finishes.
+#   GitHub keeps only the newest run waiting in a group, so while one run is in progress, a second push waits and a
+#   third replaces the second: a commit skipped that way has no run of its own, and the newest commit's run covers it.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
