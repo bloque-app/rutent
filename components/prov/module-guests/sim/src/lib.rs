@@ -354,10 +354,10 @@ mod outside {
                 body: body.to_string(),
             },
         ) {
-            egress::Outcome::Completed => "completed",
-            egress::Outcome::Failed => "failed",
-            egress::Outcome::Unknown => "unknown",
-            egress::Outcome::Refused => "refused",
+            Ok(response) if (200..300).contains(&response.status) => "completed",
+            Ok(_) => "failed",
+            Err(egress::Outcome::Unknown) => "unknown",
+            Err(egress::Outcome::Refused) => "refused",
         }
     }
 

@@ -160,6 +160,8 @@ pub struct TestWorld {
     received: HashMap<types::Endpoint, Vec<String>>,
     /// The whole request each endpoint received: its method, target, headers and body.
     requests: HashMap<types::Endpoint, Vec<ReceivedRequest>>,
+    /// What each endpoint answers, where a test sets it: the status, headers and body (`T-031-11`).
+    answers: HashMap<types::Endpoint, rutent_prov::egress::Response>,
     /// The secrets whose store is down: a lookup of one is `store_unavailable`, never `not_found`.
     unavailable: BTreeSet<(String, String)>,
     /// Every state key the platform asked the world for, in order.
@@ -196,6 +198,27 @@ impl TestWorld {
     pub fn make_store_unavailable(&mut self, provider: &str, name: &str) {
         self.unavailable
             .insert((provider.to_owned(), name.to_owned()));
+    }
+
+    /// Makes `endpoint` answer `status`, `headers` and `body` to a request it doesn't redirect (`T-031-11`).
+    pub fn answer_with(
+        &mut self,
+        endpoint: &suite::Endpoint,
+        status: u16,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) {
+        self.answers.insert(
+            endpoint_from(endpoint),
+            rutent_prov::egress::Response {
+                status,
+                headers: headers
+                    .iter()
+                    .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+                    .collect(),
+                body: body.to_vec(),
+            },
+        );
     }
 
     /// The whole requests `endpoint` received, in order.
@@ -267,6 +290,17 @@ impl World for TestWorld {
 
     fn route(&mut self, endpoint: &types::Endpoint) -> Option<(IpAddr, Option<types::Endpoint>)> {
         self.endpoints.get(endpoint).cloned()
+    }
+
+    fn answer(&mut self, endpoint: &types::Endpoint) -> rutent_prov::egress::Response {
+        self.answers
+            .get(endpoint)
+            .cloned()
+            .unwrap_or(rutent_prov::egress::Response {
+                status: 200,
+                headers: Vec::new(),
+                body: Vec::new(),
+            })
     }
 
     fn deliver(&mut self, endpoint: &types::Endpoint, body: &str) {

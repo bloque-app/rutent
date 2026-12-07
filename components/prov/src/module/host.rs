@@ -38,14 +38,14 @@ pub mod outside {
 pub fn allowed_imports(part: &str) -> &'static [&'static str] {
     match part {
         "sandboxed" => &[
-            "rutent:binding/outside-requests@0.2.0",
-            "rutent:binding/denied@0.2.0",
+            "rutent:binding/outside-requests@0.3.0",
+            "rutent:binding/denied@0.3.0",
         ],
         _ => &[
-            "rutent:binding/proxy@0.2.0",
-            "rutent:binding/state@0.2.0",
-            "rutent:binding/egress@0.2.0",
-            "rutent:binding/modules@0.2.0",
+            "rutent:binding/proxy@0.3.0",
+            "rutent:binding/state@0.3.0",
+            "rutent:binding/egress@0.3.0",
+            "rutent:binding/modules@0.3.0",
         ],
     }
 }
@@ -348,7 +348,7 @@ impl egress::Host for OutsideState {
         host: String,
         port: u16,
         request: egress::Request,
-    ) -> wasmtime::Result<egress::Outcome> {
+    ) -> wasmtime::Result<Result<egress::Response, egress::Outcome>> {
         let scheme = match scheme {
             egress::Scheme::Https => "https",
             egress::Scheme::Wss => "wss",
@@ -382,14 +382,28 @@ impl egress::Host for OutsideState {
             "an outbound call",
         )?;
         Ok(match reply {
-            Reply::Egress { outcome } => match outcome.as_str() {
-                "completed" => egress::Outcome::Completed,
-                "failed" => egress::Outcome::Failed,
+            Reply::Egress {
+                response: Some(response),
+                ..
+            } => match crate::module::wire::unhex(&response.body) {
+                Some(body) => Ok(egress::Response {
+                    status: response.status,
+                    headers: response
+                        .headers
+                        .into_iter()
+                        .map(|(name, value)| egress::ResponseHeader { name, value })
+                        .collect(),
+                    body,
+                }),
+                // A body the platform couldn't have written is not an answer: what the destination did is unknown.
+                None => Err(egress::Outcome::Unknown),
+            },
+            Reply::Egress { outcome, .. } => Err(match outcome.as_str() {
                 "refused" => egress::Outcome::Refused,
                 // Anything else the platform says is unknown, never refused: the call may have been made.
                 _ => egress::Outcome::Unknown,
-            },
-            _ => egress::Outcome::Unknown,
+            }),
+            _ => Err(egress::Outcome::Unknown),
         })
     }
 }

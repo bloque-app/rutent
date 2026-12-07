@@ -37,7 +37,9 @@ pub(crate) const STEPPED_SLICE: std::time::Duration = std::time::Duration::from_
 pub use connector::{
     CREDENTIALS, ConnectError, Connector, Dial, Header, InvalidRequest, Method, Request, Response,
 };
-pub use layer::{Call, CallLog, Egress, Endpoint, MAX_HOPS, Outcome, Refusal};
+pub use layer::{
+    Call, CallLog, Egress, Endpoint, MAX_HOPS, MAX_RESPONSE_BYTES, Outcome, Refusal, kept_headers,
+};
 pub use resolve::{
     Lookup, LookupRefused, MAX_LOOKUPS_IN_FLIGHT, NameResolver, SystemResolver, ThreadedResolver,
 };
