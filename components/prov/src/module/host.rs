@@ -338,6 +338,47 @@ impl state::Host for OutsideState {
             },
         )
     }
+
+    fn get(&mut self, key: String) -> wasmtime::Result<Option<state::Entry>> {
+        Ok(
+            match self.ask(FromProvider::StateGet { key }, "a state read")? {
+                Reply::StateEntry {
+                    entry: Some((value, version)),
+                } => Some(state::Entry { value, version }),
+                _ => None,
+            },
+        )
+    }
+
+    fn write(
+        &mut self,
+        key: String,
+        value: String,
+        expected: Option<u64>,
+    ) -> wasmtime::Result<Result<u64, state::WriteError>> {
+        let reply = self.ask(
+            FromProvider::StateWrite {
+                key,
+                value,
+                expected,
+            },
+            "a state write",
+        )?;
+        Ok(match reply {
+            Reply::StateWritten {
+                version: Some(version),
+                ..
+            } => Ok(version),
+            Reply::StateWritten { error, .. } => Err(match error.as_deref() {
+                Some("conflict") => state::WriteError::Conflict,
+                Some("over_bound") => state::WriteError::OverBound,
+                Some("unavailable") => state::WriteError::Unavailable,
+                // Anything else the platform says is unknown, never a refusal: the write may have been made.
+                _ => state::WriteError::Unknown,
+            }),
+            _ => Err(state::WriteError::Unknown),
+        })
+    }
 }
 
 impl egress::Host for OutsideState {

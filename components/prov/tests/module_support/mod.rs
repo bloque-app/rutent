@@ -160,6 +160,8 @@ pub struct TestWorld {
     received: HashMap<types::Endpoint, Vec<String>>,
     /// The whole request each endpoint received: its method, target, headers and body.
     requests: HashMap<types::Endpoint, Vec<ReceivedRequest>>,
+    /// What providers have written to their own state, each entry's value and version (`T-031-11`).
+    written: HashMap<(String, String), (String, u64)>,
     /// What each endpoint answers, where a test sets it: the status, headers and body (`T-031-11`).
     answers: HashMap<types::Endpoint, rutent_prov::egress::Response>,
     /// The secrets whose store is down: a lookup of one is `store_unavailable`, never `not_found`.
@@ -283,9 +285,56 @@ impl World for TestWorld {
 
     fn state(&mut self, provider: &str, key: &str) -> Option<String> {
         self.state_asked.push(key.to_owned());
-        self.state
-            .get(&(provider.to_owned(), key.to_owned()))
+        self.state_entry(provider, key).map(|(value, _)| value)
+    }
+
+    fn state_entry(&mut self, provider: &str, key: &str) -> Option<(String, u64)> {
+        let at = (provider.to_owned(), key.to_owned());
+        self.written
+            .get(&at)
             .cloned()
+            .or_else(|| self.state.get(&at).cloned().map(|value| (value, 0)))
+    }
+
+    fn state_write(
+        &mut self,
+        provider: &str,
+        key: &str,
+        value: &str,
+        expected: Option<u64>,
+        bounds: rutent_contracts::module_interface::StateBounds,
+    ) -> types::StateWrite {
+        let current = self.state_entry(provider, key);
+        if current.as_ref().map(|(_, version)| *version) != expected {
+            return types::StateWrite::Conflict;
+        }
+        let held = |entries: &HashMap<(String, String), (String, u64)>| {
+            let mine = entries.iter().filter(|((p, _), _)| p == provider);
+            (
+                mine.clone().count() as u64,
+                mine.map(|((_, k), (v, _))| (k.len() + v.len()) as u64)
+                    .sum::<u64>(),
+            )
+        };
+        let (keys, bytes) = held(&self.written);
+        let old = self
+            .written
+            .get(&(provider.to_owned(), key.to_owned()))
+            .map_or((0, 0), |(v, _)| (1, (key.len() + v.len()) as u64));
+        if keys + 1 - old.0 > u64::from(bounds.max_keys)
+            || bytes + (key.len() + value.len()) as u64 - old.1 > bounds.max_bytes
+        {
+            return types::StateWrite::OverBound;
+        }
+        let version = self
+            .written
+            .get(&(provider.to_owned(), key.to_owned()))
+            .map_or(1, |(_, v)| v + 1);
+        self.written.insert(
+            (provider.to_owned(), key.to_owned()),
+            (value.to_owned(), version),
+        );
+        types::StateWrite::Written(version)
     }
 
     fn route(&mut self, endpoint: &types::Endpoint) -> Option<(IpAddr, Option<types::Endpoint>)> {
@@ -388,6 +437,7 @@ pub struct WasmBinding {
     category: String,
     standins: PathBuf,
     limits: Vec<types::LimitEvent>,
+    state_writes: Vec<types::StateWriteEvent>,
     unknown: Vec<types::UnknownOutcome>,
     /// Every release accepted, whose declared calls the suite's route names (`WasmBinding::handle`).
     accepted: Vec<Declaration>,
@@ -434,12 +484,18 @@ impl WasmBinding {
             category: category.to_owned(),
             standins: standins(),
             limits: Vec::new(),
+            state_writes: Vec::new(),
             unknown: Vec::new(),
             accepted: Vec::new(),
         })
     }
 
     /// The limits modules hit since this was last asked, which the suite's events have no place for.
+    /// The state writes modules asked for since this was last asked, whatever came of them (`T-031-11`).
+    pub fn take_state_writes(&mut self) -> Vec<types::StateWriteEvent> {
+        std::mem::take(&mut self.state_writes)
+    }
+
     pub fn take_limits(&mut self) -> Vec<types::LimitEvent> {
         std::mem::take(&mut self.limits)
     }
@@ -691,6 +747,7 @@ impl ModuleBinding for WasmBinding {
     fn take_events(&mut self) -> suite::Events {
         let events = self.platform.take_events();
         self.limits.extend(events.limits);
+        self.state_writes.extend(events.state_writes);
         self.unknown.extend(events.unknown);
         suite::Events {
             records: events.records,

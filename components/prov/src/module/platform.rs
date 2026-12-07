@@ -23,7 +23,7 @@ use rutent_contracts::module_interface::{
     DigestAlgorithm, DigestValue, Hop, Host, Identifier, Name, Nothing, OperationKind,
     OutboundCallRecord, OutsideOutcome, OutsideRequest, OutsideResponse, PartName, Parts,
     RefusalReason, Refused, RuleViolation, Scheme, SecretLookup, SecretRefusalReason, SecretValue,
-    Time, validate_artefact, validate_release, widening,
+    StateBounds, StateWriteRecord, Time, validate_artefact, validate_release, widening,
 };
 use rutent_contracts::provider_role::{
     Operation, RESULT_SHAPE, ResultBody, Signature, SignatureScheme, Statement, StatusQuery,
@@ -53,7 +53,8 @@ use crate::module::record::{
 };
 use crate::module::types::{
     AdmissionRefusal, Admitted, Endpoint, Envelope, Events, Handled, LimitEvent, LookupEvent,
-    LookupOutcome, PlatformRefusal, ProcessId, StartId, StateEvent, UnknownOutcome,
+    LookupOutcome, PlatformRefusal, ProcessId, StartId, StateEvent, StateWrite, StateWriteEvent,
+    UnknownOutcome,
 };
 use crate::module::wire::{
     FromProvider, OUTPUT_TOO_LARGE, Reply, ToProvider, WireHeader, WireResponse, hex, sha256, unhex,
@@ -283,6 +284,9 @@ struct Context {
     /// a failure is never given as a reason that says nothing took effect (`PlatformRefusal::OutcomeUnknown`,
     /// `REQ-ORD-1`).
     passed_out: bool,
+    /// The state writes this operation made since its last outbound call, as its next call's record keeps them
+    /// (`T-031-11`).
+    written: Vec<StateWriteRecord>,
 }
 
 /// What the binding measured, for `B-06`.
@@ -331,6 +335,27 @@ pub trait World {
     /// phrase. Asked once after each read, so a world keeps at most the last. None by default.
     fn state_refusal(&mut self) -> Option<&'static str> {
         None
+    }
+
+    /// The provider's own state entry `key` with its version, if any (`T-031-11`). The default is [`World::state`]'s
+    /// value at version `0`, a seed layer's.
+    fn state_entry(&mut self, provider: &str, key: &str) -> Option<(String, u64)> {
+        self.state(provider, key).map(|value| (value, 0))
+    }
+
+    /// Writes `value` to the provider's own state entry `key` if the entry's version is `expected` (`None`: the key
+    /// must not exist), durably before it returns, unless the write would take the provider past `bounds`. The
+    /// default holds no store, so nothing is written (`T-031-11`).
+    fn state_write(
+        &mut self,
+        provider: &str,
+        key: &str,
+        value: &str,
+        expected: Option<u64>,
+        bounds: StateBounds,
+    ) -> StateWrite {
+        let _ = (provider, key, value, expected, bounds);
+        StateWrite::Unavailable
     }
 
     /// Where `endpoint` is served: the address connected to, and where it redirects, or `None` if nothing answers.
@@ -1639,6 +1664,45 @@ impl<W: World> Platform<W> {
                 });
                 Reply::State { value }
             }
+            FromProvider::StateGet { key } => {
+                if let Err(reply) = self.admit_request(
+                    &[(LimitKind::KeyLength, key.len(), MAX_KEY)],
+                    &[(Metered::StateReads, 1)],
+                ) {
+                    return reply;
+                }
+                let context = self.stack.last().expect("a context");
+                let (provider, transaction, serving) = (
+                    context.provider.clone(),
+                    context.transaction.clone(),
+                    context.serving.is_some(),
+                );
+                let readable = lifecycle::state_readable(&key, &context.transaction);
+                let entry = if serving && readable {
+                    self.world.state_entry(&provider, &key)
+                } else {
+                    None
+                };
+                if let Some((value, _)) = &entry
+                    && let Err(reply) =
+                        self.admit_request(&[], &[(Metered::StateBytes, value.len() as u64)])
+                {
+                    return reply;
+                }
+                self.events.state_reads.push(StateEvent {
+                    provider,
+                    part: PartName::Outside,
+                    transaction,
+                    key,
+                    found: entry.is_some(),
+                });
+                Reply::StateEntry { entry }
+            }
+            FromProvider::StateWrite {
+                key,
+                value,
+                expected,
+            } => self.state_write(key, value, expected),
             FromProvider::Egress {
                 operation,
                 scheme,
@@ -1965,6 +2029,16 @@ impl<W: World> Platform<W> {
         // The call passed something out if a hop of its record connected, so a destination was sent the request.
         // A call refused, or one whose name never resolved or whose dial connected to nothing, sent nothing. A world
         // that wrote no record is judged by the outcome alone.
+        // The state writes made since the operation's last call are the new record's (`T-031-11`).
+        let wrote = self
+            .stack
+            .last_mut()
+            .map(|context| std::mem::take(&mut context.written))
+            .unwrap_or_default();
+        let from = written.min(self.events.records.len());
+        if let Some(record) = self.events.records[from..].last_mut() {
+            record.state_writes = wrote;
+        }
         let records = &self.events.records[written.min(self.events.records.len())..];
         let sent = if records.is_empty() {
             !matches!(outcome, Outcome::Refused(_) | Outcome::Unreachable)
@@ -1999,6 +2073,63 @@ impl<W: World> Platform<W> {
                 }
             }
             Outcome::Refused(_) => refused(),
+        }
+    }
+
+    /// A conditional write to the provider's own state (`T-031-11`). Only while an outside request is in flight, and
+    /// only a key the operation may read (`REQ-MDL-10`): another transaction's entry is never written. The provider
+    /// is the one the request came from (`DEC-9`). A provider that declares no state writes none, and the world is
+    /// not asked. Whatever comes of the write is recorded for its transaction, with the key's digest and the value's
+    /// size and never either, and a write that landed is kept for the operation's next outbound call record.
+    fn state_write(&mut self, key: String, value: String, expected: Option<u64>) -> Reply {
+        if let Err(reply) = self.admit_request(
+            &[
+                (LimitKind::KeyLength, key.len(), MAX_KEY),
+                (LimitKind::MessageSize, value.len(), MAX_BODY),
+            ],
+            &[(Metered::StateBytes, value.len() as u64)],
+        ) {
+            return reply;
+        }
+        let context = self.stack.last().expect("a context");
+        let (provider, transaction) = (context.provider.clone(), context.transaction.clone());
+        let bounds = context.declaration.outside.state;
+        let allowed =
+            context.serving.is_some() && lifecycle::state_readable(&key, &context.transaction);
+        let declared = bounds.max_keys > 0 && bounds.max_bytes > 0;
+        let outcome = if !allowed {
+            StateWrite::Unavailable
+        } else if !declared || (key.len() + value.len()) as u64 > bounds.max_bytes {
+            StateWrite::OverBound
+        } else {
+            self.world
+                .state_write(&provider, &key, &value, expected, bounds)
+        };
+        let key_digest = sha256(key.as_bytes());
+        if let StateWrite::Written(version) = outcome {
+            self.stack
+                .last_mut()
+                .expect("a context")
+                .written
+                .push(StateWriteRecord {
+                    key_digest: digest(&key_digest),
+                    size: value.len() as u64,
+                    version,
+                });
+        }
+        self.events.state_writes.push(StateWriteEvent {
+            provider,
+            transaction,
+            key_digest,
+            size: value.len() as u64,
+            outcome,
+        });
+        Reply::StateWritten {
+            version: match outcome {
+                StateWrite::Written(version) => Some(version),
+                _ => None,
+            },
+            error: outcome.error().map(str::to_owned),
         }
     }
 
@@ -2299,6 +2430,7 @@ impl<W: World> Platform<W> {
             usage: Usage::default(),
             limited: None,
             passed_out: false,
+            written: Vec::new(),
         });
         let mut outcome = Err(PlatformRefusal::Unavailable);
         let mut alive = process
