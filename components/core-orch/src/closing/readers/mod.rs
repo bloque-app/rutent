@@ -299,7 +299,11 @@ impl Readers {
         self
     }
 
-    fn put_host(&mut self, setting: &str, address: SocketAddr) {
+    /// [`Readers::with_host`] in place: the host setting `setting` now holds `address`, and each listed network that names
+    /// it and has no standing yet is unchecked until Core's next start-up check. Nothing is checked here, and a network
+    /// already raised as not started stays so until a check passes; [`Readers::move_host`] moves a host and checks at
+    /// once. A reader host that comes up at the address its setting already names is this.
+    pub fn put_host(&mut self, setting: &str, address: SocketAddr) {
         self.hosts.insert(setting.to_owned(), address);
         for (network, listing) in &self.listed {
             if listing.endpoint.host_setting.as_str() == setting {
