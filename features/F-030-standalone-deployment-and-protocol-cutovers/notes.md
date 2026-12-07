@@ -1942,3 +1942,18 @@ and shows it in its cgroup. Green run id: to be added when the row closes.
   five intake calls don't drive; the in-process proof of the drain stays in `prov` and `core-orch`.
   The credential's scan is only as strong as that test: until a run shows the module resolving `api-key` and the use
   recorded, `stores_scan` shows the value is in no file, not that anything ever held it in a path a record could leak.
+
+## Green runs on the deployment (recorded 2026-12-07)
+
+The `standalone` job's run 47761960031 (job 146438250568, #504's head `afe90f7f`, on `m4` as of #494) is green with every
+test file of `deployment/bdd/tests/`. The ids the rows asked for:
+
+- **`T-030-05`'s restore drill against the deployment** (`restore.rs`):
+  `log_and_checkpoints_restored_on_the_deployment_from_their_copies_keep_every_receipt_and_the_publication_point`,
+  `tampered_copy_of_the_log_restores_but_the_core_host_refuses_to_start_and_its_transport_never_listens` and
+  `core_host_refused_after_its_state_machine_started_leaves_nothing_running_and_the_next_start_comes_up_and_answers`,
+  all `ok` in that run. `T-030-05` can close on it.
+- **`T-030-10`** (the stores' scan, the jail and the cgroups): `stores_scan.rs` in the same run, with the reserve's
+  credential among the secrets it seeks (#504); `core_host_runs_in_a_cgroup_under_the_delegated_subtree`
+  (`deployment.rs`); the jail's AppArmor profiles run in `jail-probes`' `under-profile` job on `m4`.
+- **`T-030-02`'s order tests**: `sim_join`, `sim_order`, `sim_reopen`, `sim_retry` in the same run.
