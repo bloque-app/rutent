@@ -8,7 +8,7 @@
 //! never from `harness.json` itself.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use serde_json::{Value, json};
@@ -395,6 +395,57 @@ impl Sim<'_> {
             },
             "inputs": { "payer.bank_account": CUSTOMER_ACCOUNT, "beneficiary.bank_account": BENEFICIARY_ACCOUNT },
         })
+    }
+
+    /// The reserve ready to quote: its releases confirmed where the platform holds them, as it does after the core host
+    /// was killed (`T-013-11`). A confirmation of nothing held is refused and no matter, so the answer isn't checked
+    /// here: a refusal of a real confirmation shows only as a later "not quoted".
+    pub fn ready(&self) {
+        self.confirm(&["1.0.0"]);
+    }
+
+    /// The customer's order under `key` in `session`, opened and quoted: the key it was quoted under (`key`, or the key of
+    /// the retry that was), the order and the quote's digest. The module the
+    /// confirmation starts answers on the core host's own ticks, so an order told no route right now is tried again as a
+    /// new one, each under a key of its own, for half a minute.
+    pub fn quoted(&self, key: &str, session: &str, amount: &str) -> (String, String, Value) {
+        let opened = self.customer("open_session", &self.session(session));
+        assert_eq!(
+            (opened.0, opened.1["answer"].as_str()),
+            (200, Some("opened")),
+            "{opened:?}"
+        );
+        let until = Instant::now() + Duration::from_secs(30);
+        for tries in 1.. {
+            let key = if tries == 1 {
+                key.to_owned()
+            } else {
+                format!("{key}-{tries}")
+            };
+            let opened = self.customer("open", &self.order(&key, session, amount));
+            assert_eq!(
+                (opened.0, opened.1["told"].as_str()),
+                (200, Some("exists")),
+                "{opened:?}"
+            );
+            let order = opened.1["order"].as_str().expect("an order").to_owned();
+            let quoted = self.customer("quote", &json!({ "order": order }));
+            assert_eq!(quoted.0, 200, "{quoted:?}");
+            if quoted.1["status"]["status"] == "quoted" {
+                return (key, order, quoted.1["status"]["digest"].clone());
+            }
+            assert!(
+                Instant::now() < until,
+                "not quoted after {tries} orders: {quoted:?}"
+            );
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        unreachable!("the loop returns or fails")
+    }
+
+    /// The customer accepts `order`'s quote `digest`: the status and the answer's body.
+    pub fn accept_order(&self, order: &str, digest: &Value) -> (u16, Value) {
+        self.customer("accept", &json!({ "order": order, "quote": digest }))
     }
 
     /// The customer's call `call` with `body`: the status and the answer's body.

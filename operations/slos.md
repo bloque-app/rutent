@@ -32,18 +32,30 @@ Each is `rutent_alert_firing{alert="<name>"}`, 1 while it fires and 0 when it do
 | `LogCopyBehind` | The log's copy, or the checkpoints' copy, lags its store. | A write to the copy failed and stays until the host restarts. Restart it when the copy's volume is healthy. |
 | `EvidenceCopyBehind` | The evidence store's copy lags its store. | As above. |
 | `CutoverReportMissed` | A protocol cutover's report did not arrive when due. | Ask the cutover's runner why. |
+| `CheckpointPublicationLate` | A checkpoint the store holds has waited longer than one period of the checkpoint schedule to be published (`OBL-8`). Clears when a tick publishes every one. | Look at the publication point (a file in a tick's place, a volume that is full or unwritable) and the host's standard error; the host hands the checkpoint out again every tick until it is published. |
 | `EvidenceFindings` | The evidence store reports a statement missing, an erasure it refused, or one the log had not settled (`REQ-AUD-13`). The outside checker cannot read these. | Read the host's standard error at start: it names each receipt and, for an erasure, why. The findings are taken when the host starts, so the alert clears only on a restart after the cause is fixed. |
+
+The lag of `CheckpointPublicationLate` counts from when this process first saw a checkpoint left unpublished, not from the checkpoint's own age, so a restart resets it; and "oldest" means the oldest of the backlog as the host last held it, so a backlog that empties and fills again starts counting afresh.
 
 The figures behind them: `rutent_tick_length_seconds`, `rutent_tick_bound_seconds`,
 `rutent_ticks_failing`, `rutent_backup_age_seconds`, `rutent_log_copy_behind_records`,
 `rutent_evidence_copy_behind_records`, `rutent_checkpoints_copy_behind_records`, `rutent_cutover_reports_missed`,
-`rutent_evidence_missing_statements`, `rutent_evidence_refused_erasures`, `rutent_evidence_unsettled_erasures`, and
-`rutent_reader_recheck_attempts_total{network}`, a counter of the times the core host asked a network's reader the
+`rutent_evidence_missing_statements`, `rutent_evidence_refused_erasures`, `rutent_evidence_unsettled_erasures`,
+`rutent_checkpoints_unpublished`, `rutent_checkpoint_publication_lag_seconds`, `rutent_checkpoint_publication_bound_seconds`,
+and `rutent_reader_recheck_attempts_total{network}`, a counter of the times the core host asked a network's reader the
 start-up check again (`T-030-17`); it fires no alert.
 
 `TickLate` and `TicksFailing` clear on the next healthy tick, and the file is overwritten each tick, so a monitor that
 scrapes less often than the tick period (1 second by default) can miss one. Scrape at least once a period, or read the
 host's standard error, which names each signal when it is raised.
+
+**What is drilled for the copies' lag.** The evidence store's copy is drilled through the host's own file
+(`an_evidence_copy_that_cannot_be_written_is_in_the_hosts_own_file_until_it_catches_up`): the copy's directory can't be
+written, the store goes on, `EvidenceCopyBehind` is in the file on every tick the copy stays broken, and it clears when the
+copy takes a change again. The log's and the checkpoints' copies are files the host opens itself, with no seam to make
+their writes fail from a test of the host: their lag count and its alert are checked at the store (`Copied::behind`, in
+`core-audit`'s tests) and as numbers fed to the alert (`each_signal_the_host_keeps_crosses_its_own_alert`), and a
+deployment-level drill of them waits on such a seam.
 
 ## Still to come (the row stays partial)
 

@@ -747,3 +747,53 @@ fn another_file_at_a_ticks_place_stops_publication_from_that_tick_until_the_oper
         assert_eq!(tick_of(tick), Some(k as u64), "in order, none skipped");
     }
 }
+
+/// A checkpoint that waits is a figure in the host's own metrics, from the first tick that leaves it unpublished until
+/// one publishes it (`OBL-8`): its count, and how long the oldest has waited against one period of the schedule.
+// verifies: REQ-AUD-14
+#[test]
+fn a_checkpoint_that_cannot_be_published_is_counted_and_timed_in_the_metrics_until_it_is() {
+    let deployment = deployment("squat-metrics");
+    let settings = deployment.settings();
+    let mut host = CoreHost::start(&settings).expect("the host starts");
+    let mut timer = rutent_core_host::timer::Timer::new(&settings.tick);
+    state(&mut host, "a balance");
+    let squatted = deployment
+        .dir
+        .join(format!("publication/checkpoints/{}.json", tick_text(1)));
+    std::fs::create_dir_all(squatted.parent().unwrap()).expect("the directory");
+    std::fs::write(&squatted, b"another word for tick 1").expect("a file at tick 1's place");
+    let bound = std::time::Duration::from_secs(settings.checkpoints.every_seconds);
+    for round in 0..2 {
+        timer.turn(|| host.tick());
+        let seen = host.metrics_snapshot(&timer, std::time::Instant::now());
+        assert!(seen.checkpoints_unpublished >= 3, "round {round}");
+        assert_eq!(seen.checkpoint_bound, bound);
+        let lag = seen.checkpoint_lag.expect("a tick has tried");
+        assert!(lag < bound, "round {round}: only just begun waiting");
+        assert!(
+            seen.firing()
+                .iter()
+                .all(|a| a.name != "CheckpointPublicationLate")
+        );
+    }
+    // The same waiting, an hour on: past its period, the alert fires.
+    let later = std::time::Instant::now() + bound + std::time::Duration::from_secs(1);
+    let late = host.metrics_snapshot(&timer, later);
+    assert!(
+        late.firing()
+            .iter()
+            .any(|a| a.name == "CheckpointPublicationLate")
+    );
+    assert!(late.render().contains("rutent_checkpoints_unpublished "));
+    std::fs::remove_file(&squatted).expect("the operator removes it");
+    timer.turn(|| host.tick());
+    let seen = host.metrics_snapshot(&timer, later);
+    assert_eq!(seen.checkpoints_unpublished, 0);
+    assert_eq!(seen.checkpoint_lag, Some(std::time::Duration::ZERO));
+    assert!(
+        seen.firing()
+            .iter()
+            .all(|a| a.name != "CheckpointPublicationLate")
+    );
+}
