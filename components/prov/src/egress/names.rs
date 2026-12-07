@@ -37,10 +37,16 @@ impl core::fmt::Display for NameMapRefused {
 
 impl core::error::Error for NameMapRefused {}
 
-/// The most names one map holds: each takes one stand-in address of a /24.
+/// The first three octets of the stand-in addresses a mapped name resolves to, one address of this /24 for each name.
+///
+/// A public range is used because the egress layer refuses every documentation range (`203.0.113.0/24` among them) as
+/// special-purpose, even for a destination declared `public`, so a stand-in in one would never be connected. It is a
+/// test profile's alone: a host without a mapped name has an empty map, and its resolver and dialer pass every name
+/// and address through. A stand-in is never dialled itself, since the resolver and the dialer come from one map: the
+/// dialer takes it to the address it stands for, and refuses an address of this range that no name maps.
 const STANDIN: [u8; 3] = [93, 184, 230];
 
-/// The most names one map holds.
+/// The most names one map holds: each takes one stand-in address of the /24.
 const MAX_NAMES: usize = 250;
 
 impl NameMap {
