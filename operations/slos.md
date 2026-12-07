@@ -26,8 +26,8 @@ Each is `rutent_alert_firing{alert="<name>"}`, 1 while it fires and 0 when it do
 
 | Alert | Fires when | What to do |
 |---|---|---|
-| `TickLate` | The last tick ran past its bound (10 periods by default). Clears when a tick runs within it. | Find what the tick waits on. The host's standard error names the late tick. |
-| `TicksFailing` | Ticks failed in a row past their bound (3 by default). Clears when one succeeds. | Read the standard error for the job that stops them. |
+| `TickLate` | The last tick ran past its bound (10 periods in the example settings; the setting is required). Clears when a tick runs within it. | Find what the tick waits on. The host's standard error names the late tick. |
+| `TicksFailing` | Ticks failed in a row more times than `tick.failures_in_a_row` allows (3 in the example settings, so the 4th failure in a row raises it). Clears when one succeeds. | Read the standard error for the job that stops them. |
 | `BackupLate` | No backup of the state machine has completed within its window (15 minutes). | A restore now would lose that much. Find why the backup does not finish. |
 | `LogCopyBehind` | The log's copy, or the checkpoints' copy, lags its store. | A write to the copy failed and stays until the host restarts. Restart it when the copy's volume is healthy. |
 | `EvidenceCopyBehind` | The evidence store's copy lags its store. | As above. |
@@ -62,8 +62,8 @@ the host writes the signal today.
 
 | Objective | Target | Backed by | Where the number comes from |
 |---|---|---|---|
-| A tick finishes | Within 10 tick periods (10 s by default) | `TickLate`, `rutent_tick_length_seconds` | The `tick.late_after_periods` setting |
-| Ticks do not fail in a row | Fewer than 3 in a row (default) | `TicksFailing` | The `tick.failures_in_a_row` setting |
+| A tick finishes | Within `tick.late_after_periods` tick periods (10, so 10 s, in the example settings) | `TickLate`, `rutent_tick_length_seconds` | The `tick.late_after_periods` setting |
+| Ticks do not fail in a row | No more than `tick.failures_in_a_row` in a row (3 in the example settings; the alert fires on the 4th) | `TicksFailing` | The `tick.failures_in_a_row` setting |
 | A backup of the state machine completes | At least once every 15 minutes | `BackupLate`, `rutent_backup_age_seconds` | The backup window; it is what a restore may lose |
 | The log's, the evidence's and the checkpoints' copies hold what their stores hold | 0 records behind, always | `LogCopyBehind`, `EvidenceCopyBehind` | A copy that lags stays behind until a restart, so any lag is a finding |
 | A checkpoint is published | Within one period of the checkpoint schedule (`checkpoints.every_seconds`, 3600 s in the test settings) of being due | `CheckpointPublicationLate`, `rutent_checkpoint_publication_lag_seconds` | `OBL-8`: every checkpoint on its schedule |
