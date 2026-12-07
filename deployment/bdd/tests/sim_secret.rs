@@ -28,8 +28,9 @@ fn secret_uses_of_the_production_proxy_reach_the_log() {
     let permission = deployment.grant_the_trail();
     let until = Instant::now() + Duration::from_secs(90);
     loop {
+        let trail = deployment.read_the_trail(&permission);
         let mut found = Vec::new();
-        for entry in deployment.read_the_trail(&permission) {
+        for entry in &trail {
             secret_uses(&entry["entry"], &mut found);
         }
         let resolved = |u: &&Value| {
@@ -37,7 +38,7 @@ fn secret_uses_of_the_production_proxy_reach_the_log() {
                 && u["provider"] == "sim-reserve"
                 && u["outcome"].to_string().contains("resolved")
         };
-        if found.iter().any(|u| resolved(&u)) {
+        if found.iter().any(resolved) {
             return;
         }
         assert!(
