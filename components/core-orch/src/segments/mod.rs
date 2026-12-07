@@ -92,6 +92,7 @@ pub mod lifecycle;
 mod measured;
 mod pairs;
 mod ports;
+mod proof;
 mod records;
 mod reopen;
 mod repeats;
