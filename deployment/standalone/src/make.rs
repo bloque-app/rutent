@@ -606,7 +606,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         "control": {
             "program": std::env::current_exe().map_err(|e| failed("the supervisor's path", e))?,
             "run": run.dir,
-            "processes": crate::run::PROCESSES,
+            "processes": plan.processes(),
         },
         "publication": at("publication"),
         // The deployment every statement made for it names, and the protocol version in force (`REQ-PRT-1`): public.
