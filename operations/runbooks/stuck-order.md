@@ -68,11 +68,28 @@ The part stays held: nothing more is decided or moved for it. The settling of an
 word: its mover reports the outcome and another actor, of another party and login, confirms the report or declines it on
 its own evidence. A decline settles nothing and frees nothing; a new report is admitted only after it.
 
-**The transport does not carry these steps yet.** Its calls for a stuck order are `decide_stuck` and `move_stuck`
-alone (`components/core-host/src/calls.rs`): reporting and confirming an unknown outcome are in Core's entry points and
-policy, with permissions in the register (`ConfirmOutcome`, `DeclineOutcome`), but no call reaches them over the
-transport. Until one does, a move that comes back unknown cannot be settled by the operator through the transport. This
-runbook cannot give steps for it, and the gap is raised with the engineer; this line changes when a row exists.
+Three transport calls carry these steps (`components/core-host/src/calls.rs`). Each statement travels as standard base64
+of a provider's signed statement; Core parses and verifies it and records it, and the caller never says what it states.
+
+1. **Report.** The mover calls `report_stuck_outcome` with `order`, `carries_out` (the decide step's decision), `outcome`
+   (`done` or `failed`) and `statement`, the provider's own signed word about the move. A permitted report answers
+   `awaits_confirmation` with its `report` version. It settles nothing: the part stays held.
+2. **Confirm or decline.** An actor of another party and another login than the mover takes the report's `version` from the
+   mover's answer, and reads its `outcome` and the receipt of the evidence it names (`evidence`) from the audit trail
+   (`read_trail`), in the entry whose `call` is `report_outcome`, under its `request`. It then calls
+   `confirm_stuck_outcome` or `decline_stuck_outcome` with the same `order` and `carries_out`, that `report` (`outcome`,
+   `version`, `evidence`) and a `statement` of its own, which is not the one the report rests on and not from the
+   report's own party. A confirmation settles the move and frees or resolves the part as the outcome says. A decline
+   settles nothing and frees nothing; a new report is then admitted, and the declined one is not.
+
+Each answers with the refusal's reason when Core does not take it: a statement that is not taken as evidence, a report
+already standing, one actor doing both, or an actor holding no permission (`MoveStuck` to report, `ConfirmOutcome` or
+`DeclineOutcome` to answer). The transport checks no permission of its own: policy does.
+
+**What a refused call leaves on the log.** Core takes the statement as evidence before the engine is asked about the
+actor, because the engine's question names the evidence's receipt. A call the engine refuses (or one by an actor who is
+not the mover) therefore still leaves the provider's statement on the log, and no report, confirmation or decline. A
+statement that is not taken (not a statement, not the provider's, outside the order) leaves nothing.
 
 ## Drills
 
@@ -80,7 +97,13 @@ runbook cannot give steps for it, and the gap is raised with the engineer; this 
 |---|---|
 | One actor attempting both steps is refused, in each of the ways above; a person on another desk moves it | `components/core-authz/src/stuck/tests.rs`: `one_actor_attempting_both_decide_and_move_is_refused` |
 | A stuck order is resolved through the production mover on the real engine's permits for both steps; a mover reaching the decider's chain, one holding no permission to move, and the holder's desk each get nothing | `conformance/scenarios/tests/assembly_stuck.rs`: `stuck_order_of_the_assembled_core_is_resolved_through_the_mover_and_the_real_engine` |
+| An unknown move's report stands and frees nothing; a second report is refused while it does; a confirmation resting on the reporter's own party is refused and the part stays held; a statement that is no statement is no evidence | the same file: `unknown_move_is_held_after_a_report_and_is_never_freed_by_its_own_party_through_core`, `second_report_is_refused_while_one_stands_through_core` |
+| Each of the three calls is dispatched by its name and takes its body; an order Core did not start has no stuck part; a statement that is not standard base64, an extra or missing field or an outcome of `unknown` is refused as malformed; a login the register does not list reaches none | `components/core-host/tests/stuck_calls.rs` |
 | The two commands are Core's entry points: an order Core did not start has no stuck part, the decider never moves its own decision, a permitted move is carried out once | the same file: `stuck_command_is_a_core_entry_point` |
+
+A confirmation that settles the move needs a statement of a second party to the order, which the assembled route of one
+reserve has none of: that step is drilled at the engine and the stuck state (`conformance/scenarios/tests/stuck_mover.rs`),
+not through the calls.
 
 The drills run against the assembled Core, not the deployment: the standalone deployment runs no stuck order until
 `T-030-02`'s order paths. The PLAN's drill name for the two actors whose chains meet nowhere below the operator is
@@ -88,4 +111,4 @@ covered by the first two.
 
 ## Not covered here
 
-Provider recovery (contract), the settling of an unknown move (above), and a stuck order's notice to its customer.
+Provider recovery (contract) and a stuck order's notice to its customer.

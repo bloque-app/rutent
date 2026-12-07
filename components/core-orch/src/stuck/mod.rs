@@ -135,7 +135,10 @@ use crate::segments::{
 };
 use crate::snapshot::{Clock, Exposures, HoldError, OrchestrationLog, Reading};
 
-pub use command::{decide_stuck, move_stuck};
+pub use command::{
+    ConfirmedReport, confirm_stuck_outcome, decide_stuck, decline_stuck_outcome, move_stuck,
+    report_stuck_outcome,
+};
 pub use handing::{
     AcceptedRoute, HandingOn, Linked, LinkedRoutes, LogRead, OperatorSigns, Show, Wallets,
     Withdrawals,
@@ -540,6 +543,9 @@ pub enum ResolveError {
     /// A confirmation's or decline's evidence is by the party that made the report's own: the reporter's party can't
     /// bear out, or bear down, its own word (`REQ-AUZ-4`, `confirmer-evidence-party`).
     ReportersOwnParty,
+    /// The statement named as evidence wasn't taken (`T-030-18`): not attributable, not a result, of another
+    /// transaction, or one that doesn't count. Nothing is recorded and policy is asked nothing.
+    StatementNotTaken(NotTaken),
     /// The log or policy refused or failed an append. Nothing moved; where an effect was built, it is kept, and the
     /// next call goes on from it.
     Append(AppendFailure),
@@ -1542,6 +1548,15 @@ impl Stuck {
             },
         );
         self.advance(parts, resolutions, moving.core, &at)
+    }
+
+    /// The receipt of the `resolve_stuck` effect of the move `carries_out` decided, where one was recorded and its
+    /// outcome is unknown: what the statements that report or settle it must follow (`T-030-18`).
+    pub fn unknown_move_effect(&self, carries_out: &Decided) -> Option<Receipt> {
+        self.moving
+            .get(carries_out.request.as_str())
+            .filter(|m| m.resolved == Some(Resolved::Unknown))
+            .and_then(|m| m.effect.receipt.clone())
     }
 
     /// Reports the outcome, now known, of a move whose outcome was unknown, done or failed, as its own mover for its

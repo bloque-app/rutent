@@ -30,7 +30,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rutent_contracts::core_internal::calls::{
-    AppendFailure, Authorisations, Comparisons, Measures, Operator, StuckOrders,
+    AppendFailure, Authorisations, Comparisons, Measures, Operator, OutcomeDeclines, StuckOrders,
 };
 use rutent_contracts::core_internal::{
     Actor, Authorisation, Difference, Entry, HoldingNotRead, HoldingReading, Receipt, Role, What,
@@ -130,7 +130,14 @@ pub type RecalculationsLent<'f> =
 /// What a stuck command does with what the deployment lends to carry a move out: the stuck orders, what they reach,
 /// policy, and the production mover with what a hand-on's withdrawal reaches.
 pub type MoverLent<'f> =
-    dyn FnMut(&mut Stuck, &mut StuckParts<'_>, &mut dyn StuckOrders, &mut Delivering<'_>) + 'f;
+    dyn FnMut(&mut Stuck, &mut StuckParts<'_>, &mut dyn StuckPolicy, &mut Delivering<'_>) + 'f;
+
+/// The policy a stuck command is decided by: its two steps and the settling of an unknown move
+/// ([`StuckOrders`]), and the decline of a report ([`OutcomeDeclines`]). It adds nothing of its own: a policy that
+/// offers both is one (`T-030-18`).
+pub trait StuckPolicy: StuckOrders + OutcomeDeclines {}
+
+impl<T: StuckOrders + OutcomeDeclines + ?Sized> StuckPolicy for T {}
 
 /// The platform as a reversal reaches it: the modules a reversal asked of a failed provider is carried out through, and
 /// the providers' modules a reserve's confirmation question is handed to, exactly as Core signed it (`REQ-ORD-3`).

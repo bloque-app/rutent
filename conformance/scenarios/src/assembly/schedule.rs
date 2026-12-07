@@ -545,7 +545,7 @@ impl Ports for Due<'_> {
         with(
             &mut core.stuck,
             &mut parts,
-            &mut policy as &mut dyn StuckOrders,
+            &mut policy as &mut dyn rutent_core_orch::schedule::StuckPolicy,
             &mut delivering,
         );
     }
