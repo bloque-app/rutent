@@ -301,7 +301,10 @@ fn view_of(body: &ResultBody) -> View {
             Some(&r.transaction),
             match &r.outcome {
                 StatusOutcome::Refused(r) => Status::Refused((&r.refusal).into()),
-                StatusOutcome::Answered(_) | StatusOutcome::NotKnown(_) => Status::Answered,
+                StatusOutcome::Answered(_)
+                | StatusOutcome::Arrived(_)
+                | StatusOutcome::Failed(_)
+                | StatusOutcome::NotKnown(_) => Status::Answered,
             },
         ),
         ResultBody::InnerSegmentsQuery(r) => (
