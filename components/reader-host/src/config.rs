@@ -24,6 +24,11 @@ pub struct HostConfig {
     pub readers: Vec<ReaderConfig>,
     /// The task's memory, which the readers' bounds and the host's own share (`T-030-07` (3), `DEC-28`).
     pub memory: TaskMemory,
+    /// The intermediates of the operator's CA the host accepts Core's client certificate through, each by the SHA-256
+    /// digest of its certificate (DER) in lower-case hexadecimal (`m4-operator-ca`, `T-030-23`): the same list the core
+    /// host's transport and Core's link read. A host that lists none does not start; withdrawing an intermediate is
+    /// taking it off this list, in force from the next start.
+    pub operator_ca_intermediates: Vec<String>,
 }
 
 /// The task's memory (`T-030-07` (3), `DEC-28`; the milestone reviewer's ruling of 2026-12-04): its limit and the
@@ -273,6 +278,8 @@ impl HostConfig {
     /// Checks what JSON can't: each reader named once, its identity paired with its trust rule, a light-client rule
     /// exactly for a light client, and bounds above zero.
     pub fn check(&self) -> Result<(), ConfigError> {
+        crate::link::Intermediates::new(&self.operator_ca_intermediates)
+            .map_err(|e| ConfigError(e.to_string()))?;
         if self.memory.host_bytes >= self.memory.task_bytes {
             return Err(ConfigError(format!(
                 "the host's own memory, {} bytes, leaves none of the task's {} bytes for a reader",
