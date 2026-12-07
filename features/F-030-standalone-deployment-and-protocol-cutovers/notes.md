@@ -1818,6 +1818,12 @@ property-based suites, not by a guided fuzzer.
 The production host's profiles are in `deployment/apparmor/rutent`, installed as `/etc/apparmor.d/rutent`. They
 keep Ubuntu's restriction on unprivileged user namespaces on, and lift it only for the hosts' jails.
 
+- **The one host tool.** `/usr/bin/unshare` is the one executable outside the release's own that a host runs: the jail's
+  user namespace (`DEC-27`) is made by it, for each jailed process. The deployment's workflow hashes it on the runner into a
+  host-tools manifest (by absolute path and digest, as the release binaries are), apart from the release manifest and the test
+  run's own list; both profiles accept it, and `deployments_processes_start_from_the_release_binaries_alone` accepts it only
+  as a direct child of the release binary that launches it (the reader host for a reader, the core host for a provider): an
+  `unshare` under any other parent fails (`T-030-02`, the engineer's ruling of 2026-12-07).
 - **What the runner showed.** A scratch run (47416768853, a branch never merged) tried both forms on ubuntu-24.04
   with `kernel.apparmor_restrict_unprivileged_userns=1`. A host profile with `flags=(unconfined)` ignores the `Cx`
   transition, so its `unshare` is refused too. An enforcing host profile without `userns` is refused an in-process
