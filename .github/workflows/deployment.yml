@@ -31,8 +31,6 @@ on:
       - "f-030/t-030-09*"
       # T-030-16: its parts change the core host and the scenarios the deployment runs; #454 never ran this job.
       - "f-030/t-030-16*"
-      # T-030-22: the git database's artifact, which only this job's run on a branch shows.
-      - "f-030/t-030-22*"
       - "f-030/t-030-10*"
       - "f-030/t-030-08*"
       # The supervisor's kill race (restart.rs), which only this job sees.
@@ -56,7 +54,8 @@ on:
       - ".github/workflows/deployment.yml"
   workflow_dispatch:
 
-# T-030-22: `actions: read` lets the step that downloads the git database's artifact, from a run of m4's, list it.
+# T-030-22: `actions: read` is read-only, and is the workflow's because it has one job: it lets the step that downloads
+# the git database's artifact, from a run of m4's, list it.
 permissions:
   contents: read
   actions: read
@@ -156,7 +155,7 @@ jobs:
           GIT_DB_SOURCE_BRANCH: m4
         run: |
           id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=cargo-git-db&per_page=100" \
-            --jq "[.artifacts[] | select(.expired == false and .workflow_run.head_branch == \"$GIT_DB_SOURCE_BRANCH\")] | first | .id // empty") || id=
+            --jq "[.artifacts[] | select(.expired == false and .workflow_run.head_branch == \"$GIT_DB_SOURCE_BRANCH\")] | sort_by(.created_at) | last | .id // empty") || id=
           if [ -z "$id" ]; then
             echo "no artifact of $GIT_DB_SOURCE_BRANCH's: the fetch below asks Codeberg for everything"
             exit 0
@@ -201,7 +200,7 @@ jobs:
 
       # T-030-22: m4's push run keeps the git database for the branches whose runs have no cache (above).
       - name: cargo's git database, as an artifact for the branches
-        if: github.ref == 'refs/heads/m4' || startsWith(github.ref_name, 'f-030/t-030-22')
+        if: github.ref == 'refs/heads/m4'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cargo-git-db
