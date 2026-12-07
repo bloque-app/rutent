@@ -19,7 +19,7 @@ fn secret_uses_of_the_production_proxy_reach_the_log() {
     deployment.up();
     let reserve = deployment.sim("sim-reserve");
     reserve.ready();
-    let (_, order, digest) = reserve.quoted("client-order-secret", "session-secret", "100000");
+    let (key, order, digest) = reserve.quoted("client-order-secret", "session-secret", "100000");
     let accepted = reserve.accept_order(&order, &digest);
     assert_eq!(accepted.1["status"]["status"], "accepted", "{accepted:?}");
 
@@ -41,10 +41,24 @@ fn secret_uses_of_the_production_proxy_reach_the_log() {
         if found.iter().any(resolved) {
             return;
         }
-        assert!(
-            Instant::now() < until,
-            "no resolved use of the reserve's api-key in the trail 90 s after the acceptance; the secret uses it held: {found:#?}"
-        );
+        if Instant::now() >= until {
+            // What the trail holds, by kind, and what the order is told: which of "nothing asked for the secret" and
+            // "the entries sit under a shape not walked here" this is.
+            let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+            for entry in &trail {
+                let what = &entry["entry"]["what"];
+                let kind = [&what["call"], &what["kind"], &entry["entry"]["kind"]]
+                    .iter()
+                    .map(|v| v.to_string())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                *kinds.entry(kind).or_default() += 1;
+            }
+            let told = reserve.customer("told", &serde_json::json!({ "key": key }));
+            panic!(
+                "no resolved use of the reserve's api-key in the trail 90 s after the acceptance; the secret uses it held: {found:#?}; the trail's entries by kind: {kinds:#?}; the order is told: {told:?}"
+            );
+        }
         std::thread::sleep(Duration::from_secs(5));
     }
 }
