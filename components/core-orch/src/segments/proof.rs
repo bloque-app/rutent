@@ -36,6 +36,13 @@ impl Segments {
                 "only a first withdrawal waiting for its proof is cancelled on its reserve's failure",
             ));
         }
+        // A part the stuck check declared stuck, or one resolved, is the operator's: a failure the reserve signs after
+        // that cancels nothing, and the order stays for its decision (`REQ-ORD-28`, `T-020-11`).
+        if self.stuck(live.order, live.part) || self.ended_by_resolution(live.order, live.part) {
+            return Err(SegmentsError::Plan(
+                "a stuck or resolved part is not cancelled on its reserve's failure",
+            ));
+        }
         self.end(parts, live, &at)?;
         self.result(parts, live, &at, Outcome::Failed {})?;
         self.input(

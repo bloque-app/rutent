@@ -255,3 +255,40 @@ fn withdrawal_never_proven_goes_stuck_and_is_never_cancelled() {
     assert_eq!(state(&mut core, &order), OrderState::Stuck);
     assert!(arrivals(&core).is_empty());
 }
+
+/// A failure the reserve signs after the part went stuck cancels nothing: the order stays for the operator's decision
+/// (`REQ-ORD-28`, `REQ-ORD-40`).
+// verifies: REQ-ORD-28, REQ-ORD-40
+#[test]
+fn signed_failure_after_the_part_went_stuck_does_not_cancel_it() {
+    let (mut core, session) = core_with("AC-28", &[RESERVE]);
+    core.set_status_cadence(RESERVE, 10);
+    let order = waiting(&mut core, &session, "req-stuck-then-failed", nothing);
+    for _ in 0..8 {
+        core.advance(3_600);
+        core.tick();
+    }
+    assert_eq!(state(&mut core, &order), OrderState::Stuck);
+    core.world().script_for(
+        RESERVE,
+        "status_query",
+        Behaviour {
+            status_proof: Some(StatusProof::Failed),
+            ..Behaviour::default()
+        },
+    );
+    for _ in 0..3 {
+        core.advance(3_600);
+        core.tick();
+    }
+    assert_eq!(
+        core.world().queued(RESERVE),
+        0,
+        "the reserve was asked, and its signed failure heard"
+    );
+    assert_eq!(
+        state(&mut core, &order),
+        OrderState::Stuck,
+        "a stuck part is the operator's, whatever the reserve then signs"
+    );
+}

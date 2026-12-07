@@ -8,7 +8,7 @@
   - A carried notice of another maker than the provider asked is refused (`NestedMaker`).
   - Four valid fixtures and three invalid ones.
   - A reserve's withdrawal whose provider declares no `status_query` tracking is left out of route search (the
-    catalogue snapshot's `NoStatusQueryTracking`), so no order starts where its withdrawal can't be asked about.
+    catalogue snapshot's `NoStatusQueryTracking`, on a tuple from an outer node to an inner one alone), so no order starts where its withdrawal can't be asked about.
   - The platform signs a nested arrival notice only in answer to a status question about a withdrawal, naming the
     withdrawal's own outer node.
   - Ignorable: no. `StatusOutcome` is a closed enum, so an older reader refuses the two new values. `VERSION` is

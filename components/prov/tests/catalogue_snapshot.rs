@@ -180,7 +180,7 @@ fn reserve_that_declares_no_status_query_starts_no_route() {
     let tracked = reserve_advertisement();
     let untracked = untracked_reserve_advertisement();
     for (ad, starts) in [(tracked, true), (untracked, false)] {
-        let catalogue = acme_catalogue(&[ad.clone()]);
+        let catalogue = acme_catalogue(std::slice::from_ref(&ad));
         let built = catalogue.snapshot("snap-1", NOW).unwrap();
         let withdrawals_left_out = built
             .left_out
