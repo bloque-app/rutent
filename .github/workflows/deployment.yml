@@ -191,8 +191,12 @@ jobs:
           CARGO_TARGET_DIR="$BUILD/sim-guests-target" components/prov/module-guests/sim/build.sh "$SIM_GUESTS"
           ls -l "$SIM_GUESTS" | tee "$OUT/sim-guests.txt"
 
+      # T-033-06: the appointed checker's tool, `audit-check`, which the checker drills run as a process of their own, from
+      # the files the checker keeps; it is not a process of the deployment.
       - name: The release binaries
-        run: cargo build --release --locked -p rutent-core-host -p rutent-reader-host -p rutent-prov --bins
+        run: |
+          cargo build --release --locked -p rutent-core-host -p rutent-reader-host -p rutent-prov --bins
+          cargo build --release --locked -p rutent-core-audit --bin audit-check
 
       # The manifest the test `deployments_processes_start_from_the_release_binaries_alone` holds every running
       # process to: each release binary the deployment may run, by its absolute path, and its SHA-256.
@@ -205,6 +209,7 @@ jobs:
             "$(realpath target/release/rutent-evm-reader)" \
             "$(realpath target/release/rutent-wasm-compiler)" \
             "$(realpath target/release/rutent-wasm-provider)" \
+            "$(realpath target/release/audit-check)" \
             "$(realpath "$BUILD/client-target/release/rutent-stm-vos-serve")" \
             "$(realpath "$BUILD/client-target/release/rutent-stm-vos-host-check")" \
             "$(realpath "$BUILD/bin/vos")" \
