@@ -1,0 +1,393 @@
+//! A deployment's network list (`T-030-11`, `REQ-CAT-22`, `DEC-28`, `REQ-PRT-1`): the public networks it lists at its first
+//! start, by a decided `list_public_network` for each, from `deployment/networks/<deployment>.json`.
+//!
+//! The file names each network by its public identity alone (a chain id or a genesis hash), its reader (name and version),
+//! its trust rule and, where its rule has them, its confirmations. It holds no operator endpoint, account or address: those
+//! are `rutent-internal`'s. The production file is a template where a value isn't public yet: it writes `TBD` for it, which
+//! [`List::parse`] accepts there and [`List::resolved`] refuses, so `up` never lists a network from a template.
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+/// What a value a template hasn't got yet is written as.
+pub const TBD: &str = "TBD";
+
+/// A deployment's list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct List {
+    /// Which deployment: `test` or `production`.
+    pub deployment: String,
+    /// The networks it lists.
+    pub networks: Vec<Network>,
+    /// The networks the list means to name once a reader exists for each: ignored by `up`, counted by a test.
+    #[serde(default)]
+    pub deferred: Vec<Deferred>,
+}
+
+/// A network the list holds back, with why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Deferred {
+    /// Its name.
+    pub network: String,
+    /// Why it isn't listed yet.
+    pub reason: String,
+}
+
+/// One network on the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Network {
+    /// Its name, which the listing and the reader's configuration use.
+    pub network: String,
+    /// Its identity, which its reader checks before it answers.
+    pub identity: Identity,
+    /// Its reader.
+    pub reader: Reader,
+    /// How the reader stands behind what it answers.
+    pub trust: Trust,
+    /// Confirmations before a movement is final, where the rule has them (an RPC pool's reader).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmations: Option<u32>,
+}
+
+/// A network's identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Identity {
+    /// An EVM network, by its chain id: decimal digits, no leading zero.
+    ChainId {
+        /// The chain id.
+        id: String,
+    },
+    /// A Substrate network, by its genesis hash: `0x` and 64 lower-case hexadecimal characters.
+    GenesisHash {
+        /// The hash.
+        hash: String,
+    },
+}
+
+/// A network's reader.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reader {
+    /// Its name: the reader host's configuration and the key store name it.
+    pub name: String,
+    /// Its version.
+    pub version: String,
+}
+
+/// How a reader stands behind its answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "rule", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Trust {
+    /// A light client, which checks the network's genesis itself: it names no endpoint here.
+    LightClient,
+    /// A pool of RPC endpoints, of which at least `quorum` agree.
+    RpcPool {
+        /// How many must agree: at least two, and no more than the pool holds.
+        quorum: u32,
+        /// The `https` endpoints, at least two.
+        endpoints: Vec<String>,
+    },
+}
+
+/// Why a list is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused(pub String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+fn refuse<T>(why: impl Into<String>) -> Result<T, Refused> {
+    Err(Refused(why.into()))
+}
+
+impl List {
+    /// The list `text` holds, checked: its shape, and every rule of a network's entry. A template's `TBD` is accepted in a
+    /// `production` list alone, where a value isn't public yet.
+    ///
+    /// # Errors
+    ///
+    /// The first rule a list breaks.
+    pub fn parse(text: &str) -> Result<List, Refused> {
+        let list: List = serde_json::from_str(text).map_err(|e| Refused(e.to_string()))?;
+        list.check()?;
+        Ok(list)
+    }
+
+    fn check(&self) -> Result<(), Refused> {
+        if !matches!(self.deployment.as_str(), "test" | "production") {
+            return refuse(format!(
+                "the deployment is `test` or `production`, not `{}`",
+                self.deployment
+            ));
+        }
+        let template = self.deployment == "production";
+        let mut names = BTreeSet::new();
+        let mut identities = BTreeSet::new();
+        for network in &self.networks {
+            if network.network.is_empty() || !names.insert(network.network.as_str()) {
+                return refuse(format!(
+                    "the network `{}` is empty or named twice",
+                    network.network
+                ));
+            }
+            let at = |what: &str| format!("network {}: {what}", network.network);
+            match &network.identity {
+                Identity::ChainId { id } => {
+                    let tbd = template && id == TBD;
+                    let digits = !id.is_empty()
+                        && id.bytes().all(|b| b.is_ascii_digit())
+                        && !id.starts_with('0');
+                    if !tbd && !digits {
+                        return refuse(at("a chain id is decimal digits with no leading zero"));
+                    }
+                    if !tbd && !identities.insert(format!("chain:{id}")) {
+                        return refuse(at("its chain id is on the list twice"));
+                    }
+                }
+                Identity::GenesisHash { hash } => {
+                    let well_formed = hash.len() == 66
+                        && hash.starts_with("0x")
+                        && hash[2..]
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+                    if !(template && hash == TBD) && !well_formed {
+                        return refuse(at(
+                            "a genesis hash is 0x and 64 lower-case hexadecimal characters",
+                        ));
+                    }
+                    if hash != TBD && !identities.insert(format!("genesis:{hash}")) {
+                        return refuse(at("its genesis hash is on the list twice"));
+                    }
+                }
+            }
+            if network.reader.name.is_empty() || network.reader.version.is_empty() {
+                return refuse(at("its reader names no name or version"));
+            }
+            match (&network.trust, &network.identity) {
+                (Trust::LightClient, Identity::ChainId { .. }) => {
+                    return refuse(at(
+                        "an EVM network is read from an RPC pool, not a light client",
+                    ));
+                }
+                (Trust::RpcPool { .. }, Identity::GenesisHash { .. }) => {
+                    return refuse(at(
+                        "a network named by genesis hash is read by a light client",
+                    ));
+                }
+                (Trust::LightClient, _) => {
+                    if network.confirmations.is_some() {
+                        return refuse(at("a light client has no confirmations"));
+                    }
+                }
+                (Trust::RpcPool { quorum, endpoints }, _) => {
+                    if endpoints.len() < 2 {
+                        return refuse(at("an RPC pool has at least two endpoints"));
+                    }
+                    if *quorum < 2 || usize::try_from(*quorum).is_ok_and(|q| q > endpoints.len()) {
+                        return refuse(at(
+                            "an RPC pool's quorum is at least two and within its endpoints",
+                        ));
+                    }
+                    let mut seen = BTreeSet::new();
+                    for endpoint in endpoints {
+                        let tbd = template && endpoint == TBD;
+                        if !tbd && !endpoint.starts_with("https://") {
+                            return refuse(at("every RPC endpoint is an https URL"));
+                        }
+                        if !tbd && !seen.insert(endpoint.as_str()) {
+                            return refuse(at("an RPC endpoint is named twice"));
+                        }
+                    }
+                }
+            }
+        }
+        let mut deferred = BTreeSet::new();
+        for held in &self.deferred {
+            if held.network.is_empty()
+                || held.reason.is_empty()
+                || names.contains(held.network.as_str())
+                || !deferred.insert(held.network.as_str())
+            {
+                return refuse(format!(
+                    "the deferred network `{}` is empty, unexplained, or also listed",
+                    held.network
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The list, once it holds no `TBD`: the one `up` lists from. A template names what is missing.
+    ///
+    /// # Errors
+    ///
+    /// The networks that still hold a value to be written.
+    pub fn resolved(&self) -> Result<&List, Refused> {
+        let open: Vec<&str> = self
+            .networks
+            .iter()
+            .filter(|n| {
+                matches!(&n.identity, Identity::ChainId { id } if id == TBD)
+                    || matches!(&n.identity, Identity::GenesisHash { hash } if hash == TBD)
+                    || matches!(&n.trust, Trust::RpcPool { endpoints, .. } if endpoints.iter().any(|e| e == TBD))
+            })
+            .map(|n| n.network.as_str())
+            .collect();
+        if open.is_empty() {
+            Ok(self)
+        } else {
+            refuse(format!(
+                "the {} list is a template: {} hold a value still to be written (`rutent-internal` holds them)",
+                self.deployment,
+                open.join(", ")
+            ))
+        }
+    }
+
+    /// The identities and names `other` shares with this list: none, for the test list and production's.
+    pub fn shared_with(&self, other: &List) -> Vec<String> {
+        let keys = |list: &List| -> BTreeSet<String> {
+            list.networks
+                .iter()
+                .flat_map(|n| {
+                    let identity = match &n.identity {
+                        Identity::ChainId { id } => format!("chain:{id}"),
+                        Identity::GenesisHash { hash } => format!("genesis:{hash}"),
+                    };
+                    [format!("name:{}", n.network), identity]
+                })
+                .filter(|k| !k.ends_with(TBD))
+                .collect()
+        };
+        keys(self).intersection(&keys(other)).cloned().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GENESIS: &str = "0x0000000000000000000000000000000000000000000000000000000000000001";
+
+    fn evm(trust: &str, extra: &str) -> String {
+        format!(
+            r#"{{"deployment":"test","networks":[{{"network":"n","identity":{{"kind":"chain_id","id":"137"}},
+            "reader":{{"name":"r","version":"0.1.0"}},"trust":{trust}{extra}}}]}}"#
+        )
+    }
+
+    // verifies: REQ-CAT-22, DEC-28
+    #[test]
+    fn well_formed_lists_load_and_a_light_client_needs_a_genesis_and_an_rpc_pool_a_chain_id() {
+        let pool = r#"{"rule":"rpc_pool","quorum":2,"endpoints":["https://a.example","https://b.example"]}"#;
+        assert!(List::parse(&evm(pool, r#","confirmations":3"#)).is_ok());
+        let light = format!(
+            r#"{{"deployment":"test","networks":[{{"network":"k","identity":{{"kind":"genesis_hash","hash":"{GENESIS}"}},
+            "reader":{{"name":"r","version":"0.1.0"}},"trust":{{"rule":"light_client"}}}}]}}"#
+        );
+        assert!(List::parse(&light).is_ok());
+        // The wrong rule for the identity.
+        assert!(List::parse(&evm(r#"{"rule":"light_client"}"#, "")).is_err());
+        assert!(List::parse(&light.replace(r#"{"rule":"light_client"}"#, pool)).is_err());
+    }
+
+    // verifies: REQ-CAT-22
+    #[test]
+    fn rpc_pool_needs_two_https_endpoints_and_a_quorum_within_them_and_a_light_client_no_confirmations()
+     {
+        let pool = |q: u32, endpoints: &str| {
+            format!(r#"{{"rule":"rpc_pool","quorum":{q},"endpoints":{endpoints}}}"#)
+        };
+        for (trust, why) in [
+            (pool(2, r#"["https://a.example"]"#), "one endpoint"),
+            (
+                pool(1, r#"["https://a.example","https://b.example"]"#),
+                "a quorum of one",
+            ),
+            (
+                pool(3, r#"["https://a.example","https://b.example"]"#),
+                "a quorum past the pool",
+            ),
+            (
+                pool(2, r#"["http://a.example","https://b.example"]"#),
+                "plain http",
+            ),
+            (
+                pool(2, r#"["https://a.example","https://a.example"]"#),
+                "one endpoint twice",
+            ),
+        ] {
+            assert!(List::parse(&evm(&trust, "")).is_err(), "{why}");
+        }
+        let light = format!(
+            r#"{{"deployment":"test","networks":[{{"network":"k","identity":{{"kind":"genesis_hash","hash":"{GENESIS}"}},
+            "reader":{{"name":"r","version":"0.1.0"}},"trust":{{"rule":"light_client"}},"confirmations":2}}]}}"#
+        );
+        assert!(List::parse(&light).is_err());
+    }
+
+    // verifies: REQ-CAT-22
+    #[test]
+    fn identity_is_well_formed_and_each_network_and_identity_is_on_the_list_once() {
+        let pool = r#"{"rule":"rpc_pool","quorum":2,"endpoints":["https://a.example","https://b.example"]}"#;
+        for bad in ["0137", "13x", ""] {
+            let text = evm(pool, "").replace("\"137\"", &format!("\"{bad}\""));
+            assert!(List::parse(&text).is_err(), "chain id {bad:?}");
+        }
+        let twice = evm(pool, "").replace(
+            r#"}]}"#,
+            &format!(
+                r#"}},{{"network":"m","identity":{{"kind":"chain_id","id":"137"}},"reader":{{"name":"r","version":"0.1.0"}},"trust":{pool}}}]}}"#
+            ),
+        );
+        assert!(List::parse(&twice).is_err(), "one chain id twice");
+        let same_name = twice.replace(r#""network":"m""#, r#""network":"n""#).replace("\"id\":\"137\"},\"reader\":{\"name\":\"r\",\"version\":\"0.1.0\"},\"trust\":{\"rule\":\"rpc_pool\",\"quorum\":2,\"endpoints\":[\"https://a.example\",\"https://b.example\"]}}]}", "\"id\":\"138\"},\"reader\":{\"name\":\"r\",\"version\":\"0.1.0\"},\"trust\":{\"rule\":\"rpc_pool\",\"quorum\":2,\"endpoints\":[\"https://a.example\",\"https://b.example\"]}}]}");
+        assert!(List::parse(&same_name).is_err(), "one name twice");
+    }
+
+    // verifies: REQ-PRT-1
+    #[test]
+    fn the_checked_in_lists_load_and_the_test_list_and_productions_share_nothing() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../networks");
+        let test = List::parse(&std::fs::read_to_string(dir.join("test.json")).unwrap()).unwrap();
+        let production =
+            List::parse(&std::fs::read_to_string(dir.join("production.json")).unwrap()).unwrap();
+        assert_eq!(
+            (test.deployment.as_str(), production.deployment.as_str()),
+            ("test", "production")
+        );
+        assert_eq!(test.shared_with(&production), Vec::<String>::new());
+        // The test list lists what the test deployment's paths need and is resolved; production's is a template.
+        assert!(test.resolved().is_ok());
+        let open = production.resolved().unwrap_err().0;
+        assert!(
+            open.contains("evm-launch-a") && open.contains("evm-launch-b"),
+            "{open}"
+        );
+        assert!(!open.contains("kreivo"), "{open}");
+        // Kreivo's reader is named in the test list as deferred, and ignored by the listing.
+        assert_eq!(test.deferred.len(), 1);
+        assert!(
+            test.networks
+                .iter()
+                .all(|n| n.network != test.deferred[0].network)
+        );
+    }
+
+    // verifies: REQ-PRT-1
+    #[test]
+    fn template_values_are_accepted_in_a_production_list_alone() {
+        let pool = r#"{"rule":"rpc_pool","quorum":2,"endpoints":["TBD","TBD"]}"#;
+        let text = evm(pool, "").replace("\"137\"", "\"TBD\"");
+        assert!(List::parse(&text).is_err(), "a test list holds no TBD");
+        assert!(List::parse(&text.replace("\"test\"", "\"production\"")).is_ok());
+    }
+}
