@@ -1,8 +1,8 @@
 # Service levels and their alerts
 
 Owned by F-033 (`T-033-02`). This file says what the core host reports about itself, which alert each report feeds,
-and what the operator does. **Targets are not set yet:** each target comes from the load figures of `T-033-02`'s part 4
-(`G-42`), which need the deployment's order path. No throughput target is claimed (`NFR-1` is unset, `ASM-1`).
+and what the operator does. **The targets below are drafts:** each says which signal backs it, and the ones that need the load figures of
+`T-033-02`'s part 4 (`G-42`) are marked owed. No throughput target is claimed (`NFR-1` is unset, `ASM-1`).
 
 ## How the host reports
 
@@ -55,11 +55,30 @@ their writes fail from a test of the host: their lag count and its alert are che
 `core-audit`'s tests) and as numbers fed to the alert (`each_signal_the_host_keeps_crosses_its_own_alert`), and a
 deployment-level drill of them waits on such a seam.
 
+## Targets (draft)
+
+Each target is the line past which the alert in the table above fires; none is a promise about load. "Backed" means
+the host writes the signal today.
+
+| Objective | Target | Backed by | Where the number comes from |
+|---|---|---|---|
+| A tick finishes | Within 10 tick periods (10 s by default) | `TickLate`, `rutent_tick_length_seconds` | The `tick.late_after_periods` setting |
+| Ticks do not fail in a row | Fewer than 3 in a row (default) | `TicksFailing` | The `tick.failures_in_a_row` setting |
+| A backup of the state machine completes | At least once every 15 minutes | `BackupLate`, `rutent_backup_age_seconds` | The backup window; it is what a restore may lose |
+| The log's, the evidence's and the checkpoints' copies hold what their stores hold | 0 records behind, always | `LogCopyBehind`, `EvidenceCopyBehind` | A copy that lags stays behind until a restart, so any lag is a finding |
+| A checkpoint is published | Within one period of the checkpoint schedule (`checkpoints.every_seconds`, 3600 s in the test settings) of being due | `CheckpointPublicationLate`, `rutent_checkpoint_publication_lag_seconds` | `OBL-8`: every checkpoint on its schedule |
+| A cutover's report arrives | When due | `CutoverReportMissed` | The cutover's own schedule |
+| The evidence store has no finding | 0 statements missing, erasures refused or unsettled | `EvidenceFindings` | `REQ-AUD-13` |
+| The host's file advances | Within 3 tick periods | `MetricsStale` (the operator's monitoring) | See above |
+| Each replica is healthy; the journal stays within its size; the cold store stays within its volume | Owed | Not yet reported | Needs the VOS and deployment pieces (`T-030-06`) |
+| Each reader starts and answers | Owed | Not yet reported | Needs the reader signals |
+| Orders move through their states within a time; no stuck order past a value and age; value in flight within each ceiling | Owed | Not yet reported | Needs the order path (`T-030-16`, `T-030-02`) and `OBL-5` |
+| Throughput and latency under load | Owed, none claimed | Not yet measured | `G-42`: needs three replicas on separate hosts; `NFR-1` is unset |
+
 ## Still to come (the row stays partial)
 
-- Each replica's health and the journal's size; the cold store's share of its volume (`T-030-06`); checkpoint
-  publication's lag (`OBL-8`).
+- Each replica's health and the journal's size; the cold store's share of its volume (`T-030-06`).
 - Each reader's start-up and answers.
 - Orders by state and age; stuck orders by value and age (`REQ-OPS-2`); value in flight against each ceiling
   (`OBL-5`). These wait on the order path (`T-030-16`, `T-030-02`).
-- The load figures and each SLO's target.
+- The load figures, and with them the targets marked owed above.
