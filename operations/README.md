@@ -22,15 +22,16 @@ outlive the person's turn.
 ## Acknowledgement
 
 An alert is **acknowledged** when the person on call says so in the monitoring tool. An alert not acknowledged within
-the bound below is raised again, to the next on the rotation, and so on to the owner.
+the bound below is raised again, to the next on the rotation, and so on to the owner. Past the owner nothing is raised
+again: the owner is the last who answers, so the operator keeps the owner's own channel open.
 
 | Setting | Value | Meaning |
 |---|---|---|
-| `acknowledge_within` | **15 minutes** (proposed for v0; the operator sets it) | How long an alert may wait before it goes to the next on the rotation |
+| `acknowledge_within` | **15 minutes** (proposed for v0; the operator sets it) | How long an alert may wait before it goes to the next on the rotation. It is a setting of the operator's monitoring tool, not of the host. |
 
-The 15 minutes matches the backup window (`m4-backup-window`): a `BackupLate` alert that waits longer than one window
-is already a restore that would lose more than the window allows. A deployment that sets a different value writes it
-here, in the same commit as the monitoring change.
+The 15 minutes is a proposal, not a derived figure: it is the same length as the backup window (`m4-backup-window`), so
+no alert waits unseen longer than the work a restore may lose. A deployment that sets a different value writes it here,
+in the same commit as the monitoring change.
 
 ## What belongs to the monitoring, not to the host
 
@@ -47,4 +48,5 @@ Neither is a test of this repository, and neither has been run: there is no depl
 
 ## Security reports
 
-Reports of a weakness in rutent go to the same address; see [`SECURITY.md`](../SECURITY.md).
+Reports of a weakness are meant to go to the same contact, but no reporting channel is published yet; see
+[`SECURITY.md`](../SECURITY.md).
