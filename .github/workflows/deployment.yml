@@ -86,6 +86,7 @@ jobs:
           echo "RUN_PRODUCTION=$RUNNER_TEMP/run-production" >> "$GITHUB_ENV"
           echo "MANIFEST=$RUNNER_TEMP/out/release-manifest.txt" >> "$GITHUB_ENV"
           echo "TEST_ONLY_MANIFEST=$RUNNER_TEMP/out/test-only-manifest.txt" >> "$GITHUB_ENV"
+          echo "HOST_TOOLS_MANIFEST=$RUNNER_TEMP/out/host-tools-manifest.txt" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/out"
 
       # The release build of the core host (wasmtime among its crates), VOS's node and its programs fill most of the
@@ -197,7 +198,8 @@ jobs:
 
       # T-030-02: the test run's simulated network, a reader and a chain (`make --sim-reader`, `--sim-chain`): two examples
       # of rutent-scenarios, test code only, built beside each other (the supervisor finds the chain beside the reader).
-      # They are no release binaries, so the release manifest below does not list them: a manifest of their own does, which
+      # They are no release binaries, so the release manifest below does not list them (nor `unshare`, the host's own tool the
+      # jail runs for each reader child, which has a manifest of its own below): a manifest of their own does, which
       # `deployments_processes_start_from_the_release_binaries_alone` accepts only on a run in the test profile.
       - name: The test run's simulated network
         run: cargo build --release --locked -p rutent-scenarios --example sim_reader --example sim_chain
@@ -221,6 +223,9 @@ jobs:
             "$(realpath target/release/examples/sim_reader)" \
             "$(realpath target/release/examples/sim_chain)" \
             | tee "$TEST_ONLY_MANIFEST"
+          # The host tools (T-030-10, DEC-27): `unshare` alone, the jail's own, hashed here like the release binaries, by
+          # absolute path and digest. Both profiles accept it, as a direct child of the binary that launches it.
+          sha256sum "$(realpath /usr/bin/unshare)" | tee "$HOST_TOOLS_MANIFEST"
 
       - name: Format and lint, the deployment's workspace
         run: |
@@ -290,7 +295,7 @@ jobs:
           echo $$ | sudo tee "$CGROUP_ROOT/ci/cgroup.procs" > /dev/null
           echo "deployment run ${GITHUB_RUN_ID}, attempt ${GITHUB_RUN_ATTEMPT}" | tee "$OUT/deployment-tests.txt"
           RUTENT_STANDALONE="$RUN" RUTENT_STANDALONE_OTHER="$RUN_PRODUCTION" RUTENT_RELEASE_MANIFEST="$MANIFEST" \
-          RUTENT_TEST_ONLY_MANIFEST="$TEST_ONLY_MANIFEST" \
+          RUTENT_TEST_ONLY_MANIFEST="$TEST_ONLY_MANIFEST" RUTENT_HOST_TOOLS_MANIFEST="$HOST_TOOLS_MANIFEST" \
             cargo test --locked --manifest-path deployment/Cargo.toml -- --test-threads=1 2>&1 | tee -a "$OUT/deployment-tests.txt"
 
       - name: The deployment, down
