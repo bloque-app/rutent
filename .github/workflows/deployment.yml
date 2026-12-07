@@ -56,8 +56,10 @@ on:
       - ".github/workflows/deployment.yml"
   workflow_dispatch:
 
+# T-030-22: `actions: read` lets the step that downloads the git database's artifact list another run's artifacts.
 permissions:
   contents: read
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -73,10 +75,6 @@ jobs:
   standalone:
     runs-on: ubuntu-latest
     timeout-minutes: 240
-    # T-030-22: `actions: read` lets the step that downloads the git database's artifact list another run's artifacts.
-    permissions:
-      contents: read
-      actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
