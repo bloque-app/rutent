@@ -100,7 +100,7 @@ pub mod host;
 pub mod rules;
 
 /// The contract's version: the first `## ` heading of `contracts/state-machine/CHANGELOG.md`.
-pub const VERSION: &str = "5.0.0";
+pub const VERSION: &str = "6.0.0";
 
 /// A rule of the contract that a value breaks.
 #[derive(Debug, Clone, PartialEq, Eq)]

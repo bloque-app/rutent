@@ -1,5 +1,8 @@
 # state-machine changelog
 
+## 6.0.0
+- Breaking, forced by provider-role 6.0.0 (`T-030-21`; the contract guard's major rule): its Rust module uses `crate::provider_role`, so its shapes changed with provider-role's major (the host's `VERSION` moves with it, to `6.0.0`). No shape, type or rule of its own changed. `VERSION` is `6.0.0`. (DEC-4, DEC-20, T-030-21)
+
 ## 5.0.0
 - Breaking, forced by router-api 6.0.0, itself forced by module-interface 7.0.0 (`T-031-11`; the contract guard's major rule): its schemas reference, and its Rust module uses, `crate::router_api`, so its shapes changed with router-api's major. No shape, type or rule of its own changed. `VERSION` is `5.0.0`. (DEC-4, DEC-20, T-031-11)
 

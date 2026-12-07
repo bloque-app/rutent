@@ -1,5 +1,8 @@
 # module-interface changelog
 
+## 8.0.0
+- Breaking, forced by provider-role 6.0.0 (`T-030-21`; the contract guard's major rule): its Rust module uses `crate::provider_role`, so its shapes changed with provider-role's major. No shape, type or rule of its own changed. `VERSION` is `8.0.0`. (DEC-4, DEC-20, T-030-21)
+
 ## 7.0.0
 - Breaking (`T-031-11`, binding 0.3.0; the milestone reviewer, 2026-12-06): a module's outside part is handed what a
   destination answered, and keeps state of its own. The declaration gains what bounds both, all required so nothing

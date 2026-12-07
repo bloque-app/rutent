@@ -55,7 +55,7 @@ pub const KEYS: [&str; 4] = ["operator", "receipts", "checkpoints", "notices"];
 /// Seconds between two checkpoints: short, so a test sees one published within seconds.
 pub const CHECKPOINT_EVERY_SECONDS: u64 = 5;
 /// The protocol version the reader host's answers name: the provider role's, which each envelope carries.
-pub const PROTOCOL_VERSION: &str = "5.0.0";
+pub const PROTOCOL_VERSION: &str = "6.0.0";
 
 /// The callers the run issues a certificate for: the name the harness knows each by, its login, its party and its
 /// role. The operator's login holds the permissions to grant and to revoke a read of the trail and to set the operator's

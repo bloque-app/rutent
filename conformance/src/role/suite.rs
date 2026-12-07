@@ -2415,12 +2415,12 @@ mod tests {
     #[test]
     fn the_other_protocol_versions_are_valid_and_differ_from_the_current_one() {
         assert_eq!(
-            VERSION, "5.0.0",
+            VERSION, "6.0.0",
             "re-pin these values when the protocol version moves"
         );
         let others = other_protocol_versions(VERSION);
         let versions: Vec<&str> = others.iter().map(|(_, v)| v.as_str()).collect();
-        assert_eq!(versions, ["6.0.0", "5.0.1", "4.0.0"]);
+        assert_eq!(versions, ["7.0.0", "6.0.1", "5.0.0"]);
         for version in versions {
             assert!(
                 is_protocol_version(version),
