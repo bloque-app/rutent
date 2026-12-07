@@ -548,6 +548,17 @@ fn run_over_each_with(
     grading: &mut dyn Grading,
     policy: &mut dyn Decisions,
 ) -> (Vec<Ran>, KeptLog) {
+    let (ran, _, log) = run_over_each_probed(modules, catalogues, grading, policy);
+    (ran, log)
+}
+
+/// [`run_over_each_with`], and after each run whether the part reads as refused by its guard (`guard_refused`).
+fn run_over_each_probed(
+    modules: &mut Fake,
+    catalogues: Vec<Catalogue>,
+    grading: &mut dyn Grading,
+    policy: &mut dyn Decisions,
+) -> (Vec<Ran>, Vec<bool>, KeptLog) {
     let record = record_naming_a_call();
     let clock = std::rc::Rc::clone(&modules.clock);
     let modules_step = modules.step_between_runs;
@@ -595,6 +606,7 @@ fn run_over_each_with(
         record_entry: None,
     };
     let mut ran = Vec::new();
+    let mut refused = Vec::new();
     for catalogue in &catalogues {
         let mut parts = Parts {
             clock: &*clock,
@@ -612,10 +624,11 @@ fn run_over_each_with(
             channel: &mut rutent_core_orch::notice::Unbuilt,
         };
         ran.push(segments.run_part(&mut parts, &live).unwrap());
+        refused.push(segments.guard_refused(&order, &part));
         let now = clock.0.get();
         clock.0.set(Reading::at(now.seconds + modules_step));
     }
-    (ran, log)
+    (ran, refused, log)
 }
 
 /// The part run over `run_over`, its first segment left with no outcome known, then a later statement about it judged over
@@ -929,6 +942,44 @@ fn reserve_that_turns_batched_mid_route_is_refused_at_the_next_segment() {
         1,
         "only the withdrawal was handed over"
     );
+}
+
+/// A part the guard refused is read as refused only while the guard refuses it: the withdrawal settled, the exchange
+/// not listed, then listed, the part runs on and no longer reads as failed (`guard_refused`), so no recalculation is
+/// read into a part that later ran. The refusal stays in the log as history.
+// verifies: REQ-ORD-22
+#[test]
+fn part_refused_by_the_guard_and_then_admitted_no_longer_reads_as_refused() {
+    let mut modules = fake();
+    modules.settles_the_withdrawal = true;
+    let refusing = admitting_with_wallet(Some("per_order"));
+    let admitting = with_the_exchange(admitting_with_wallet(Some("per_order")));
+    let (ran, refused, log) = run_over_each_probed(
+        &mut modules,
+        vec![refusing, admitting],
+        &mut ProvidersWord,
+        &mut Permitting(0),
+    );
+    assert!(matches!(ran[0], Ran::Refused { .. }), "{:?}", ran[0]);
+    assert!(matches!(ran[1], Ran::Segments(_)), "{:?}", ran[1]);
+    assert_eq!(
+        refused,
+        vec![true, false],
+        "refused while refused, not after"
+    );
+    assert_eq!(
+        order_refusals(&log),
+        1,
+        "the refusal stays as history, once"
+    );
+}
+
+/// How many `order_refusal` entries the log holds.
+fn order_refusals(log: &KeptLog) -> usize {
+    log.0
+        .iter()
+        .filter(|e| matches!(e, Entry::Verified(v) if matches!(v.what, What::OrderRefusal { .. })))
+        .count()
 }
 
 /// A grading that reads one private node's record at each grading of a segment and holds the segment for the first two
