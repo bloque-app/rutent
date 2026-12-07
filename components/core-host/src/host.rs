@@ -278,6 +278,11 @@ pub struct CoreHost {
     pub(crate) feed_stalled: Option<String>,
     /// The checkpoints the store holds that the last tick didn't publish.
     pub(crate) checkpoints_pending: usize,
+    /// Since when a checkpoint has been waiting to be published, while one is (`OBL-8`): when a tick first left one
+    /// unpublished, cleared by the tick that publishes every one.
+    pub(crate) checkpoints_unpublished_since: Option<std::time::Instant>,
+    /// The checkpoint schedule's period: a checkpoint unpublished for longer is late (`OBL-8`).
+    pub(crate) checkpoints_every: std::time::Duration,
     /// The timer's settings: a live cadence shorter than its period is refused (`T-030-04`).
     pub(crate) tick: crate::settings::Tick,
     /// The state machine's backups, where the settings name them (`T-030-06`).
@@ -594,6 +599,10 @@ impl CoreHost {
             advertisements_refused: Vec::new(),
             feed_stalled: None,
             checkpoints_pending: 0,
+            checkpoints_unpublished_since: None,
+            checkpoints_every: std::time::Duration::from_secs(
+                settings.checkpoints.every_seconds.max(1),
+            ),
             tick: settings.tick,
             backups: crate::backup::Backups::new(
                 &settings.backup,
@@ -1273,6 +1282,15 @@ impl CoreHost {
             backup_age: Some(clock.since_last(now)),
             backup_late: clock.late(now),
             behind: self.copies_behind(),
+            checkpoints_unpublished: self.checkpoints_pending,
+            // Known once a tick has tried to publish: before that nothing has been left waiting, and nothing said.
+            checkpoint_lag: timer.last().map(|_| {
+                self.checkpoints_unpublished_since
+                    .map_or(std::time::Duration::ZERO, |since| {
+                        now.saturating_duration_since(since)
+                    })
+            }),
+            checkpoint_bound: self.checkpoints_every,
             cutover_reports_missed: self.report_watch.missed().len(),
             evidence_missing: self.bound.missing().len(),
             evidence_refused_erasures: self.bound.refused_erasures().len(),
