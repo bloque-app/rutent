@@ -92,6 +92,10 @@ pub struct StateEvent {
     pub key: String,
     /// Whether the read found a value.
     pub found: bool,
+    /// Why the world refused to answer it, where it did (a file-backed store's refusal: a symlink, a file past its cap,
+    /// text that is not UTF-8). The reason alone, a fixed phrase, never the provider's key: the key is the module's
+    /// own text and is in `key`. None where the entry was simply not there, or the read was answered.
+    pub refused: Option<&'static str>,
 }
 
 /// One bound a module hit (`REQ-MDL-11`): the operation it was handling was refused as
