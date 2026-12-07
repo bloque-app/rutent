@@ -24,8 +24,9 @@ The checker keeps its own copies, apart from the operator, of what it received, 
 
 1. **Each checkpoint**, from the publication point's `checkpoints/<tick>.json`.
 2. **Each opening**, from `openings/<tick>.json`. The openings are kept apart at the publication point because a
-   published salt lets anyone holding a root test a checkpoint against it (`THR-130`): the checker alone is given the
-   reach to them (`T-030-12`).
+   published salt lets anyone holding a root test a checkpoint against it (`THR-130`): the checker alone is to be given
+   the reach to them (the hosted publication point is `T-030-12`'s, the operator's infrastructure in its private
+   repository; nothing in this repository enforces it).
 3. **The log's public key** the checkpoints are checked under, and the log's name and the schedule (`checkpoints.first`,
    `checkpoints.every_seconds` of the core host's settings).
 4. **The history**: a copy of the log, one record to a line, taken from the log's copy off the core host (the setting
