@@ -234,22 +234,52 @@ fn stalled_client_does_not_block_another_report() {
     );
 }
 
-/// With a leaf and its key the ingest speaks TLS, as a provider's egress calls it: a client that trusts the CA and
-/// names what the leaf holds has its movement recorded, and the peer then confirms it; one that trusts another CA is
-/// refused at the handshake and records nothing.
+/// A scratch directory of this test's own, private to its user, with a name no one can guess, removed when it drops (so
+/// when a test fails too): the leaf's key is in it.
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "rutent-sim-chain-tls-{}-{nonce:x}",
+            std::process::id()
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .expect("a private directory");
+        Scratch(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// With a leaf and its key the ingest speaks TLS, as a provider's egress calls it: the client here is the platform's own
+/// egress connector (`rutent_prov::egress::TlsConnector`), so a refusal is the egress rule itself (`REQ-MDL-8`). A client
+/// that trusts the CA and names what the leaf holds has its movement recorded, and the peer then confirms it; one that
+/// trusts another CA, and one that trusts this CA but names another host, are refused at the handshake and record nothing.
 // verifies: REQ-MDL-8
 #[test]
-fn ingest_over_tls_records_a_movement_for_a_client_that_trusts_the_leafs_ca() {
+fn ingest_over_tls_records_a_movement_only_for_the_egress_connector_that_verifies_the_leaf() {
     use readers_support::TestCa;
-    use rustls::pki_types::{CertificateDer, ServerName};
-    use std::sync::Arc;
+    use rutent_contracts::module_interface::{Host, Scheme};
+    use rutent_prov::egress::{
+        ConnectError, Connector as _, Dial, Header, Method, Request, TlsConnector,
+    };
 
     let name = format!("{NETWORK}.chain.example");
     let ca = TestCa::new();
     let leaf = ca.issue(&name, rcgen::ExtendedKeyUsagePurpose::ServerAuth);
-    let dir = std::env::temp_dir().join(format!("rutent-sim-chain-tls-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("a directory");
-    let (cert, key) = (dir.join("leaf.pem"), dir.join("leaf.key.pem"));
+    let scratch = Scratch::new();
+    let (cert, key) = (scratch.0.join("leaf.pem"), scratch.0.join("leaf.key.pem"));
     std::fs::write(&cert, &leaf.chain_pem).expect("the leaf");
     std::fs::write(&key, &leaf.key_pem).expect("its key");
     let chain = start_with(&[
@@ -259,53 +289,47 @@ fn ingest_over_tls_records_a_movement_for_a_client_that_trusts_the_leafs_ca() {
         key.to_str().expect("a path"),
     ]);
 
-    let post = |trusting: &TestCa, movement: &Value| -> std::io::Result<String> {
-        let mut roots = rustls::RootCertStore::empty();
-        roots
-            .add(CertificateDer::from(trusting.der()))
-            .expect("a root");
-        let config = Arc::new(
-            rustls::ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .expect("versions")
-            .with_root_certificates(roots)
-            .with_no_client_auth(),
-        );
-        let connection = rustls::ClientConnection::new(
-            config,
-            ServerName::try_from(name.clone()).expect("a name"),
+    // A report as the egress layer makes one: the platform's connector, trusting `trusting`'s CA, dialling the ingest
+    // under the declared host `host`.
+    let post = |trusting: &TestCa, host: &str, movement: &Value| {
+        let connector = TlsConnector::new(trusting.pem().as_bytes()).expect("roots");
+        let host = Host::new(host.to_owned()).expect("a host");
+        let dial = Dial {
+            scheme: Scheme::Https,
+            name: &host,
+            to: chain.ingest.parse().expect("an address"),
+            due: None,
+        };
+        let request = Request::new(
+            Method::Post,
+            "/".to_owned(),
+            vec![Header::plain("content-type", "application/json")],
+            movement.to_string().into_bytes(),
         )
-        .expect("a client");
-        let mut stream = rustls::StreamOwned::new(
-            connection,
-            TcpStream::connect(&chain.ingest).expect("the ingest endpoint"),
-        );
-        let body = movement.to_string();
-        write!(
-            stream,
-            "POST / HTTP/1.1\r\nhost: {name}\r\ncontent-length: {}\r\n\r\n{body}",
-            body.len()
-        )?;
-        let mut response = String::new();
-        let _ = stream.read_to_string(&mut response);
-        if response.is_empty() {
-            return Err(std::io::Error::other("no answer"));
-        }
-        Ok(response)
+        .expect("a request");
+        connector.exchange(&dial, &request)
     };
-    let answer = post(&ca, &movement("0xtls:0", "42")).expect("an answer");
-    assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
+    let answer = post(&ca, &name, &movement("0xtls:0", "42")).expect("an answer");
+    assert_eq!(answer.status, 200, "{answer:?}");
     assert_eq!(
         ask(&chain, "rutent_movementStatus", json!(["0xtls:0"]))["status"],
         "final"
     );
     // A client that trusts another CA is refused at the handshake, and the network records nothing for it.
-    assert!(post(&TestCa::other(), &movement("0xno:0", "7")).is_err());
-    assert_ne!(
-        ask(&chain, "rutent_movementStatus", json!(["0xno:0"]))["status"],
-        "final"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(matches!(
+        post(&TestCa::other(), &name, &movement("0xno:0", "7")),
+        Err(ConnectError::NotVerified)
+    ));
+    // One that trusts this CA but expects another name is refused too: the leaf holds one name.
+    assert!(matches!(
+        post(&ca, "another.chain.example", &movement("0xname:0", "7")),
+        Err(ConnectError::NotVerified)
+    ));
+    for refused in ["0xno:0", "0xname:0"] {
+        assert_ne!(
+            ask(&chain, "rutent_movementStatus", json!([refused]))["status"],
+            "final",
+            "{refused}"
+        );
+    }
 }
