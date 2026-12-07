@@ -315,6 +315,7 @@ fn make_with_a_network_list_configures_and_lists_exactly_its_networks() {
 /// The appointed checker is handed what `audit-check` needs and nothing of the run's secrets (`T-033-06`): the release
 /// binary, the log's copy off the core host, the checkpoints' public key, the log's name and the schedule the core host's
 /// settings name, so the checker's arguments are the host's own; and no seed is in the file.
+// verifies: REQ-AUD-10
 #[test]
 fn the_harness_hands_the_checker_the_log_copy_the_public_key_and_the_schedule() {
     let dir = made("checker", false, None, None);
