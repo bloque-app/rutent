@@ -24,7 +24,8 @@
 //! digest and a tampered seal, and logs the three results), `chatty` (sends its first peer ten lines it never gets an answer to on each question, before it answers), and
 //! `subscribe` (once its checks pass, sends its first peer `subscribe\n` once, reads the three lines the peer then
 //! streams with no further send, and logs how many lines came in how many frames),
-//! `inspect` (logs its arguments, its environment and every frame it reads) and `probe-network=<address:port>` (tries
+//! `stop-seal` (on the host's stop frame, has a state sealed through the host and leaves `stopped-sealed` in its state
+//! directory if the seal came back, then exits) and `ignore-stop` (never exits on it), `inspect` (logs its arguments, its environment and every frame it reads) and `probe-network=<address:port>` (tries
 //! to connect to that address, and to a public one, at start, and logs what happened).
 
 use std::io::{Read, Write};
@@ -621,8 +622,33 @@ fn main() {
         light_jail(&mut reader.io);
     }
     loop {
-        let ToReader::Question { question } = reader.io.receive() else {
-            std::process::exit(4);
+        let question = match reader.io.receive() {
+            ToReader::Question { question } => question,
+            ToReader::Stop => {
+                // `ignore-stop` is a reader that doesn't know the frame, or never exits on it: the host kills it at its
+                // bound. `stop-seal` saves its state as a light client does, sealing it through the host, and leaves
+                // a file in its state directory only if the host's seal came back.
+                if reader.hostile("ignore-stop") {
+                    continue;
+                }
+                if reader.hostile("stop-seal") {
+                    let call = reader.next_call();
+                    reader.io.send(&FromReader::Seal {
+                        call,
+                        digest: "ef".repeat(32),
+                    });
+                    if let ToReader::Sealed {
+                        call: c,
+                        result: SealResult::Sealed { .. },
+                    } = reader.io.receive()
+                        && c == call
+                    {
+                        let _ = std::fs::write("stopped-sealed", b"1");
+                    }
+                }
+                std::process::exit(0);
+            }
+            _ => std::process::exit(4),
         };
         if reader.hostile("crash") {
             std::process::exit(3);

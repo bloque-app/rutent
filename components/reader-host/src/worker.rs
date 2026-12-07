@@ -175,6 +175,10 @@ enum Phase {
         tainted: bool,
         agreed: bool,
     },
+    /// The host is shutting down and has told the reader to stop: it is served its calls until it exits or `until`.
+    Stopping {
+        until: Instant,
+    },
     Down {
         restart_at: Instant,
         why: &'static str,
@@ -281,7 +285,9 @@ impl Worker {
 
     fn timer(&self) -> Option<Instant> {
         match &self.phase {
-            Phase::Starting { until } | Phase::Asking { until, .. } => Some(*until),
+            Phase::Starting { until } | Phase::Asking { until, .. } | Phase::Stopping { until } => {
+                Some(*until)
+            }
             Phase::Down { restart_at, .. } => Some(*restart_at),
             Phase::Ready => None,
         }
@@ -341,12 +347,63 @@ impl Worker {
                 Some(_) => {}
             }
         }
-        self.down("host_stopping");
+        self.stop_reader();
         while let Ok(event) = self.events.try_recv() {
             if let Event::Ask(_, reply) = event {
                 self.reply(&reply, Err("host_stopping"));
             }
         }
+    }
+
+    /// Stops the reader at the host's clean shutdown. One that is ready or on a question, and has been held to its
+    /// jail, is told to stop and given [`ReaderLimits::stop_within_ms`] to exit, its seal calls served meanwhile, so a
+    /// light client can save its state; every other reader, and any that is still there when the time is out, is killed
+    /// as it always was.
+    fn stop_reader(&mut self) {
+        let confined = self.running.as_ref().is_some_and(|r| r.confined);
+        if !confined || !matches!(self.phase, Phase::Ready | Phase::Asking { .. }) {
+            self.down("host_stopping");
+            return;
+        }
+        let until = Instant::now() + self.config.limits.stop_within();
+        let phase = std::mem::replace(&mut self.phase, Phase::Stopping { until });
+        if let Phase::Asking { reply, .. } = phase {
+            self.reply(&reply, Err("host_stopping"));
+        }
+        for (_, reply) in std::mem::take(&mut self.queue) {
+            self.reply(&reply, Err("host_stopping"));
+        }
+        self.send(&ToReader::Stop);
+        let generation = self.generation;
+        while self.running.is_some() {
+            if self
+                .running
+                .as_ref()
+                .is_some_and(|r| r.gauge.stopped().is_some())
+            {
+                break;
+            }
+            let Some(left) = until.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            match self.events.recv_timeout(left) {
+                Ok(Event::Frame(g, frame, size)) if g == generation => {
+                    if let Some(running) = &self.running {
+                        running.gauge.give(size);
+                    }
+                    self.on_frame(frame);
+                }
+                Ok(Event::Relayed(g, conn, result)) if g == generation => {
+                    self.on_relayed(conn, result)
+                }
+                // It exited, or its output ended.
+                Ok(Event::Gone(g, _)) if g == generation => break,
+                Ok(Event::Ask(_, reply)) => self.reply(&reply, Err("host_stopping")),
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        self.down("host_stopping");
     }
 
     /// Starts the reader's process, in its jail, and hands it its start frame. A start that fails is a reader down,
@@ -511,6 +568,7 @@ impl Worker {
                 self.reply(&reply, Err(why))
             }
             Phase::Asking { .. } => self.queue.push_back((question, reply)),
+            Phase::Stopping { .. } => self.reply(&reply, Err("host_stopping")),
             Phase::Ready => {
                 let _ = self.ask(question, reply);
             }
@@ -639,6 +697,16 @@ impl Worker {
     fn on_frame(&mut self, frame: FromReader) {
         if let FromReader::Log { line } = frame {
             self.log(line);
+            return;
+        }
+        // A reader told to stop may finish what it is doing (its seal calls); an answer or a check it was still busy
+        // with is no longer wanted, and is no breach of the wire.
+        if matches!(self.phase, Phase::Stopping { .. })
+            && matches!(
+                frame,
+                FromReader::Answer { .. } | FromReader::Checked { .. }
+            )
+        {
             return;
         }
         // Nothing but its log is taken from a process the host hasn't held to its jail: not a call, not a check, not

@@ -141,7 +141,8 @@ fn main() -> ExitCode {
                     Err(_) => return ExitCode::from(4),
                 }
             }
-            None => return ExitCode::SUCCESS,
+            // The host is shutting down: nothing here is kept between starts.
+            None | Some(ToReader::Stop) => return ExitCode::SUCCESS,
             // Anything else here is the host's answer to a call no longer waited on: not the wire.
             Some(_) => return ExitCode::from(4),
         }

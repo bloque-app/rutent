@@ -207,6 +207,7 @@ pub fn limits() -> ReaderLimits {
         start_within_ms: 20_000,
         restart_after_ms: 100,
         egress_give_up_after_ms: 2_000,
+        stop_within_ms: 300,
         pending: 4,
         ..ReaderLimits::default()
     }
