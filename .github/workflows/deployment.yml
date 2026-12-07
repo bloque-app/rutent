@@ -84,6 +84,7 @@ jobs:
           echo "RUN=$RUNNER_TEMP/run" >> "$GITHUB_ENV"
           echo "SIM_GUESTS=$RUNNER_TEMP/sim-guests" >> "$GITHUB_ENV"
           echo "RUN_PRODUCTION=$RUNNER_TEMP/run-production" >> "$GITHUB_ENV"
+          echo "RUN_LISTED=$RUNNER_TEMP/run-listed" >> "$GITHUB_ENV"
           echo "MANIFEST=$RUNNER_TEMP/out/release-manifest.txt" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/out"
 
@@ -235,7 +236,7 @@ jobs:
         run: |
           root=/sys/fs/cgroup/rutent-deployments
           echo "+memory +cpu +pids" | sudo tee /sys/fs/cgroup/cgroup.subtree_control > /dev/null
-          sudo mkdir -p "$root/ci" "$root/test" "$root/production"
+          sudo mkdir -p "$root/ci" "$root/test" "$root/production" "$root/listed"
           echo "+memory +cpu +pids" | sudo tee "$root/cgroup.subtree_control" > /dev/null
           sudo chown -R "$(id -u):$(id -g)" "$root"
           echo "CGROUP_ROOT=$root" >> "$GITHUB_ENV"
@@ -267,6 +268,15 @@ jobs:
           "$standalone" hold-apart "$RUN_PRODUCTION" "$RUNNER_TEMP/identity-test.json"
           "$standalone" up "$RUN"
           "$standalone" up "$RUN_PRODUCTION"
+          # T-030-11: a third deployment, made from the network list (`--networks`), which lists its networks at its first
+          # start by a decided `list_public_network`. The purpose-built state machine, since the list is what it shows, and
+          # ports of its own. No other test lists by hand on it.
+          "$standalone" make "$RUN_LISTED" --name rutent-listed --ports 18480 \
+            --bin "$GITHUB_WORKSPACE/target/release" --key-store-image "$KEY_STORE_IMAGE" \
+            --state-machine purpose-built --cgroup "$CGROUP_ROOT/listed" \
+            --networks "$GITHUB_WORKSPACE/deployment/networks/test.json"
+          "$standalone" up "$RUN_LISTED"
+          "$standalone" status "$RUN_LISTED" | tee "$OUT/status-listed.txt"
           "$standalone" status "$RUN" | tee "$OUT/status.txt"
           "$standalone" status "$RUN_PRODUCTION" | tee "$OUT/status-production.txt"
           "$standalone" processes "$RUN" | tee "$OUT/processes.txt"
@@ -276,14 +286,14 @@ jobs:
           set -o pipefail
           echo $$ | sudo tee "$CGROUP_ROOT/ci/cgroup.procs" > /dev/null
           echo "deployment run ${GITHUB_RUN_ID}, attempt ${GITHUB_RUN_ATTEMPT}" | tee "$OUT/deployment-tests.txt"
-          RUTENT_STANDALONE="$RUN" RUTENT_STANDALONE_OTHER="$RUN_PRODUCTION" RUTENT_RELEASE_MANIFEST="$MANIFEST" \
+          RUTENT_STANDALONE="$RUN" RUTENT_STANDALONE_OTHER="$RUN_PRODUCTION" RUTENT_STANDALONE_LISTED="$RUN_LISTED" RUTENT_RELEASE_MANIFEST="$MANIFEST" \
             cargo test --locked --manifest-path deployment/Cargo.toml -- --test-threads=1 2>&1 | tee -a "$OUT/deployment-tests.txt"
 
       - name: The deployment, down
         if: always()
         run: |
           [ -x deployment/target/release/rutent-standalone ] || exit 0
-          for run in "$RUN" "$RUN_PRODUCTION"; do
+          for run in "$RUN" "$RUN_PRODUCTION" "$RUN_LISTED"; do
             [ -f "$run/run.json" ] && deployment/target/release/rutent-standalone down "$run" || true
           done
 
@@ -300,4 +310,6 @@ jobs:
             ${{ runner.temp }}/run/stm/**/node-*.log
             ${{ runner.temp }}/run-production/logs/
             ${{ runner.temp }}/run-production/settings.json
+            ${{ runner.temp }}/run-listed/logs/
+            ${{ runner.temp }}/run-listed/networks.listed
           if-no-files-found: warn
