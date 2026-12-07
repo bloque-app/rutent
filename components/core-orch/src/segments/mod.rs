@@ -1915,6 +1915,29 @@ impl Segments {
             })
     }
 
+    /// The provider that was handed `segment` of `order`, where it is the order's first segment, a reserve's withdrawal,
+    /// carried out with no proof of it yet: unknown, waiting on the person, or with no result that counts. Nothing has
+    /// moved, and the reserve's proof of it, asked for by a status question, settles it (`REQ-ORD-40`, `T-030-21`).
+    /// `None` for any other segment, and for one not handed over, whose retry is the run's.
+    pub fn awaiting_withdrawal_proof(&self, order: &Id, segment: &Id) -> Option<Id> {
+        let flight = self
+            .flights
+            .get(&(order.as_str().to_owned(), segment.as_str().to_owned()))?;
+        let waits = matches!(
+            flight.outcome,
+            Some(
+                SegmentOutcome::Unknown(_)
+                    | SegmentOutcome::WaitingOnThePerson(_)
+                    | SegmentOutcome::NoResult(_)
+            )
+        );
+        (flight.place == 0
+            && flight.effect.is_some()
+            && waits
+            && matches!(flight.statement.statement, ProviderOperation::Withdrawal(_)))
+        .then(|| flight.provider.clone())
+    }
+
     /// The move of `segment` of `order` whose outcome is unknown, once its `unanswered` result is recorded: its
     /// effect, that result, the transaction it ran under, its provider and its mover, the actor whose request policy
     /// permitted. Only such a move is reported and confirmed (`outcome-report-rests-on-its-move`, `AC-6`,

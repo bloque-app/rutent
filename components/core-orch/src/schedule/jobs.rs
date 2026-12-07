@@ -1380,11 +1380,21 @@ impl Duties for Jobs<'_> {
         let mut unknown = Vec::new();
         for order in orders(&*self.ports) {
             for segment in segments_of(&*self.ports, &order) {
-                if let Some(moved) = self.ports.segments().unknown_move(&order, &segment) {
+                let waits = self
+                    .ports
+                    .segments()
+                    .unknown_move(&order, &segment)
+                    .map(|moved| moved.provider)
+                    .or_else(|| {
+                        self.ports
+                            .segments()
+                            .awaiting_withdrawal_proof(&order, &segment)
+                    });
+                if let Some(provider) = waits {
                     unknown.push(Unknown {
                         order: order.clone(),
                         segment,
-                        provider: moved.provider.as_str().to_owned(),
+                        provider: provider.as_str().to_owned(),
                     });
                 }
             }
