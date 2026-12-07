@@ -69,7 +69,9 @@ fn reader_host_runs_apart_from_the_core_host_and_names_none_of_its_stores() {
     let live = deployment.live_commands();
     let reader: Vec<&String> = live
         .iter()
-        .filter(|(name, _)| name == "reader-host")
+        // The reader host's group holds its readers too, each jailed child of the host (`T-030-02`: the sim reader of a
+        // `--sim-reader` run runs with it): the host is the one process that runs the release's reader-host binary.
+        .filter(|(name, command)| name == "reader-host" && command.contains("rutent-reader-host"))
         .map(|(_, command)| command)
         .collect();
     assert_eq!(reader.len(), 1, "one reader host process: {live:?}");

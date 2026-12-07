@@ -236,6 +236,26 @@ fn a_sim_reader_run_is_a_test_profile_run_and_a_plain_run_maps_nothing() {
         harness["sim_reader_listing"]["network"],
         "sim-reserve-a-bank"
     );
+    // The core host is in the test profile, with the chain's host name mapped to its ingest and the chain's own CA
+    // trusted besides the operator's; the chain's leaf and its CA are in the run.
+    let settings: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(test.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(settings["platform"]["profile"], "test");
+    assert_eq!(
+        settings["platform"]["egress_names"],
+        serde_json::json!({ "sim-reserve-a-bank.chain.example": "127.0.0.1:41001" })
+    );
+    assert_eq!(
+        settings["platform"]["extra_ca"],
+        test.join("ca/sim-chain.pem").to_string_lossy().as_ref()
+    );
+    for file in [
+        "ca/sim-chain.pem",
+        "certs/sim-chain.pem",
+        "secrets/sim-chain.key.pem",
+    ] {
+        assert!(test.join(file).is_file(), "{file}");
+    }
     // The sim chain is a process of the run, started after the key store; the reader's own program has it beside it,
     // and its ingest is the next port up from its peer.
     assert_eq!(
@@ -268,6 +288,15 @@ fn a_sim_reader_run_is_a_test_profile_run_and_a_plain_run_maps_nothing() {
     let host: serde_json::Value =
         serde_json::from_slice(&std::fs::read(plain.join("reader-host.json")).unwrap()).unwrap();
     assert!(host.get("profile").is_none(), "no profile: production");
+    let settings: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(plain.join("settings.json")).unwrap()).unwrap();
+    for key in ["profile", "egress_names", "extra_ca"] {
+        assert!(
+            settings["platform"].get(key).is_none(),
+            "a run made without --sim-reader sets no platform {key}"
+        );
+    }
+    assert!(!plain.join("certs/sim-chain.pem").exists());
     let harness: serde_json::Value =
         serde_json::from_slice(&std::fs::read(plain.join("harness.json")).unwrap()).unwrap();
     assert_eq!(
@@ -275,4 +304,30 @@ fn a_sim_reader_run_is_a_test_profile_run_and_a_plain_run_maps_nothing() {
         serde_json::json!(["key-store", "core-host", "reader-host"]),
         "a run made without --sim-reader has no sim chain"
     );
+}
+
+/// The sim chain's ingest takes no client authentication, so a run made with a `--sim-chain` address that is not loopback
+/// is refused, and the loopback ones (v4 and v6) are made (`T-030-02`, the review of #541).
+// verifies: NFR-6
+#[test]
+fn make_refuses_a_sim_chain_that_is_not_on_loopback() {
+    let sim = |at: &str| rutent_standalone::run::SimReader {
+        program: PathBuf::from("/bin/sim_reader"),
+        chain_peer: at.parse().unwrap(),
+    };
+    for ok in ["127.0.0.1:41000", "[::1]:41000"] {
+        let run = made_with("loopback-chain", false, None, Some("/sim"), Some(sim(ok)));
+        let _ = std::fs::remove_dir_all(run);
+    }
+    for bad in [
+        "0.0.0.0:41000",
+        "10.0.0.7:41000",
+        "[::]:41000",
+        "203.0.113.9:41000",
+    ] {
+        let refused = std::panic::catch_unwind(|| {
+            made_with("public-chain", false, None, Some("/sim"), Some(sim(bad)))
+        });
+        assert!(refused.is_err(), "{bad} was made");
+    }
 }

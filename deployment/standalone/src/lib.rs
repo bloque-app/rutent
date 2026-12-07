@@ -97,7 +97,7 @@ fn reader_host(run: &Run, plan: &Plan) -> Result<Managed, Failed> {
 
 /// The sim chain as the supervisor starts it, ready once its peer endpoint listens: one simulated public network, which
 /// alone keeps the network's record (`T-030-02`, a test run's alone).
-fn sim_chain(plan: &Plan) -> Result<Managed, Failed> {
+fn sim_chain(run: &Run, plan: &Plan) -> Result<Managed, Failed> {
     let sim = plan
         .sim_reader
         .as_ref()
@@ -122,6 +122,11 @@ fn sim_chain(plan: &Plan) -> Result<Managed, Failed> {
             sim.chain_peer.to_string().into(),
             "--ingest".into(),
             sim.chain_ingest().to_string().into(),
+            // The ingest speaks TLS under the leaf the run issued for the network's chain host (`make`).
+            "--tls-cert".into(),
+            run.path("certs/sim-chain.pem").into_os_string(),
+            "--tls-key".into(),
+            run.path("secrets/sim-chain.key.pem").into_os_string(),
         ],
         env: Vec::new(),
         ready: Ready::Listens(sim.chain_peer),
@@ -136,7 +141,7 @@ pub fn start(run: &Run, name: &str) -> Result<(), Failed> {
         KEY_STORE => keystore::start(run, &plan),
         CORE_HOST => process::start(run, &core_host(run, &plan)).map(drop),
         READER_HOST => process::start(run, &reader_host(run, &plan)?).map(drop),
-        SIM_CHAIN => process::start(run, &sim_chain(&plan)?).map(drop),
+        SIM_CHAIN => process::start(run, &sim_chain(run, &plan)?).map(drop),
         other => Err(format!("no process {other}")),
     }
 }

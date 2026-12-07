@@ -14,7 +14,58 @@ fn manifest() -> BTreeMap<PathBuf, String> {
     let path = std::env::var_os("RUTENT_RELEASE_MANIFEST").expect(
         "RUTENT_RELEASE_MANIFEST names no manifest of the release binaries' digests, written when they were built",
     );
-    std::fs::read_to_string(&path)
+    digests(&path)
+}
+
+/// The test-only manifest (`RUTENT_TEST_ONLY_MANIFEST`), in the same form, apart from the release one: the two examples
+/// a test run's simulated network adds (`sim_reader`, `sim_chain`, `T-030-02`). Empty where none is named.
+fn test_only() -> BTreeMap<PathBuf, String> {
+    std::env::var_os("RUTENT_TEST_ONLY_MANIFEST")
+        .map(|path| digests(&path))
+        .unwrap_or_default()
+}
+
+/// The host-tools manifest (`RUTENT_HOST_TOOLS_MANIFEST`), in the same form, apart from the release one and the test-only
+/// one: the host's own tools the jail runs, `unshare` alone (`DEC-27`: the jail's user namespace), hashed on the runner that
+/// runs the job. Both profiles accept it, and only as a direct child of the release binary that launches it. Empty where none
+/// is named.
+fn host_tools() -> BTreeMap<PathBuf, String> {
+    std::env::var_os("RUTENT_HOST_TOOLS_MANIFEST")
+        .map(|path| digests(&path))
+        .unwrap_or_default()
+}
+
+/// The parent of process `pid`, from `/proc/PID/stat` (the field after the command's closing parenthesis and the state).
+fn parent_of(pid: u32) -> u32 {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("the process's stat");
+    let after = stat.rsplit_once(')').expect("a command").1;
+    after
+        .split_whitespace()
+        .nth(1)
+        .and_then(|p| p.parse().ok())
+        .expect("a parent")
+}
+
+/// The release binary a process group's host tool must be a direct child of: the reader host's jail runs `unshare` for each
+/// reader, and the platform (in the core host) for each provider.
+fn launcher_of(group: &str) -> Option<&'static str> {
+    match group {
+        "reader-host" => Some("rutent-reader-host"),
+        "core-host" => Some("rutent-core-host"),
+        _ => None,
+    }
+}
+
+/// Whether the run's reader host is in the test profile, as its own configuration says (`reader-host.json`'s `profile`).
+fn test_profile(deployment: &Deployment) -> bool {
+    let config = std::fs::read(deployment.run().join("reader-host.json"))
+        .expect("the reader host's configuration");
+    let config: Value = serde_json::from_slice(&config).expect("JSON");
+    config["profile"] == "test"
+}
+
+fn digests(path: &std::ffi::OsStr) -> BTreeMap<PathBuf, String> {
+    std::fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("{}: {e}", PathBuf::from(&path).display()))
         .lines()
         .filter_map(|line| {
@@ -68,6 +119,27 @@ fn deployments_processes_start_from_the_release_binaries_alone() {
     );
     let release = manifest();
     assert!(!release.is_empty(), "the release manifest lists nothing");
+    // The release list is release binaries alone: neither of the test run's two examples is among them.
+    let extras = test_only();
+    assert!(
+        release.keys().all(|p| !extras.contains_key(p)
+            && !p
+                .file_name()
+                .is_some_and(|f| f == "sim_reader" || f == "sim_chain")),
+        "the release manifest holds a test-only binary"
+    );
+    // The host tools are `unshare` alone.
+    let tools = host_tools();
+    assert!(
+        tools
+            .keys()
+            .all(|p| p.file_name().is_some_and(|f| f == "unshare")),
+        "the host-tools list holds something besides unshare: {tools:?}"
+    );
+    assert!(
+        release.keys().all(|p| !tools.contains_key(p)),
+        "the release manifest holds a host tool"
+    );
     let live = deployment.live_processes();
     for leader in ["core-host", "reader-host"] {
         assert!(
@@ -75,25 +147,63 @@ fn deployments_processes_start_from_the_release_binaries_alone() {
             "{leader} isn't running: {live:?}"
         );
     }
-    for (name, pid) in &live {
-        let (path, bytes) = executable(*pid);
-        let path = path
-            .to_string_lossy()
-            .trim_end_matches(" (deleted)")
-            .to_owned();
-        let path = PathBuf::from(path);
-        let built = release.get(&path).unwrap_or_else(|| {
-            panic!(
-                "{name}'s process {pid} runs {}, which the release manifest doesn't list",
+    // A process of the test-only list is accepted only on a run whose reader host is in the test profile, and matched by
+    // its absolute path and digest, as a release one is, never by its name (`T-030-02`, the engineer's ruling).
+    let check = |deployment: &Deployment, live: &[(String, u32)]| {
+        let test = test_profile(deployment);
+        for (name, pid) in live {
+            let (path, bytes) = executable(*pid);
+            let path = path
+                .to_string_lossy()
+                .trim_end_matches(" (deleted)")
+                .to_owned();
+            let path = PathBuf::from(path);
+            // A host tool is accepted as a direct child, and only of the release binary that launches it, whichever profile
+            // the run is in: an `unshare` under any other parent fails.
+            let tool = tools.get(&path).filter(|_| {
+                let parent = executable(parent_of(*pid)).0;
+                let parent = PathBuf::from(
+                    parent
+                        .to_string_lossy()
+                        .trim_end_matches(" (deleted)")
+                        .to_owned(),
+                );
+                launcher_of(name).is_some_and(|binary| {
+                    parent.file_name().is_some_and(|f| f == binary) && release.contains_key(&parent)
+                })
+            });
+            let built = release
+                .get(&path)
+                .or_else(|| extras.get(&path).filter(|_| test))
+                .or(tool)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{name}'s process {pid} runs {}, which the release manifest doesn't list{}",
+                        path.display(),
+                        if extras.contains_key(&path) {
+                            " (it is on the test-only list, which only a test-profile run may run)"
+                        } else {
+                            ""
+                        }
+                    )
+                });
+            assert_eq!(
+                &sha256(&bytes),
+                built,
+                "{name}'s process {pid} runs {} as other bytes than were built",
                 path.display()
-            )
-        });
-        assert_eq!(
-            &sha256(&bytes),
-            built,
-            "{name}'s process {pid} runs {} as other bytes than were built",
-            path.display()
+            );
+        }
+    };
+    check(&deployment, &live);
+    // And the production run beside it runs release binaries alone: a test-only binary there would fail this.
+    if std::env::var_os("RUTENT_STANDALONE_OTHER").is_some() {
+        let production = Deployment::other_from_env();
+        assert!(
+            !test_profile(&production),
+            "the other run is not a production run"
         );
+        check(&production, &production.live_processes());
     }
     let leads = |name: &str, binary: &str| {
         live.iter().any(|(n, pid)| {
@@ -211,20 +321,22 @@ fn harness_reaches_the_deployment_only_through_its_transport() {
     let file = &deployment.file;
     let keys =
         |v: &Value| -> Vec<String> { v.as_object().expect("an object").keys().cloned().collect() };
-    assert_eq!(
-        keys(file),
-        [
-            "callers",
-            "control",
-            "cutover",
-            "deployment",
-            "protocol_version",
-            "publication",
-            "reader_listing",
-            "sim_providers",
-            "transport"
-        ]
-    );
+    // And, on a run made with `--sim-reader` (`T-030-02`), the sim network's listing, asked for the same way.
+    let mut expected = vec![
+        "callers",
+        "control",
+        "cutover",
+        "deployment",
+        "protocol_version",
+        "publication",
+        "reader_listing",
+        "sim_providers",
+    ];
+    if file.get("sim_reader_listing").is_some() {
+        expected.push("sim_reader_listing");
+    }
+    expected.push("transport");
+    assert_eq!(keys(file), expected);
     assert_eq!(keys(&file["cutover"]), ["program"]);
     // The runner links no crate of rutent's but the contract guard, for its one rule; it calls Core as the harness
     // does, through the release command line.
