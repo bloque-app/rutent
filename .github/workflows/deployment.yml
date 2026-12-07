@@ -197,7 +197,8 @@ jobs:
 
       # T-030-02: the test run's simulated network, a reader and a chain (`make --sim-reader`, `--sim-chain`): two examples
       # of rutent-scenarios, test code only, built beside each other (the supervisor finds the chain beside the reader).
-      # They are no release binaries, so the release manifest below does not list them: a manifest of their own does, which
+      # They are no release binaries, so the release manifest below does not list them (nor `unshare`, the host's own tool the
+      # jail runs for each reader child, which the test run's started sim reader now shows in the process list): a manifest of their own does, which
       # `deployments_processes_start_from_the_release_binaries_alone` accepts only on a run in the test profile.
       - name: The test run's simulated network
         run: cargo build --release --locked -p rutent-scenarios --example sim_reader --example sim_chain
@@ -220,6 +221,7 @@ jobs:
           sha256sum \
             "$(realpath target/release/examples/sim_reader)" \
             "$(realpath target/release/examples/sim_chain)" \
+            "$(realpath /usr/bin/unshare)" \
             | tee "$TEST_ONLY_MANIFEST"
 
       - name: Format and lint, the deployment's workspace
