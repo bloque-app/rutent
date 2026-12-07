@@ -1982,3 +1982,9 @@ three reader-host tests that listed it by hand (`reader_host.rs`) run on the **l
 third deployment beside the test one and production's, ports 18480, the purpose-built state machine). The test
 deployment is made with no list on purpose: a listed network whose reader never starts writes `reader-not-started` to
 the log at each start, and the restart test holds the log and its copies byte for byte.
+
+**Listing happens only at a run's first start.** The deployment gives an operator no way to list or delist a network on a
+running deployment: `up` lists the file's networks once, and a restart lists nothing. The tests do not claim otherwise; a
+listing on a running deployment is the operator's own `list_public_network` through Core's operator interface, which Core's
+tests cover (`T-020-49`). The reader host's own-address check and its port probe are one test (`reader_host.rs`), so no
+order among the file's tests matters: the probe with Core's own certificate logs a link Core never opened.

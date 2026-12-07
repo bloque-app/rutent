@@ -104,6 +104,35 @@ fn handshake(deployment: &Deployment, who: &str) -> String {
         .to_owned()
 }
 
+/// The reader host sees Core's own address through the deployment's path (`T-030-07` (2), L8; the row review of #426,
+/// L1): each link from Core it accepted names the address and port it came from, and each is the very socket Core's
+/// core host recorded opening, address and port both. Every process of the standalone deployment is on one host, so
+/// the address alone would prove nothing; the port names Core's own socket, which nothing in between rewrote.
+fn every_link_from_core_is_a_socket_core_opened(deployment: &Deployment) {
+    // Every link the reader host accepted from Core since the run's first start, which listed its networks. It is checked
+    // by the port test below BEFORE that test probes the host with Core's own certificate, which logs a link from Core that
+    // Core never opened: one test, in sequence, so no ordering of the file's tests matters.
+    let links = deployment.links_from_core();
+    assert!(!links.is_empty(), "Core's link reached the reader host");
+    let opened: Vec<String> = deployment
+        .core_host_log()
+        .lines()
+        .filter_map(|line| line.split_once("rutent-core-host: reader link from "))
+        .map(|(_, at)| at.trim().to_owned())
+        .collect();
+    for link in &links {
+        assert!(
+            link.rsplit_once(':')
+                .is_some_and(|(_, port)| port.parse::<u16>().is_ok()),
+            "an address and its port: {link}"
+        );
+        assert!(
+            opened.contains(link),
+            "{link} is a socket Core opened: {opened:?}"
+        );
+    }
+}
+
 /// The reader host's port answers Core's network and refuses any other (`T-030-07` (2), R-SLOT): Core's link, opened
 /// when its networks were listed at the run's first start, reaches it, and so does a handshake with Core's own link certificate,
 /// the probe's control. A handshake with no certificate, with a caller's under another root, or with the operator's
@@ -114,6 +143,8 @@ fn handshake(deployment: &Deployment, who: &str) -> String {
 fn reader_hosts_port_answers_cores_network_and_refuses_any_other() {
     let deployment = Deployment::listed_from_env();
     deployment.up();
+    // First, the reader host sees Core's own address, and only what Core opened (before any probe of this test).
+    every_link_from_core_is_a_socket_core_opened(&deployment);
     let told = deployment.networks_told();
     let evm = told
         .iter()
@@ -141,40 +172,6 @@ fn reader_hosts_port_answers_cores_network_and_refuses_any_other() {
         links,
         "no refused handshake counts as Core's link"
     );
-}
-
-/// The reader host sees Core's own address through the deployment's path (`T-030-07` (2), L8; the row review of #426,
-/// L1): each link from Core it accepted names the address and port it came from, and each is the very socket Core's
-/// core host recorded opening, address and port both. Every process of the standalone deployment is on one host, so
-/// the address alone would prove nothing; the port names Core's own socket, which nothing in between rewrote.
-// verifies: DEC-28
-#[test]
-fn reader_host_sees_cores_own_address_through_the_deployments_path() {
-    let deployment = Deployment::listed_from_env();
-    deployment.up();
-    // Every link the reader host accepted from Core since the run's first start, which listed its networks. This test must
-    // run BEFORE the port test, which probes the host with Core's own certificate on this same run and so logs a link from
-    // Core that Core never opened: the file's tests run in name order, and `reader_host_sees_...` sorts before
-    // `reader_hosts_port_...` (`_` before `s`), which is all that guards it.
-    let links = deployment.links_from_core();
-    assert!(!links.is_empty(), "Core's link reached the reader host");
-    let opened: Vec<String> = deployment
-        .core_host_log()
-        .lines()
-        .filter_map(|line| line.split_once("rutent-core-host: reader link from "))
-        .map(|(_, at)| at.trim().to_owned())
-        .collect();
-    for link in &links {
-        assert!(
-            link.rsplit_once(':')
-                .is_some_and(|(_, port)| port.parse::<u16>().is_ok()),
-            "an address and its port: {link}"
-        );
-        assert!(
-            opened.contains(link),
-            "{link} is a socket Core opened: {opened:?}"
-        );
-    }
 }
 
 /// The reader host's certificate rotates with no listing change (`T-030-07` (4)): with another leaf for the same names
