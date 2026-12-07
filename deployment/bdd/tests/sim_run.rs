@@ -62,6 +62,33 @@ fn accepted_order_on_a_listed_network_reaches_the_reserves_withdrawal_and_its_cr
         trail = deployment.read_the_trail(&permission);
     }
 
+    // A provider's own process runs in a cgroup of its own, bounded in memory, cpu and processes (`T-030-10` (1), `NFR-3`),
+    // which F-030's notes held as not reached while no provider ran: the withdrawal is handed to the reserve's process
+    // now. A process of the core host's group that is in no cgroup of the host's own leaf (`host`) is a provider's; each such cgroup names its three bounds.
+    let live = deployment.live_processes();
+    let providers: std::collections::BTreeSet<std::path::PathBuf> = live
+        .iter()
+        .filter(|(name, _)| name == "core-host")
+        .map(|(_, pid)| cgroup_of(*pid))
+        .filter(|cgroup| cgroup.file_name().is_none_or(|leaf| leaf != "host"))
+        .collect();
+    assert!(
+        !providers.is_empty(),
+        "no process of the core host's group runs in a cgroup apart from the host's own: {live:?}"
+    );
+    for cgroup in &providers {
+        for bound in ["memory.max", "cpu.max", "pids.max"] {
+            let value = std::fs::read_to_string(cgroup.join(bound))
+                .unwrap_or_else(|e| panic!("{}: {e}", cgroup.join(bound).display()));
+            assert!(
+                !value.trim().starts_with("max"),
+                "{} is unbounded ({bound} {})",
+                cgroup.display(),
+                value.trim()
+            );
+        }
+    }
+
     // The guard admitted it: no refusal of the order is the last word about it, and the use is recorded without a value.
     let used: Vec<&Value> = trail.iter().filter(|e| credential_used(e)).collect();
     assert!(!used.is_empty());
@@ -78,4 +105,15 @@ fn accepted_order_on_a_listed_network_reaches_the_reserves_withdrawal_and_its_cr
             );
         }
     }
+}
+
+/// The cgroup v2 directory `pid` is in, by `/proc/PID/cgroup`, on the usual mount.
+fn cgroup_of(pid: u32) -> std::path::PathBuf {
+    let text =
+        std::fs::read_to_string(format!("/proc/{pid}/cgroup")).expect("the process's cgroup");
+    let path = text
+        .lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .expect("a cgroup v2 line");
+    std::path::PathBuf::from("/sys/fs/cgroup").join(path.trim_start_matches('/'))
 }
