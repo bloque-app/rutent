@@ -31,4 +31,4 @@ refused.
 
 Cost: before each write the journal re-reads each replica's whole file to catch it up and to see a higher term, so a long journal makes writes slower; compaction is not built.
 
-A set of one (standalone or test) is written to the platform's record when the platform opens (`state_set`).
+A set of one (standalone or test) is written to the platform's record when the platform opens (`state_set`); it is in that record only, not in the Core log, and the start also prints a notice.

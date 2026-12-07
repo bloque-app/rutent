@@ -787,14 +787,20 @@ impl CoreHost {
     /// frame is appended, and the frame names the caller. A refusal, by policy or by the journal, is recorded too.
     fn takeover(&mut self, caller: &Actor, body: Value) -> Result<Answered, Answered> {
         let TakeOver { copy } = fields(body)?;
-        let Some(state) = self.state.clone() else {
-            return Ok(not_done(&"the settings name no state journal"));
-        };
-        if copy.as_str() != state.copy {
-            return Ok(not_done(&"the copy is not this host's"));
-        }
+        // Policy decides first, so no one without the permission learns whether a journal exists or what its copy is
+        // called, and what a permitted caller is refused for is recorded: the effect's `failed` result.
+        let state = self.state.clone();
+        let (old_term, mine) = state
+            .as_ref()
+            .map_or((1, None), |s| (s.term(), Some(s.copy.clone())));
         let mut decisions = self.policy.clone();
-        let mut take = |by: &str| state.take_over(by).map_err(|e| format!("{e:?}"));
+        let mut take = |by: &str| match (&state, &mine) {
+            (None, _) => Err("the settings name no state journal".to_owned()),
+            (Some(_), Some(mine)) if mine != copy.as_str() => {
+                Err("the copy is not this host's".to_owned())
+            }
+            (Some(state), _) => state.take_over(by).map_err(|e| format!("{e:?}")),
+        };
         let took = take_over(
             &mut self.general,
             &mut decisions,
@@ -802,7 +808,7 @@ impl CoreHost {
             &mut self.fresh,
             &Takeover {
                 copy: &copy,
-                old_term: state.term(),
+                old_term,
                 caller,
                 core: &self.core,
             },
