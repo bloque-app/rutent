@@ -1,0 +1,11 @@
+{
+  "call": "erase_statement",
+  "body": {
+    "role": "operator",
+    "commitment": {
+      "algorithm": "sha-256",
+      "value": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "reason": "retention"
+  }
+}

@@ -1,0 +1,12 @@
+# operator-transport changelog
+
+## 1.0.0
+- The ninth contract, every operator call of the core host's transport that is not an order's (`T-030-20`, the milestone
+  reviewer's addition of 2026-12-07): each call's request body, its answer, why it can be refused and the permission
+  Core's policy checks for it, with a test of the core host that fails when `components/core-host/src/calls.rs` and the
+  catalogue drift apart. It is versioned on its own and refers to `core-internal`'s shapes for the bodies that carry
+  them. It covers the calls the transport has today (`set_setting`, `promote`, `roll_back`, `change_release`,
+  `decide_stuck`, `move_stuck`, `report_stuck_outcome`, `confirm_stuck_outcome`, `decline_stuck_outcome`,
+  `erase_statement`, `release_held`, `grant_permission`, `revoke_permission`, `read_trail`,
+  `read_advertised_versions`, `list_public_network`, `delist_public_network`, `admit_release`, `grant`, `advertise`);
+  `T-030-19`'s halt calls join it in the pull request that adds them. (DEC-4, DEC-20, T-030-20)

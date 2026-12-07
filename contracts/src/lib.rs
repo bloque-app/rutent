@@ -11,6 +11,7 @@ extern crate std;
 pub mod core_internal;
 pub mod intake;
 pub mod module_interface;
+pub mod operator_transport;
 pub mod provider_role;
 pub mod reader;
 pub mod router_api;

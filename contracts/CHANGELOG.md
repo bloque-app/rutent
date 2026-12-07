@@ -98,3 +98,7 @@ directory (see `README.md`).
   the same rules and versioned on its own. Shared files: `CONTRACTS` gains its line (`contracts/intake`,
   `contracts/src/intake`), `src/lib.rs` exposes the `intake` module, and `README.md` lists eight contracts. No
   dependency changed. (DEC-4, DEC-20, T-030-15)
+- The ninth contract, `operator-transport` (`T-030-20`; the milestone reviewer's addition of 2026-12-07): every operator call of the
+  core host's transport, at 1.0.0 under the same rules and versioned on its own. Shared files: `CONTRACTS` gains its line,
+  `src/lib.rs` exposes the `operator_transport` module, and `README.md` lists nine contracts. No dependency changed.
+  (DEC-4, DEC-20, T-030-20)
