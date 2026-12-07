@@ -20,26 +20,16 @@
         ]
       },
       "confirmations": 2
-    },
-    {
-      "network": "sim-reserve-a-bank",
-      "identity": {
-        "kind": "genesis_hash",
-        "hash": "0x9459b0cfdf97be4d8e3de152320ca2d41c6c7849f7f0f1377720e2c80f255b1a"
-      },
-      "reader": {
-        "name": "sim-reader",
-        "version": "0.1.0"
-      },
-      "trust": {
-        "rule": "light_client"
-      }
     }
   ],
   "deferred": [
     {
       "network": "kreivo-test",
       "reason": "Kreivo's reader (#479, #484) is on the owner's click: its entry joins this list once its reader program is built"
+    },
+    {
+      "network": "sim-reserve-a-bank",
+      "reason": "the sim network's reader (sim_reader, #534) is the test run's alone, started with --sim-reader; its entry joins this list when that PR lands: identity genesis_hash 0x9459b0cfdf97be4d8e3de152320ca2d41c6c7849f7f0f1377720e2c80f255b1a"
     }
   ]
 }

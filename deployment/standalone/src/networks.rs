@@ -437,7 +437,7 @@ mod tests {
         assert!(open.contains("evm-a") && open.contains("evm-b"), "{open}");
         assert!(!open.contains("kreivo"), "{open}");
         // Kreivo's reader is named in the test list as deferred, and ignored by the listing.
-        assert_eq!(test.deferred.len(), 1);
+        assert_eq!(test.deferred.len(), 2);
         assert!(
             test.networks
                 .iter()
