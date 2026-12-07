@@ -102,9 +102,19 @@ fn sim_chain(plan: &Plan) -> Result<Managed, Failed> {
         .sim_reader
         .as_ref()
         .ok_or_else(|| "the run was made without --sim-reader: it has no sim chain".to_owned())?;
+    // `sim_chain` and `sim_reader` are `rutent-scenarios`' two examples, built side by side: the chain is found beside
+    // the reader's own program.
+    let program = sim.chain_program();
+    if !program.is_file() {
+        return Err(format!(
+            "{} isn't built: build rutent-scenarios' `sim_chain` example beside `sim_reader` ({})",
+            program.display(),
+            sim.program.display()
+        ));
+    }
     Ok(Managed {
         name: SIM_CHAIN,
-        program: sim.chain_program(),
+        program,
         args: vec![
             "--network".into(),
             crate::make::SIM_NETWORK.into(),

@@ -4,7 +4,7 @@
 //! rutent-standalone make RUN --bin DIR --key-store-image IMAGE [--name NAME] [--ports BASE]
 //!     [--state-machine vos --stm-serve PATH --stm-host-check PATH --vos-bin PATH --vos-agent-elf PATH
 //!      --stm-program-elf PATH | --state-machine purpose-built] [--listed-reader invalid-evm-pool]
-//!     [--cgroup DIR] [--sim-guests DIR [--sim-reader PROGRAM --sim-chain ADDR:PORT]]
+//!     [--cgroup DIR] [--sim-guests DIR [--sim-reader PROGRAM --sim-chain ADDR:PORT]   (sim_chain is found beside PROGRAM: build both examples together)]
 //! rutent-standalone up RUN
 //! rutent-standalone down RUN
 //! rutent-standalone status RUN
