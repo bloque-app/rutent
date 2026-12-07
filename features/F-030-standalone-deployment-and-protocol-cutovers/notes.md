@@ -1940,3 +1940,5 @@ and shows it in its cgroup. Green run id: to be added when the row closes.
   the credential, so the test (tried in #504, with its run's kinds) was withdrawn rather than loosened. It waits on an
   order that reaches the reserve's withdrawal (the same the public-rail end-to-end order needs), which the customer's
   five intake calls don't drive; the in-process proof of the drain stays in `prov` and `core-orch`.
+  The credential's scan is only as strong as that test: until a run shows the module resolving `api-key` and the use
+  recorded, `stores_scan` shows the value is in no file, not that anything ever held it in a path a record could leak.
