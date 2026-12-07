@@ -311,6 +311,44 @@ fn make_with_a_network_list_configures_and_lists_exactly_its_networks() {
     rutent_standalone::list_networks(&Run::at(&plain).expect("the run")).expect("nothing to list");
     assert!(!plain.join("networks.listed").exists());
     let _ = std::fs::remove_dir_all(&dir);
+
+/// The appointed checker is handed what `audit-check` needs and nothing of the run's secrets (`T-033-06`): the release
+/// binary, the log's copy off the core host, the checkpoints' public key, the log's name and the schedule the core host's
+/// settings name, so the checker's arguments are the host's own; and no seed is in the file.
+#[test]
+fn the_harness_hands_the_checker_the_log_copy_the_public_key_and_the_schedule() {
+    let dir = made("checker", false, None, None);
+    let json = |file: &str| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(dir.join(file)).expect("the file")).expect("JSON")
+    };
+    let harness = json("harness.json");
+    let settings = json("settings.json");
+    let checker = &harness["checker"];
+    assert!(
+        checker["program"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("bin/audit-check")),
+        "{checker}"
+    );
+    assert_eq!(checker["history"], settings["log"]["copy"]);
+    assert_eq!(checker["log"], settings["log"]["name"]);
+    assert_eq!(checker["first"], settings["checkpoints"]["first"]);
+    assert_eq!(
+        checker["every_seconds"],
+        settings["checkpoints"]["every_seconds"]
+    );
+    assert!(
+        checker["key"].as_str().is_some_and(|k| !k.is_empty()),
+        "{checker}"
+    );
+    let seeds = json("secrets/seeds.json");
+    for (_, seed) in seeds.as_object().expect("the seeds") {
+        let seed = seed.as_str().expect("a seed");
+        assert!(
+            !harness.to_string().contains(seed),
+            "a seed is in harness.json"
+        );
+    }
 }
 
 /// A run made with `--sim-reader` and `--sim-chain` is a test run: the reader host's configuration says `test` and maps
