@@ -1,0 +1,61 @@
+{
+  "deployment": "production",
+  "networks": [
+    {
+      "network": "kreivo",
+      "identity": {
+        "kind": "genesis_hash",
+        "hash": "0xc710a5f16adc17bcd212cff0aedcbf1c1212a043cdc0fb2dcba861efe5305b01"
+      },
+      "reader": {
+        "name": "kreivo-reader",
+        "program": "kreivo-reader",
+        "version": "0.1.0"
+      },
+      "trust": {
+        "rule": "light_client"
+      }
+    },
+    {
+      "network": "evm-a",
+      "identity": {
+        "kind": "chain_id",
+        "id": "TBD"
+      },
+      "reader": {
+        "name": "evm-reader-a",
+        "program": "evm-reader",
+        "version": "0.1.0"
+      },
+      "trust": {
+        "rule": "rpc_pool",
+        "quorum": 2,
+        "endpoints": [
+          "TBD",
+          "TBD"
+        ]
+      }
+    },
+    {
+      "network": "evm-b",
+      "identity": {
+        "kind": "chain_id",
+        "id": "TBD"
+      },
+      "reader": {
+        "name": "evm-reader-b",
+        "program": "evm-reader",
+        "version": "0.1.0"
+      },
+      "trust": {
+        "rule": "rpc_pool",
+        "quorum": 2,
+        "endpoints": [
+          "TBD",
+          "TBD"
+        ]
+      }
+    }
+  ],
+  "deferred": []
+}

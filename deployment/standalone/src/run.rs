@@ -94,6 +94,14 @@ pub struct Plan {
     /// exercises Core's link to the reader host. A run made without it lists no reader.
     #[serde(default)]
     pub listed_evm_reader: bool,
+    /// The network list the run lists at its first start (`T-030-11`, `--networks FILE`): the readers each network names are
+    /// configured in the reader host, and each network is listed by the operator's `list_public_network`.
+    #[serde(default)]
+    pub networks: Option<PathBuf>,
+    /// A file written over the list's networks by name (`--networks-overlay`): the values a template holds as `TBD`, which
+    /// `rutent-internal` keeps and the loader reads by path (`T-030-11`).
+    #[serde(default)]
+    pub networks_overlay: Option<PathBuf>,
     /// The cgroup v2 subtree the core host bounds each provider's process under (`T-030-10`, `--cgroup`), delegated to
     /// the host's user by the deployment's workflow (or by the operator, with `Delegate=yes`). A run made without it
     /// writes `"none"`, which F-030's notes hold as a finding for a test or production deployment.

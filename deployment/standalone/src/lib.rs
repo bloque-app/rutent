@@ -13,6 +13,7 @@
 pub mod ca;
 pub mod keystore;
 pub mod make;
+pub mod networks;
 pub mod probe;
 pub mod process;
 pub mod run;
@@ -120,7 +121,62 @@ pub fn up(run: &Run) -> Result<(), Failed> {
             start(run, name)?;
         }
     }
-    Ok(())
+    list_networks(run)
+}
+
+/// What marks a run whose networks were listed.
+const LISTED: &str = "networks.listed";
+
+/// At a run's first start, lists each network of the list it was made with (`--networks`, `T-030-11`) by the operator's
+/// `list_public_network` through Core's transport, one decided listing each, and marks the run listed: after that
+/// nothing is sent, the log holds the listings and the core host rebuilds them (`T-020-60`). A run made with no list sends
+/// none, and a list that is a template (a `TBD` still to be written) lists nothing and refuses.
+///
+/// # Errors
+///
+/// A template list, or a call Core didn't carry out: the run isn't marked, and the next `up` tries again.
+pub fn list_networks(run: &Run) -> Result<(), Failed> {
+    let plan = run.plan()?;
+    let Some(path) = &plan.networks else {
+        return Ok(());
+    };
+    if run.path(LISTED).exists() {
+        return Ok(());
+    }
+    networks::List::load(path, plan.networks_overlay.as_deref())
+        .and_then(|list| list.resolved().map(|_| ()))
+        .map_err(|e| e.to_string())?;
+    let listings: Vec<Value> = serde_json::from_slice(
+        &std::fs::read(run.path("networks.json")).map_err(|e| failed("networks.json", e))?,
+    )
+    .map_err(|e| failed("networks.json", e))?;
+    let caller = |name: &str| run.path(&format!("callers/{name}"));
+    for listing in &listings {
+        let body = json!({ "role": "operator", "network": listing });
+        let out = std::process::Command::new(plan.bin.join("rutent-core-call"))
+            .arg("--root")
+            .arg(run.path("ca/root.pem"))
+            .arg("--chain")
+            .arg(caller("operator-login.pem"))
+            .arg("--key")
+            .arg(caller("operator-login.key.pem"))
+            .args(["--host", crate::run::HOST_NAME, "--at"])
+            .arg(run.transport(&plan).to_string())
+            .arg("list_public_network")
+            .arg(body.to_string())
+            .output()
+            .map_err(|e| failed("rutent-core-call", e))?;
+        let answer: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+        if !out.status.success() || answer.get("done").is_none() {
+            return Err(format!(
+                "the listing of {} wasn't carried out: {} {}",
+                listing["network"],
+                answer,
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+    }
+    crate::util::write(&run.path(LISTED), format!("{}\n", listings.len()))
 }
 
 /// Sends `signal` to process `name`; a signal that ends it is waited out. The key store's container is stopped,
