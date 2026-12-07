@@ -25,4 +25,6 @@ hold it: 2 of 3 in production.
 Drill: kill the primary; take over; show that no acknowledged write is lost and that the old primary's late write is
 refused.
 
+Cost: before each write the journal re-reads each replica's whole file to catch it up and to see a higher term, so a long journal makes writes slower; compaction is not built.
+
 Not built yet: the takeover's own permission and its record in the log; Core's command for it.
