@@ -772,10 +772,11 @@ pub fn declaration(provider: &str, version: &str, handles: &[&str]) -> Declarati
                 "scheme": "https",
                 "host": format!("api.{provider}.example"),
                 "port": 443,
-                "addresses": "public",
+                "response_cap_bytes": 1048576, "addresses": "public",
             }],
             "secrets": ["own.key"],
             "calls": [],
+            "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
             "statement_key": public_key(&statements_key(provider)),
         },
     }))

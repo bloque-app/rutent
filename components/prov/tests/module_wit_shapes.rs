@@ -22,7 +22,7 @@ fn declaration(provider: &str) -> Declaration {
     let destination = |name: &str| {
         json!({
             "name": name, "scheme": "https", "host": format!("{name}.{provider}.example"), "port": 443,
-            "addresses": "public",
+            "response_cap_bytes": 1048576, "addresses": "public",
         })
     };
     serde_json::from_value(json!({
@@ -38,6 +38,7 @@ fn declaration(provider: &str) -> Declaration {
             "destinations": [destination("api"), destination("other")],
             "secrets": ["down.key", "missing.key"],
             "calls": [],
+            "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
             "statement_key": public_key(&statements_key(provider)),
         },
     }))

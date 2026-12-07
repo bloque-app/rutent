@@ -13,7 +13,12 @@
       "destinations": [],
       "secrets": [],
       "calls": [],
-      "statement_key": "PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1w"
+      "statement_key": "PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1w",
+      "sensitive_response_headers": [],
+      "state": {
+        "max_keys": 0,
+        "max_bytes": 0
+      }
     }
   },
   "advertisement": {

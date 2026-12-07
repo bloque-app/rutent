@@ -1,5 +1,18 @@
 # module-interface changelog
 
+## 7.0.0
+- Breaking (`T-031-11`, binding 0.3.0; the milestone reviewer, 2026-12-06): a module's outside part is handed what a
+  destination answered, and keeps state of its own. The declaration gains what bounds both, all required so nothing
+  is implied: each destination's `response_cap_bytes` (an integer of at least 1; **no default**, so a destination
+  without one is not admitted), the outside part's `sensitive_response_headers` (lower-case header names stripped from
+  an answer beyond `set-cookie`, `authorization` and `proxy-*`; empty if none) and `state` (`max_keys` and
+  `max_bytes`; zeros declare a module that writes none). The outbound call record gains `response` (the final hop's
+  `status`, the body's `size` and its `digest`, never the body, written before the module sees the answer; absent
+  where no response came) and `state_writes` (per write: the key's `digest`, the value's `size` and the new
+  `version`, never the key or the value). `RefusalReason` gains `response_too_large` (a body past the cap, after the
+  call reached its destination: always `refused_after_delivery`, and `validate_record` refuses a `refused` record with that reason, or one that carries a `response`, as `RefusedThoughSent`). Ignorable: no. The fields' behaviour comes with the binding in two later changes;
+  this one only teaches the contract and admission. (DEC-4, DEC-20, REQ-MDL-7, REQ-MDL-8, T-031-11)
+
 ## 6.0.0
 - Breaking, forced by provider-role 5.0.0 / reader 2.0.0 (`T-031-09`; the contract guard's major rule; the milestone
   reviewer, 2026-12-03): its Rust module uses `crate::provider_role`, so its shapes changed with provider-role's

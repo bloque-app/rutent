@@ -1,5 +1,8 @@
 # reader changelog
 
+## 3.0.0
+- Breaking, forced by router-api 6.0.0, itself forced by module-interface 7.0.0 (`T-031-11`; the contract guard's major rule): its Rust module uses `crate::router_api`, so its shapes changed with router-api's major. No shape, type or rule of its own changed. `VERSION` is `3.0.0`. (DEC-4, DEC-20, T-031-11)
+
 ## 2.0.0
 - Breaking: `movement_of` carries what a reader matches a segment's movement by, and may answer that it is ambiguous
   (`T-031-09`, the milestone reviewer's rulings of 2026-12-02 and 2026-12-03; the review of plan PR #375, H1).

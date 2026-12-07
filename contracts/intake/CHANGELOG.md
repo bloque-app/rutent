@@ -1,5 +1,11 @@
 # intake changelog
 
+## 2.0.0
+- Breaking, forced by module-interface 7.0.0 (`T-031-11`; the contract guard's major rule): its schemas reference module-interface's URNs and its Rust module uses `crate::module_interface`, so its shapes changed with module-interface's major (the declaration's required
+  `response_cap_bytes`, `sensitive_response_headers` and `state`, the outbound call record's `response` and
+  `state_writes`, the refusal reason `response_too_large`). No shape, type or rule of its own changed. `VERSION` is
+  `2.0.0`. (DEC-4, DEC-20, T-031-11)
+
 ## 1.0.0
 - The eighth contract, Core's order intake on the core host's transport: the surface an integrator's SDK pins to
   (`T-030-15`, the milestone reviewer's rulings of 2026-12-03 on the row and on its contract). It is versioned on its

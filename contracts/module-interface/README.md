@@ -91,6 +91,11 @@ rule it is named for:
     - `destinations`, the allow-list (`REQ-MDL-7`);
     - `secrets`, by name only (`REQ-MDL-6`, `REQ-MDL-17`);
     - `calls` to other providers' modules (`REQ-MDL-21`);
+    - `sensitive_response_headers`, the response header names, in lower case, that are credentials of this module's
+      own beyond the ones every response drops (`set-cookie`, `authorization`, `proxy-*`); the platform strips them
+      before the module sees an answer (`T-031-11`);
+    - `state`, the most keys and bytes it may keep as its own state (`max_keys`, `max_bytes`; zero declares a module
+      that writes none) (`T-031-11`);
     - `statement_key`, the public half of its statement-signing key (see "Signing a result").
   - **Every list is required**, and so is `statement_key`. An empty list declares none, so nothing is implied, and whatever isn't declared is
     refused.
@@ -262,6 +267,10 @@ again on every redirect. A destination declaration carries what those checks nee
 - `scheme`, `https` or `wss`: TLS only, so a connection is to the endpoint the name certifies (`THR-79`);
 - `host`, an exact DNS name with no wildcard and no address literal;
 - `port`;
+- `response_cap_bytes`, the most bytes of a response body the platform hands the module from this endpoint
+  (`T-031-11`). It is declared for each endpoint and never defaulted: a destination without one, or with zero, is not
+  admitted. A response past it is refused as `response_too_large`, always `refused_after_delivery`, since the
+  request was sent;
 - `addresses`, what the connected address may be:
   - `"public"`: any globally routable address the host resolves to at call time, never a loopback, private,
     link-local or other special-purpose one;
@@ -322,6 +331,10 @@ The platform's egress layer writes it, not the module, since the outside part is
 - the names of the secrets resolved for the call, never their values (`REQ-MDL-6`);
 - `started_at`;
 - the `hops`;
+- the `response`, when one came (`T-031-11`): the HTTP status, the body's size and its digest, never the body. The
+  platform writes it before the module sees the answer;
+- the `state_writes` the module made during the call (`T-031-11`): each write's key digest, size and the version it
+  made, never a key or a value;
 - an `outcome`: `completed`, `failed` or `unknown` as the destination answered or didn't; `refused` with the
   reason, when the platform refused the call before anything of it was sent; or, since 4.0.0,
   `refused_after_delivery` with the reason, when the platform refused a hop after a destination was sent the
@@ -431,6 +444,7 @@ governs.
 | It handles at least one kind, each a provider-role kind | schema | `declaration-sandboxed-part-handling-nothing`, `declaration-sandboxed-part-handling-an-unknown-kind` |
 | A declaration names the interface version it implements, and lists every outside declaration, its statement-signing key included | schema | `declaration-without-its-interface-version`, `declaration-without-calls`, `declaration-without-its-statement-key` |
 | A destination is an exact host name over TLS, with its addresses declared as `public` or as address blocks | schema, and Rust except the host pattern | `declaration-destination-with-a-wildcard-host`, `declaration-destination-at-an-address-literal`, `declaration-destination-over-plain-http`, `declaration-destination-without-addresses`, `declaration-destination-pinned-to-a-host-name` |
+| A destination declares a response cap above zero, and the declaration its state bounds (`T-031-11`) | schema, and Rust (the cap is non-zero) | `declaration-destination-without-a-response-cap`, `declaration-destination-with-a-zero-response-cap`, `declaration-without-its-state-bounds` |
 | An outside operation reaches at least one destination | schema | `declaration-operation-reaching-no-destination` |
 | A secret name is declared once | schema (`uniqueItems`) | `declaration-secret-declared-twice` |
 | An operation's destinations and secrets are declared by the outside part | Rust, `UndeclaredDestination`, `UndeclaredSecret` | `declaration-operation-naming-an-undeclared-destination`, `declaration-operation-using-an-undeclared-secret` |
@@ -462,7 +476,7 @@ governs.
 | A hop's optional destination and address are absent or present, never `null` | schema, and Rust | `outbound-call-record-hop-with-a-null-destination`, `outbound-call-record-hop-with-a-null-address` |
 | A refused call, before or after delivery, states a known reason; any other outcome carries none | schema | `outbound-call-record-refused-without-a-reason`, `outbound-call-record-refused-for-an-unknown-reason`, `outbound-call-record-refused-after-delivery-without-a-reason`, `outbound-call-record-completed-carrying-a-reason` |
 | Every hop matched a declared destination and connected, except the last hop of a refused call and the last hop of an `unknown` call that matched a declared destination | Rust, `HopNotConnected` | `outbound-call-record-completed-through-an-unconnected-hop`, `outbound-call-record-unknown-through-an-unconnected-hop-before-the-last`, `outbound-call-record-unknown-ending-at-a-hop-that-matched-no-destination` |
-| A `refused` call sent nothing: no hop before its last connected, and a last hop that connected wasn't refused as a redirect; a call refused once a destination was sent the request is `refused_after_delivery`, and has a hop that connected (since 4.0.0, `REQ-ORD-1`) | Rust, `RefusedThoughSent`, `RefusedAfterDeliveryOfNothing` | `outbound-call-record-refused-after-a-redirect-was-followed`, `outbound-call-record-refused-with-its-hop-connected`, `outbound-call-record-refused-after-delivery-with-nothing-sent` |
+| A `refused` call sent nothing: no hop before its last connected, and a last hop that connected wasn't refused as a redirect; a call refused once a destination was sent the request is `refused_after_delivery`, and has a hop that connected (since 4.0.0, `REQ-ORD-1`) | Rust, `RefusedThoughSent`, `RefusedAfterDeliveryOfNothing` (a `refused` call is also not `response_too_large` and carries no `response`, since 7.0.0) | `outbound-call-record-refused-as-the-response-was-too-large`, `outbound-call-record-refused-carrying-a-response`, `outbound-call-record-refused-after-a-redirect-was-followed`, `outbound-call-record-refused-with-its-hop-connected`, `outbound-call-record-refused-after-delivery-with-nothing-sent` |
 | A cross-module call names its transaction and its route segment, and carries no credentials | schema | `cross-module-call-without-a-transaction`, `cross-module-call-without-a-route`, `cross-module-call-route-without-its-segment`, `cross-module-call-carrying-credentials` |
 | A cross-module call's callee isn't its caller, and its operation names the call's transaction | Rust, `CallToOwnProvider`, `TransactionMismatch` | `cross-module-call-to-its-own-provider`, `cross-module-call-for-another-transaction` |
 | A cross-module call records its outcome; a refusal names the callee, the kind and a known reason; an unanswered call carries nothing | schema | `cross-module-call-without-its-outcome`, `cross-module-call-refused-without-its-reason`, `cross-module-call-refused-with-a-null-reason`, `cross-module-call-refused-for-an-unknown-reason`, `cross-module-call-unanswered-carrying-a-reason` |

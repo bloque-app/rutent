@@ -706,6 +706,7 @@ impl Fleet {
                 "destinations": [],
                 "secrets": [],
                 "calls": [],
+                "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
                 "statement_key": public_key(&statements),
             },
         });
@@ -883,7 +884,7 @@ impl Fleet {
                     "scheme": "https",
                     "host": "audit-sink.example",
                     "port": 443,
-                    "addresses": "public",
+                    "response_cap_bytes": 1048576, "addresses": "public",
                 }));
         }
         let declaration: Declaration =
@@ -960,7 +961,7 @@ pub fn declaration(
         "scheme": "https",
         "host": rail_host(&spec.provider),
         "port": 443,
-        "addresses": "public",
+        "response_cap_bytes": 1048576, "addresses": "public",
     })];
     let mut chains = Vec::new();
     for network in networks {
@@ -970,7 +971,7 @@ pub fn declaration(
             "scheme": "https",
             "host": chain_host(network),
             "port": 443,
-            "addresses": "public",
+            "response_cap_bytes": 1048576, "addresses": "public",
         }));
         chains.push(name);
     }
@@ -989,6 +990,7 @@ pub fn declaration(
             "destinations": destinations,
             "secrets": [CREDENTIAL],
             "calls": [],
+            "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
             "statement_key": statement_key,
         },
     }))

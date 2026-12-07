@@ -1,5 +1,11 @@
 # core-internal changelog
 
+## 4.0.0
+- Breaking, forced by module-interface 7.0.0 (`T-031-11`; the contract guard's major rule): its schemas reference module-interface's URNs and its Rust module uses `crate::module_interface`, so its shapes changed with module-interface's major (the declaration's required
+  `response_cap_bytes`, `sensitive_response_headers` and `state`, the outbound call record's `response` and
+  `state_writes`, the refusal reason `response_too_large`). No shape, type or rule of its own changed. `VERSION` is
+  `4.0.0`. (DEC-4, DEC-20, T-031-11)
+
 ## 3.0.0
 - `T-030-17b` (the engineer's ruling of 2026-12-06, `REQ-CAT-22`, `DEC-28`): `Difference::ReaderStarted {network}`
   (`reader_started`), the raise Core makes when a listed public network's reader passes its start-up check again after
