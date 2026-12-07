@@ -314,10 +314,10 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     // statement key's seed is kept for the key store to hold under the readers' path, and the listings are the ones `up`
     // sends Core at the run's first start and the harness asks for.
     let list = match (&plan.networks, plan.listed_evm_reader) {
-        (Some(path), _) => {
-            let text = std::fs::read_to_string(path).map_err(|e| failed(path.display(), e))?;
-            Some(crate::networks::List::parse(&text).map_err(|e| failed(path.display(), e))?)
-        }
+        (Some(path), _) => Some(
+            crate::networks::List::load(path, plan.networks_overlay.as_deref())
+                .map_err(|e| e.to_string())?,
+        ),
         (None, true) => Some(crate::networks::List {
             deployment: "test".to_owned(),
             networks: vec![crate::networks::Network {

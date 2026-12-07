@@ -16,7 +16,7 @@
       }
     },
     {
-      "network": "evm-launch-a",
+      "network": "evm-a",
       "identity": {
         "kind": "chain_id",
         "id": "TBD"
@@ -32,11 +32,10 @@
           "TBD",
           "TBD"
         ]
-      },
-      "confirmations": 0
+      }
     },
     {
-      "network": "evm-launch-b",
+      "network": "evm-b",
       "identity": {
         "kind": "chain_id",
         "id": "TBD"
@@ -52,8 +51,7 @@
           "TBD",
           "TBD"
         ]
-      },
-      "confirmations": 0
+      }
     }
   ],
   "deferred": []

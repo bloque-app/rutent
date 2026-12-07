@@ -109,6 +109,30 @@ fn refuse<T>(why: impl Into<String>) -> Result<T, Refused> {
 }
 
 impl List {
+    /// The list the file `base` holds, with the file `overlay`'s networks written over it where one is given.
+    ///
+    /// # Errors
+    ///
+    /// A file that can't be read, or a list or overlay that breaks a rule.
+    pub fn load(
+        base: &std::path::Path,
+        overlay: Option<&std::path::Path>,
+    ) -> Result<List, Refused> {
+        let read = |path: &std::path::Path| {
+            std::fs::read_to_string(path).map_err(|e| Refused(format!("{}: {e}", path.display())))
+        };
+        let list =
+            List::parse(&read(base)?).map_err(|e| Refused(format!("{}: {e}", base.display())))?;
+        match overlay {
+            None => Ok(list),
+            Some(path) => {
+                let over = List::parse(&read(path)?)
+                    .map_err(|e| Refused(format!("{}: {e}", path.display())))?;
+                list.overlaid(&over)
+            }
+        }
+    }
+
     /// The list `text` holds, checked: its shape, and every rule of a network's entry. A template's `TBD` is accepted in a
     /// `production` list alone, where a value isn't public yet.
     ///
@@ -252,6 +276,48 @@ impl List {
         }
     }
 
+    /// This list with `overlay`'s networks written over it by name: what a template holds as `TBD` is filled from a file
+    /// `rutent-internal` keeps (a chain id, the endpoints, the confirmations), which the loader reads at `make` by path. An
+    /// overlay network is one the list names, of the same deployment and the same reader; its identity, trust and
+    /// confirmations replace the list's, and the result is checked as any list is.
+    ///
+    /// # Errors
+    ///
+    /// An overlay of another deployment, one that names a network the list doesn't, or that changes its reader; or a result
+    /// that breaks a rule of a list.
+    pub fn overlaid(&self, overlay: &List) -> Result<List, Refused> {
+        if overlay.deployment != self.deployment {
+            return refuse("the overlay is of another deployment than the list");
+        }
+        if !overlay.deferred.is_empty() {
+            return refuse("an overlay holds no deferred networks");
+        }
+        let mut merged = self.clone();
+        for over in &overlay.networks {
+            let Some(base) = merged
+                .networks
+                .iter_mut()
+                .find(|n| n.network == over.network)
+            else {
+                return refuse(format!(
+                    "the overlay names {}, which the list doesn't",
+                    over.network
+                ));
+            };
+            if base.reader != over.reader {
+                return refuse(format!(
+                    "the overlay changes {}'s reader, which it can't",
+                    over.network
+                ));
+            }
+            base.identity = over.identity.clone();
+            base.trust = over.trust.clone();
+            base.confirmations = over.confirmations;
+        }
+        merged.check()?;
+        Ok(merged)
+    }
+
     /// The identities and names `other` shares with this list: none, for the test list and production's.
     pub fn shared_with(&self, other: &List) -> Vec<String> {
         let keys = |list: &List| -> BTreeSet<String> {
@@ -368,10 +434,7 @@ mod tests {
         // The test list lists what the test deployment's paths need and is resolved; production's is a template.
         assert!(test.resolved().is_ok());
         let open = production.resolved().unwrap_err().0;
-        assert!(
-            open.contains("evm-launch-a") && open.contains("evm-launch-b"),
-            "{open}"
-        );
+        assert!(open.contains("evm-a") && open.contains("evm-b"), "{open}");
         assert!(!open.contains("kreivo"), "{open}");
         // Kreivo's reader is named in the test list as deferred, and ignored by the listing.
         assert_eq!(test.deferred.len(), 1);
@@ -380,6 +443,39 @@ mod tests {
                 .iter()
                 .all(|n| n.network != test.deferred[0].network)
         );
+    }
+
+    // verifies: REQ-PRT-1
+    #[test]
+    fn an_overlay_fills_a_template_by_name_and_changes_nothing_else() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../networks");
+        let production =
+            List::parse(&std::fs::read_to_string(dir.join("production.json")).unwrap()).unwrap();
+        let overlay = List::parse(
+            r#"{"deployment":"production","networks":[
+            {"network":"evm-a","identity":{"kind":"chain_id","id":"137"},"reader":{"name":"evm-reader","version":"0.1.0"},
+             "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://a.example","https://b.example"]},"confirmations":5},
+            {"network":"evm-b","identity":{"kind":"chain_id","id":"56"},"reader":{"name":"evm-reader","version":"0.1.0"},
+             "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://c.example","https://d.example"]},"confirmations":5}]}"#,
+        )
+        .unwrap();
+        let filled = production.overlaid(&overlay).unwrap();
+        assert!(filled.resolved().is_ok(), "{:?}", filled.resolved());
+        assert_eq!(filled.networks.len(), production.networks.len());
+        // Another deployment's overlay, a network the list doesn't name, and another reader are refused.
+        let mut other = overlay.clone();
+        other.deployment = "test".to_owned();
+        assert!(production.overlaid(&other).is_err());
+        let mut unknown = overlay.clone();
+        unknown.networks[0].network = "evm-c".to_owned();
+        assert!(production.overlaid(&unknown).is_err());
+        let mut reader = overlay.clone();
+        reader.networks[0].reader.name = "another-reader".to_owned();
+        assert!(production.overlaid(&reader).is_err());
+        // Two networks given one chain id by the overlay are refused as any list is.
+        let mut twice = overlay;
+        twice.networks[1].identity = twice.networks[0].identity.clone();
+        assert!(production.overlaid(&twice).is_err());
     }
 
     // verifies: REQ-PRT-1

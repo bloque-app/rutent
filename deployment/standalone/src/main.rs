@@ -3,7 +3,7 @@
 //! ```text
 //! rutent-standalone make RUN --bin DIR --key-store-image IMAGE [--name NAME] [--ports BASE]
 //!     [--state-machine vos --stm-serve PATH --stm-host-check PATH --vos-bin PATH --vos-agent-elf PATH
-//!      --stm-program-elf PATH | --state-machine purpose-built] [--listed-reader invalid-evm-pool | --networks FILE]
+//!      --stm-program-elf PATH | --state-machine purpose-built] [--listed-reader invalid-evm-pool | --networks FILE [--networks-overlay FILE]]
 //!     [--cgroup DIR] [--sim-guests DIR]
 //! rutent-standalone up RUN
 //! rutent-standalone down RUN
@@ -207,6 +207,10 @@ fn plan(run: &Run, flags: &[String]) -> Result<Plan, Failed> {
         Some(other) => return Err(format!("no listed reader {other}: invalid-evm-pool")),
     };
     let networks = take("--networks").map(absolute).transpose()?;
+    let networks_overlay = take("--networks-overlay").map(absolute).transpose()?;
+    if networks_overlay.is_some() && networks.is_none() {
+        return Err("--networks-overlay goes with --networks".to_owned());
+    }
     let cgroup = take("--cgroup").map(absolute).transpose()?;
     let sim_guests = take("--sim-guests").map(absolute).transpose()?;
     if let Some(flag) = values.keys().next() {
@@ -229,6 +233,7 @@ fn plan(run: &Run, flags: &[String]) -> Result<Plan, Failed> {
         key_store_container: container,
         listed_evm_reader,
         networks,
+        networks_overlay,
         cgroup,
         sim_guests,
     })

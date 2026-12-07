@@ -143,10 +143,9 @@ pub fn list_networks(run: &Run) -> Result<(), Failed> {
     if run.path(LISTED).exists() {
         return Ok(());
     }
-    let text = std::fs::read_to_string(path).map_err(|e| failed(path.display(), e))?;
-    networks::List::parse(&text)
+    networks::List::load(path, plan.networks_overlay.as_deref())
         .and_then(|list| list.resolved().map(|_| ()))
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+        .map_err(|e| e.to_string())?;
     let listings: Vec<Value> = serde_json::from_slice(
         &std::fs::read(run.path("networks.json")).map_err(|e| failed("networks.json", e))?,
     )
