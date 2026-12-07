@@ -105,8 +105,8 @@ fn handshake(deployment: &Deployment, who: &str) -> String {
 }
 
 /// The reader host sees Core's own address through the deployment's path (`T-030-07` (2), L8; the row review of #426,
-/// L1): each link from Core it accepted names the address and port it came from, and each is the very socket Core's
-/// core host recorded opening, address and port both. Every process of the standalone deployment is on one host, so
+/// L1): the first link from Core it accepted, made at the run's first start, names the address and port it came from, and
+/// is the very socket Core's core host recorded opening, address and port both. Every process of the standalone deployment is on one host, so
 /// the address alone would prove nothing; the port names Core's own socket, which nothing in between rewrote.
 fn first_link_from_core_is_a_socket_core_opened(deployment: &Deployment) {
     // Every link the reader host accepted from Core since the run's first start, which listed its networks. Only the first
