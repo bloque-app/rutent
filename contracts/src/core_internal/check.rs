@@ -468,6 +468,7 @@ impl Raise {
             | Difference::PairNotBuilt { .. }
             | Difference::HoldingNotRead { .. }
             | Difference::ReaderNotStarted { .. }
+            | Difference::ReaderStarted { .. }
             | Difference::AmbiguousMovement { .. } => false,
             Difference::PublicEnd {
                 found,

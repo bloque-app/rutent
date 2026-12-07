@@ -564,7 +564,7 @@ fn statement_about(
 }
 
 /// The citation table, in the order the engine reads it. `contracts/core-internal/README.md` lists it.
-pub static RELATIONS: [Relation; 125] = [
+pub static RELATIONS: [Relation; 126] = [
     Relation {
         name: "effect-permits-a-decided-action",
         spec: &["REQ-AUZ-1"],
@@ -4003,6 +4003,53 @@ pub static RELATIONS: [Relation; 125] = [
                 return Match::NotTarget;
             };
             let Difference::ReaderNotStarted { network, .. } = &raise.difference else {
+                return Match::NotTarget;
+            };
+            let What::Effect {
+                action:
+                    Action::ChangeCatalogue {
+                        change: CatalogueChange::ListPublicNetwork,
+                        public_network: Some(listed),
+                        ..
+                    },
+                ..
+            } = &v.what
+            else {
+                return Match::NotTarget;
+            };
+            judge(true, &[listed.network == *network])
+        },
+    },
+    Relation {
+        name: "raise-of-a-reader-started-cites-its-listing",
+        spec: &["REQ-CAT-22"],
+        quantifier: Quantifier::Exists,
+        refusal: "a network raised as started again cites only a listing of that network in this log",
+        fields: &[(
+            "network",
+            "a network started again cites a listing of its own network",
+        )],
+        // A network whose reader passed Core's start-up check again is raised on the listing its reader passed against
+        // (`T-030-17b`): each receipt it cites is a decided `list_public_network` effect naming that very network, so
+        // a raise can't rest on another network's listing or on an entry that lists nothing.
+        cites: |e, _| match &e.what {
+            What::Raise { raise }
+                if matches!(raise.difference, Difference::ReaderStarted { .. }) =>
+            {
+                raise
+                    .cites
+                    .iter()
+                    .enumerate()
+                    .map(|(i, receipt)| by_receipt(receipt, i))
+                    .collect()
+            }
+            _ => none(),
+        },
+        answers: |e, _, t, _| {
+            let (What::Raise { raise }, Some(v)) = (&e.what, verified(t)) else {
+                return Match::NotTarget;
+            };
+            let Difference::ReaderStarted { network, .. } = &raise.difference else {
                 return Match::NotTarget;
             };
             let What::Effect {

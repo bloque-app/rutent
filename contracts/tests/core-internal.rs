@@ -387,7 +387,7 @@ type SchemaRule = (
     &'static str,
 );
 
-const SCHEMA_RULES: [SchemaRule; 169] = [
+const SCHEMA_RULES: [SchemaRule; 170] = [
     (
         "grant-terms-for-no-effect",
         &[("/effects", "minItems")],
@@ -1062,6 +1062,11 @@ const SCHEMA_RULES: [SchemaRule; 169] = [
     ),
     (
         "raise-of-a-network-whose-reader-did-not-start-citing-nothing",
+        &[("/cites", "minItems")],
+        "a raise cites the entries it rests on, at least one, each once",
+    ),
+    (
+        "raise-of-a-network-whose-reader-started-again-citing-nothing",
         &[("/cites", "minItems")],
         "a raise cites the entries it rests on, at least one, each once",
     ),
@@ -4132,6 +4137,21 @@ fn raise_of_a_network_whose_reader_did_not_start_cites_its_listing() {
     for broken in ["missing", "network"] {
         assert_case_refused(&format!(
             "raise-of-a-reader-not-started-cites-its-listing--{broken}"
+        ));
+    }
+}
+
+// verifies: REQ-CAT-22, DEC-28
+#[test]
+fn raise_of_a_network_whose_reader_started_again_cites_its_listing() {
+    assert_accepted_by_both("raise-of-a-network-whose-reader-started-again");
+    // It cites at least one entry, as every raise but two kinds does.
+    assert_rejected("raise-of-a-network-whose-reader-started-again-citing-nothing");
+    // What it cites is a listing of its own network: never another network's, nor an entry that lists nothing.
+    assert_case("raise-of-a-reader-started-cites-its-listing--its-listing");
+    for broken in ["missing", "network"] {
+        assert_case_refused(&format!(
+            "raise-of-a-reader-started-cites-its-listing--{broken}"
         ));
     }
 }

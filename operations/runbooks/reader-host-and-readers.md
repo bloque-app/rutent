@@ -20,14 +20,19 @@ the operator's CA, and holds every answer to the listing (`DEC-28`).
 
 ## When the check runs
 
-On the core host, only at these two moments, so a reader that was down then stays not started until one comes again:
+On the core host, at these two moments, and then on the schedule's tick for a network that failed:
 
 1. When Core opens or reopens: **restart the core host** (`operations/runbooks/restart-and-reopen.md`).
 2. When a listing or a delisting of that network is decided and carried out.
+3. **On a tick, for a network whose reader failed its check for a reason waiting can cure** (the host unreachable, no
+   answer, not yet checked). Core asks again after 5 seconds, then after twice as long each time, to at most 15
+   minutes, one network per tick. The `rutent_reader_recheck_attempts_total{network}` counter and the host's standard
+   error name each attempt. A network whose listing breaks its rules, whose setting contradicts it, that names a host
+   with no address or another CA is not asked again: waiting changes none of them, so fix it and restart or decide the
+   listing again.
 
-Nothing re-checks on a tick, and the core host does not move the reader host's address live: Core's adapter can check
-again when a deployment moves its host setting (the scenarios' assembly does), but the core host calls it nowhere. A
-reader host that comes back while Core runs does not by itself start a network that failed its check.
+The core host does not move the reader host's address live. A reader host that comes back at the address the setting
+names starts its network on the next attempt, with no restart.
 
 ## A network that did not start
 
@@ -45,8 +50,10 @@ reader host that comes back while Core runs does not by itself start a network t
    whatever the reader says: the listing is the operator's statement of what the reader must be, so find out which of
    the two moved. A delisting of a network anything of Core's rests at is held (value resting there, a segment not yet
    final, a reversal owed, an open order whose route names it); it waits until none does.
-4. **Once the reader passes** (the host back, or the reader fixed), restart the core host, or decide the listing again.
-   The check then passes, the network is on the public list again, and its spell ends.
+4. **Once the reader passes** (the host back, or the reader fixed), wait for the next attempt (at most 15 minutes), or
+   restart the core host, or decide the listing again. The check then passes, Core records in the log that the reader
+   started (a raise citing the listing), the network is on the public list again, and its spell ends. If the log
+   cannot take that record, the network stays off the list and the next attempt records it.
 
 ## When the reader host or one reader fails while Core runs
 
@@ -77,6 +84,9 @@ readable the order closes on the public record (`unreadable_reader_settles_nothi
 
 | Drill | Where |
 |---|---|
+| A reader that comes up after Core checked it is listed on a tick with no restart, and the log says it started, citing the listing | `conformance/scenarios/tests/reader_adapter.rs`: `reader_that_comes_up_after_core_checked_it_is_listed_on_a_tick_without_a_restart` |
+| A reader that never comes up is asked at most once in each growing wait and raised once | the same file: `reader_that_never_comes_up_is_asked_again_at_most_once_in_each_growing_wait_and_raised_once` |
+| Where the log cannot take the started record, the network stays unlisted until it can, and is told once | the same file: `network_whose_started_raise_the_log_cannot_take_stays_unlisted_until_it_can` |
 | A network whose reader is unreachable does not start, nothing is routed to it, and it starts when the host is back (there by moving the host setting; on the core host, by a restart) | `conformance/scenarios/tests/reader_adapter.rs`: `network_whose_reader_is_unreachable_does_not_start_and_cannot_be_listed` |
 | It is raised once in its spell, citing its listing; a reader that passes ends the spell | the same file: `network_whose_reader_does_not_start_is_raised_once_in_its_spell_citing_its_listing` |
 | A listing whose reader fails its check is done, its network held off and raised | the same file: `listing_whose_reader_fails_its_check_is_done_but_its_network_is_held_off_and_raised` |

@@ -1666,6 +1666,28 @@ impl Core {
         rutent_core_orch::closing::readers::raise::listing_of(self.log.borrow().entries(), network)
     }
 
+    /// The raises that told the operator a listed network's reader started again, as the log holds them: the network
+    /// and the receipts each cites, in order (`T-030-17b`).
+    pub fn reader_started_raises(&self) -> Vec<(String, Vec<Receipt>)> {
+        self.log
+            .borrow()
+            .entries()
+            .iter()
+            .filter_map(|(_, e)| match e {
+                Entry::Verified(VerifiedEntry {
+                    what: What::Raise { raise },
+                    ..
+                }) => match &raise.difference {
+                    rutent_contracts::core_internal::Difference::ReaderStarted { network } => {
+                        Some((network.as_str().to_owned(), raise.cites.clone()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Every raise of a network whose reader didn't start, as the log holds it, in order: its network, why, and the
     /// receipts it cites (`T-020-60` (2)).
     pub fn reader_raises(

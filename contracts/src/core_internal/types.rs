@@ -2304,6 +2304,15 @@ pub enum Difference {
         /// The candidates, as the reader named them: at most the reader contract's number, and whether there were more.
         candidates: crate::reader::Ambiguous,
     },
+    /// A listed public network whose reader passed Core's start-up check again after it hadn't (`T-030-17b`; `REQ-CAT-22`,
+    /// `DEC-28`): the network is on the catalogue's public list again and customers can reach it. Core writes it, citing
+    /// the listing its reader passed against, **before** the network is served again, so a network relisted is never
+    /// without a durable trace; its time is the entry's, by Core's clock. It moves nothing (ADR-0009)
+    /// (`raise-of-a-reader-started-cites-its-listing`).
+    ReaderStarted {
+        /// The network, as its listing names it.
+        network: Id,
+    },
     /// A material change in a provider's p99 settlement time (`REQ-ORD-6`).
     SettlementTime {
         /// The provider.
