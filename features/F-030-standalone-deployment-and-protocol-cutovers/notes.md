@@ -1987,4 +1987,5 @@ the log at each start, and the restart test holds the log and its copies byte fo
 running deployment: `up` lists the file's networks once, and a restart lists nothing. The tests do not claim otherwise; a
 listing on a running deployment is the operator's own `list_public_network` through Core's operator interface, which Core's
 tests cover (`T-020-49`). The reader host's own-address check and its port probe are one test (`reader_host.rs`), so no
-order among the file's tests matters: the probe with Core's own certificate logs a link Core never opened.
+order among the file's tests matters: the check reads the log's first link, Core's own, made at the run's first start; a test
+that probes the host with Core's certificate (rotation, the port test) logs a later link Core never opened.

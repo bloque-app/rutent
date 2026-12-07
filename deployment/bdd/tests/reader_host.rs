@@ -108,7 +108,7 @@ fn handshake(deployment: &Deployment, who: &str) -> String {
 /// L1): each link from Core it accepted names the address and port it came from, and each is the very socket Core's
 /// core host recorded opening, address and port both. Every process of the standalone deployment is on one host, so
 /// the address alone would prove nothing; the port names Core's own socket, which nothing in between rewrote.
-fn every_link_from_core_is_a_socket_core_opened(deployment: &Deployment) {
+fn first_link_from_core_is_a_socket_core_opened(deployment: &Deployment) {
     // Every link the reader host accepted from Core since the run's first start, which listed its networks. Only the first
     // is Core's own: a test that probes the host with Core's certificate logs another that Core never opened, so the check
     // reads the first and holds in any order of the file's tests.
@@ -147,8 +147,8 @@ fn every_link_from_core_is_a_socket_core_opened(deployment: &Deployment) {
 fn reader_hosts_port_answers_cores_network_and_refuses_any_other() {
     let deployment = Deployment::listed_from_env();
     deployment.up();
-    // First, the reader host sees Core's own address, and only what Core opened (before any probe of this test).
-    every_link_from_core_is_a_socket_core_opened(&deployment);
+    // First, the reader host sees Core's own address (its first link).
+    first_link_from_core_is_a_socket_core_opened(&deployment);
     let told = deployment.networks_told();
     let evm = told
         .iter()
