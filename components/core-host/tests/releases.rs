@@ -140,7 +140,19 @@ fn serve_admitting<T: Send + 'static>(
     deployment: &Deployment,
     calls: impl FnOnce(std::net::SocketAddr) -> T + Send + 'static,
 ) -> T {
-    use rutent_core_host::transport::{Admission, Limits, Served, Transport, TransportTls, serve};
+    use rutent_core_host::transport::Served;
+    let (answer, served) = serve_until_ended_or_stopped(host, deployment, calls);
+    assert_eq!(served, Served::Ended);
+    answer
+}
+
+/// As [`serve_admitting`], and says how the serving ended: a host whose store failed stops, and answers nothing more.
+fn serve_until_ended_or_stopped<T: Send + 'static>(
+    host: &mut CoreHost,
+    deployment: &Deployment,
+    calls: impl FnOnce(std::net::SocketAddr) -> T + Send + 'static,
+) -> (T, rutent_core_host::transport::Served) {
+    use rutent_core_host::transport::{Admission, Limits, Transport, TransportTls, serve};
     let settings = deployment.settings();
     let tls = TransportTls::from_settings(&settings).expect("the transport's TLS");
     let (transport, asked) = Transport::start_admitting(
@@ -153,9 +165,8 @@ fn serve_admitting<T: Send + 'static>(
     let address = transport.address();
     let caller = std::thread::spawn(move || calls(address));
     let served = serve(host, &asked, || caller.is_finished());
-    assert_eq!(served, Served::Ended);
     drop(transport);
-    caller.join().expect("the calls ran")
+    (caller.join().expect("the calls ran"), served)
 }
 
 /// The transport's early refusal and policy disagree, and policy's decision wins (the milestone reviewer's L3): a
@@ -319,9 +330,80 @@ fn each_admission_reaches_the_log_before_the_platform_admits() {
     }
 }
 
-// The rule that an admission whose effect has no result is held at start is held by `releases`'s own test
-// (`admission_whose_effect_has_no_result_is_held_at_start`, `src/releases.rs`): a crash between an effect and its result
-// can't be planted from outside the host.
+/// An admission cut off between its effect and its result is held at the next start, and the operator reads why
+/// (`T-033-01`). The cut is made through the log's own store: its sync fails on the admission's effect, so the host
+/// stops with the effect on the disk and no result after it. The rule itself is `releases`'s own test
+/// (`admission_whose_effect_has_no_result_is_held_at_start`, `src/releases.rs`).
+// verifies: NFR-6
+#[test]
+fn admission_cut_off_after_its_effect_is_held_at_the_next_start_and_the_line_says_why() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let deployment = deployment("release-cut-off");
+    let settings = deployment.settings();
+    // Once armed, the log's syncs are counted: the admission's decision is the first, its effect the second.
+    let armed = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&armed);
+    let sync: rutent_core_audit::log::store::Syncer =
+        Arc::new(
+            move |file: &std::fs::File| match counted.load(Ordering::SeqCst) {
+                0 => file.sync_all(),
+                2 => {
+                    counted.store(3, Ordering::SeqCst);
+                    Err(std::io::Error::other("the disk failed the sync"))
+                }
+                n => {
+                    counted.store(n + 1, Ordering::SeqCst);
+                    file.sync_all()
+                }
+            },
+        );
+    {
+        let mut host = CoreHost::start_syncing(&settings, sync).expect("the host starts");
+        let (root, operator) = (
+            deployment.root(),
+            deployment.caller("operator-login", Under::Accepted),
+        );
+        let (sandboxed, outside) = (b"sandboxed part".to_vec(), b"outside part".to_vec());
+        let here = serde_json::to_value(host.deployment()).unwrap();
+        armed.store(1, Ordering::SeqCst);
+        let (_, served) = serve_until_ended_or_stopped(&mut host, &deployment, move |at| {
+            let body = admission(
+                &assertion_for(&here, &sandboxed, &outside),
+                &sandboxed,
+                &outside,
+            );
+            https(at, &root, &operator, "admit_release", &body)
+        });
+        assert!(
+            matches!(served, rutent_core_host::transport::Served::Stopped(_)),
+            "{served:?}"
+        );
+        assert!(host.stopped().is_some(), "the failed sync stopped the host");
+    }
+    let host = CoreHost::start(&settings).expect("the host starts again");
+    assert_eq!(host.stopped(), None);
+    // What the disk holds: the decision and the effect, whose write reached the file, and no result after it.
+    let trace = trace(&host);
+    assert!(
+        trace.last().is_some_and(|last| last == "effect")
+            && !trace.iter().any(|t| t.starts_with("result")),
+        "{trace:?}"
+    );
+    let held = host.release_hold_notes();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert!(
+        held[0].starts_with(
+            "the core host holds acme-co's release 1.4.2 until the operator admits it again: "
+        ),
+        "{held:?}"
+    );
+    assert!(
+        held[0].ends_with("its last admission was cut off before it had a result"),
+        "{held:?}"
+    );
+}
 
 /// The fixture's assertion made for `deployment`: its envelope naming that deployment's name and operator key, under the
 /// protocol version in force.

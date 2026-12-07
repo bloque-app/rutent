@@ -15,6 +15,10 @@ log, its copy, the evidence store and its copy byte for byte as they were.
 - **Killing it outright is safe.** The supervisor clears nothing, and the next start rebuilds from the log
   (`core_host_restarted_rebuilds_its_state_from_the_log_and_leaves_the_log_and_its_copies_unchanged`, on the
   deployment).
+- **After a kill, the platform's releases are held until the operator confirms them.** A start after a kill does not
+  put a provider's releases back in force by itself: the start prints the `the platform holds <provider>'s releases
+  [...] until the operator confirms them` line (below) and each release waits for `change_release` with `confirm`.
+  Read that line after every kill and confirm each release, or the provider's module is not in force.
 - A copy file that failed a write stays failed until the host restarts: that is what the `LogCopyBehind` and
   `EvidenceCopyBehind` alerts ask for. Restart it once the copy's volume is healthy, and read the alert clear.
 - A change to `operator_ca.intermediates` (a withdrawn intermediate) is in force from the next start: restart at once.
@@ -79,7 +83,7 @@ admission takes effect only on a permitted decision. A release that needs accept
 | A restarted host admits again every accepted release in the order accepted | `components/core-host/tests/joined.rs`: `restarted_core_host_admits_again_every_accepted_release_in_the_order_accepted` |
 | A withdrawn, or an exploited, release is not admitted again | the same file: `a_withdrawn_release_is_not_readmitted_after_a_restart`, `release_declared_exploited_is_not_admitted_again_at_start` |
 | An older accepted version re-admitted is not in force; a promoted release stays in force; a rolled-back one leaves the one in force | the same file |
-| A stored release whose bytes changed is held, and named to the operator at start; each reason a release is held reads apart | the same file: `stored_release_whose_bytes_changed_is_held_at_start`; `components/core-host/src/releases.rs`: `each_reason_a_release_is_held_is_named_apart_for_the_operator`. A release held for an interrupted admission has no drill yet: the log it needs can only be built by cutting an admission off between its effect and its result |
+| A stored release whose bytes changed is held, and named to the operator at start; each reason a release is held reads apart | the same file: `stored_release_whose_bytes_changed_is_held_at_start`; `components/core-host/src/releases.rs`: `each_reason_a_release_is_held_is_named_apart_for_the_operator`. An admission cut off between its effect and its result is held at the next start, and the line says so: `components/core-host/tests/releases.rs`: `admission_cut_off_after_its_effect_is_held_at_the_next_start_and_the_line_says_why` (the log's sync fails on the effect, so the host stops with no result after it) |
 
 The release drills run against the core host; the release store is not yet exercised on the deployment, which runs no
 admitted release until `T-030-02`'s order paths.
