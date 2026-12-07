@@ -734,6 +734,19 @@ pub struct Behaviour {
     /// only when set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reports: Option<String>,
+    /// On a status question: answers with proof of the withdrawal asked about instead of its result (`T-030-21`):
+    /// the reserve's own signed arrival notice, or its signed failure. Written only when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_proof: Option<StatusProof>,
+}
+
+/// The proof of a withdrawal a simulated reserve gives to a status question (`T-030-21`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusProof {
+    /// Its signed arrival notice, whole, as it made it.
+    Arrived(serde_json::Value),
+    /// Its signed failure of the withdrawal.
+    Failed,
 }
 
 impl Behaviour {
@@ -1045,14 +1058,18 @@ impl Simulated {
             // The provider states what its books hold now, when it is asked: the result it nests, and each piece of evidence
             // in it, are made at the question's time, Core's clock when it asked (`F-024`, `T-020-48`'s review, S4), not at
             // the stand-ins' fixed time, which is before any move a scenario makes.
-            let outcome = match self.provider.status(&q.about) {
-                Some(result) => {
+            let outcome = match (&behaviour.status_proof, self.provider.status(&q.about)) {
+                (Some(StatusProof::Arrived(notice)), _) => {
+                    json!({ "status": "arrived", "notice": notice })
+                }
+                (Some(StatusProof::Failed), _) => json!({ "status": "failed" }),
+                (None, Some(result)) => {
                     let mut stated =
                         serde_json::to_value(result.statement()).expect("a result serialises");
                     made_now(&mut stated, &operation.made_at);
                     json!({ "status": "answered", "result": stated })
                 }
-                None => json!({ "status": "not_known" }),
+                (None, None) => json!({ "status": "not_known" }),
             };
             let body = json!({
                 "kind": "status_query",

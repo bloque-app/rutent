@@ -1422,9 +1422,7 @@ impl Duties for Jobs<'_> {
 
     fn ask_status_again(&mut self, unknown: &Unknown) -> StatusTried {
         let started = self.ports.intake().started(&unknown.order).cloned();
-        let placed = started
-            .as_ref()
-            .and_then(|s| s.placed(&unknown.segment));
+        let placed = started.as_ref().and_then(|s| s.placed(&unknown.segment));
         let Some(placed) = placed else {
             return StatusTried {
                 unknown: unknown.clone(),

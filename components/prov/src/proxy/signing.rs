@@ -24,8 +24,9 @@
 use ed25519_dalek::{Signer, SigningKey};
 use rutent_contracts::module_interface::SecretValue;
 use rutent_contracts::provider_role::{
-    Deployment, HOLD_SHAPE, INNER_SEGMENTS_SHAPE, JUDGEMENT_SHAPE, Operation, PublicKey,
-    RESULT_SHAPE, REVERSAL_CONFIRMATION_SHAPE, ResultBody, Statement, TERMS_SHAPE, signing_input,
+    ARRIVAL_NOTICE_SHAPE, Deployment, HOLD_SHAPE, INNER_SEGMENTS_SHAPE, JUDGEMENT_SHAPE, Operation,
+    PublicKey, RESULT_SHAPE, REVERSAL_CONFIRMATION_SHAPE, ResultBody, Statement, TERMS_SHAPE,
+    signing_input,
 };
 use rutent_contracts::router_api::Timestamp;
 use serde_json::Value;
@@ -197,6 +198,9 @@ impl<'a> Asked<'a> {
             // A provider's record of a private node, in answer to the question of that node's record alone
             // (provider-role 4.0.0, `T-020-58`).
             INNER_SEGMENTS_SHAPE => return self.asks_an_inner_segments_record(body),
+            // A reserve's own arrival notice, in answer to a status question about a withdrawal it was handed: the proof
+            // the withdrawal completed, which Core hands to its arrivals unchanged (provider-role 6.0.0, `T-030-21`).
+            ARRIVAL_NOTICE_SHAPE => return self.asks_an_arrival_notice(body),
             _ => return Err(SigningError::NestedOfAnotherShape),
         };
         // In answer to a status question, a statement the provider's own result nests is judged against the operation
@@ -210,6 +214,25 @@ impl<'a> Asked<'a> {
                 let (asked, answered) = (target.get(*field), body.get(*field));
                 asked.is_some() && asked == answered
             });
+        if asked {
+            Ok(())
+        } else {
+            Err(SigningError::NestedNotAsked)
+        }
+    }
+
+    /// Whether `body`, an arrival notice the provider nested, answers a status question about a withdrawal: the
+    /// question's `about` is carried out as a withdrawal, and the notice names the withdrawal's own outer node, the
+    /// reserve's, so a notice of another node is never signed in its name here. What arrived, and for whom, is Core's
+    /// to judge from the notice (`REQ-ORD-14`).
+    fn asks_an_arrival_notice(&self, body: &Value) -> Result<(), SigningError> {
+        let Some((about, _)) = &self.about else {
+            return Err(SigningError::NestedNotAsked);
+        };
+        let asked = self.operation.get("kind").and_then(Value::as_str) == Some("status_query")
+            && about.get("kind").and_then(Value::as_str) == Some("withdrawal")
+            && about.get("origin").is_some()
+            && about.get("origin") == body.get("node");
         if asked {
             Ok(())
         } else {
