@@ -25,6 +25,9 @@ pub enum LeftOutReason {
     NoHoldingAccount(String),
     /// The operator has set no evidence floor for the tuple (`REQ-ORD-39`).
     NoEvidenceFloor,
+    /// A reserve's withdrawal whose provider doesn't declare `status_query` tracking: no order started on it could learn
+    /// that its withdrawal finished, so none is routed (`REQ-ORD-40`, `T-030-21`).
+    NoStatusQueryTracking,
     /// The provider's declared evidence grade is below the tuple's floor, or it declares none (`REQ-ORD-39`).
     BelowEvidenceFloor {
         /// The floor: the weakest grade allowed.
@@ -173,6 +176,19 @@ impl Catalogue {
                     return Err(LeftOutReason::NoHoldingAccount(node.clone()));
                 }
             }
+        }
+        // A route starts when its reserve proves the withdrawal, which Core learns by asking the reserve's status
+        // (`REQ-ORD-40`, `T-030-21`): a reserve that doesn't declare `status_query` tracking starts none.
+        if matches!(
+            (&tuple.origin, &tuple.destination),
+            (Endpoint::Outer(_), Endpoint::Inner(_))
+        ) && !self.joined.get(provider).is_some_and(|j| {
+            j.advertisement
+                .declarations
+                .tracking
+                .contains(&rutent_contracts::provider_role::Tracking::StatusQuery)
+        }) {
+            return Err(LeftOutReason::NoStatusQueryTracking);
         }
         let floor = *self
             .floors

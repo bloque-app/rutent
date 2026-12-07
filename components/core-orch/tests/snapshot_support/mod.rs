@@ -184,6 +184,11 @@ pub fn reserve(provider: &str, publisher: &str) -> Advertisement {
     ad.statement.publisher = publisher.into();
     let mut value = serde_json::to_value(&ad.statement).unwrap();
     value["offers"]["reserve"]["declaration"]["maker"] = provider.into();
+    // A reserve starts a route only if it declares a status query: Core learns of its withdrawal by asking (`T-030-21`).
+    let tracking = value["declarations"]["tracking"].as_array_mut().unwrap();
+    if !tracking.iter().any(|t| t == "status_query") {
+        tracking.push("status_query".into());
+    }
     serde_json::from_value(value).unwrap()
 }
 
