@@ -2352,6 +2352,7 @@ version = "0.0.0"
 dependencies = [
  "ed25519-dalek",
  "libc",
+ "ring",
  "rustls",
  "rutent-contracts",
  "rutent-prov",
