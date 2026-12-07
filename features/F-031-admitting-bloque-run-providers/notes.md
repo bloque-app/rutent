@@ -135,16 +135,20 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
   blocks ahead between two questions restarts the window from the new head, which then fills again a budget at a time
   (`window_filling` meanwhile). A refresh is bounded in time as well as in blocks: `read::READ_TIME` (4 s, under the host's 10 s
   hang limit) for one a question starts, with every call the node makes capped to what is left of it
-  (`Node::bound`), and `IDLE_READ_TIME` (1 s) for the one the reader runs every 8 s (`Settings::refresh_every`) while no
-  question is asked, so a long pause never leaves the window more than a refresh's reach behind. What is not read in
+  (`Node::bound`), and `IDLE_READ_TIME` (1 s) for each slice the reader runs while no question is asked: the first at once at
+  start, then every 8 s (`Settings::refresh_every`) once the window is full and current, and **back to back** while it is
+  not and the last slice added blocks (the loop looks at the wire between slices, so a question waits at most one slice).
+  A slice that adds nothing or fails waits the 8 s, so a client that gives no blocks is not asked in a tight loop. What is not read in
   time is read by the next refresh. Until the window is full and reaches the head, a no-report search that finds
   nothing, **or finds one transfer**, is `window_filling`: a unique match among the blocks read could hide an identical
-  second one in the part not yet read. (A reported transaction needs no full window: it lies in one block, and is found
-  or not in what is held.) The blocks read while the head runs ahead of a refresh form a run of their own beside the old
+  second one in the part not yet read; answering it at once would be a wrong answer given if a later block made it
+  ambiguous, and a "window partial" flag would only hand that risk to the caller (engineer's ruling, 2026-12-07), so
+  this is not a gap. Several matches are `ambiguous` at once. (A reported transaction needs no full window: it lies in
+  one block, and is found or not in what is held, so it answers at once from a partial window.) The blocks read while the head runs ahead of a refresh form a run of their own beside the old
   window, extended down until it meets it and then joined, so none read is thrown away. **Cold-start arithmetic to
   check live:** a block costs three round trips (version, block, events); at about 1 s a call, a 4 s question reads
-  about one block, so a cold window of 200 would take on the order of 200 questions, or an hour of idle refreshes, to
-  fill before the first "no movement". The **measured time per block** against the chain's one block every 6 s decides
+  about one block, so a cold window of 200 would take on the order of 200 questions to fill before the first "no
+  movement", and about 200 blocks at the measured pace of idle slices now (back to back, not an hour of 1 s in 8 s). The **measured time per block** against the chain's one block every 6 s decides
   `REFRESH_EVERY` and `IDLE_READ_TIME`: the reader must read faster than the head moves with room to spare, or the window
   never catches it, and then the fix is fewer round trips (one `chainHead` follow), not a longer bound. `LightNode`'s cap
   on calls (`Node::bound`) has no test beyond the fake that records it; the live run exercises it. The question's own

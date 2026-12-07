@@ -816,9 +816,9 @@ fn a_refresh_ends_within_its_time_and_keeps_what_it_read() {
     assert!(is_final(&status_of(110, &mut chain, &mut node)));
 }
 
-// verifies: DEC-28
-#[test]
-fn an_idle_reader_reads_new_blocks_on_its_timer() {
+/// Serves `node` over a fed wire with no question asked, its idle refresh every `refresh_every`, until `wanted` blocks
+/// were read or ten seconds passed; the number read.
+fn idle_blocks_read(node: Fake, refresh_every: std::time::Duration, wanted: usize) -> usize {
     use rutent_contracts::provider_role::NoDetail;
     use rutent_contracts::reader::{GenesisHash, NetworkIdentity, TrustRule};
     use rutent_contracts::router_api::Version;
@@ -842,7 +842,6 @@ fn an_idle_reader_reads_new_blocks_on_its_timer() {
         }
     }
 
-    let node = chain(0, 30);
     let seen = node.seen.clone();
     let genesis = Node::genesis_hash(&mut chain(0, 0)).unwrap();
     let mut first = Vec::new();
@@ -864,7 +863,7 @@ fn an_idle_reader_reads_new_blocks_on_its_timer() {
     let pins = pins::parse(pins::PINS).unwrap();
     let now = pins.iter().filter_map(|p| p.checkpoint_at).max().unwrap() + 86_400;
     let settings = Settings {
-        refresh_every: std::time::Duration::from_millis(20),
+        refresh_every,
         ..Settings::new(Some(now))
     };
     let (feed, input) = std::sync::mpsc::channel();
@@ -880,15 +879,28 @@ fn an_idle_reader_reads_new_blocks_on_its_timer() {
     feed.send(first).unwrap();
     // No question is asked, and the blocks are read all the same.
     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while seen.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < until {
+    while seen.load(Ordering::SeqCst) < wanted && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     drop(feed);
     served.join().unwrap().unwrap();
-    assert!(
-        seen.load(Ordering::SeqCst) > 0,
-        "no block was read while idle"
-    );
+    seen.load(Ordering::SeqCst)
+}
+
+// verifies: DEC-28
+#[test]
+fn an_idle_reader_reads_new_blocks_on_its_timer() {
+    let read = idle_blocks_read(chain(0, 30), std::time::Duration::from_millis(20), 1);
+    assert!(read > 0, "no block was read while idle");
+}
+
+// verifies: DEC-28
+#[test]
+fn an_idle_reader_with_a_window_to_fill_fills_it_back_to_back_not_on_its_timer() {
+    // The timer is an hour: only the first slice runs on it. A window of 200 over a budget of 50 a slice is full
+    // only if the slices follow one another.
+    let read = idle_blocks_read(chain(0, 250), std::time::Duration::from_secs(3600), 200);
+    assert!(read >= 200, "only {read} blocks were read while idle");
 }
 
 // verifies: DEC-28
