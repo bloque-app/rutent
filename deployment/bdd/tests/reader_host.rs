@@ -105,7 +105,7 @@ fn handshake(deployment: &Deployment, who: &str) -> String {
 }
 
 /// The reader host's port answers Core's network and refuses any other (`T-030-07` (2), R-SLOT): Core's link, opened
-/// when the operator lists the run's EVM reader, reaches it, and so does a handshake with Core's own link certificate,
+/// when its networks were listed at the run's first start, reaches it, and so does a handshake with Core's own link certificate,
 /// the probe's control. A handshake with no certificate, with a caller's under another root, or with the operator's
 /// own caller certificate under the run's CA is refused: the host answers Core's link alone. The network rule in front
 /// of the port is the infrastructure's (`T-030-12`).
@@ -152,8 +152,10 @@ fn reader_hosts_port_answers_cores_network_and_refuses_any_other() {
 fn reader_host_sees_cores_own_address_through_the_deployments_path() {
     let deployment = Deployment::listed_from_env();
     deployment.up();
-    // Every link the reader host accepted from Core since the run's first start, which listed its networks: this test's
-    // own run takes no other test's probe with Core's certificate (those run on the test deployment).
+    // Every link the reader host accepted from Core since the run's first start, which listed its networks. This test must
+    // run BEFORE the port test, which probes the host with Core's own certificate on this same run and so logs a link from
+    // Core that Core never opened: the file's tests run in name order, and `reader_host_sees_...` sorts before
+    // `reader_hosts_port_...` (`_` before `s`), which is all that guards it.
     let links = deployment.links_from_core();
     assert!(!links.is_empty(), "Core's link reached the reader host");
     let opened: Vec<String> = deployment
