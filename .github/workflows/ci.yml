@@ -722,7 +722,7 @@ jobs:
   # fails unless each one succeeded (a skipped or cancelled one fails it too), so that check still gates all of them.
   ci:
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft || !startsWith(github.head_ref, 'm'))
-    needs: [fmt, lint, docs, build, test, jail, evidence, seeded, fuzz, live-resolvers, kreivo, store]
+    needs: [fmt, lint, docs, build, test, jail, evidence, seeded, fuzz, live-resolvers, kreivo, store, deployment-settings]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -810,6 +810,7 @@ jobs:
   deployment-settings:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft || !startsWith(github.head_ref, 'm')
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
