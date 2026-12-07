@@ -109,9 +109,9 @@ fn handshake(deployment: &Deployment, who: &str) -> String {
 /// core host recorded opening, address and port both. Every process of the standalone deployment is on one host, so
 /// the address alone would prove nothing; the port names Core's own socket, which nothing in between rewrote.
 fn every_link_from_core_is_a_socket_core_opened(deployment: &Deployment) {
-    // Every link the reader host accepted from Core since the run's first start, which listed its networks. It is checked
-    // by the port test below BEFORE that test probes the host with Core's own certificate, which logs a link from Core that
-    // Core never opened: one test, in sequence, so no ordering of the file's tests matters.
+    // Every link the reader host accepted from Core since the run's first start, which listed its networks. Only the first
+    // is Core's own: a test that probes the host with Core's certificate logs another that Core never opened, so the check
+    // reads the first and holds in any order of the file's tests.
     let links = deployment.links_from_core();
     assert!(!links.is_empty(), "Core's link reached the reader host");
     let opened: Vec<String> = deployment
@@ -126,11 +126,15 @@ fn every_link_from_core_is_a_socket_core_opened(deployment: &Deployment) {
                 .is_some_and(|(_, port)| port.parse::<u16>().is_ok()),
             "an address and its port: {link}"
         );
-        assert!(
-            opened.contains(link),
-            "{link} is a socket Core opened: {opened:?}"
-        );
     }
+    // The log is append-only and chronological: Core's link, made at the run's first start, is the first one, whatever
+    // tests ran since. Later ones may be a test's own probe with Core's certificate (rotation, the port test), which
+    // Core never opened.
+    assert!(
+        opened.contains(&links[0]),
+        "{} is a socket Core opened: {opened:?}",
+        links[0]
+    );
 }
 
 /// The reader host's port answers Core's network and refuses any other (`T-030-07` (2), R-SLOT): Core's link, opened
