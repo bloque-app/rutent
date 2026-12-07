@@ -82,3 +82,24 @@ fn an_unknown_profile_is_refused_at_read_and_never_falls_back_to_test() {
     std::fs::write(&path, deployment.settings.to_string()).expect("the settings file");
     assert!(Settings::read(&path).is_err());
 }
+
+// verifies: DEC-28
+#[test]
+fn the_extra_ca_is_read_after_the_roots_and_an_unreadable_one_refuses_the_start() {
+    let mut deployment = Deployment::new("profile-extra-ca");
+    deployment.settings["platform"]["profile"] = json!("test");
+    let extra = deployment.dir.join("extra-ca.pem");
+    std::fs::write(&extra, "-----EXTRA-----\n").expect("the extra CA");
+    deployment.settings["platform"]["extra_ca"] = json!(extra);
+    let roots = std::fs::read(deployment.dir.join("ca.pem")).expect("the roots");
+    let settings = deployment.settings();
+    let trusted = rutent_core_host::platform::egress_roots(&settings.platform).expect("both read");
+    assert!(trusted.starts_with(&roots), "the roots come first");
+    assert!(
+        String::from_utf8_lossy(&trusted).ends_with("-----EXTRA-----\n"),
+        "the extra CA after them"
+    );
+    deployment.settings["platform"]["extra_ca"] = json!(deployment.dir.join("missing.pem"));
+    let why = refused_with(&deployment);
+    assert!(why.contains("missing.pem"), "{why}");
+}
