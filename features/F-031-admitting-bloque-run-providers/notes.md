@@ -295,7 +295,7 @@ The module lives outside this repository (`DEC-23`); this repository records its
 - **The records live in the reserve.** One per customer and asset: the account the deposit goes to, who set it and for
   whom (`REQ-AUZ-9`). They are kept with the reserve's own books, so a restart forgets none. A backend that keeps
   nothing between runs leaves the reserve naming none after a restart, until each is set again; the deposit goes to its
-  holder meanwhile (`T-020-50`'s filing rule, resolved through `REQ-ORD-24`). The reserve gives no signal of that
+  holder meanwhile (`T-020-50`'s filing rule: `REQ-ORD-24` is about resolving a destination at acceptance, not this fallback). The reserve gives no signal of that
   today: the module should report at start how many records it loaded, so an operator sees a backend that forgot them
   (a Low of the review of `T-031-01`, left to the module's next change).
 - **Who may set one.** Only an identity the reserve was told is the integrator's or the operator's. The record's setter
