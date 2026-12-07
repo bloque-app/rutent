@@ -1607,6 +1607,7 @@ dependencies = [
  "ed25519-dalek",
  "libc",
  "rcgen",
+ "ring",
  "rustls",
  "rutent-conformance",
  "rutent-contracts",
