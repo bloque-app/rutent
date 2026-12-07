@@ -30,6 +30,16 @@ pub const SIM_PROVIDERS: [(&str, &str, &str); 2] = [
 ];
 /// The path under [`MOUNT`] of the readers' keys.
 pub const READER_KEYS: &str = "rutent/readers/keys";
+/// The simulated reserve's network, which the sim chain keeps and a test run's reader reads (`T-030-02`).
+pub const SIM_NETWORK: &str = "sim-reserve-a-bank";
+/// The simulated reader's name.
+pub const SIM_READER: &str = "sim-reader";
+/// The public-looking address (TEST-NET-3, RFC 5737, which routes nowhere) the simulated network's peer is named by: the
+/// egress layer holds a light client's peer to a public address, and the reader host's test-profile dialer maps this one
+/// to the sim chain's own.
+pub const SIM_PEER_PUBLIC: &str = "203.0.113.7";
+/// The network's p2p port, which the reader's rule names.
+pub const SIM_PEER_PORT: u16 = 30333;
 /// The EVM reader a CI run lists (`T-030-07`, `--listed-reader invalid-evm-pool`): `T-031-03`'s reader, its name.
 pub const EVM_READER: &str = "evm-reader";
 /// The network it reads, which Core lists.
@@ -311,16 +321,16 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     // The reader host: with no reader, but on a CI run (`--listed-reader invalid-evm-pool`, `T-030-07`) T-031-03's EVM
     // reader at a pool that never resolves, its statement key's seed kept for the key store to hold under the readers'
     // path, and the listing the harness asks Core for.
-    let (readers, reader_listing) = if plan.listed_evm_reader {
+    let mut readers: Vec<Value> = Vec::new();
+    let mut reader_listing = None;
+    let mut seeds = serde_json::Map::new();
+    if plan.listed_evm_reader {
         let seed = base64url(&random::<32>()?);
         let statement_key = public_key(&seed)?;
-        write_secret(
-            &run.path("secrets/reader-seeds.json"),
-            json!({ EVM_READER: seed }).to_string().as_bytes(),
-        )?;
+        seeds.insert(EVM_READER.to_owned(), json!(seed));
         let identity = json!({ "kind": "chain_id", "id": "424242" });
         let trust = json!({ "rule": "rpc_pool", "quorum": 2, "endpoints": INVALID_POOL });
-        let reader = json!({
+        readers.push(json!({
             "name": EVM_READER,
             "network": EVM_NETWORK,
             "version": "0.1.0",
@@ -329,8 +339,8 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             "program": plan.bin.join("rutent-evm-reader"),
             "args": ["--confirmations", "2"],
             "statement_key": statement_key,
-        });
-        let listing = json!({
+        }));
+        reader_listing = Some(json!({
             "network": EVM_NETWORK,
             "listing": {
                 "identity": identity,
@@ -343,14 +353,63 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 "version": "0.1.0",
                 "trust": trust,
             },
+        }));
+    }
+    // The simulated network's reader (`T-030-02`, a test run's alone): the simulated reader in light-client mode, reading
+    // the network at the public-looking address the reader host's test-profile dialer maps to the sim chain's peer.
+    let mut sim_reader_listing = None;
+    let mut host_profile = json!({});
+    if let Some(sim) = &plan.sim_reader {
+        let seed = base64url(&random::<32>()?);
+        let statement_key = public_key(&seed)?;
+        seeds.insert(SIM_READER.to_owned(), json!(seed));
+        let genesis = format!(
+            "0x{}",
+            crate::util::sha256(format!("rutent-sim-genesis/{SIM_NETWORK}").as_bytes())
+        );
+        let identity = json!({ "kind": "genesis_hash", "hash": genesis });
+        let trust = json!({ "rule": "light_client" });
+        readers.push(json!({
+            "name": SIM_READER,
+            "network": SIM_NETWORK,
+            "version": "0.1.0",
+            "identity": identity,
+            "trust": trust,
+            "program": sim.program,
+            "args": ["light-client", "--peer", format!("{SIM_PEER_PUBLIC}:p2p:{SIM_PEER_PORT}")],
+            "statement_key": statement_key,
+            "light_client": {
+                "ports": [{ "protocol": "p2p", "port": SIM_PEER_PORT }],
+                "max_connections": 2,
+            },
+        }));
+        sim_reader_listing = Some(json!({
+            "network": SIM_NETWORK,
+            "listing": {
+                "identity": identity,
+                "endpoint": { "host_setting": READER_HOST_SETTING, "reader": SIM_READER },
+                "reader": {
+                    "ca": { "algorithm": "sha-256", "value": crate::util::sha256(root.certificate.der()) },
+                    "subject_name": READER_SUBJECT,
+                    "statement_key": statement_key,
+                },
+                "version": "0.1.0",
+                "trust": trust,
+            },
+        }));
+        // The one setting every host with a test-only power checks, and the one address it maps, exactly.
+        host_profile = json!({
+            "profile": "test",
+            "sim_dial": [{ "address": format!("{SIM_PEER_PUBLIC}:{SIM_PEER_PORT}"), "to": sim.chain_peer }],
         });
-        (vec![reader], Some(listing))
-    } else {
-        (Vec::new(), None)
-    };
-    write(
-        &run.path("reader-host.json"),
-        json!({
+    }
+    if !seeds.is_empty() {
+        write_secret(
+            &run.path("secrets/reader-seeds.json"),
+            Value::Object(seeds).to_string().as_bytes(),
+        )?;
+    }
+    let mut reader_host = json!({
             "deployment": { "name": plan.name, "operator_key": operator_key },
             "protocol_version": PROTOCOL_VERSION,
             // The task's memory: room for each listed reader at its bound, and the host's own share (`T-030-07` (3));
@@ -360,9 +419,12 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 "host_bytes": READER_HOST_OWN,
             },
             "readers": readers,
-        })
-        .to_string(),
-    )?;
+    });
+    // A test run's profile and its one mapped address (`T-030-02`); a production-profile run has neither.
+    if let (Some(config), Some(extra)) = (reader_host.as_object_mut(), host_profile.as_object()) {
+        config.extend(extra.clone());
+    }
+    write(&run.path("reader-host.json"), reader_host.to_string())?;
 
     let state_machine = match &plan.state_machine {
         StateMachine::Vos {
@@ -561,6 +623,10 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     let mut harness = harness;
     if let Some(listing) = reader_listing {
         harness["reader_listing"] = listing;
+    }
+    // The simulated network's listing, on a run made with `--sim-reader` alone (`T-030-02`).
+    if let Some(listing) = sim_reader_listing {
+        harness["sim_reader_listing"] = listing;
     }
     // The simulated providers' binaries and their seeds' file, and each one's statement key's public half, which its
     // declaration names (`T-030-02`): on a run made with `--sim-guests` alone.

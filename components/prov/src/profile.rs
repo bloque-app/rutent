@@ -102,7 +102,10 @@ mod tests {
             name: "egress_names",
             mapped: Vec::new(),
         };
-        assert_eq!(Profile::Production.admit(&[none.clone()]), Ok(()));
+        assert_eq!(
+            Profile::Production.admit(std::slice::from_ref(&none)),
+            Ok(())
+        );
         let refused = Profile::Production.admit(&[dial(), none]).unwrap_err();
         assert_eq!(refused.0, [("sim_dial", vec!["203.0.113.7:30333".into()])]);
         assert!(refused.to_string().contains("203.0.113.7:30333"));
