@@ -13,6 +13,36 @@ use serde::{Deserialize, Serialize};
 /// What a value a template hasn't got yet is written as.
 pub const TBD: &str = "TBD";
 
+/// The reader programs a list may name: the EVM reader (`T-031-03`), Kreivo's light client (`T-031-02`) and the test run's
+/// sim reader (`T-030-02`).
+pub const PROGRAMS: [&str; 3] = ["evm-reader", "kreivo-reader", "sim-reader"];
+
+/// Whether `endpoint` is an RPC pool endpoint the reader contract takes: `https`, a host with a dot that is no IP literal
+/// (decimal or hexadecimal, v4 or v6), an optional port, and no user, key, path, query or fragment.
+fn endpoint_ok(endpoint: &str) -> bool {
+    let Some(rest) = endpoint.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains(['@', '?', '#', '/', '[', ']', ' ']) {
+        return false;
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (rest, None),
+    };
+    if port.is_some_and(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
+        return false;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    let literal = labels.iter().all(|l| {
+        !l.is_empty()
+            && (l.bytes().all(|b| b.is_ascii_digit())
+                || l.strip_prefix("0x")
+                    .is_some_and(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit())))
+    });
+    labels.len() >= 2 && labels.iter().all(|l| !l.is_empty()) && !literal
+}
+
 /// A deployment's list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,8 +103,11 @@ pub enum Identity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reader {
-    /// Its name: the reader host's configuration and the key store name it.
+    /// Its name: the reader host's configuration and the key store name it. One network's reader, so no two networks share
+    /// one (the reader host refuses a reader named twice).
     pub name: String,
+    /// The reader program it runs, from the closed set [`PROGRAMS`]: several readers may run one program.
+    pub program: String,
     /// Its version.
     pub version: String,
 }
@@ -154,6 +187,7 @@ impl List {
         }
         let template = self.deployment == "production";
         let mut names = BTreeSet::new();
+        let mut readers = BTreeSet::new();
         let mut identities = BTreeSet::new();
         for network in &self.networks {
             if network.network.is_empty() || !names.insert(network.network.as_str()) {
@@ -195,6 +229,17 @@ impl List {
             if network.reader.name.is_empty() || network.reader.version.is_empty() {
                 return refuse(at("its reader names no name or version"));
             }
+            if !PROGRAMS.contains(&network.reader.program.as_str()) {
+                return refuse(at(&format!(
+                    "its reader runs `{}`, which is none of {PROGRAMS:?}",
+                    network.reader.program
+                )));
+            }
+            if !readers.insert(network.reader.name.as_str()) {
+                return refuse(at(
+                    "its reader is named as another network's: each network has a reader of its own",
+                ));
+            }
             match (&network.trust, &network.identity) {
                 (Trust::LightClient, Identity::ChainId { .. }) => {
                     return refuse(at(
@@ -223,12 +268,17 @@ impl List {
                     let mut seen = BTreeSet::new();
                     for endpoint in endpoints {
                         let tbd = template && endpoint == TBD;
-                        if !tbd && !endpoint.starts_with("https://") {
-                            return refuse(at("every RPC endpoint is an https URL"));
+                        if !tbd && !endpoint_ok(endpoint) {
+                            return refuse(at(
+                                "every RPC endpoint is an https host with a dot, no IP literal, and no user, key, path, query or fragment",
+                            ));
                         }
-                        if !tbd && !seen.insert(endpoint.as_str()) {
+                        if !tbd && !seen.insert(endpoint.to_ascii_lowercase()) {
                             return refuse(at("an RPC endpoint is named twice"));
                         }
+                    }
+                    if network.confirmations == Some(0) {
+                        return refuse(at("an RPC pool's confirmations are at least one"));
                     }
                 }
             }
@@ -346,7 +396,7 @@ mod tests {
     fn evm(trust: &str, extra: &str) -> String {
         format!(
             r#"{{"deployment":"test","networks":[{{"network":"n","identity":{{"kind":"chain_id","id":"137"}},
-            "reader":{{"name":"r","version":"0.1.0"}},"trust":{trust}{extra}}}]}}"#
+            "reader":{{"name":"r","program":"evm-reader","version":"0.1.0"}},"trust":{trust}{extra}}}]}}"#
         )
     }
 
@@ -357,7 +407,7 @@ mod tests {
         assert!(List::parse(&evm(pool, r#","confirmations":3"#)).is_ok());
         let light = format!(
             r#"{{"deployment":"test","networks":[{{"network":"k","identity":{{"kind":"genesis_hash","hash":"{GENESIS}"}},
-            "reader":{{"name":"r","version":"0.1.0"}},"trust":{{"rule":"light_client"}}}}]}}"#
+            "reader":{{"name":"r","program":"evm-reader","version":"0.1.0"}},"trust":{{"rule":"light_client"}}}}]}}"#
         );
         assert!(List::parse(&light).is_ok());
         // The wrong rule for the identity.
@@ -395,7 +445,7 @@ mod tests {
         }
         let light = format!(
             r#"{{"deployment":"test","networks":[{{"network":"k","identity":{{"kind":"genesis_hash","hash":"{GENESIS}"}},
-            "reader":{{"name":"r","version":"0.1.0"}},"trust":{{"rule":"light_client"}},"confirmations":2}}]}}"#
+            "reader":{{"name":"r","program":"evm-reader","version":"0.1.0"}},"trust":{{"rule":"light_client"}},"confirmations":2}}]}}"#
         );
         assert!(List::parse(&light).is_err());
     }
@@ -411,7 +461,7 @@ mod tests {
         let twice = evm(pool, "").replace(
             r#"}]}"#,
             &format!(
-                r#"}},{{"network":"m","identity":{{"kind":"chain_id","id":"137"}},"reader":{{"name":"r","version":"0.1.0"}},"trust":{pool}}}]}}"#
+                r#"}},{{"network":"m","identity":{{"kind":"chain_id","id":"137"}},"reader":{{"name":"r","program":"evm-reader","version":"0.1.0"}},"trust":{pool}}}]}}"#
             ),
         );
         assert!(List::parse(&twice).is_err(), "one chain id twice");
@@ -453,9 +503,9 @@ mod tests {
             List::parse(&std::fs::read_to_string(dir.join("production.json")).unwrap()).unwrap();
         let overlay = List::parse(
             r#"{"deployment":"production","networks":[
-            {"network":"evm-a","identity":{"kind":"chain_id","id":"137"},"reader":{"name":"evm-reader","version":"0.1.0"},
+            {"network":"evm-a","identity":{"kind":"chain_id","id":"137"},"reader":{"name":"evm-reader-a","program":"evm-reader","version":"0.1.0"},
              "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://a.example","https://b.example"]},"confirmations":5},
-            {"network":"evm-b","identity":{"kind":"chain_id","id":"56"},"reader":{"name":"evm-reader","version":"0.1.0"},
+            {"network":"evm-b","identity":{"kind":"chain_id","id":"56"},"reader":{"name":"evm-reader-b","program":"evm-reader","version":"0.1.0"},
              "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://c.example","https://d.example"]},"confirmations":5}]}"#,
         )
         .unwrap();
@@ -476,6 +526,73 @@ mod tests {
         let mut twice = overlay;
         twice.networks[1].identity = twice.networks[0].identity.clone();
         assert!(production.overlaid(&twice).is_err());
+    }
+
+    // verifies: REQ-CAT-22, DEC-28
+    #[test]
+    fn a_reader_serves_one_network_and_runs_a_program_from_the_closed_set() {
+        let pool = r#"{"rule":"rpc_pool","quorum":2,"endpoints":["https://a.example","https://b.example"]}"#;
+        // Two networks sharing one reader name: the reader host refuses a reader named twice.
+        let twice = evm(pool, "").replace(
+            r#"}]}"#,
+            &format!(
+                r#"}},{{"network":"m","identity":{{"kind":"chain_id","id":"138"}},"reader":{{"name":"r","program":"evm-reader","version":"0.1.0"}},"trust":{pool}}}]}}"#
+            ),
+        );
+        let refused = List::parse(&twice).unwrap_err().0;
+        assert!(
+            refused.contains("reader is named as another network's"),
+            "{refused}"
+        );
+        // Apart, they are fine: the same program, two names.
+        let apart = twice.replacen(r#""name":"r""#, r#""name":"r2""#, 1);
+        assert!(
+            List::parse(&apart).is_ok(),
+            "two readers of one program, named apart"
+        );
+        // A program outside the set.
+        assert!(
+            List::parse(
+                &evm(pool, "").replace(r#""program":"evm-reader""#, r#""program":"anything""#)
+            )
+            .is_err()
+        );
+    }
+
+    // verifies: REQ-CAT-22
+    #[test]
+    fn rpc_endpoints_are_what_the_reader_contract_takes_and_confirmations_are_at_least_one() {
+        let pool = |a: &str| {
+            format!(r#"{{"rule":"rpc_pool","quorum":2,"endpoints":["{a}","https://b.example"]}}"#)
+        };
+        for good in [
+            "https://a.example",
+            "https://rpc.a.example:8545",
+            "https://A.Example",
+        ] {
+            assert!(List::parse(&evm(&pool(good), "")).is_ok(), "{good}");
+        }
+        for bad in [
+            "https://user@a.example",
+            "https://a.example/v1/KEY",
+            "https://a.example/",
+            "https://a.example?key=1",
+            "https://a.example#x",
+            "https://127.0.0.1",
+            "https://0x7f.0x0.0x0.0x1",
+            "https://localhost",
+            "https://[::1]",
+            "https://a.example:",
+            "https://a..example",
+            "http://a.example",
+        ] {
+            assert!(List::parse(&evm(&pool(bad), "")).is_err(), "{bad}");
+        }
+        // One host in two spellings is named twice.
+        assert!(List::parse(&evm(&pool("https://B.example"), "")).is_err());
+        let ok = pool("https://a.example");
+        assert!(List::parse(&evm(&ok, r#","confirmations":0"#)).is_err());
+        assert!(List::parse(&evm(&ok, r#","confirmations":1"#)).is_ok());
     }
 
     // verifies: REQ-PRT-1

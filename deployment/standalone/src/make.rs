@@ -327,6 +327,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 },
                 reader: crate::networks::Reader {
                     name: EVM_READER.to_owned(),
+                    program: EVM_READER.to_owned(),
                     version: "0.1.0".to_owned(),
                 },
                 trust: crate::networks::Trust::RpcPool {
@@ -344,7 +345,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     let mut reader_seeds = serde_json::Map::new();
     for network in list.iter().flat_map(|l| &l.networks) {
         // The reader's program, by its name: the release's own where it is one of the release's.
-        let (program, args) = match network.reader.name.as_str() {
+        let (program, args) = match network.reader.program.as_str() {
             EVM_READER => (
                 plan.bin.join("rutent-evm-reader"),
                 network
@@ -354,7 +355,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             ),
             other => {
                 return Err(format!(
-                    "the network {} names the reader {other}, which this run has no program for",
+                    "the network {} runs the reader program {other}, which this run has none of",
                     network.network
                 ));
             }

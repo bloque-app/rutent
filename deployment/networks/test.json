@@ -9,6 +9,7 @@
       },
       "reader": {
         "name": "evm-reader",
+        "program": "evm-reader",
         "version": "0.1.0"
       },
       "trust": {

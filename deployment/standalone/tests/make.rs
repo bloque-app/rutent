@@ -236,7 +236,7 @@ fn make_with_a_network_list_configures_and_lists_exactly_its_networks() {
     std::fs::write(
         &list,
         r#"{"deployment":"test","networks":[{"network":"evm-a","identity":{"kind":"chain_id","id":"137"},
-        "reader":{"name":"evm-reader","version":"0.1.0"},
+        "reader":{"name":"evm-reader","program":"evm-reader","version":"0.1.0"},
         "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://a.example","https://b.example"]},"confirmations":3}]}"#,
     )
     .unwrap();
@@ -276,7 +276,7 @@ fn make_with_a_network_list_configures_and_lists_exactly_its_networks() {
         &other,
         std::fs::read_to_string(&list)
             .unwrap()
-            .replace("evm-reader", "no-such-reader"),
+            .replace("\"program\":\"evm-reader\"", "\"program\":\"sim-reader\""),
     )
     .unwrap();
     let refused =
@@ -284,6 +284,22 @@ fn make_with_a_network_list_configures_and_lists_exactly_its_networks() {
     assert!(
         refused.is_err(),
         "the make refuses a network with no reader program"
+    );
+
+    // Two networks that share one reader name refuse the make: the reader host refuses a reader named twice.
+    let shared = dir.join("shared.json");
+    let one = std::fs::read_to_string(&list).unwrap();
+    let two = one.replace(
+        r#"]}"#,
+        r#",{"network":"evm-b","identity":{"kind":"chain_id","id":"138"},"reader":{"name":"evm-reader","program":"evm-reader","version":"0.1.0"},
+        "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://c.example","https://d.example"]},"confirmations":3}]}"#,
+    );
+    std::fs::write(&shared, two).unwrap();
+    let refused =
+        std::panic::catch_unwind(|| made_with_networks("with-a-shared-reader", Some(shared)));
+    assert!(
+        refused.is_err(),
+        "the make refuses two networks that share a reader's name"
     );
 
     // No list, no switch: no listings, and `up` has none to send and marks nothing.

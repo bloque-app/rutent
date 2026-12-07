@@ -9,6 +9,7 @@
       },
       "reader": {
         "name": "kreivo-reader",
+        "program": "kreivo-reader",
         "version": "0.1.0"
       },
       "trust": {
@@ -22,7 +23,8 @@
         "id": "TBD"
       },
       "reader": {
-        "name": "evm-reader",
+        "name": "evm-reader-a",
+        "program": "evm-reader",
         "version": "0.1.0"
       },
       "trust": {
@@ -41,7 +43,8 @@
         "id": "TBD"
       },
       "reader": {
-        "name": "evm-reader",
+        "name": "evm-reader-b",
+        "program": "evm-reader",
         "version": "0.1.0"
       },
       "trust": {
