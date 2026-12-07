@@ -359,6 +359,45 @@ impl Ports for Due<'_> {
         rutent_core_orch::rounds::prices::refresh(&mut parts, &operator, &bounds, &mut host.prices)
     }
 
+    /// Asks the start-up check again of each listed network whose reader failed it (`T-030-17`): it lists the network
+    /// once the reader passes, and tells the operator once in a spell, as the check at start does.
+    fn recheck_readers(&mut self) -> Vec<rutent_core_orch::closing::readers::Rechecked> {
+        let host = &mut *self.0;
+        let Some(now) = host.clock.now().timestamp() else {
+            return Vec::new();
+        };
+        let now = u64::try_from(now.unix_nanos() / 1_000_000_000).unwrap_or(0);
+        let history = host.log.borrow().entries().to_vec();
+        let mut channel = Channel {
+            notices: &mut host.notices,
+            key: &mut host.notice_key,
+            transport: &mut host.outbox,
+        };
+        let desk = rutent_core_orch::segments::RaiseDesk {
+            log: &mut host.general,
+            clock: &host.clock,
+            fresh: &mut host.fresh,
+            operator: &mut channel,
+            core: &host.core,
+        };
+        let (tried, raised) = host
+            .readers
+            .recheck(now, &history, &mut host.catalogue, desk);
+        if let Err(e) = raised {
+            eprintln!(
+                "the core host could not record that a reader still does not pass: {e:?}; it will try again"
+            );
+        }
+        for each in &tried {
+            *host
+                .reader_recheck_attempts
+                .entry(each.network.clone())
+                .or_default() += 1;
+            eprintln!("{}", note_of(each));
+        }
+        tried
+    }
+
     /// Stores a checkpoint for every tick due, then writes each the checkpointer hands out, with its opening, to the
     /// publication point, in tick order (`T-030-05` (3)), and acknowledges them once all are there. Where one isn't
     /// written, none is acknowledged: the checkpointer hands every one out again on the next tick, and those already
@@ -778,5 +817,20 @@ impl rutent_core_orch::closing::Books for KeptBooks {
         self.records
             .borrow_mut()
             .retain(|(_, n, o), _| n != node || o != order);
+    }
+}
+
+/// The line the core host writes for one attempt of the readers' re-check, once each (`T-030-17`).
+fn note_of(each: &rutent_core_orch::closing::readers::Rechecked) -> String {
+    if each.started {
+        format!(
+            "the core host lists {}: its reader passed the start-up check at attempt {}",
+            each.network, each.attempt
+        )
+    } else {
+        format!(
+            "the core host asked {}'s reader again (attempt {}): it still does not pass, {:?}",
+            each.network, each.attempt, each.why
+        )
     }
 }

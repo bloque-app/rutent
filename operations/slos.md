@@ -41,7 +41,9 @@ The figures behind them: `rutent_tick_length_seconds`, `rutent_tick_bound_second
 `rutent_ticks_failing`, `rutent_backup_age_seconds`, `rutent_log_copy_behind_records`,
 `rutent_evidence_copy_behind_records`, `rutent_checkpoints_copy_behind_records`, `rutent_cutover_reports_missed`,
 `rutent_evidence_missing_statements`, `rutent_evidence_refused_erasures`, `rutent_evidence_unsettled_erasures`,
-`rutent_checkpoints_unpublished`, `rutent_checkpoint_publication_lag_seconds`, `rutent_checkpoint_publication_bound_seconds`.
+`rutent_checkpoints_unpublished`, `rutent_checkpoint_publication_lag_seconds`, `rutent_checkpoint_publication_bound_seconds`,
+and `rutent_reader_recheck_attempts_total{network}`, a counter of the times the core host asked a network's reader the
+start-up check again (`T-030-17`); it fires no alert.
 
 `TickLate` and `TicksFailing` clear on the next healthy tick, and the file is overwritten each tick, so a monitor that
 scrapes less often than the tick period (1 second by default) can miss one. Scrape at least once a period, or read the

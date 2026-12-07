@@ -148,6 +148,18 @@ pub enum NotStarted {
     OtherDepth,
 }
 
+/// Whether a reader's coming up, or being replaced by a right one, can change why its network did not start: not a
+/// listing that breaks its rules, a `confirmations` the listing's trust rule contradicts, or a host the deployment gave
+/// no address or another CA than its own (`T-030-17`).
+fn can_pass_by_waiting(why: &NotStarted) -> bool {
+    !matches!(
+        why,
+        NotStarted::ListingBreaksItsRules
+            | NotStarted::ConfirmationsOnALightClient
+            | NotStarted::Unread(Unreadable::NoHost | Unreadable::OtherCa)
+    )
+}
+
 /// Where a network stands with Core's adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Standing {
@@ -208,9 +220,33 @@ pub struct Readers {
     clock: Box<dyn Clock>,
     put: RefCell<VecDeque<Put>>,
     raised: Raised,
+    /// Each network the re-check is trying again: how many attempts it has made in this spell, and when the next is due,
+    /// in whole seconds of Core's clock ([`Readers::recheck`]).
+    retry: BTreeMap<String, (u32, u64)>,
     /// The local address each recent link to a reader host left from, for the deployment to record (`T-030-07` (2)),
     /// at most [`LINK_SOURCES`].
     sources: RefCell<VecDeque<SocketAddr>>,
+}
+
+/// How long the re-check waits after a network's first failed attempt, in seconds; each failure after doubles the wait
+/// up to [`RECHECK_AT_MOST`] (`T-030-17`).
+pub const RECHECK_FIRST: u64 = 5;
+
+/// The longest the re-check waits between two attempts at one network, in seconds: a network whose reader never comes up
+/// is asked at most once in it, however often the schedule ticks (`T-030-17`).
+pub const RECHECK_AT_MOST: u64 = 900;
+
+/// One attempt of the re-check at a network whose reader hadn't passed (`T-030-17`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rechecked {
+    /// The network.
+    pub network: String,
+    /// How many attempts the re-check has made at it in this spell, this one counted.
+    pub attempt: u32,
+    /// Whether its reader passed, and the network is listed now.
+    pub started: bool,
+    /// Why it did not, where it did not.
+    pub why: Option<NotStarted>,
 }
 
 /// How many links' local addresses [`Readers`] keeps until they are taken ([`Readers::take_link_sources`]).
@@ -249,6 +285,7 @@ impl Readers {
             put: RefCell::new(VecDeque::new()),
             sources: RefCell::new(VecDeque::new()),
             raised: Raised::default(),
+            retry: BTreeMap::new(),
         }
     }
 
@@ -529,6 +566,90 @@ impl Readers {
         self.raised
             .raise(&names, &not_started, history, desk)
             .map(|_| not_started.into_iter().collect())
+    }
+
+    /// The re-check of the start-up check (`T-030-17`): each listed network whose reader failed it, or wasn't checked,
+    /// asked once more at `now` (whole seconds of Core's clock) if its wait has passed, and put on the catalogue's public
+    /// list where its reader now passes. It only checks: a listing decision is never changed, nor a host moved, and a
+    /// network that started is never asked again. A network whose reader fails waits twice as long for the next
+    /// attempt, from [`RECHECK_FIRST`] seconds to at most [`RECHECK_AT_MOST`], so one that never comes up is asked
+    /// at most once in that. One network is asked in a call, the one waiting longest, so a tick carries one reader
+    /// check at most. A network whose listing breaks its rules, or whose setting contradicts it, or that names a
+    /// host the deployment gave no address, or another CA, is left alone: waiting changes none of them. The spell of
+    /// a network that passed ends, so a later failure raises it again ([`Raised`]); one still failing is not raised
+    /// again.
+    ///
+    /// A network not checked yet ([`NotStarted::Unchecked`]) is asked on the first call, not after a first wait. The
+    /// attempts made are answered whether or not the log took a raise, which is answered beside them: the first raise the
+    /// log refused or couldn't take now, as [`Readers::start`], whose network stays out of its spell so the next attempt
+    /// raises it again.
+    pub fn recheck(
+        &mut self,
+        now: u64,
+        history: &[(Receipt, Entry)],
+        catalogue: &mut Catalogue,
+        desk: RaiseDesk<'_>,
+    ) -> (Vec<Rechecked>, Result<(), AppendFailure>) {
+        let mut tried = Vec::new();
+        let mut due: Vec<String> = self
+            .standing
+            .iter()
+            .filter(|(network, why)| {
+                self.listed.contains_key(network.as_str())
+                    && can_pass_by_waiting(why)
+                    // Due once its wait has passed, or where the clock went back past the longest wait: it fails
+                    // closed, asking more, never less.
+                    && self.retry.get(network.as_str()).is_none_or(|(_, next)| {
+                        now >= *next || now < next.saturating_sub(RECHECK_AT_MOST)
+                    })
+            })
+            .map(|(network, _)| network.clone())
+            .collect();
+        // One network in a call: each check can wait out a connect and an answer window, and the schedule runs this inside
+        // its tick, whose bound a serial run of them could pass. The network waiting longest goes first (one never
+        // asked, before any), so a network never starves another.
+        due.sort_by_key(|network| self.retry.get(network).map_or(0, |(_, next)| *next));
+        due.truncate(1);
+        for network in due {
+            let attempts = self.retry.get(&network).map_or(0, |(n, _)| *n) + 1;
+            let passed = matches!(self.check(&network), Standing::Started);
+            let why = match self.standing(&network) {
+                Standing::NotStarted(why) => Some(why),
+                _ => None,
+            };
+            if passed {
+                self.retry.remove(&network);
+                let _ = catalogue.list_public_network(&network, true, true);
+            } else {
+                let wait = RECHECK_FIRST
+                    .saturating_mul(1 << attempts.saturating_sub(1).min(16))
+                    .min(RECHECK_AT_MOST);
+                self.retry
+                    .insert(network.clone(), (attempts, now.saturating_add(wait)));
+            }
+            tried.push(Rechecked {
+                network,
+                attempt: attempts,
+                started: passed,
+                why,
+            });
+        }
+        if tried.is_empty() {
+            return (tried, Ok(()));
+        }
+        let names: Vec<String> = self.listed.keys().cloned().collect();
+        let not_started: BTreeMap<String, NotStarted> = names
+            .iter()
+            .filter_map(|n| match self.standing(n) {
+                Standing::NotStarted(why) => Some((n.clone(), why)),
+                _ => None,
+            })
+            .collect();
+        let raised = self
+            .raised
+            .raise(&names, &not_started, history, desk)
+            .map(|_| ());
+        (tried, raised)
     }
 
     /// The deployment moved its host setting `setting` to `address`: Core checks each listed reader again there, as on
