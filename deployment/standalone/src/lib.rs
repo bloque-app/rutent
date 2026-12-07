@@ -29,7 +29,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::process::{Managed, Ready};
-use crate::run::{CORE_HOST, CORE_NAME, KEY_STORE, Plan, READER_HOST, Run, StateMachine};
+use crate::run::{
+    CORE_HOST, CORE_NAME, KEY_STORE, Plan, READER_HOST, Run, SIM_CHAIN, StateMachine,
+};
 use crate::util::{Failed, failed, sha256};
 
 /// How long the core host may take to start: on VOS, its first start creates three replicas and the program.
@@ -97,6 +99,30 @@ fn reader_host(run: &Run, plan: &Plan) -> Result<Managed, Failed> {
     })
 }
 
+/// The sim chain as the supervisor starts it, ready once its peer endpoint listens: one simulated public network, which
+/// alone keeps the network's record (`T-030-02`, a test run's alone).
+fn sim_chain(plan: &Plan) -> Result<Managed, Failed> {
+    let sim = plan
+        .sim_reader
+        .as_ref()
+        .ok_or_else(|| "the run was made without --sim-reader: it has no sim chain".to_owned())?;
+    Ok(Managed {
+        name: SIM_CHAIN,
+        program: sim.chain_program(),
+        args: vec![
+            "--network".into(),
+            crate::make::SIM_NETWORK.into(),
+            "--peer".into(),
+            sim.chain_peer.to_string().into(),
+            "--ingest".into(),
+            sim.chain_ingest().to_string().into(),
+        ],
+        env: Vec::new(),
+        ready: Ready::Listens(sim.chain_peer),
+        within: Duration::from_secs(30),
+    })
+}
+
 /// Starts process `name`, and waits until it is ready.
 pub fn start(run: &Run, name: &str) -> Result<(), Failed> {
     let plan = run.plan()?;
@@ -104,6 +130,7 @@ pub fn start(run: &Run, name: &str) -> Result<(), Failed> {
         KEY_STORE => keystore::start(run, &plan),
         CORE_HOST => process::start(run, &core_host(run, &plan)).map(drop),
         READER_HOST => process::start(run, &reader_host(run, &plan)?).map(drop),
+        SIM_CHAIN => process::start(run, &sim_chain(&plan)?).map(drop),
         other => Err(format!("no process {other}")),
     }
 }
@@ -112,14 +139,14 @@ pub fn start(run: &Run, name: &str) -> Result<(), Failed> {
 pub fn runs(run: &Run, name: &str) -> Result<bool, Failed> {
     Ok(match name {
         KEY_STORE => keystore::running(&run.plan()?),
-        CORE_HOST | READER_HOST => process::running(run, name).is_some(),
+        CORE_HOST | READER_HOST | SIM_CHAIN => process::running(run, name).is_some(),
         other => return Err(format!("no process {other}")),
     })
 }
 
 /// Starts every process not running, in order: the key store, the core host, the reader host.
 pub fn up(run: &Run) -> Result<(), Failed> {
-    for name in run::PROCESSES {
+    for name in run.plan()?.processes() {
         if !runs(run, name)? {
             start(run, name)?;
         }
@@ -390,7 +417,7 @@ pub fn join_provider(
 pub fn kill(run: &Run, name: &str, signal: libc::c_int) -> Result<(), Failed> {
     match name {
         KEY_STORE => keystore::stop(&run.plan()?),
-        CORE_HOST | READER_HOST => process::kill(run, name, signal),
+        CORE_HOST | READER_HOST | SIM_CHAIN => process::kill(run, name, signal),
         other => Err(format!("no process {other}")),
     }
 }
@@ -406,7 +433,7 @@ pub fn restart(run: &Run, name: &str) -> Result<(), Failed> {
 /// Stops every process, the key store last.
 pub fn down(run: &Run) -> Result<(), Failed> {
     let mut failures = Vec::new();
-    for name in [READER_HOST, CORE_HOST, KEY_STORE] {
+    for name in [READER_HOST, CORE_HOST, SIM_CHAIN, KEY_STORE] {
         if runs(run, name).unwrap_or(true)
             && let Err(e) = kill(run, name, libc::SIGTERM)
         {
@@ -423,7 +450,7 @@ pub fn down(run: &Run) -> Result<(), Failed> {
 /// Each process by name, and its pid, or null where it isn't running (the key store's container has none here).
 pub fn status(run: &Run) -> Result<Value, Failed> {
     let mut out = serde_json::Map::new();
-    for name in run::PROCESSES {
+    for name in run.plan()?.processes() {
         let value = match name {
             KEY_STORE => json!(keystore::running(&run.plan()?)),
             _ => json!(process::running(run, name)),
@@ -437,7 +464,7 @@ pub fn status(run: &Run) -> Result<Value, Failed> {
 /// what they started themselves.
 pub fn processes(run: &Run) -> Value {
     let mut out = Vec::new();
-    for name in [CORE_HOST, READER_HOST] {
+    for name in [CORE_HOST, READER_HOST, SIM_CHAIN] {
         if let Some(pid) = process::running(run, name) {
             for member in process::members(pid) {
                 out.push(json!({

@@ -707,7 +707,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         "control": {
             "program": std::env::current_exe().map_err(|e| failed("the supervisor's path", e))?,
             "run": run.dir,
-            "processes": crate::run::PROCESSES,
+            "processes": plan.processes(),
         },
         "publication": at("publication"),
         // What the appointed checker is handed to run `audit-check` (`T-033-06`): the log's copy off the core host, the

@@ -678,6 +678,18 @@ fn a_sim_reader_run_is_a_test_profile_run_and_a_plain_run_maps_nothing() {
         harness["sim_reader_listing"]["network"],
         "sim-reserve-a-bank"
     );
+    // The sim chain is a process of the run, started after the key store; the reader's own program has it beside it,
+    // and its ingest is the next port up from its peer.
+    assert_eq!(
+        harness["control"]["processes"],
+        serde_json::json!(["key-store", "sim-chain", "core-host", "reader-host"])
+    );
+    let sim = rutent_standalone::run::SimReader {
+        program: PathBuf::from("/bin/sim_reader"),
+        chain_peer: "127.0.0.1:41000".parse().unwrap(),
+    };
+    assert_eq!(sim.chain_program(), PathBuf::from("/bin/sim_chain"));
+    assert_eq!(sim.chain_ingest(), "127.0.0.1:41001".parse().unwrap());
     assert!(
         std::fs::read_to_string(test.join("secrets/reader-seeds.json"))
             .unwrap()
@@ -698,6 +710,13 @@ fn a_sim_reader_run_is_a_test_profile_run_and_a_plain_run_maps_nothing() {
     let host: serde_json::Value =
         serde_json::from_slice(&std::fs::read(plain.join("reader-host.json")).unwrap()).unwrap();
     assert!(host.get("profile").is_none(), "no profile: production");
+    let harness: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(plain.join("harness.json")).unwrap()).unwrap();
+    assert_eq!(
+        harness["control"]["processes"],
+        serde_json::json!(["key-store", "core-host", "reader-host"]),
+        "a run made without --sim-reader has no sim chain"
+    );
 }
 
 /// The reader host lists the same intermediates as the core host (`T-030-23`, `m4-operator-ca`): its configuration names
