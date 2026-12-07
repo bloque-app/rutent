@@ -232,3 +232,26 @@ fn notice_after_the_session_ended_is_not_credited() {
     );
     assert_ne!(state(&mut core, &order), OrderState::FirstSegmentSettled);
 }
+
+/// A reserve that never proves its withdrawal is asked again and never cancelled; past the stuck check's time the order
+/// is stuck, for the operator, and never auto-cancelled or reversed (`REQ-ORD-29`, `REQ-ORD-40`).
+// verifies: REQ-ORD-29, REQ-ORD-40
+#[test]
+fn withdrawal_never_proven_goes_stuck_and_is_never_cancelled() {
+    let (mut core, session) = core_with("AC-28", &[RESERVE]);
+    core.set_status_cadence(RESERVE, 10);
+    let order = waiting_as(
+        &mut core,
+        &session,
+        "req-never",
+        Act::RefuseWaitingOnThePerson,
+        1,
+        nothing,
+    );
+    for _ in 0..8 {
+        core.advance(3_600);
+        core.tick();
+    }
+    assert_eq!(state(&mut core, &order), OrderState::Stuck);
+    assert!(arrivals(&core).is_empty());
+}
