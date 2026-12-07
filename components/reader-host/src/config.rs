@@ -24,6 +24,11 @@ pub struct HostConfig {
     pub readers: Vec<ReaderConfig>,
     /// The task's memory, which the readers' bounds and the host's own share (`T-030-07` (3), `DEC-28`).
     pub memory: TaskMemory,
+    /// The intermediates of the operator's CA the host accepts Core's client certificate through, each by the SHA-256
+    /// digest of its certificate (DER) in lower-case hexadecimal (`m4-operator-ca`, `T-030-23`): the same list the core
+    /// host's transport and Core's link read. A host that lists none does not start; withdrawing an intermediate is
+    /// taking it off this list, in force from the next start.
+    pub operator_ca_intermediates: Vec<String>,
     /// What the host is: production unless the configuration says `test` (`rutent_prov::profile`, the one setting every
     /// host with a test-only power checks).
     #[serde(default)]
@@ -325,6 +330,8 @@ impl HostConfig {
         if mapped.windows(2).any(|w| w[0] == w[1]) {
             return Err(ConfigError("sim_dial maps an address twice".to_owned()));
         }
+        crate::link::Intermediates::new(&self.operator_ca_intermediates)
+            .map_err(|e| ConfigError(e.to_string()))?;
         if self.memory.host_bytes >= self.memory.task_bytes {
             return Err(ConfigError(format!(
                 "the host's own memory, {} bytes, leaves none of the task's {} bytes for a reader",

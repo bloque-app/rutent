@@ -451,6 +451,8 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             "host_bytes": READER_HOST_OWN,
         },
         "readers": readers,
+        // The intermediates the reader host takes Core's certificate through: the core host's own list (`T-030-23`).
+        "operator_ca_intermediates": [intermediate.fingerprint()],
     });
     // A test run's profile and its one mapped address (`T-030-02`); a production-profile run has neither.
     if let (Some(config), Some(extra)) = (reader_host.as_object_mut(), host_profile.as_object()) {
