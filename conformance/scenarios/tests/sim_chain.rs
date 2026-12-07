@@ -37,7 +37,11 @@ fn program() -> std::path::PathBuf {
                 .join("examples")
                 .join(format!("sim_chain{}", std::env::consts::EXE_SUFFIX));
             if !path.is_file() {
-                let target = profile.parent().expect("a target directory");
+                // The target directory this test runs from: `CARGO_TARGET_DIR` where it is set, else the one the
+                // running binary's profile directory is in.
+                let target = std::env::var_os("CARGO_TARGET_DIR")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| profile.parent().expect("a target directory").to_path_buf());
                 let mut build =
                     Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
                 build
@@ -177,11 +181,31 @@ fn ingest_takes_only_movements_of_its_network_and_records_each_once() {
         ask(&chain, "rutent_movementStatus", json!(["0x1:0"]))["status"],
         "final"
     );
-    // The same movement reported twice is one in the record.
-    report(&chain, &movement("0x2:0", "9"));
-    report(&chain, &movement("0x2:0", "9"));
+    // The same movement reported twice is one in the record, and the repeat is told it is there: a provider retrying
+    // after a lost answer reads a 200, not a refusal.
+    let (status, first) = report(&chain, &movement("0x2:0", "9"));
+    assert_eq!(status, "HTTP/1.1 200 OK");
+    assert_eq!(first["already"], Value::Null);
+    let (status, repeat) = report(&chain, &movement("0x2:0", "9"));
+    assert_eq!(
+        (status.as_str(), &repeat["already"]),
+        ("HTTP/1.1 200 OK", &json!(true))
+    );
     assert_eq!(
         ask(&chain, "rutent_movementsIn", json!(["0x2"])),
         json!(["0x2:0"])
+    );
+}
+
+/// A client that connects and sends nothing holds only its own connection: a second report is taken meanwhile.
+// verifies: REQ-AUD-4
+#[test]
+fn stalled_client_does_not_block_another_report() {
+    let chain = start();
+    let _stalled = TcpStream::connect(&chain.ingest).expect("the ingest endpoint");
+    let (status, answer) = report(&chain, &movement("0x3:0", "3"));
+    assert_eq!(
+        (status.as_str(), &answer["recorded"]),
+        ("HTTP/1.1 200 OK", &json!(true))
     );
 }

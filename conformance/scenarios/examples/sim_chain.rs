@@ -26,6 +26,9 @@ use rutent_evidence::{Finality, NetworkRules, ReorgRule};
 use rutent_scenarios::sim::readers::{Endpoints, peer_of};
 use serde_json::json;
 
+/// How long a client of the ingest may take to send its request.
+const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let (mut network, mut ingest, mut peer) =
@@ -67,7 +70,12 @@ fn main() {
         let network = network.clone();
         thread::spawn(move || {
             for stream in ingest.incoming().flatten() {
-                let _ = take(&world, &network, stream);
+                // One thread a connection, each with a read timeout: a client that stalls holds only itself.
+                let (world, network) = (world.clone(), network.clone());
+                thread::spawn(move || {
+                    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+                    let _ = take(&world, &network, stream);
+                });
             }
         });
     }
@@ -103,9 +111,8 @@ fn answer(world: &Endpoints, host: &str, stream: TcpStream) -> std::io::Result<(
     Ok(())
 }
 
-/// One movement a provider reports: recorded by the network, or refused with why. The ingest is served one connection at
-/// a time and a connection that sends nothing holds it, as the harness's own endpoints are: a test service, run beside
-/// one provider host, whose callers are the harness's.
+/// One movement a provider reports: recorded by the network, or refused with why. Each connection has a thread of its own and
+/// a read timeout, so a client that stalls holds only itself.
 fn take(world: &Endpoints, network: &str, stream: TcpStream) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut writer = stream;
@@ -127,12 +134,21 @@ fn take(world: &Endpoints, network: &str, stream: TcpStream) -> std::io::Result<
     let mut body = vec![0u8; length.min(1 << 20)];
     reader.read_exact(&mut body)?;
     let (status, answer) = match serde_json::from_slice::<Movement>(&body) {
-        Ok(movement) if movement.network == network => match world.record(network, &movement) {
-            None => ("200 OK", json!({ "recorded": true })),
-            Some(why) => (
+        Ok(movement) if movement.network == network => match held(world, network, &movement) {
+            // The network holds it already, as reported: a provider retrying after a lost answer is told so, with a 200.
+            Some(true) => ("200 OK", json!({ "recorded": true, "already": true })),
+            // The same id with other content: the record is append-only, so the network refuses it.
+            Some(false) => (
                 "422 Unprocessable Entity",
-                json!({ "recorded": false, "refused": format!("{why:?}") }),
+                json!({ "recorded": false, "refused": "the id is recorded with other content" }),
             ),
+            None => match world.record(network, &movement) {
+                None => ("200 OK", json!({ "recorded": true })),
+                Some(why) => (
+                    "422 Unprocessable Entity",
+                    json!({ "recorded": false, "refused": format!("{why:?}") }),
+                ),
+            },
         },
         Ok(_) => (
             "422 Unprocessable Entity",
@@ -148,5 +164,21 @@ fn take(world: &Endpoints, network: &str, stream: TcpStream) -> std::io::Result<
         writer,
         "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
         answer.len()
+    )
+}
+
+/// Whether the network holds `movement`'s id already: `Some(true)` as the same movement, `Some(false)` with other
+/// content, `None` where it holds none under that id.
+fn held(world: &Endpoints, network: &str, movement: &Movement) -> Option<bool> {
+    use rutent_evidence::{MovementId, PublicNetwork as _, Status};
+    let id = MovementId::new(movement.id.clone())?;
+    let held = match world.network(network)?.status(&id) {
+        Status::Pending(m) | Status::Final(m) => m,
+        Status::Unknown | Status::ReorgedOut => return None,
+    };
+    Some(
+        held.destination == movement.destination
+            && held.asset == movement.asset
+            && held.amount == movement.amount,
     )
 }
