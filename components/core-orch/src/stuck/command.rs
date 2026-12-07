@@ -162,7 +162,9 @@ fn taken(
 /// The report of a move's outcome, now known, by `reporter`: `outcome` (done or failed), on `statement`, the bytes of a
 /// provider's signed statement about the move. Core alone parses and verifies them through the mover
 /// ([`Delivering::statement`](super::Delivering::statement)); the caller never says what they state (`T-030-18`).
-/// Policy decides the report, and a permitted one settles nothing until another actor confirms it.
+/// Policy decides the report, and a permitted one settles nothing until another actor confirms it. The statement is
+/// recorded before policy is asked, because the policy's question names its receipt: a refused actor leaves the
+/// statement on the log and no report.
 ///
 /// # Errors
 ///
@@ -202,7 +204,8 @@ pub fn report_stuck_outcome(
 
 /// The confirmation of the report `report` of a move's outcome, by `confirmer`, on its own `statement` (bytes, as
 /// [`report_stuck_outcome`] takes them): only an actor of another party and login than the mover. Policy decides it
-/// (`ConfirmOutcome`), and a permitted one settles the move (`T-030-18`).
+/// (`ConfirmOutcome`), and a permitted one settles the move (`T-030-18`). As the report's, the statement is recorded
+/// before policy is asked.
 ///
 /// # Errors
 ///

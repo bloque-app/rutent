@@ -523,6 +523,17 @@ impl Unknown {
     }
 }
 
+fn stated_results(core: &Core) -> usize {
+    core.log()
+        .entries()
+        .iter()
+        .filter(|(_, e)| {
+            matches!(e, Entry::Stated(s)
+                if s.what.statement.as_str() == rutent_contracts::provider_role::RESULT_SHAPE)
+        })
+        .count()
+}
+
 fn count_of(core: &Core, wanted: fn(&What) -> bool) -> usize {
     core.verified_whats().iter().filter(|w| wanted(w)).count()
 }
@@ -550,6 +561,7 @@ fn unknown_move_is_held_after_a_report_and_is_never_freed_by_its_own_party_throu
 
     // An actor holding no permission to report reaches nothing.
     let dave = staff(&u.core, "desk-d", "dave");
+    let stated_before = stated_results(&u.core);
     let refused = u.report(&dave, &bytes);
     assert!(
         !matches!(refused, Ok(Moved::AwaitsConfirmation { .. })),
@@ -558,6 +570,13 @@ fn unknown_move_is_held_after_a_report_and_is_never_freed_by_its_own_party_throu
     assert_eq!(
         count_of(&u.core, |w| matches!(w, What::ReportOutcome { .. })),
         0
+    );
+    // Core takes the statement as evidence before the engine is asked about the actor (the report names its receipt): a
+    // refused actor leaves the provider's statement on the log, and nothing of a report.
+    assert_eq!(
+        stated_results(&u.core),
+        stated_before + 1,
+        "the statement is recorded, as the evidence a report would name"
     );
     assert!(u.core.is_stuck(&u.order, &u.part));
 
