@@ -246,6 +246,29 @@ fn a_reader_that_cannot_build_the_events_layout_refuses_every_question() {
 
 // verifies: DEC-28
 #[test]
+fn a_reader_with_no_pinned_runtime_version_refuses_every_question() {
+    let input = frames(&[
+        start(&pinned_genesis(), TrustRule::LightClient(NoDetail {})),
+        question(1, network_rules()),
+    ]);
+    let node = good_node();
+    let sink = Sink::default();
+    serve_expecting(
+        Cursor::new(input),
+        sink.clone(),
+        &Settings::new(Some(now())),
+        // An expectation built from a bare hash names no runtime version.
+        |e| rutent_reader_kreivo::startup::Expected { pinned: None, ..e },
+        |_, _| Ok(node),
+    )
+    .unwrap();
+    let out = read_all(&sink);
+    assert!(!out.iter().any(|f| matches!(f, FromReader::Checked { .. })));
+    assert_eq!(why(answers(&out)[0]), "pins_invalid");
+}
+
+// verifies: DEC-28
+#[test]
 fn a_stale_checkpoint_refuses() {
     let pins = pins::parse(PINS).unwrap();
     let made = pins.iter().filter_map(|p| p.checkpoint_at).min().unwrap();
@@ -412,7 +435,7 @@ fn a_refusing_reader_saves_nothing() {
     };
     let node = Fake {
         database: Some("{}".to_owned()),
-        ..good_node()
+        ..fake_node()
     };
     let served = {
         let sink = sink.clone();

@@ -26,8 +26,8 @@ pub const MAX_SUBSCRIPTIONS: u32 = 8;
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How long the hourly save waits for the light client's database: the serving loop answers no question meanwhile, so
-/// it waits far less than an ordinary call.
-pub const DATABASE_TIMEOUT: Duration = Duration::from_secs(15);
+/// it waits under the host's 10 s hang limit, far less than an ordinary call.
+pub const DATABASE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The most bytes of database the reader asks its client for: the peers and the runtime hint are all it keeps, and the
 /// client trims what it gives to fit.
@@ -82,6 +82,8 @@ pub struct LightNode {
     chain: ChainId,
     responses: JsonRpcResponses<HostPlatform>,
     next: u64,
+    /// The instant every call must be answered by, while a bounded read is under way.
+    until: Option<std::time::Instant>,
 }
 
 impl LightNode {
@@ -125,6 +127,7 @@ impl LightNode {
                 .json_rpc_responses
                 .ok_or("the client gave no JSON-RPC responses")?,
             next: 0,
+            until: None,
         })
     }
 
@@ -140,6 +143,17 @@ impl LightNode {
         params: Value,
         limit: Duration,
     ) -> Result<Value, String> {
+        // Inside a bounded read no call waits past the bound, and none starts after it.
+        let limit = match self.until {
+            Some(until) => {
+                let left = until.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    return Err(format!("{method}: out of time"));
+                }
+                limit.min(left)
+            }
+            None => limit,
+        };
         self.next += 1;
         let id = self.next;
         self.client
@@ -181,6 +195,10 @@ impl Node for LightNode {
             .to_owned();
         let metadata = self.call("state_getMetadata", json!([head]))?;
         from_hex(metadata.as_str().ok_or("the metadata is not a string")?)
+    }
+
+    fn bound(&mut self, until: Option<std::time::Instant>) {
+        self.until = until;
     }
 
     fn finalized_head(&mut self) -> Result<String, String> {

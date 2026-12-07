@@ -26,7 +26,7 @@ use rutent_reader_host::wire::{FromReader, ToReader, read_frame};
 use crate::events::Layout;
 use crate::link::Link;
 use crate::pins::{self, METADATA, PINS};
-use crate::read::{BUDGET, Chain, WINDOW};
+use crate::read::{BUDGET, Chain, IDLE_READ_TIME, WINDOW};
 use crate::startup::{self, Expected, Node, Refusal};
 use crate::state::{self, Sealer};
 
@@ -39,6 +39,10 @@ const KREIVO_FILE: &str = "kreivo-light.json";
 /// How often the reader saves its peers and runtime hint while it serves.
 pub const SAVE_EVERY: Duration = Duration::from_secs(3600);
 
+/// How often the reader reads new finalised blocks while idle: about every block or two (six seconds a block), for the
+/// 1 s an idle refresh may run, so what it reads outpaces the chain at a light client's pace of a few blocks a second.
+pub const REFRESH_EVERY: Duration = Duration::from_secs(8);
+
 /// What the reader is run with, beyond what the host tells it.
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -48,6 +52,9 @@ pub struct Settings {
     pub state_dir: Option<PathBuf>,
     /// How often the state is saved while serving.
     pub save_every: Duration,
+    /// How often the window of finalised blocks is brought up to date while no question is asked, so a long pause never
+    /// leaves it further behind than one refresh reads.
+    pub refresh_every: Duration,
 }
 
 impl Settings {
@@ -57,6 +64,7 @@ impl Settings {
             now,
             state_dir: None,
             save_every: SAVE_EVERY,
+            refresh_every: REFRESH_EVERY,
         }
     }
 }
@@ -282,23 +290,24 @@ fn serve_inner<N: Node>(
                     }
                     // Without the pinned runtime version no block can be told to be of the runtime the layout reads: a
                     // refusal, like any other check that fails.
-                    Ok(_) if expected.pinned.is_none() => {
-                        link.log("no pinned runtime version to read blocks of".to_owned());
-                        Err("pins_invalid")
-                    }
-                    Ok(layout) => {
-                        let spec_version = expected.pinned.as_ref().map_or(0, |p| p.spec_version);
-                        chain = Some(Chain::new(layout, spec_version, WINDOW, BUDGET));
-                        node = Some(up);
-                        let genesis = GenesisHash::new(expected.genesis_hash.clone())
-                            .expect("a pinned genesis is canonical");
-                        link.send(&FromReader::Checked {
-                            identity: NetworkIdentity::GenesisHash {
-                                hash: genesis.clone(),
-                            },
-                        })?;
-                        Ok(genesis)
-                    }
+                    Ok(layout) => match expected.pinned.as_ref().map(|p| p.spec_version) {
+                        None => {
+                            link.log("no pinned runtime version to read blocks of".to_owned());
+                            Err("pins_invalid")
+                        }
+                        Some(spec_version) => {
+                            chain = Some(Chain::new(layout, spec_version, WINDOW, BUDGET));
+                            node = Some(up);
+                            let genesis = GenesisHash::new(expected.genesis_hash.clone())
+                                .expect("a pinned genesis is canonical");
+                            link.send(&FromReader::Checked {
+                                identity: NetworkIdentity::GenesisHash {
+                                    hash: genesis.clone(),
+                                },
+                            })?;
+                            Ok(genesis)
+                        }
+                    },
                 },
                 Err(refusal) => {
                     let (label, line) = refusal_of(&refusal);
@@ -310,8 +319,11 @@ fn serve_inner<N: Node>(
     };
 
     let mut next_save = Instant::now() + settings.save_every;
+    let mut next_refresh = Instant::now() + settings.refresh_every;
     loop {
-        let wait = next_save.saturating_duration_since(Instant::now());
+        let wait = next_save
+            .min(next_refresh)
+            .saturating_duration_since(Instant::now());
         match asked.recv_timeout(wait) {
             Ok(question) => {
                 let reply = answer_to(&start, &question, &standing, |asked| {
@@ -337,8 +349,21 @@ fn serve_inner<N: Node>(
                 link.send(&FromReader::Answer { answer: body })?;
             }
             Err(RecvTimeoutError::Timeout) => {
-                save(&link, node.as_mut(), settings, &standing);
-                next_save = Instant::now() + settings.save_every;
+                if Instant::now() >= next_refresh {
+                    if let (Some(chain), Some(node)) = (chain.as_mut(), node.as_mut()) {
+                        if let Err(why) = chain.refresh_within(node, IDLE_READ_TIME) {
+                            link.log(format!("the finalised blocks could not be read: {why}"));
+                        }
+                        for line in chain.take_log() {
+                            link.log(line);
+                        }
+                    }
+                    next_refresh = Instant::now() + settings.refresh_every;
+                }
+                if Instant::now() >= next_save {
+                    save(&link, node.as_mut(), settings, &standing);
+                    next_save = Instant::now() + settings.save_every;
+                }
             }
             Err(RecvTimeoutError::Disconnected) => break,
         }

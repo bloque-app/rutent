@@ -92,6 +92,12 @@ struct Fake {
     broken: bool,
     /// Blocks from this number on are of another runtime.
     upgraded_at: Option<u64>,
+    /// How long each block takes to give.
+    delay: std::time::Duration,
+    /// Each bound the chain set on the node: `true` for one set, `false` for one lifted.
+    bounds: Vec<bool>,
+    /// How many blocks were given, counted where the test can read it while the fake is in `serve`.
+    seen: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Node for Fake {
@@ -126,7 +132,12 @@ impl Node for Fake {
         }
         Ok(hash_of(self.head))
     }
+    fn bound(&mut self, until: Option<std::time::Instant>) {
+        self.bounds.push(until.is_some());
+    }
     fn block(&mut self, hash: &str) -> Result<Block, String> {
+        std::thread::sleep(self.delay);
+        self.seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let block = self
             .blocks
             .get(hash)
@@ -166,6 +177,9 @@ fn chain(from: u64, to: u64) -> Fake {
         fetched: Vec::new(),
         broken: false,
         upgraded_at: None,
+        delay: std::time::Duration::ZERO,
+        bounds: Vec::new(),
+        seen: Arc::default(),
     }
 }
 
@@ -476,10 +490,15 @@ fn a_full_window_that_stops_below_the_head_cannot_say_no_movement() {
         "window_behind"
     );
     // What the held blocks hold is still found.
+    let answered = chain
+        .answer(&mut node, &of(Some(report(105)), "105", None, None))
+        .unwrap();
+    assert_eq!(tied(&answered).unwrap().0, "105-0-1");
+    // A search that names no transaction can't call even one match unique from a window behind the head.
     let ask = of(None, "105", Some(who(105)), Some(who(1)));
     assert_eq!(
-        tied(&chain.answer(&mut node, &ask).unwrap()).unwrap().0,
-        "105-0-1"
+        label(&chain.answer(&mut node, &ask).unwrap()),
+        "window_behind"
     );
     // A head block that does not decode is the same.
     node.blocks.insert(
@@ -518,6 +537,64 @@ fn a_block_of_another_runtime_is_not_decoded_with_the_pinned_layout() {
             .answer(&mut node, &of(Some(report(105)), "105", None, None))
             .is_ok()
     );
+}
+
+// verifies: DEC-28
+#[test]
+fn a_reader_that_reads_faster_than_the_head_moves_keeps_up_across_idle_refreshes() {
+    // Three blocks a refresh against two new blocks between refreshes: a light client's pace against the chain's.
+    let mut node = chain(0, 30);
+    let mut chain = Chain::new(layout(), pinned_spec(), 20, 3);
+    let mut head = 30;
+    let mut rounds = 0;
+    while !(chain.is_full() && chain.is_current()) {
+        rounds += 1;
+        assert!(rounds < 60, "the window never caught up with the head");
+        node.blocks.extend(chain_blocks(head + 1, head + 2));
+        head += 2;
+        node.head = head;
+        chain.refresh(&mut node).unwrap();
+    }
+    // It is a full window up to the head, and a search that finds nothing may say so.
+    assert!(is_final(&status_of(head, &mut chain, &mut node)));
+    let ask = of(None, "9999", Some(who(103)), Some(who(1)));
+    assert!(matches!(
+        chain.answer(&mut node, &ask).unwrap(),
+        Answered::MovementOf {
+            movement: None,
+            ambiguous: None
+        }
+    ));
+}
+
+// verifies: DEC-28
+#[test]
+fn blocks_read_while_the_head_ran_ahead_are_never_thrown_away() {
+    let mut node = chain(0, 30);
+    let mut chain = Chain::new(layout(), pinned_spec(), 60, 3);
+    chain.refresh(&mut node).unwrap();
+    // 30, 29, 28 are held. The head runs twenty ahead, and the next refresh reads three of the new ones.
+    node.blocks.extend(chain_blocks(31, 50));
+    node.head = 50;
+    chain.refresh(&mut node).unwrap();
+    assert_eq!(node.fetched[3..], [50, 49, 48]);
+    // The old blocks are still held and still answer, beside the new ones, with the blocks between not yet read (each
+    // question reads three more from the top run's bottom, so the gap is still wide at the third).
+    assert!(is_final(&status_of(29, &mut chain, &mut node)));
+    assert!(is_final(&status_of(49, &mut chain, &mut node)));
+    assert_eq!(
+        label(&status_of(35, &mut chain, &mut node)),
+        "window_filling"
+    );
+    // The gap fills and the runs join, with no block read twice.
+    for _ in 0..10 {
+        chain.refresh(&mut node).unwrap();
+    }
+    assert!(is_final(&status_of(35, &mut chain, &mut node)));
+    let mut sorted = node.fetched.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), node.fetched.len());
 }
 
 // verifies: DEC-28
@@ -708,4 +785,148 @@ fn a_checked_reader_answers_movement_questions_from_the_blocks_it_reads() {
     assert_eq!(answers[1]["answer"]["movement"]["id"], "5-0-1");
     // A `to` that is not the one the transfer reached: the transaction is read, and holds no such movement.
     assert!(answers[2]["answer"]["movement"].is_null());
+}
+
+// verifies: DEC-28
+#[test]
+fn a_refresh_ends_within_its_time_and_keeps_what_it_read() {
+    let mut node = chain(0, 110);
+    node.delay = std::time::Duration::from_millis(20);
+    let mut chain = Chain::new(layout(), pinned_spec(), 100, 1000);
+    let began = std::time::Instant::now();
+    chain
+        .refresh_within(&mut node, std::time::Duration::from_millis(100))
+        .unwrap();
+    // About five blocks fit in 100 ms; certainly not all hundred.
+    assert!(began.elapsed() < std::time::Duration::from_secs(2));
+    assert!(
+        !node.fetched.is_empty() && node.fetched.len() < 20,
+        "{:?}",
+        node.fetched
+    );
+    assert!(chain.take_log().iter().any(|l| l.contains("out of time")));
+    // The node was bounded for the refresh and freed after it.
+    assert_eq!(node.bounds, vec![true, false]);
+    // What was read stays, and the next refresh goes on from there.
+    let first = node.fetched.len();
+    chain
+        .refresh_within(&mut node, std::time::Duration::from_millis(100))
+        .unwrap();
+    assert!(node.fetched.len() > first);
+    assert!(is_final(&status_of(110, &mut chain, &mut node)));
+}
+
+// verifies: DEC-28
+#[test]
+fn an_idle_reader_reads_new_blocks_on_its_timer() {
+    use rutent_contracts::provider_role::NoDetail;
+    use rutent_contracts::reader::{GenesisHash, NetworkIdentity, TrustRule};
+    use rutent_contracts::router_api::Version;
+    use rutent_reader_host::wire::{ToReader, write_frame};
+    use rutent_reader_kreivo::serve::{Settings, serve};
+    use std::sync::atomic::Ordering;
+
+    struct Feed(std::sync::mpsc::Receiver<Vec<u8>>, Cursor<Vec<u8>>);
+    impl std::io::Read for Feed {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            loop {
+                let n = self.1.read(out)?;
+                if n > 0 {
+                    return Ok(n);
+                }
+                match self.0.recv() {
+                    Ok(more) => self.1 = Cursor::new(more),
+                    Err(_) => return Ok(0),
+                }
+            }
+        }
+    }
+
+    let node = chain(0, 30);
+    let seen = node.seen.clone();
+    let genesis = Node::genesis_hash(&mut chain(0, 0)).unwrap();
+    let mut first = Vec::new();
+    write_frame(
+        &mut first,
+        &serde_json::to_vec(&ToReader::Start {
+            reader: Id::new("kreivo-reader").unwrap(),
+            network: Id::new("kreivo").unwrap(),
+            version: Version::new("0.1.0").unwrap(),
+            identity: NetworkIdentity::GenesisHash {
+                hash: GenesisHash::new(&genesis).unwrap(),
+            },
+            trust: TrustRule::LightClient(NoDetail {}),
+            light_client: None,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let pins = pins::parse(pins::PINS).unwrap();
+    let now = pins.iter().filter_map(|p| p.checkpoint_at).max().unwrap() + 86_400;
+    let settings = Settings {
+        refresh_every: std::time::Duration::from_millis(20),
+        ..Settings::new(Some(now))
+    };
+    let (feed, input) = std::sync::mpsc::channel();
+    let sink = Sink::default();
+    let served = std::thread::spawn(move || {
+        serve(
+            Feed(input, Cursor::new(Vec::new())),
+            sink,
+            &settings,
+            |_, _| Ok(node),
+        )
+    });
+    feed.send(first).unwrap();
+    // No question is asked, and the blocks are read all the same.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while seen.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    drop(feed);
+    served.join().unwrap().unwrap();
+    assert!(
+        seen.load(Ordering::SeqCst) > 0,
+        "no block was read while idle"
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn a_cold_window_bigger_than_the_time_answers_window_filling_within_it() {
+    let mut node = chain(0, 110);
+    node.delay = std::time::Duration::from_millis(20);
+    let mut chain = Chain::new(layout(), pinned_spec(), 100, 1000)
+        .with_time(std::time::Duration::from_millis(150));
+    let ask = of(None, "9999", Some(who(103)), Some(who(1)));
+    let began = std::time::Instant::now();
+    let answered = chain.answer(&mut node, &ask).unwrap();
+    // Answered from what could be read in the time, not after the whole window: the host would have killed a reader
+    // that took longer than its hang limit.
+    assert!(began.elapsed() < std::time::Duration::from_secs(2));
+    assert_eq!(label(&answered), "window_filling");
+    // The next question resumes from what was read.
+    let first = node.fetched.len();
+    chain.answer(&mut node, &ask).unwrap();
+    assert!(node.fetched.len() > first);
+    assert!(node.fetched[first] < node.fetched[first - 1]);
+}
+
+// verifies: DEC-28
+#[test]
+fn a_match_from_a_window_not_yet_full_is_not_called_unique() {
+    let mut node = chain(0, 110);
+    node.delay = std::time::Duration::ZERO;
+    let mut chain = Chain::new(layout(), pinned_spec(), 100, 5);
+    // Five blocks read: 106 to 110. Block 108's transfer is there, and may have an identical twin in the unread part.
+    let ask = of(None, "108", Some(who(108)), Some(who(1)));
+    assert_eq!(
+        label(&chain.answer(&mut node, &ask).unwrap()),
+        "window_filling"
+    );
+    // The same transfer asked by its reported transaction is found at once: it lies in one block, which is held.
+    let answered = chain
+        .answer(&mut node, &of(Some(report(108)), "108", None, None))
+        .unwrap();
+    assert_eq!(tied(&answered).unwrap().0, "108-0-1");
 }

@@ -15,13 +15,14 @@
 //!
 //! A window is filled [`BUDGET`] blocks at a time, from the head down, and is never holed: a block the client can't
 //! give ends the walk, and what was read down to it is kept. Until it is full, a fallback search that finds nothing is
-//! `window_filling` (unreadable), as it can't speak for a whole window.
+//! `window_filling` (unreadable), as it can't speak for a whole window; nor can it call a match unique.
 //!
 //! Spellings are refused here, before matching ([`crate::movement`]): an asset that is not a plain decimal number, an
 //! address that is not in SS58's canonical spelling for prefix 2, a transaction hash that is not `0x` and 64 lower-case
 //! hexadecimal characters.
 
 use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
 
 use rutent_contracts::provider_role::NoDetail;
 use rutent_contracts::reader::{Answered, Asked, Movement, Reason, Standing};
@@ -40,19 +41,48 @@ pub const WINDOW: u64 = 200;
 /// waits on the whole of it.
 pub const BUDGET: u64 = 50;
 
-/// The decoded window of finalised blocks: always the blocks from some number up to a finalised one, with none missing.
+/// The longest one refresh runs: under the host's hang limit (10 s by default, after which it kills a reader that has
+/// not answered), so a cold first question is answered, from what could be read, and not left to be killed. What was
+/// read is kept for the next question. An idle refresh ([`IDLE_READ_TIME`]) may run just ahead of a question, so the two
+/// together stay under it.
+pub const READ_TIME: Duration = Duration::from_secs(4);
+
+/// The longest an idle refresh (`serve`'s timer) runs: a question that arrives meanwhile waits for it, so it is short.
+pub const IDLE_READ_TIME: Duration = Duration::from_secs(1);
+
+/// A run of finalised blocks with none missing, and the hash of the one just below it.
+struct Segment {
+    /// The transfers of each block, by number, with the hash they were read at.
+    blocks: BTreeMap<u64, (String, Vec<Transfer>)>,
+    /// The hash of the block just below the lowest held, `None` once the run reaches the first block.
+    below: Option<String>,
+}
+
+impl Segment {
+    fn top(&self) -> Option<u64> {
+        self.blocks.keys().next_back().copied()
+    }
+    fn bottom(&self) -> Option<u64> {
+        self.blocks.keys().next().copied()
+    }
+}
+
+/// The decoded window of finalised blocks. The top run reaches the finalised head the last refresh started from, and is
+/// extended downwards until it is a full window; when the head runs ahead faster than a refresh reads, the blocks just
+/// read form a new top run beside the old window, which they are extended down to meet and then join, so nothing read
+/// is thrown away.
 pub struct Chain {
     layout: Layout,
     /// The runtime `spec_version` the layout is of: a block of another runtime is never decoded with it.
     spec_version: u32,
     window: u64,
     budget: u64,
-    /// The transfers of each block in the window, by number, with the hash they were read at.
-    blocks: BTreeMap<u64, (String, Vec<Transfer>)>,
-    /// The number of a block in the window, by hash.
+    /// How long one refresh may run.
+    time: Duration,
+    /// The runs of blocks, the top one first, with gaps of blocks not yet read between them.
+    segments: Vec<Segment>,
+    /// The number of a block held, by hash.
     by_hash: HashMap<String, u64>,
-    /// The hash of the block just below the lowest held, `None` once the window reaches the first block.
-    below: Option<String>,
     /// The finalised head the last refresh started from.
     head: Option<String>,
     /// Lines for the log that the last answer left.
@@ -73,12 +103,18 @@ impl Chain {
             spec_version,
             window: window.max(1),
             budget: budget.max(1),
-            blocks: BTreeMap::new(),
+            time: READ_TIME,
+            segments: Vec::new(),
             by_hash: HashMap::new(),
-            below: None,
             head: None,
             log: Vec::new(),
         }
+    }
+
+    /// The same window with another bound on one refresh's time.
+    pub fn with_time(mut self, time: Duration) -> Self {
+        self.time = time;
+        self
     }
 
     /// The lines for the log that answering left, taken.
@@ -88,7 +124,9 @@ impl Chain {
 
     /// Whether the window holds all it is meant to: a full window, or the chain from its first block.
     pub fn is_full(&self) -> bool {
-        self.blocks.len() as u64 >= self.window || self.blocks.contains_key(&0)
+        self.segments.first().is_some_and(|top| {
+            top.blocks.len() as u64 >= self.window || top.blocks.contains_key(&0)
+        })
     }
 
     /// One block read at `hash`, which must be block `expected` if that is known, with its transfers decoded.
@@ -132,7 +170,23 @@ impl Chain {
     /// [`BUDGET`] blocks in all, and drops what has left the window. A block the client can't give, or one that can't
     /// be decoded, ends the walk, and what was read down to it is kept: the window then holds fewer blocks, never a
     /// hole. Fails only where nothing could be read and the window holds nothing.
+    ///
+    /// The whole refresh, the node's calls included, ends within `READ_TIME`: what is not read by then is read by the
+    /// next one.
     pub fn refresh(&mut self, node: &mut impl Node) -> Result<(), String> {
+        self.refresh_within(node, self.time)
+    }
+
+    /// [`refresh`](Self::refresh) with its own bound on time.
+    pub fn refresh_within(&mut self, node: &mut impl Node, time: Duration) -> Result<(), String> {
+        let until = Instant::now() + time;
+        node.bound(Some(until));
+        let done = self.refresh_until(node, until);
+        node.bound(None);
+        done
+    }
+
+    fn refresh_until(&mut self, node: &mut impl Node, until: Instant) -> Result<(), String> {
         let mut left = self.budget;
         let mut hash = node.finalized_head()?;
         self.head = Some(hash.clone());
@@ -141,12 +195,18 @@ impl Chain {
         let mut below: Option<String> = None;
         let mut joined = false;
         let mut stopped: Option<String> = None;
+        // From the head down to the highest block already held.
         while (fresh.len() as u64) < self.window {
             if self.by_hash.contains_key(&hash) {
                 joined = true;
                 break;
             }
             if left == 0 {
+                break;
+            }
+            if Instant::now() >= until {
+                self.log
+                    .push("the finalised blocks were read only in part: out of time".to_owned());
                 break;
             }
             match self.read(node, &hash, expected) {
@@ -167,31 +227,47 @@ impl Chain {
                 }
             }
         }
-        if stopped.is_some() && fresh.is_empty() && self.blocks.is_empty() {
+        if stopped.is_some() && fresh.is_empty() && self.segments.is_empty() {
             return Err(stopped.unwrap_or_default());
         }
-        // A walk that did not reach a block already held leaves a gap above the old ones: they go, so no hole is left.
-        if !joined && !fresh.is_empty() {
-            self.blocks.clear();
-            self.by_hash.clear();
-            self.below = below;
+        if !fresh.is_empty() {
+            for (number, hash, _) in &fresh {
+                self.by_hash.insert(hash.clone(), *number);
+            }
+            let blocks = fresh
+                .into_iter()
+                .map(|(number, hash, transfers)| (number, (hash, transfers)));
+            match self.segments.first_mut() {
+                // The walk met the top of the highest run held: the blocks read are that run's new top.
+                Some(top) if joined => top.blocks.extend(blocks),
+                // It did not: they are a run of their own, above a gap.
+                _ => self.segments.insert(
+                    0,
+                    Segment {
+                        blocks: blocks.collect(),
+                        below,
+                    },
+                ),
+            }
+            self.join_runs();
         }
-        for (number, hash, transfers) in fresh {
-            self.by_hash.insert(hash.clone(), number);
-            self.blocks.insert(number, (hash, transfers));
-        }
-        // Fill the window downwards, below the lowest block held.
-        while stopped.is_none() && (self.blocks.len() as u64) < self.window && left > 0 {
-            let (Some(next), Some(&lowest)) = (self.below.clone(), self.blocks.keys().next())
-            else {
-                break;
-            };
+        // Extend the top run downwards, until it is a full window or meets the run below it.
+        while stopped.is_none()
+            && left > 0
+            && Instant::now() < until
+            && !self.is_full()
+            && let Some(top) = self.segments.first()
+            && let (Some(next), Some(lowest)) = (top.below.clone(), top.bottom())
+        {
             match self.read(node, &next, lowest.checked_sub(1)) {
                 Ok((block, transfers)) => {
                     left -= 1;
-                    self.below = (block.number > 0).then(|| block.parent.clone());
                     self.by_hash.insert(next.clone(), block.number);
-                    self.blocks.insert(block.number, (next, transfers));
+                    if let Some(top) = self.segments.first_mut() {
+                        top.below = (block.number > 0).then(|| block.parent.clone());
+                        top.blocks.insert(block.number, (next, transfers));
+                    }
+                    self.join_runs();
                 }
                 Err(why) => stopped = Some(why),
             }
@@ -201,23 +277,51 @@ impl Chain {
                 "the finalised blocks were read only in part: {why}"
             ));
         }
-        if let Some(&top) = self.blocks.keys().next_back() {
-            let floor = (top + 1).saturating_sub(self.window);
-            let dropped: Vec<u64> = self.blocks.range(..floor).map(|(n, _)| *n).collect();
+        self.prune();
+        Ok(())
+    }
+
+    /// Joins the top run to the one below it once the block just below the top run is held: the two are then one run.
+    fn join_runs(&mut self) {
+        while self.segments.len() > 1 {
+            let met = self.segments[0]
+                .below
+                .as_ref()
+                .is_some_and(|below| self.by_hash.contains_key(below));
+            if !met {
+                break;
+            }
+            let lower = self.segments.remove(1);
+            let top = &mut self.segments[0];
+            top.blocks.extend(lower.blocks);
+            top.below = lower.below;
+        }
+    }
+
+    /// Drops what has left the window: every block more than `window` below the top, and the runs left empty.
+    fn prune(&mut self) {
+        let Some(top) = self.segments.first().and_then(Segment::top) else {
+            return;
+        };
+        let floor = (top + 1).saturating_sub(self.window);
+        for segment in &mut self.segments {
+            let dropped: Vec<u64> = segment.blocks.range(..floor).map(|(n, _)| *n).collect();
             for n in dropped {
-                if let Some((hash, _)) = self.blocks.remove(&n) {
+                if let Some((hash, _)) = segment.blocks.remove(&n) {
                     self.by_hash.remove(&hash);
-                    self.below = Some(hash);
+                    segment.below = Some(hash);
                 }
             }
         }
-        Ok(())
+        self.segments.retain(|segment| !segment.blocks.is_empty());
     }
 
     /// The window's transfers, in the network's order.
     fn transfers(&self) -> Vec<Transfer> {
-        self.blocks
-            .values()
+        self.segments
+            .iter()
+            .rev()
+            .flat_map(|segment| segment.blocks.values())
             .flat_map(|(_, transfers)| transfers.iter().cloned())
             .collect()
     }
@@ -288,14 +392,25 @@ impl Chain {
                         ambiguous: None
                     }
                 );
+                // One match is unique only among the blocks read: a second, identical one could lie in a part not yet
+                // read. A search that names no transaction is settled, by "none" or by one, only over a full window.
+                let settled = none
+                    || matches!(
+                        answered,
+                        Answered::MovementOf {
+                            movement: Some(_),
+                            ..
+                        }
+                    );
                 match reported {
                     Some(r) if none && !transfers.iter().any(|t| t.transaction == r.hash) => {
                         unreadable("report_not_in_window")
                     }
-                    // The fallback's "no movement" is about a whole window: a window still filling, or stopping below the head, can't say it.
-                    None if none && !self.is_full() => unreadable("window_filling"),
+                    // The fallback speaks for a whole window: one still filling can't say "no movement" nor that a match is
+                    // the only one.
+                    None if settled && !self.is_full() => unreadable("window_filling"),
                     // Nor can a window that stops below the head.
-                    None if none && !self.is_current() => unreadable("window_behind"),
+                    None if settled && !self.is_current() => unreadable("window_behind"),
                     _ => answered,
                 }
             }
@@ -309,9 +424,10 @@ impl Chain {
         let Some((number, _, _)) = parse_id(movement.as_str()) else {
             return unreadable("non_canonical_spelling");
         };
-        let (Some(&top), Some(&bottom)) =
-            (self.blocks.keys().next_back(), self.blocks.keys().next())
-        else {
+        let (Some(top), Some(bottom)) = (
+            self.segments.first().and_then(Segment::top),
+            self.segments.last().and_then(Segment::bottom),
+        ) else {
             return unreadable("outside_window");
         };
         if number > top {
@@ -320,10 +436,15 @@ impl Chain {
         if number < bottom {
             return unreadable("outside_window");
         }
-        let found = self
-            .blocks
-            .get(&number)
-            .and_then(|(_, ts)| ts.iter().find(|t| t.id == *movement));
+        let Some((_, held)) = self
+            .segments
+            .iter()
+            .find_map(|segment| segment.blocks.get(&number))
+        else {
+            // Between the runs: a block the reader has yet to read, which it can't call unknown.
+            return unreadable("window_filling");
+        };
+        let found = held.iter().find(|t| t.id == *movement);
         let standing = match found {
             None => Standing::Unknown(NoDetail {}),
             Some(t) => match t.destination() {
