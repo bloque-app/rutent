@@ -10,6 +10,7 @@
 use std::time::{Duration, Instant};
 
 use rutent_deployment_bdd::Deployment;
+use serde_json::Value;
 
 // verifies: REQ-MDL-8
 #[test]
@@ -27,23 +28,36 @@ fn secret_uses_of_the_production_proxy_reach_the_log() {
     let permission = deployment.grant_the_trail();
     let until = Instant::now() + Duration::from_secs(90);
     loop {
-        let uses: Vec<String> = deployment
-            .read_the_trail(&permission)
-            .iter()
-            .map(|entry| entry["entry"].to_string())
-            .filter(|text| text.contains("secret_use") && text.contains("api-key"))
-            .collect();
-        if !uses.is_empty() {
-            assert!(
-                uses.iter().all(|u| u.contains("sim-reserve")),
-                "a secret use of another provider: {uses:?}"
-            );
+        let mut found = Vec::new();
+        for entry in deployment.read_the_trail(&permission) {
+            secret_uses(&entry["entry"], &mut found);
+        }
+        let resolved = |u: &&Value| {
+            u["of"]["name"] == "api-key"
+                && u["provider"] == "sim-reserve"
+                && u["outcome"].to_string().contains("resolved")
+        };
+        if found.iter().any(|u| resolved(&u)) {
             return;
         }
         assert!(
             Instant::now() < until,
-            "no secret use in the trail 90 s after the acceptance"
+            "no resolved use of the reserve's api-key in the trail 90 s after the acceptance; the secret uses it held: {found:#?}"
         );
         std::thread::sleep(Duration::from_secs(5));
+    }
+}
+
+/// Every secret use (`kind: secret_use`) anywhere in `value`.
+fn secret_uses<'a>(value: &'a Value, found: &mut Vec<&'a Value>) {
+    match value {
+        Value::Object(object) => {
+            if object.get("kind").is_some_and(|k| k == "secret_use") {
+                found.push(value);
+            }
+            object.values().for_each(|v| secret_uses(v, found));
+        }
+        Value::Array(items) => items.iter().for_each(|v| secret_uses(v, found)),
+        _ => {}
     }
 }
