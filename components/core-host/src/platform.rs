@@ -29,6 +29,7 @@ use rutent_contracts::module_interface::{Identifier, PlatformRefusal};
 use rutent_contracts::provider_role::{JudgementOutcome, JudgementResult, ResultBody};
 use rutent_contracts::provider_role::{Operation, Statement};
 use rutent_contracts::router_api::{DecisionRecord, Id};
+use rutent_core_audit::log::store::FileStore;
 use rutent_core_orch::rounds::Providers;
 use rutent_core_orch::segments::{Answered, Modules, Uses};
 use rutent_prov::catalogue::Instant;
@@ -38,19 +39,21 @@ use rutent_prov::module::lifecycle::{LifecycleRefusal, SegmentRecord, Staging};
 use rutent_prov::module::platform::Platform;
 use rutent_prov::module::record::FileRecord;
 use rutent_prov::module::types::{Envelope, Events, Handled};
+use rutent_prov::proxy::NoState;
 use rutent_prov::proxy::{
     CredentialProxy, FileState, HttpsTransport, InvalidSettings, KvResolver, ProxySettings,
     RouteNotNamed, Token, Use, kv_bucket,
 };
 
 use crate::settings;
+use crate::state_journal::{HostState, JournalRefused, StateJournal};
 
 /// The platform's world in production (`T-014-05`).
 pub type ProductionWorld = rutent_prov::proxy::ProductionWorld<
     KvResolver<HttpsTransport>,
     ThreadedResolver<SystemResolver>,
     TlsConnector,
-    Option<FileState>,
+    HostState,
 >;
 
 /// The module platform the core host runs.
@@ -127,13 +130,25 @@ pub fn world(
     .map_err(|e: InvalidSettings| PlatformRefused(e.to_string()))?;
     let connector = TlsConnector::new(&read(&settings.egress_roots)?)
         .map_err(|e| PlatformRefused(format!("the egress roots: {e:?}")))?;
-    // The simulated providers' scripts, where the proxy's settings name a directory of state files (`T-032-05` (d)).
-    let state = proxy_settings
-        .state
-        .as_ref()
-        .map(FileState::open)
-        .transpose()
-        .map_err(|e| PlatformRefused(e.to_string()))?;
+    let state = match &settings.state {
+        None => HostState::None(NoState),
+        Some(state) => {
+            let file = |path: &Path| {
+                FileStore::open(path)
+                    .map_err(|e| PlatformRefused(format!("{}: {e:?}", path.display())))
+            };
+            let replicas = state
+                .replicas
+                .iter()
+                .map(|path| file(path))
+                .collect::<Result<Vec<_>, _>>()?;
+            let journal = StateJournal::open(file(&state.journal)?, replicas, state.term, NoState)
+                .map_err(|e: JournalRefused| {
+                    PlatformRefused(format!("the providers' state journal: {e:?}"))
+                })?;
+            HostState::Journal(Box::new(journal))
+        }
+    };
     Ok(rutent_prov::proxy::ProductionWorld::with_state(
         proxy,
         ThreadedResolver::new(SystemResolver),

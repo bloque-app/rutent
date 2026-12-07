@@ -28,9 +28,9 @@
 use std::collections::BTreeMap;
 
 use rutent_contracts::module_interface::StateBounds;
-use rutent_core_audit::log::store::{Store, StoreError};
+use rutent_core_audit::log::store::{FileStore, Store, StoreError};
 use rutent_prov::module::types::StateWrite;
-use rutent_prov::proxy::StateStore;
+use rutent_prov::proxy::{NoState, StateStore};
 use serde::{Deserialize, Serialize};
 
 /// One write, as the journal keeps it.
@@ -330,6 +330,45 @@ impl<S: Store, R: Store, Seed: StateStore> StateStore for StateJournal<S, R, See
         } else {
             // Durable here, held by too few: the module reads the version and finds it, or not, after a takeover.
             StateWrite::Unknown
+        }
+    }
+}
+
+/// The state a deployment's host gives its providers: none where the settings name no journal, else the journal over
+/// files.
+pub enum HostState {
+    /// No journal: a provider reads nothing and every write is unavailable.
+    None(NoState),
+    /// The journal, its store and replicas in files.
+    Journal(Box<StateJournal<FileStore, FileStore, NoState>>),
+}
+
+impl StateStore for HostState {
+    fn read(&mut self, provider: &str, key: &str) -> Option<String> {
+        match self {
+            HostState::None(s) => s.read(provider, key),
+            HostState::Journal(j) => j.read(provider, key),
+        }
+    }
+
+    fn entry(&mut self, provider: &str, key: &str) -> Option<(String, u64)> {
+        match self {
+            HostState::None(s) => s.entry(provider, key),
+            HostState::Journal(j) => j.entry(provider, key),
+        }
+    }
+
+    fn write(
+        &mut self,
+        provider: &str,
+        key: &str,
+        value: &str,
+        expected: Option<u64>,
+        bounds: StateBounds,
+    ) -> StateWrite {
+        match self {
+            HostState::None(s) => s.write(provider, key, value, expected, bounds),
+            HostState::Journal(j) => j.write(provider, key, value, expected, bounds),
         }
     }
 }
