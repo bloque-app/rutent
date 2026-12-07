@@ -12,7 +12,7 @@ use rutent_conformance::boundary::{
 };
 use rutent_conformance::signing::{public_key, statements_key};
 use rutent_contracts::module_interface::{
-    CallOutcome, Declaration, RefusalReason, Refused, validate_record,
+    CallOutcome, Declaration, RefusalReason, Refused, StateWriteOutcome, validate_record,
 };
 use serde_json::json;
 
@@ -581,13 +581,29 @@ fn state_writes_made_before_a_call_are_kept_in_the_calls_record_as_digest_size_a
     let provider = format!("kept-{language}");
     let api = Endpoint::https(&format!("api.{provider}.example"));
     let spec = spec_with_state(&provider, 4, 256);
+    let too_big = "x".repeat(300);
     let probes = [
         write("k", "secret-value", None),
+        write("k", "other-secret", None),
+        write("j", &too_big, None),
         fetch(&api, "/a", Vec::new()),
     ];
     let (_, _, _, events) = run(&language, &provider, &spec, &probes);
     let record = &events.records[0];
-    assert_eq!(record.state_writes.len(), 1);
+    // Every write is in the record, a refused one with its reason and no version.
+    let outcomes: Vec<_> = record
+        .state_writes
+        .iter()
+        .map(|w| (w.outcome, w.version))
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            (StateWriteOutcome::Written, 1),
+            (StateWriteOutcome::Conflict, 0),
+            (StateWriteOutcome::OverBound, 0),
+        ]
+    );
     let kept = &record.state_writes[0];
     assert_eq!((kept.size, kept.version), (12, 1));
     assert_eq!(
@@ -595,7 +611,12 @@ fn state_writes_made_before_a_call_are_kept_in_the_calls_record_as_digest_size_a
         rutent_prov::module::wire::sha256(b"k")
     );
     let text = serde_json::to_string(&events.records).expect("JSON");
-    assert!(!text.contains("secret-value"), "the value reached a record");
+    assert!(
+        !text.contains("secret-value")
+            && !text.contains("other-secret")
+            && !text.contains(&too_big),
+        "a value reached a record"
+    );
     validate_record(record).expect("a valid record");
 }
 

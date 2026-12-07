@@ -52,7 +52,9 @@ interface state {
         over-bound,
         /// The store couldn't be written or asked, so nothing is known to have been written.
         unavailable,
-        /// The write may or may not have been made: `get` gives the version, and the module then retries.
+        /// The write may or may not have been made: `get` gives the version, and the module then retries. Finding
+        /// the version there does **not** mean the write is durable: it may be held by fewer than a majority, and a
+        /// takeover may not keep it.
         unknown,
     }
     read: func(key: string) -> option<string>;

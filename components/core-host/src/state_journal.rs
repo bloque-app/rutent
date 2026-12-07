@@ -11,13 +11,17 @@
 //! and a set of three by the local sync and one confirmation. A write whose local append failed, or that too few
 //! replicas confirmed, is answered `Unknown`: the module reads the version again, then retries.
 //!
-//! **Fenced by the term.** Every record carries the term the host held. The host's term never goes below the highest
-//! in its journal, and a replica refuses a record under a term lower than one it holds, so a host that lost the lease
-//! to another can't be acknowledged by the replicas that follow the new one.
+//! **Fenced by the term.** Every record carries the term the host held, and the term is the highest in the journal:
+//! no setting names it. Only a takeover raises it: [`StateJournal::take_over`], an operator's action (its permission and
+//! who ran it are the caller's, and the frame it appends names who), appends a frame under the next term, and is
+//! refused onto a journal that is missing a frame a replica holds. A host that finds a replica under a higher term, or
+//! holding a frame it lacks, has lost the lease: it refuses every write (`Unavailable`), appends nothing, and starts
+//! again only as a replica. A replica refuses a record under a term lower than one it holds.
 //!
 //! **Opening refuses what it can't trust.** A record that isn't whole, or whose version isn't the one after its
 //! key's, refuses the open. So does a replica that holds a record the local journal doesn't (the journal is behind an
-//! acknowledged write; the operator restores it). A replica behind the journal is brought up to date.
+//! acknowledged write; the operator restores it). A replica behind the journal is brought up to date, at the open and
+//! again before each write, so one that missed a frame confirms the next.
 //!
 //! **Reads.** The journal answers a key that was written, and the seed layer under it a key that never was: what was
 //! written is what is read, whichever layer holds it. A seed entry has the version `0`.
@@ -47,6 +51,9 @@ pub struct Frame {
     pub version: u64,
     /// The value.
     pub value: String,
+    /// Set on a takeover's frame, which makes no entry: who ran the takeover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover: Option<String>,
 }
 
 /// Why a journal didn't open.
@@ -58,13 +65,6 @@ pub enum JournalRefused {
     Unreadable(usize),
     /// The record at this index holds a lower term than the one before it.
     TermWentBack(usize),
-    /// The host's term is lower than one the journal holds: another host held the lease since.
-    StaleTerm {
-        /// The highest term in the journal.
-        held: u64,
-        /// The term this host was started under.
-        asked: u64,
-    },
     /// The replica at this index holds a record the local journal doesn't, at this position: the journal is behind a
     /// write it may have acknowledged. The operator restores one from the other.
     ReplicaAhead {
@@ -75,6 +75,18 @@ pub enum JournalRefused {
     },
     /// The replica at this index can't be read.
     Replica(usize, String),
+}
+
+/// Why a takeover was refused.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TakeoverRefused {
+    /// This journal is behind the replica at this index, which holds a frame it lacks: the new primary must hold the
+    /// highest acknowledged frame.
+    Behind(usize),
+    /// A majority of the set didn't confirm the takeover's frame.
+    NotConfirmed,
+    /// The local store didn't take the frame.
+    Store(String),
 }
 
 /// A copy of the journal that confirms the records it holds, refusing one under a term lower than one it has.
@@ -92,19 +104,28 @@ impl<S: Store> Replica<S> {
     /// # Errors
     ///
     /// Where the store can't be read, or holds a record that isn't a frame.
-    pub fn open(mut store: S) -> Result<Self, StoreError> {
+    pub fn open(store: S) -> Result<Self, StoreError> {
+        let mut replica = Replica {
+            store,
+            term: 0,
+            held: 0,
+        };
+        replica.refresh()?;
+        Ok(replica)
+    }
+
+    /// What the store holds now: its records and their highest term.
+    fn refresh(&mut self) -> Result<Vec<Vec<u8>>, StoreError> {
+        let records = self.store.records()?;
         let mut term = 0;
-        let records = store.records()?;
         for (at, record) in records.iter().enumerate() {
             let frame: Frame =
                 serde_json::from_slice(record).map_err(|_| StoreError::Corrupt(at))?;
             term = term.max(frame.term);
         }
-        Ok(Replica {
-            store,
-            term,
-            held: records.len(),
-        })
+        self.term = term;
+        self.held = records.len();
+        Ok(records)
     }
 
     /// Whether the replica holds `record`, the journal's one at position `at`, which it confirms by appending it
@@ -127,18 +148,24 @@ impl<S: Store> Replica<S> {
 pub struct StateJournal<S, R, Seed> {
     local: S,
     replicas: Vec<Replica<R>>,
+    /// The highest term in the journal: the term this host writes under.
     term: u64,
     seed: Seed,
     entries: BTreeMap<(String, String), (String, u64)>,
-    /// How many records the local store holds.
-    len: usize,
+    /// The local store's records, as read and as appended.
+    records: Vec<Vec<u8>>,
     /// The local store may hold what the index doesn't (an append whose answer was an error): read it again before
     /// the next call.
     stale: bool,
+    /// A replica holds a higher term or a frame this journal lacks: another host holds the lease. Nothing is
+    /// written from here; this host starts again only as a replica.
+    fenced: bool,
 }
 
+type Entries = BTreeMap<(String, String), (String, u64)>;
+
 /// What the journal holds of one provider: the entries it has written and the bytes of their keys and values.
-fn held(entries: &BTreeMap<(String, String), (String, u64)>, provider: &str) -> (u64, u64) {
+fn held(entries: &Entries, provider: &str) -> (u64, u64) {
     entries.iter().filter(|((p, _), _)| p == provider).fold(
         (0, 0),
         |(keys, bytes), ((_, key), (value, _))| {
@@ -148,24 +175,14 @@ fn held(entries: &BTreeMap<(String, String), (String, u64)>, provider: &str) -> 
 }
 
 impl<S: Store, R: Store, Seed: StateStore> StateJournal<S, R, Seed> {
-    /// Opens the journal on `local`, its `replicas` and `seed`, under `term`.
+    /// Opens the journal on `local`, its `replicas` and `seed`. Its term is the highest in `local`, or `1` where it
+    /// holds none.
     ///
     /// # Errors
     ///
     /// See [`JournalRefused`].
-    pub fn open(
-        mut local: S,
-        replicas: Vec<R>,
-        term: u64,
-        seed: Seed,
-    ) -> Result<Self, JournalRefused> {
+    pub fn open(mut local: S, replicas: Vec<R>, seed: Seed) -> Result<Self, JournalRefused> {
         let (entries, highest, records) = Self::read(&mut local)?;
-        if term < highest {
-            return Err(JournalRefused::StaleTerm {
-                held: highest,
-                asked: term,
-            });
-        }
         let mut open = Vec::new();
         for (index, store) in replicas.into_iter().enumerate() {
             let mut replica = Replica::open(store)
@@ -179,39 +196,28 @@ impl<S: Store, R: Store, Seed: StateStore> StateJournal<S, R, Seed> {
                     return Err(JournalRefused::ReplicaAhead { replica: index, at });
                 }
             }
-            // Behind: brought up to date. A replica that can't take a record stays behind, and the next write it
-            // confirms is not one it holds in order, so it confirms none until an operator catches it up.
-            for (at, record) in records.iter().enumerate().skip(held.len()) {
-                let Ok(frame) = serde_json::from_slice::<Frame>(record) else {
-                    break;
-                };
-                if !replica.confirm(at, record, &frame) {
-                    break;
-                }
-            }
             open.push(replica);
         }
-        Ok(StateJournal {
+        let mut journal = StateJournal {
             local,
             replicas: open,
-            term,
+            term: highest.max(1),
             seed,
             entries,
-            len: records.len(),
+            records,
             stale: false,
-        })
+            fenced: false,
+        };
+        journal.catch_up();
+        Ok(journal)
     }
 
     /// The local store read back: the latest entry of each key, the highest term, and the records.
-    #[allow(clippy::type_complexity)]
-    fn read(
-        local: &mut S,
-    ) -> Result<(BTreeMap<(String, String), (String, u64)>, u64, Vec<Vec<u8>>), JournalRefused>
-    {
+    fn read(local: &mut S) -> Result<(Entries, u64, Vec<Vec<u8>>), JournalRefused> {
         let records = local
             .records()
             .map_err(|e| JournalRefused::Store(format!("{e:?}")))?;
-        let mut entries: BTreeMap<(String, String), (String, u64)> = BTreeMap::new();
+        let mut entries: Entries = BTreeMap::new();
         let mut highest = 0;
         for (at, record) in records.iter().enumerate() {
             let frame: Frame =
@@ -220,6 +226,9 @@ impl<S: Store, R: Store, Seed: StateStore> StateJournal<S, R, Seed> {
                 return Err(JournalRefused::TermWentBack(at));
             }
             highest = frame.term;
+            if frame.takeover.is_some() {
+                continue;
+            }
             let next = entries
                 .get(&(frame.provider.clone(), frame.key.clone()))
                 .map_or(1, |(_, version)| version + 1);
@@ -237,14 +246,60 @@ impl<S: Store, R: Store, Seed: StateStore> StateJournal<S, R, Seed> {
             && let Ok((entries, _, records)) = Self::read(&mut self.local)
         {
             self.entries = entries;
-            self.len = records.len();
+            self.records = records;
             self.stale = false;
         }
     }
 
-    /// The most that must hold a write for a majority of the set (the local store and the replicas) to have it.
+    /// Each replica read again and brought up to date with the journal's records: one that missed a frame confirms
+    /// the next. A replica under a higher term, or holding a frame the journal lacks, means another host holds the
+    /// lease: the journal is fenced for good.
+    fn catch_up(&mut self) {
+        let (term, len) = (self.term, self.records.len());
+        for replica in &mut self.replicas {
+            let Ok(held) = replica.refresh() else {
+                continue;
+            };
+            if replica.term > term
+                || held.len() > len
+                || held
+                    .iter()
+                    .zip(&self.records)
+                    .any(|(theirs, ours)| theirs != ours)
+            {
+                self.fenced = true;
+                return;
+            }
+            for at in replica.held..len {
+                let record = &self.records[at];
+                let Ok(frame) = serde_json::from_slice::<Frame>(record) else {
+                    break;
+                };
+                if !replica.confirm(at, record, &frame) {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// The fewest that must hold a write for a majority of the set (the local store and the replicas) to have it.
     fn majority(&self) -> usize {
         self.replicas.len().div_ceil(2) + 1
+    }
+
+    /// The term the journal writes under.
+    pub fn term(&self) -> u64 {
+        self.term
+    }
+
+    /// Whether this host has lost the lease: it writes nothing and starts again only as a replica.
+    pub fn fenced(&self) -> bool {
+        self.fenced
+    }
+
+    /// The set's size: this journal and its replicas.
+    pub fn set(&self) -> usize {
+        self.replicas.len() + 1
     }
 
     /// The entry `provider` holds under `key`, from the journal else the seed layer.
@@ -253,6 +308,63 @@ impl<S: Store, R: Store, Seed: StateStore> StateJournal<S, R, Seed> {
             .get(&(provider.to_owned(), key.to_owned()))
             .cloned()
             .or_else(|| self.seed.entry(provider, key))
+    }
+
+    /// Appends `frame` to the local store, then to each replica, and says whether a majority holds it.
+    fn append(&mut self, frame: &Frame) -> Result<bool, StoreError> {
+        let record =
+            serde_json::to_vec(frame).map_err(|e| StoreError::Unavailable(e.to_string()))?;
+        if let Err(e) = self.local.append(&record) {
+            // Nothing is known of it: the store is read again before anything else is asked.
+            self.stale = true;
+            return Err(e);
+        }
+        let at = self.records.len();
+        self.records.push(record.clone());
+        let confirmed = 1 + self
+            .replicas
+            .iter_mut()
+            .map(|replica| replica.confirm(at, &record, frame))
+            .filter(|ok| *ok)
+            .count();
+        Ok(confirmed >= self.majority())
+    }
+
+    /// A takeover, run by `by` on the journal of the replica that is to be the primary: the term is raised by one in a
+    /// frame that names who ran it. Whether `by` may is the caller's to judge (the takeover's own permission), and
+    /// recording who ran it is the caller's too.
+    ///
+    /// # Errors
+    ///
+    /// Where this journal is behind a replica (it lacks a frame the replica holds: the new primary must hold the highest
+    /// acknowledged frame), a majority of the set doesn't confirm the frame, or the local store doesn't take it.
+    pub fn take_over(&mut self, by: &str) -> Result<u64, TakeoverRefused> {
+        self.refresh();
+        for (index, replica) in self.replicas.iter_mut().enumerate() {
+            if let Ok(held) = replica.refresh()
+                && held.len() > self.records.len()
+            {
+                return Err(TakeoverRefused::Behind(index));
+            }
+        }
+        let term = self.term + 1;
+        let frame = Frame {
+            term,
+            provider: String::new(),
+            key: String::new(),
+            version: 0,
+            value: String::new(),
+            takeover: Some(by.to_owned()),
+        };
+        match self.append(&frame) {
+            Err(e) => Err(TakeoverRefused::Store(format!("{e:?}"))),
+            Ok(false) => Err(TakeoverRefused::NotConfirmed),
+            Ok(true) => {
+                self.term = term;
+                self.fenced = false;
+                Ok(term)
+            }
+        }
     }
 }
 
@@ -275,7 +387,9 @@ impl<S: Store, R: Store, Seed: StateStore> StateStore for StateJournal<S, R, See
         bounds: StateBounds,
     ) -> StateWrite {
         self.refresh();
-        if self.stale {
+        self.catch_up();
+        // No primary: nothing is accepted locally.
+        if self.stale || self.fenced {
             return StateWrite::Unavailable;
         }
         let current = self.current(provider, key);
@@ -303,33 +417,23 @@ impl<S: Store, R: Store, Seed: StateStore> StateStore for StateJournal<S, R, See
             key: key.to_owned(),
             version,
             value: value.to_owned(),
+            takeover: None,
         };
-        let record = match serde_json::to_vec(&frame) {
-            Ok(record) => record,
-            Err(_) => return StateWrite::Unavailable,
-        };
-        if self.local.append(&record).is_err() {
-            // Nothing is known of it: the store is read again before anything else is asked.
-            self.stale = true;
-            return StateWrite::Unknown;
-        }
-        self.entries.insert(
-            (provider.to_owned(), key.to_owned()),
-            (value.to_owned(), version),
-        );
-        let at = self.len;
-        self.len += 1;
-        let confirmed = 1 + self
-            .replicas
-            .iter_mut()
-            .map(|replica| replica.confirm(at, &record, &frame))
-            .filter(|ok| *ok)
-            .count();
-        if confirmed >= self.majority() {
-            StateWrite::Written(version)
-        } else {
-            // Durable here, held by too few: the module reads the version and finds it, or not, after a takeover.
-            StateWrite::Unknown
+        match self.append(&frame) {
+            Err(_) => StateWrite::Unknown,
+            Ok(acknowledged) => {
+                self.entries.insert(
+                    (provider.to_owned(), key.to_owned()),
+                    (value.to_owned(), version),
+                );
+                if acknowledged {
+                    StateWrite::Written(version)
+                } else {
+                    // Durable here, held by too few: the module reads the version and finds it, or not, after a
+                    // takeover.
+                    StateWrite::Unknown
+                }
+            }
         }
     }
 }
@@ -371,4 +475,35 @@ impl StateStore for HostState {
             HostState::Journal(j) => j.write(provider, key, value, expected, bounds),
         }
     }
+}
+
+/// Whether each path is on a device of its own, the directory holding it compared: a majority on one disk isn't
+/// durable.
+///
+/// # Errors
+///
+/// Where a directory can't be read, or two paths share a device.
+pub fn on_separate_devices<'a>(
+    paths: impl Iterator<Item = &'a std::path::PathBuf>,
+) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let mut seen: Vec<(u64, &std::path::PathBuf)> = Vec::new();
+    for path in paths {
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let dev = std::fs::metadata(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .dev();
+        if let Some((_, other)) = seen.iter().find(|(d, _)| *d == dev) {
+            return Err(format!(
+                "{} and {} are on one device: a majority on one disk isn't durable",
+                other.display(),
+                path.display()
+            ));
+        }
+        seen.push((dev, path));
+    }
+    Ok(())
 }

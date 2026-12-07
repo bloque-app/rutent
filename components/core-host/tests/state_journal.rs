@@ -6,7 +6,8 @@ use std::rc::Rc;
 
 use rutent_contracts::module_interface::StateBounds;
 use rutent_core_audit::log::store::{MemoryStore, Store, StoreError};
-use rutent_core_host::state_journal::{JournalRefused, StateJournal};
+use rutent_core_host::settings::{ProviderState, StateProfile};
+use rutent_core_host::state_journal::{JournalRefused, StateJournal, TakeoverRefused};
 use rutent_prov::module::types::StateWrite;
 use rutent_prov::proxy::{NoState, StateStore};
 
@@ -38,11 +39,10 @@ const BOUNDS: StateBounds = StateBounds {
 
 type Journal = StateJournal<Shared, Shared, NoState>;
 
-fn open(local: &Shared, replicas: &[&Shared], term: u64) -> Result<Journal, JournalRefused> {
+fn open(local: &Shared, replicas: &[&Shared]) -> Result<Journal, JournalRefused> {
     StateJournal::open(
         local.clone(),
         replicas.iter().map(|r| (*r).clone()).collect(),
-        term,
         NoState,
     )
 }
@@ -51,7 +51,7 @@ fn open(local: &Shared, replicas: &[&Shared], term: u64) -> Result<Journal, Jour
 #[test]
 fn a_write_is_conditional_on_the_version_it_names() {
     let local = Shared::default();
-    let mut journal = open(&local, &[], 1).unwrap();
+    let mut journal = open(&local, &[]).unwrap();
     assert_eq!(
         journal.write("p", "k", "a", Some(1), BOUNDS),
         StateWrite::Conflict
@@ -82,11 +82,11 @@ fn a_write_is_conditional_on_the_version_it_names() {
 #[test]
 fn what_was_written_is_read_back_after_a_reopen() {
     let local = Shared::default();
-    let mut journal = open(&local, &[], 1).unwrap();
+    let mut journal = open(&local, &[]).unwrap();
     journal.write("p", "k", "a", None, BOUNDS);
     journal.write("p", "k", "b", Some(1), BOUNDS);
     drop(journal);
-    let mut journal = open(&local, &[], 1).unwrap();
+    let mut journal = open(&local, &[]).unwrap();
     assert_eq!(journal.entry("p", "k"), Some(("b".into(), 2)));
     assert_eq!(
         journal.write("p", "k", "c", Some(2), BOUNDS),
@@ -98,7 +98,7 @@ fn what_was_written_is_read_back_after_a_reopen() {
 #[test]
 fn the_declaration_bounds_keys_and_bytes_and_an_overwrite_replaces_the_last() {
     let local = Shared::default();
-    let mut journal = open(&local, &[], 1).unwrap();
+    let mut journal = open(&local, &[]).unwrap();
     for key in ["a", "b", "c"] {
         assert!(matches!(
             journal.write("p", key, "v", None, BOUNDS),
@@ -140,7 +140,7 @@ fn the_declaration_bounds_keys_and_bytes_and_an_overwrite_replaces_the_last() {
 #[test]
 fn a_write_is_acknowledged_when_a_majority_of_the_set_holds_it() {
     let (local, one, two) = (Shared::default(), Shared::default(), Shared::default());
-    let mut journal = open(&local, &[&one, &two], 1).unwrap();
+    let mut journal = open(&local, &[&one, &two]).unwrap();
     assert_eq!(
         journal.write("p", "k", "a", None, BOUNDS),
         StateWrite::Written(1)
@@ -166,7 +166,7 @@ fn a_write_is_acknowledged_when_a_majority_of_the_set_holds_it() {
 #[test]
 fn a_local_store_that_fails_answers_unknown_and_is_read_again() {
     let local = Shared::default();
-    let mut journal = open(&local, &[], 1).unwrap();
+    let mut journal = open(&local, &[]).unwrap();
     *local.down.borrow_mut() = true;
     assert_eq!(
         journal.write("p", "k", "a", None, BOUNDS),
@@ -184,44 +184,18 @@ fn a_local_store_that_fails_answers_unknown_and_is_read_again() {
 #[test]
 fn a_replica_behind_is_brought_up_to_date_and_one_ahead_refuses_the_open() {
     let (local, behind) = (Shared::default(), Shared::default());
-    let mut journal = open(&local, &[], 1).unwrap();
+    let mut journal = open(&local, &[]).unwrap();
     journal.write("p", "k", "a", None, BOUNDS);
     journal.write("p", "k", "b", Some(1), BOUNDS);
     drop(journal);
-    let journal = open(&local, &[&behind], 1).unwrap();
+    let journal = open(&local, &[&behind]).unwrap();
     drop(journal);
     assert_eq!(behind.records.borrow().len(), 2);
     // A replica that holds a record the journal lacks: the journal is behind a write it may have acknowledged.
     let (empty, ahead) = (Shared::default(), behind.clone());
     assert!(matches!(
-        open(&empty, &[&ahead], 1),
+        open(&empty, &[&ahead]),
         Err(JournalRefused::ReplicaAhead { replica: 0, at: 0 })
-    ));
-}
-
-// verifies: REQ-MDL-11
-#[test]
-fn a_term_below_the_journals_is_refused_and_a_newer_replica_refuses_the_open() {
-    let (local, replica) = (Shared::default(), Shared::default());
-    let mut journal = open(&local, &[&replica], 5).unwrap();
-    journal.write("p", "k", "a", None, BOUNDS);
-    drop(journal);
-    // Another host held the lease since: this one's term is below what the journal holds.
-    assert_eq!(
-        open(&local, &[&replica], 4).err(),
-        Some(JournalRefused::StaleTerm { held: 5, asked: 4 })
-    );
-    // The same term opens.
-    assert!(open(&local, &[&replica], 5).is_ok());
-    // A replica holding a record under a newer term than the journal's has one the journal lacks: the open is refused,
-    // so the host that lost the lease can't be acknowledged by the replicas that follow the new one.
-    let followed = Shared::default();
-    let mut new_host = open(&Shared::default(), &[&followed], 6).unwrap();
-    new_host.write("p", "k", "x", None, BOUNDS);
-    drop(new_host);
-    assert!(matches!(
-        open(&Shared::default(), &[&followed], 5).err(),
-        Some(JournalRefused::ReplicaAhead { .. })
     ));
 }
 
@@ -230,15 +204,178 @@ fn a_term_below_the_journals_is_refused_and_a_newer_replica_refuses_the_open() {
 fn a_record_that_is_not_whole_refuses_the_open() {
     let local = Shared::default();
     local.records.borrow_mut().push(b"{not a frame".to_vec());
-    assert_eq!(
-        open(&local, &[], 1).err(),
-        Some(JournalRefused::Unreadable(0))
-    );
+    assert_eq!(open(&local, &[]).err(), Some(JournalRefused::Unreadable(0)));
     // The memory store used elsewhere answers what it was given.
     let mut memory = MemoryStore::new();
     memory.append(b"x").unwrap();
     assert!(matches!(
-        StateJournal::open(memory, Vec::<MemoryStore>::new(), 1, NoState).err(),
+        StateJournal::open(memory, Vec::<MemoryStore>::new(), NoState).err(),
         Some(JournalRefused::Unreadable(0))
     ));
+}
+
+// verifies: REQ-MDL-11
+#[test]
+fn a_replica_that_missed_a_frame_is_caught_up_and_confirms_the_next() {
+    let (local, one, two) = (Shared::default(), Shared::default(), Shared::default());
+    let mut journal = open(&local, &[&one, &two]).unwrap();
+    *one.down.borrow_mut() = true;
+    assert_eq!(
+        journal.write("p", "k", "a", None, BOUNDS),
+        StateWrite::Written(1)
+    );
+    *one.down.borrow_mut() = false;
+    // The second replica goes down in its turn: only the first, once caught up, makes the majority.
+    *two.down.borrow_mut() = true;
+    assert_eq!(
+        journal.write("p", "k", "b", Some(1), BOUNDS),
+        StateWrite::Written(2)
+    );
+    assert_eq!(one.records.borrow().len(), 2);
+    assert_eq!(two.records.borrow().len(), 1);
+}
+
+// verifies: REQ-MDL-11
+#[test]
+fn a_takeover_raises_the_term_names_who_ran_it_and_keeps_every_acknowledged_write() {
+    let (local, one, two) = (Shared::default(), Shared::default(), Shared::default());
+    let mut old = open(&local, &[&one, &two]).unwrap();
+    assert_eq!(old.term(), 1);
+    old.write("p", "k", "a", None, BOUNDS);
+    old.write("p", "k", "b", Some(1), BOUNDS);
+    // The primary is killed after the acknowledgement; the operator takes over on the first replica.
+    drop(old);
+    let mut new = open(&one, &[&two, &local]).unwrap();
+    assert_eq!(new.take_over("operator-1"), Ok(2));
+    assert_eq!(new.term(), 2);
+    assert_eq!(new.entry("p", "k"), Some(("b".into(), 2)));
+    assert_eq!(
+        new.write("p", "k", "c", Some(2), BOUNDS),
+        StateWrite::Written(3)
+    );
+    let frame = String::from_utf8(one.records.borrow()[2].clone()).unwrap();
+    assert!(frame.contains("\"takeover\":\"operator-1\"") && frame.contains("\"term\":2"));
+    // The term is the journal's: a reopen holds it, and no setting names one.
+    drop(new);
+    assert_eq!(open(&one, &[&two, &local]).unwrap().term(), 2);
+}
+
+// verifies: REQ-MDL-11
+#[test]
+fn a_takeover_onto_a_copy_missing_an_acknowledged_frame_is_refused() {
+    let (one, two) = (Shared::default(), Shared::default());
+    // The candidate, on `one`, follows `two`; another primary on `two` then writes, which `one` never received.
+    let mut candidate = open(&one, &[&two]).unwrap();
+    let mut primary = open(&two, &[]).unwrap();
+    assert_eq!(
+        primary.write("p", "k", "a", None, BOUNDS),
+        StateWrite::Written(1)
+    );
+    assert_eq!(
+        candidate.take_over("operator-1"),
+        Err(TakeoverRefused::Behind(0))
+    );
+    // Nothing was appended, and the term is unchanged.
+    assert_eq!(one.records.borrow().len(), 0);
+    assert_eq!(candidate.term(), 1);
+    // Opened ahead of by a replica, a journal doesn't start at all.
+    assert!(matches!(
+        open(&Shared::default(), &[&two]),
+        Err(JournalRefused::ReplicaAhead { .. })
+    ));
+}
+
+// verifies: REQ-MDL-11
+#[test]
+fn the_old_primary_refuses_every_write_once_a_replica_follows_a_new_term() {
+    let (local, one, two) = (Shared::default(), Shared::default(), Shared::default());
+    let mut old = open(&local, &[&one, &two]).unwrap();
+    old.write("p", "k", "a", None, BOUNDS);
+    // Another host takes over on `one` while the old one still runs.
+    let mut new = open(&one, &[&two]).unwrap();
+    new.take_over("operator-1").unwrap();
+    // The old primary's late write is refused, and nothing of it is kept anywhere.
+    let before = (local.records.borrow().len(), two.records.borrow().len());
+    assert_eq!(
+        old.write("p", "k", "late", Some(1), BOUNDS),
+        StateWrite::Unavailable
+    );
+    assert!(old.fenced());
+    assert_eq!(
+        (local.records.borrow().len(), two.records.borrow().len()),
+        before
+    );
+    // And it stays refused: it starts again only as a replica.
+    assert_eq!(
+        old.write("p", "j", "late", None, BOUNDS),
+        StateWrite::Unavailable
+    );
+    // The new primary's writes are acknowledged.
+    assert_eq!(
+        new.write("p", "k", "b", Some(1), BOUNDS),
+        StateWrite::Written(2)
+    );
+}
+
+// verifies: REQ-MDL-11
+#[test]
+fn a_takeover_a_majority_did_not_confirm_is_refused() {
+    let (local, one, two) = (Shared::default(), Shared::default(), Shared::default());
+    let mut journal = open(&local, &[&one, &two]).unwrap();
+    *one.down.borrow_mut() = true;
+    *two.down.borrow_mut() = true;
+    assert_eq!(
+        journal.take_over("operator-1"),
+        Err(TakeoverRefused::NotConfirmed)
+    );
+    assert_eq!(journal.term(), 1);
+}
+
+fn state(profile: StateProfile, journal: &str, replicas: &[&str]) -> ProviderState {
+    ProviderState {
+        profile,
+        journal: journal.into(),
+        replicas: replicas.iter().map(Into::into).collect(),
+    }
+}
+
+// verifies: REQ-MDL-11
+#[test]
+fn a_production_set_below_three_is_refused_and_a_labelled_one_of_one_is_not() {
+    assert!(
+        state(StateProfile::Production, "/a/j", &[])
+            .check()
+            .is_err()
+    );
+    assert!(
+        state(StateProfile::Production, "/a/j", &["/b/r"])
+            .check()
+            .is_err()
+    );
+    assert!(
+        state(StateProfile::Production, "/a/j", &["/b/r", "/c/r"])
+            .check()
+            .is_ok()
+    );
+    assert!(state(StateProfile::Standalone, "/a/j", &[]).check().is_ok());
+    assert!(state(StateProfile::Test, "/a/j", &[]).check().is_ok());
+    // A path named twice is no second copy.
+    assert!(
+        state(StateProfile::Standalone, "/a/j", &["/a/j"])
+            .check()
+            .is_err()
+    );
+}
+
+// verifies: REQ-MDL-11
+#[test]
+fn replicas_on_one_device_are_refused() {
+    let dir = std::env::temp_dir();
+    let (a, b) = (dir.join("a-journal"), dir.join("b-replica"));
+    assert!(
+        rutent_core_host::state_journal::on_separate_devices([&a, &b].into_iter())
+            .unwrap_err()
+            .contains("one device")
+    );
+    assert!(rutent_core_host::state_journal::on_separate_devices([&a].into_iter()).is_ok());
 }
