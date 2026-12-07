@@ -96,6 +96,7 @@ Each runs in CI; a drill that is not run on the deployment says so.
 ## Not covered here
 
 Restart of the core host, a replica and the reader host; reopening; a stuck order; a reader that did not start; key
-rotation; a cutover; an incident's halt; moving the execution environment. They are the rest of `T-033-01`, each in its
-own runbook under `operations/runbooks/`. Provisioning a new spare replica (a new key in the space) is a step of the
+rotation; a cutover; an incident's halt. They are the rest of `T-033-01`, each in its own runbook under
+`operations/runbooks/`. Moving the execution environment, which uses this restore, is
+`operations/runbooks/moving-the-execution-environment.md`. Provisioning a new spare replica (a new key in the space) is a step of the
 replica runbook.
