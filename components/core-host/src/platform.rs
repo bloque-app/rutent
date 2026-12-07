@@ -142,10 +142,27 @@ pub fn world(
                 .iter()
                 .map(|path| file(path))
                 .collect::<Result<Vec<_>, _>>()?;
-            let journal = StateJournal::open(file(&state.journal)?, replicas, state.term, NoState)
-                .map_err(|e: JournalRefused| {
-                    PlatformRefused(format!("the providers' state journal: {e:?}"))
-                })?;
+            state.check().map_err(PlatformRefused)?;
+            if state.profile == settings::StateProfile::Production {
+                crate::state_journal::on_separate_devices(
+                    std::iter::once(&state.journal).chain(&state.replicas),
+                )
+                .map_err(PlatformRefused)?;
+            }
+            let journal = StateJournal::open(file(&state.journal)?, replicas, NoState).map_err(
+                |e: JournalRefused| PlatformRefused(format!("the providers' state journal: {e:?}")),
+            )?;
+            if journal.fenced() {
+                return Err(PlatformRefused(
+                    "the providers' state journal: a replica holds a higher term: this host starts as a replica".to_owned(),
+                ));
+            }
+            if journal.set() == 1 {
+                eprintln!(
+                    "rutent-core-host: the providers' state is a set of one ({:?}): a write is acknowledged by its own disk alone",
+                    state.profile
+                );
+            }
             HostState::Journal(Box::new(journal))
         }
     };
