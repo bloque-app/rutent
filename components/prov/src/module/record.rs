@@ -394,6 +394,9 @@ pub(crate) enum Entry {
         /// The providers still held, in name order.
         held: Vec<String>,
     },
+    /// The providers' state is acknowledged by a set of one (`profile`, standalone or test), written when the platform
+    /// opens: a production deployment's set holds three, and has no such entry (`T-031-11`). Read back as nothing.
+    StateSet { profile: String, set: u64 },
     /// The transaction ended: its segment ended, or its record was freed after its provider's evidence window. It
     /// never begins or carries out anything again.
     Ended { transaction: String },

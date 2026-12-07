@@ -244,6 +244,8 @@ pub struct CoreHost {
     pub(crate) opened: Opened,
     pub(crate) catalogue: Catalogue,
     pub(crate) intake: Intake,
+    /// The providers' state journal, where the settings name one (`T-031-11`): the takeover command's.
+    pub(crate) state: Option<crate::state_journal::StateHandle>,
     pub(crate) arrivals: Arrivals,
     pub(crate) segments: Segments,
     pub(crate) stuck: Stuck,
@@ -487,6 +489,7 @@ impl CoreHost {
         };
         let world =
             platform::world(&settings.platform, &envelope).map_err(StartRefused::Platform)?;
+        let state = world.state().handle();
         let (platform, opened) =
             platform::open(&settings.platform, world, envelope).map_err(StartRefused::Platform)?;
         let mut holdings = Holdings::default();
@@ -583,6 +586,7 @@ impl CoreHost {
             opened,
             catalogue,
             intake: Intake::new(),
+            state,
             arrivals: Arrivals::new(),
             segments: Segments::new(),
             stuck: Stuck::new(),

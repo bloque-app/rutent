@@ -168,6 +168,8 @@ pub struct TestWorld {
     unavailable: BTreeSet<(String, String)>,
     /// Every state key the platform asked the world for, in order.
     pub state_asked: Vec<String>,
+    /// The label of a state set of one, which the platform writes to its record when it opens (`T-031-11`).
+    pub state_label: Option<(String, u64)>,
     /// The private half of each provider's statement key, as the store holds it: the base64url text of its seed.
     /// A provider with none here has the key `derive` gives it, or else the suites' standard statements key
     /// ([`statements_key`]).
@@ -286,6 +288,10 @@ impl World for TestWorld {
     fn state(&mut self, provider: &str, key: &str) -> Option<String> {
         self.state_asked.push(key.to_owned());
         self.state_entry(provider, key).map(|(value, _)| value)
+    }
+
+    fn state_label(&self) -> Option<(String, u64)> {
+        self.state_label.clone()
     }
 
     fn state_entry(&mut self, provider: &str, key: &str) -> Option<(String, u64)> {

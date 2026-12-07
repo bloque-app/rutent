@@ -344,6 +344,12 @@ pub trait World {
         self.state(provider, key).map(|value| (value, 0))
     }
 
+    /// The profile and size of the set that acknowledges a state write, which the platform writes to its record when
+    /// it opens, so a set of one is labelled there (`T-031-11`). The default has none.
+    fn state_label(&self) -> Option<(String, u64)> {
+        None
+    }
+
     /// Writes `value` to the provider's own state entry `key` if the entry's version is `expected` (`None`: the key
     /// must not exist), durably before it returns, unless the write would take the provider past `bounds`. The
     /// default holds no store, so nothing is written (`T-031-11`).
@@ -759,6 +765,12 @@ impl<W: World> Platform<W> {
             .record
             .replace(&lines)
             .map_err(|e| format!("the platform's record can't be replaced: {e}"))?;
+        // Where the providers' state is acknowledged by a set of one, the record says so for this run (`T-031-11`).
+        if let Some((profile, set)) = platform.world.state_label() {
+            platform
+                .write(&Entry::StateSet { profile, set })
+                .map_err(|e| format!("the platform's record can't be written: {e}"))?;
+        }
         Ok(platform)
     }
 
@@ -828,7 +840,7 @@ impl<W: World> Platform<W> {
                 }
             }
             Entry::Releases(release) => self.restore_releases(&release)?,
-            Entry::Closed | Entry::ClosedHolding { .. } => {}
+            Entry::Closed | Entry::ClosedHolding { .. } | Entry::StateSet { .. } => {}
             Entry::Ended { transaction } => {
                 self.drop_carried(&transaction);
                 self.lifecycle.spend(&transaction);

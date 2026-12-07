@@ -210,6 +210,11 @@ pub enum Permission {
     /// machine was restored from a backup that lacks it (`T-030-06`, the milestone reviewer's ruling of 2026-12-04), a
     /// permission of its own. Core's own actors never hold it.
     ReleaseHeld,
+    /// An operator's login, the deployment operator's by the register, taking over the providers' state journal on
+    /// its copy (`T-031-11`, the milestone reviewer's ruling of 2026-12-07), a permission of its own that no other
+    /// grant implies. One login for each takeover: the decision is the caller's own act. Core's own actors never
+    /// hold it.
+    Takeover,
     /// An operator's login granting a regulator or a checker a read permission (`REQ-AUZ-7`, `REQ-AUD-12`), a
     /// permission of its own. Asked by `T-021-14`'s rule.
     GrantRead,
@@ -328,6 +333,10 @@ fn needs_of(asked: Asked<'_>) -> Option<Needs> {
                 // ruling of 2026-12-04): the operator's authority alone, a login the register lists for it and the
                 // deployment operator's. Core's own actors never release one, nor does any other role.
                 Action::ReleaseHeld { .. } => of_operator_holds(caller, Permission::ReleaseHeld),
+                // Taking over the providers' state journal (`T-031-11`): the deployment operator's login the register
+                // lists for a permission of its own, as releasing a held order has one. Core's own actors never take
+                // over, nor does any other role.
+                Action::Takeover { .. } => of_operator_holds(caller, Permission::Takeover),
                 // Asking a segment's provider for a late status (core-internal's `T-020-21` round, `T-021-09`), as
                 // a reversal is asked: an operator's login the register lists for it, a permission of its own, or
                 // one of Core's own actors carrying the order on. Nobody else, and an unknown role fails closed.

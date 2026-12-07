@@ -48,7 +48,7 @@ use rutent_prov::proxy::{
 };
 
 use crate::settings;
-use crate::state_journal::{HostState, JournalRefused, StateJournal};
+use crate::state_journal::{HostState, JournalRefused, StateHandle, StateJournal};
 
 /// The platform's world in production (`T-014-05`).
 pub type ProductionWorld = rutent_prov::proxy::ProductionWorld<
@@ -188,7 +188,11 @@ pub fn world(
                     state.profile
                 );
             }
-            HostState::Journal(Box::new(journal))
+            HostState::Journal(StateHandle::new(
+                state.copy.clone(),
+                format!("{:?}", state.profile),
+                journal,
+            ))
         }
     };
     Ok(rutent_prov::proxy::ProductionWorld::with_state(

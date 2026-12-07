@@ -60,6 +60,12 @@ pub trait StateStore {
         let _ = (provider, key, value, expected, bounds);
         StateWrite::Unavailable
     }
+
+    /// What this store is, for the platform's record where it is a set of one: its profile and the size of the set
+    /// that acknowledges a write (`T-031-11`). The default is a store with no set.
+    fn label(&self) -> Option<(String, u64)> {
+        None
+    }
 }
 
 /// A store that is either the files of [`FileState`](super::FileState) or none: with none, every read finds nothing, as
@@ -111,6 +117,11 @@ impl<R: Resolver, N: NameResolver, C: Connector, S: StateStore> ProductionWorld<
             advertisements: BTreeMap::new(),
             unadmitted: Vec::new(),
         }
+    }
+
+    /// The store of each provider's state.
+    pub fn state(&self) -> &S {
+        &self.state
     }
 
     /// Holds `advertisement`, the one the catalogue accepted for its provider, for the proxy to admit the
@@ -172,6 +183,10 @@ impl<R: Resolver, N: NameResolver, C: Connector, S: StateStore> World
         bounds: StateBounds,
     ) -> StateWrite {
         self.state.write(provider, key, value, expected, bounds)
+    }
+
+    fn state_label(&self) -> Option<(String, u64)> {
+        self.state.label()
     }
 
     fn route(&mut self, _: &Endpoint) -> Option<(IpAddr, Option<Endpoint>)> {

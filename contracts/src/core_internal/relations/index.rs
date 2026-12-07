@@ -122,6 +122,7 @@ fn action_order(action: &Action) -> Option<&str> {
         | Action::ReleaseHeld { order, .. } => Some(order.as_str()),
         Action::ChangeCatalogue { .. }
         | Action::ReadHoldingBalance { .. }
-        | Action::EraseStatement { .. } => None,
+        | Action::EraseStatement { .. }
+        | Action::Takeover { .. } => None,
     }
 }

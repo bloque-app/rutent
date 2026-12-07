@@ -438,27 +438,88 @@ impl<S: Store, R: Store, Seed: StateStore> StateStore for StateJournal<S, R, See
     }
 }
 
+/// The journal over files, as the core host runs it.
+pub type FileJournal = StateJournal<FileStore, FileStore, NoState>;
+
+/// A handle on the host's journal, shared by the production world, which writes through it, and the takeover command.
+#[derive(Clone)]
+pub struct StateHandle {
+    /// The name the settings give this host's copy of the journal.
+    pub copy: String,
+    /// The profile the settings give it.
+    pub profile: String,
+    journal: std::rc::Rc<std::cell::RefCell<FileJournal>>,
+}
+
+impl StateHandle {
+    /// The handle on `journal`, this host's copy being `copy`.
+    pub fn new(copy: String, profile: String, journal: FileJournal) -> Self {
+        StateHandle {
+            copy,
+            profile,
+            journal: std::rc::Rc::new(std::cell::RefCell::new(journal)),
+        }
+    }
+
+    /// The term the journal holds.
+    pub fn term(&self) -> u64 {
+        self.journal.borrow().term()
+    }
+
+    /// The set's size: the journal and its replicas.
+    pub fn set(&self) -> usize {
+        self.journal.borrow().set()
+    }
+
+    /// The journal's takeover, run by `by` (see [`StateJournal::take_over`]). Whether `by` may is decided before it
+    /// is called, by policy under the takeover permission (`rutent_core_orch::takeover`).
+    ///
+    /// # Errors
+    ///
+    /// See [`TakeoverRefused`].
+    pub fn take_over(&self, by: &str) -> Result<u64, TakeoverRefused> {
+        self.journal.borrow_mut().take_over(by)
+    }
+}
+
 /// The state a deployment's host gives its providers: none where the settings name no journal, else the journal over
 /// files.
 pub enum HostState {
     /// No journal: a provider reads nothing and every write is unavailable.
     None(NoState),
     /// The journal, its store and replicas in files.
-    Journal(Box<StateJournal<FileStore, FileStore, NoState>>),
+    Journal(StateHandle),
+}
+
+impl HostState {
+    /// The handle on the journal, where there is one.
+    pub fn handle(&self) -> Option<StateHandle> {
+        match self {
+            HostState::None(_) => None,
+            HostState::Journal(handle) => Some(handle.clone()),
+        }
+    }
 }
 
 impl StateStore for HostState {
+    fn label(&self) -> Option<(String, u64)> {
+        match self {
+            HostState::Journal(h) if h.set() == 1 => Some((h.profile.clone(), 1)),
+            _ => None,
+        }
+    }
+
     fn read(&mut self, provider: &str, key: &str) -> Option<String> {
         match self {
             HostState::None(s) => s.read(provider, key),
-            HostState::Journal(j) => j.read(provider, key),
+            HostState::Journal(h) => h.journal.borrow_mut().read(provider, key),
         }
     }
 
     fn entry(&mut self, provider: &str, key: &str) -> Option<(String, u64)> {
         match self {
             HostState::None(s) => s.entry(provider, key),
-            HostState::Journal(j) => j.entry(provider, key),
+            HostState::Journal(h) => h.journal.borrow_mut().entry(provider, key),
         }
     }
 
@@ -472,7 +533,10 @@ impl StateStore for HostState {
     ) -> StateWrite {
         match self {
             HostState::None(s) => s.write(provider, key, value, expected, bounds),
-            HostState::Journal(j) => j.write(provider, key, value, expected, bounds),
+            HostState::Journal(h) => h
+                .journal
+                .borrow_mut()
+                .write(provider, key, value, expected, bounds),
         }
     }
 }

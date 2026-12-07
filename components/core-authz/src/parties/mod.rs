@@ -100,6 +100,8 @@ pub enum Scope {
     EraseStatement,
     /// Releasing an order held since the state machine's restore (`decide`, `release_held`, `T-030-06`).
     ReleaseHeld,
+    /// Taking over the providers' state journal (`decide`, `takeover`, `T-031-11`).
+    Takeover,
     /// Erasing a kept statement although a later entry cites it (`decide`, `erase_statement` with
     /// `overrides_citations`), a call apart from the plain erasure (`T-021-14`).
     EraseOverridingCitations,
@@ -161,6 +163,7 @@ impl Scope {
                 } => Scope::EraseOverridingCitations,
                 Action::EraseStatement { .. } => Scope::EraseStatement,
                 Action::ReleaseHeld { .. } => Scope::ReleaseHeld,
+                Action::Takeover { .. } => Scope::Takeover,
                 Action::AskReversal { .. } => Scope::AskReversal,
                 Action::AskStatus { .. } => Scope::AskStatus,
                 Action::ReadNodeRecord { .. } => Scope::ReadNodeRecord,

@@ -14,6 +14,13 @@
   one more. Added in `4.0.0`, still unreleased, beside the module-interface change. Fixtures: valid
   `raise-of-a-network-whose-reader-started-again`; invalid `…-citing-nothing` (one schema rule more); admission cases
   `--its-listing`, `--missing`, `--network`. (DEC-4, DEC-20, T-030-17b)
+- Within 4.0.0, before it is released (`T-031-11` piece 3; the engineer's ruling of 2026-12-07): `Action::Takeover
+  {copy, old_term, new_term}` (`kind: takeover`), the manual operator action that takes the providers' state journal
+  over on a copy by raising its term. A decided action like `release_held`: only the deployment operator's login holding
+  the `takeover` permission is permitted, a permission of its own that no other grant implies, one login for each
+  takeover; its effect is recorded before the journal's term frame is appended, and a takeover the journal refuses ends
+  in a `failed` result. One valid fixture, `decision-request-to-take-over-the-state-journal`. A reader that doesn't know
+  the kind refuses it. Ignorable: no. (DEC-4, REQ-AUZ-1, T-031-11)
 
 ## 3.0.0
 - `T-030-16`, the engineer's ruling of 2026-12-04, item 12 (`DEC-4`, `DEC-20`; `REQ-QTE-1`, `REQ-ORD-32`, `REQ-AUD-2`):
