@@ -30,10 +30,8 @@ pub const SIM_PROVIDERS: [(&str, &str, &str); 2] = [
 ];
 /// The path under [`MOUNT`] of the readers' keys.
 pub const READER_KEYS: &str = "rutent/readers/keys";
-/// The EVM reader a CI run lists (`T-030-07`, `--listed-reader invalid-evm-pool`): `T-031-03`'s reader, its name.
+/// The EVM reader's program, `T-031-03`'s, which a network list names (`T-030-11`).
 pub const EVM_READER: &str = "evm-reader";
-/// The network it reads, which Core lists.
-pub const EVM_NETWORK: &str = "evm-test";
 /// The reader host's name on its certificate that a listing names: a DNS name of two labels, as Core's listing holds.
 pub const READER_SUBJECT: &str = "reader-host.rutent.internal";
 /// Each reader's memory bound, the address space the reader host's jail bounds it at: `rutent_prov`'s
@@ -46,9 +44,6 @@ pub const READER_HOST_OWN: u64 = 512 << 20;
 
 /// The setting in Core's `readers.hosts` that names the reader host's address, which a listing's endpoint names.
 pub const READER_HOST_SETTING: &str = "reader-host";
-/// The EVM reader's pool: names under RFC 2606's `.invalid`, which never resolve, so the reader never starts and Core's
-/// link to the reader host is exercised by the reader's own signed refusal. No live endpoint, no vendor.
-pub const INVALID_POOL: [&str; 2] = ["https://rpc-a.evm.invalid", "https://rpc-b.evm.invalid"];
 
 /// The core host's four keys, by their names in the key store (`T-030-05` (2)).
 pub const KEYS: [&str; 4] = ["operator", "receipts", "checkpoints", "notices"];
@@ -309,36 +304,14 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         )?;
     }
     // The reader host's readers and the listings of their networks (`T-030-11`): from the network list the run is made
-    // with (`--networks FILE`), or, on a CI run (`--listed-reader invalid-evm-pool`, `T-030-07`), from T-031-03's EVM reader
-    // at a pool that never resolves, which is that list's one entry. No list and no switch: no reader. Each reader's
-    // statement key's seed is kept for the key store to hold under the readers' path, and the listings are the ones `up`
+    // with (`--networks FILE`); a run made with no list has no reader. Each reader's statement key's seed is kept for the key store to hold under the readers' path, and the listings are the ones `up`
     // sends Core at the run's first start and the harness asks for.
-    let list = match (&plan.networks, plan.listed_evm_reader) {
-        (Some(path), _) => Some(
+    let list = match &plan.networks {
+        Some(path) => Some(
             crate::networks::List::load(path, plan.networks_overlay.as_deref())
                 .map_err(|e| e.to_string())?,
         ),
-        (None, true) => Some(crate::networks::List {
-            deployment: "test".to_owned(),
-            networks: vec![crate::networks::Network {
-                network: EVM_NETWORK.to_owned(),
-                identity: crate::networks::Identity::ChainId {
-                    id: "424242".to_owned(),
-                },
-                reader: crate::networks::Reader {
-                    name: EVM_READER.to_owned(),
-                    program: EVM_READER.to_owned(),
-                    version: "0.1.0".to_owned(),
-                },
-                trust: crate::networks::Trust::RpcPool {
-                    quorum: 2,
-                    endpoints: INVALID_POOL.iter().map(|e| (*e).to_owned()).collect(),
-                },
-                confirmations: Some(2),
-            }],
-            deferred: Vec::new(),
-        }),
-        (None, false) => None,
+        None => None,
     };
     let mut readers = Vec::new();
     let mut listings = Vec::new();
@@ -402,7 +375,6 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             Value::Object(reader_seeds).to_string().as_bytes(),
         )?;
     }
-    let reader_listing = listings.first().cloned().filter(|_| plan.listed_evm_reader);
     // The listings `up` sends Core at the run's first start, one decided `list_public_network` each, exactly the networks the
     // list names (`T-030-11`).
     if !listings.is_empty() {
@@ -622,9 +594,6 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     });
     // The listing Core is asked for over the transport, on a CI run alone (`T-030-07`).
     let mut harness = harness;
-    if let Some(listing) = reader_listing {
-        harness["reader_listing"] = listing;
-    }
     // The simulated providers' binaries and their seeds' file, and each one's statement key's public half, which its
     // declaration names (`T-030-02`): on a run made with `--sim-guests` alone.
     if let Some(guests) = &plan.sim_guests {

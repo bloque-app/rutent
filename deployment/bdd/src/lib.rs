@@ -436,36 +436,27 @@ impl Deployment {
         answer
     }
 
-    /// Lists the run's EVM reader with Core over the transport, by the operator (`T-030-07`): the listing `harness.json`
-    /// names on a run made with `--listed-reader invalid-evm-pool`. Core checks the reader at once, over its link to
-    /// the reader host. The answer's `done` value.
-    pub fn list_the_reader(&self) -> Value {
-        let mut body = json!({ "role": "operator" });
-        body["network"] = self.file["reader_listing"].clone();
-        assert!(
-            body["network"].is_object(),
-            "the run lists no reader: make it with --listed-reader invalid-evm-pool"
+    /// The listed deployment, apart from the test deployment's and production's (`T-030-11`): the run
+    /// `RUTENT_STANDALONE_LISTED` names, made with `--networks`, whose networks `up` listed at its first start.
+    pub fn listed_from_env() -> Deployment {
+        let run = std::env::var_os("RUTENT_STANDALONE_LISTED").expect(
+            "RUTENT_STANDALONE_LISTED names no run: this test runs against a deployment made with --networks \
+             (deployment/standalone/README.md)",
         );
-        self.done("operator", "list_public_network", &body)
+        Deployment::at(Path::new(&run))
     }
 
-    /// Takes the run's EVM reader off Core's listing again, by the operator, and answers nothing of how it went. Core
-    /// raises `reader-not-started` at each start while a listed network's reader is not started, which is a write to the
-    /// log, so a test that lists the reader hands the run back unlisted: the restart test holds the log and its copies
-    /// byte for byte, and runs after the tests that list (`T-030-07`'s review of #445, H1).
-    pub fn delist_the_reader(&self) {
-        let listing = &self.file["reader_listing"];
-        if listing.is_object() {
-            let mut body = json!({ "role": "operator" });
-            body["network"] = json!({ "network": listing["network"] });
-            let _ = self.call("operator", "delist_public_network", &body);
-        }
-    }
-
-    /// Lists the run's EVM reader as [`Deployment::list_the_reader`] does, and takes it off the listing when the
-    /// returned guard is dropped, as the test ends or fails.
-    pub fn listing_the_reader(&self) -> (Value, UnlistedAfter<'_>) {
-        (self.list_the_reader(), UnlistedAfter(self))
+    /// What Core told of each network the run listed at its first start, as the run recorded it (`networks.listed`): each
+    /// network and the `done` value of its decided `list_public_network`. A network whose reader fails its start-up check
+    /// is told `not_started`.
+    pub fn networks_told(&self) -> Vec<Value> {
+        let path = self.run().join("networks.listed");
+        serde_json::from_slice(
+            &std::fs::read(&path).unwrap_or_else(|e| {
+                panic!("{}: the run is not marked listed: {e}", path.display())
+            }),
+        )
+        .expect("what Core told")
     }
 
     /// Each link from Core the reader host accepted, as its log names it (`T-030-07`): the address it came from.
@@ -609,13 +600,4 @@ pub fn sha256(bytes: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-/// Takes the run's EVM reader off Core's listing when it is dropped ([`Deployment::listing_the_reader`]).
-pub struct UnlistedAfter<'a>(&'a Deployment);
-
-impl Drop for UnlistedAfter<'_> {
-    fn drop(&mut self) {
-        self.0.delist_the_reader();
-    }
 }

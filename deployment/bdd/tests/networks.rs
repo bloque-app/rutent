@@ -1,8 +1,9 @@
 //! The network list on the deployment (`T-030-11`, `REQ-CAT-22`, `DEC-28`, `REQ-PRT-1`): a run made with
 //! `--networks deployment/networks/test.json` lists each network of that list at its first start, by a decided
 //! `list_public_network` through Core's transport, and no other. Runs against its own deployment, the listed run
-//! (`RUTENT_STANDALONE_LISTED`), which the job makes beside the test deployment's and production's and which no other test
-//! lists by hand. Fails without it.
+//! (`RUTENT_STANDALONE_LISTED`), which the job makes beside the test deployment's and production's: the test deployment
+//! stays unlisted, since a listed network whose reader never starts writes `reader-not-started` to the log at each start,
+//! and the restart test holds the log byte for byte. Fails without it.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
