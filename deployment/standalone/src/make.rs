@@ -294,6 +294,8 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 json!({
                     "advertising": base64url(&random::<32>()?),
                     "statement": base64url(&random::<32>()?),
+                    // The credential its module's outside part resolves by name (`api-key`) to call its rail.
+                    "credential": base64url(&random::<32>()?),
                 }),
             );
         }
