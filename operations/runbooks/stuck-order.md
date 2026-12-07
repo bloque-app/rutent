@@ -99,11 +99,8 @@ statement that is not taken (not a statement, not the provider's, outside the or
 | A stuck order is resolved through the production mover on the real engine's permits for both steps; a mover reaching the decider's chain, one holding no permission to move, and the holder's desk each get nothing | `conformance/scenarios/tests/assembly_stuck.rs`: `stuck_order_of_the_assembled_core_is_resolved_through_the_mover_and_the_real_engine` |
 | An unknown move's report stands and frees nothing; a second report is refused while it does; a confirmation resting on the reporter's own party is refused and the part stays held; a statement that is no statement is no evidence | the same file: `unknown_move_is_held_after_a_report_and_is_never_freed_by_its_own_party_through_core`, `second_report_is_refused_while_one_stands_through_core` |
 | Each of the three calls is dispatched by its name and takes its body; an order Core did not start has no stuck part; a statement that is not standard base64, an extra or missing field or an outcome of `unknown` is refused as malformed; a login the register does not list reaches none | `components/core-host/tests/stuck_calls.rs` |
-| The two commands are Core's entry points: an order Core did not start has no stuck part, the decider never moves its own decision, a permitted move is carried out once | the same file: `stuck_command_is_a_core_entry_point` |
-
-A confirmation that settles the move needs a statement of a second party to the order, which the assembled route of one
-reserve has none of: that step is drilled at the engine and the stuck state (`conformance/scenarios/tests/stuck_mover.rs`),
-not through the calls.
+| An unknown move across two parties (a reserve, an exchange, a second reserve, three publishers): the mover's report rests on the reserve's statement, another actor's confirmation on the exchange's settles the move, a decline holds the part and the declined report is not admitted again | `conformance/scenarios/tests/assembly_stuck_parties.rs`: `report_then_confirm_on_another_partys_statement_settles_the_move_through_core`, `report_then_decline_on_another_partys_statement_holds_the_part_through_core` |
+| The two commands are Core's entry points: an order Core did not start has no stuck part, the decider never moves its own decision, a permitted move is carried out once | `conformance/scenarios/tests/assembly_stuck.rs`: `stuck_command_is_a_core_entry_point` |
 
 The drills run against the assembled Core, not the deployment: the standalone deployment runs no stuck order until
 `T-030-02`'s order paths. The PLAN's drill name for the two actors whose chains meet nowhere below the operator is
