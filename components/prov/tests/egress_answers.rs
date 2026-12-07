@@ -210,3 +210,19 @@ fn a_destination_without_a_cap_is_not_a_declaration_the_platform_can_read() {
         );
     }
 }
+
+// verifies: THR-50
+#[test]
+fn a_wire_response_prints_its_sizes_never_its_headers_or_body() {
+    let response = rutent_prov::module::wire::WireResponse {
+        status: 200,
+        headers: vec![("X-Id".to_owned(), "secret-header".to_owned())],
+        body: rutent_prov::module::wire::hex(b"secret-body"),
+    };
+    let text = format!("{response:?}");
+    assert!(
+        text.contains("200") && text.contains("body_bytes: 11"),
+        "{text}"
+    );
+    assert!(!text.contains("secret") && !text.contains("X-Id"), "{text}");
+}

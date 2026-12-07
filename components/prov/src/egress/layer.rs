@@ -17,8 +17,10 @@ pub const MAX_HOPS: usize = 5;
 
 /// The most bytes of a response body the platform ever hands an outside part, whatever cap a destination declares
 /// (`T-031-11`): a cap above it is lowered to it. The answer travels to the provider's process hex-encoded in one
-/// frame, so the ceiling keeps it well inside the frame bound, and it is the connector's default largest answer.
-pub const MAX_RESPONSE_BYTES: u64 = 1 << 20;
+/// frame, so the ceiling keeps it well inside the frame bound. It is half the connector's default largest answer
+/// (head and body, `1 << 20`): an answer past the ceiling is still read whole by the connector, so it is refused
+/// and recorded as `response_too_large`, never lost as an answer the connector gave up on.
+pub const MAX_RESPONSE_BYTES: u64 = 1 << 19;
 
 /// An endpoint an outside part asks to reach: a scheme, an exact host and a port.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -302,10 +304,8 @@ impl<R: NameResolver, C: Connector> Egress<R, C> {
             // request was sent, so the call is refused after delivery, and its record says what the answer was.
             let cap = u64::from(destination.response_cap_bytes.get()).min(MAX_RESPONSE_BYTES);
             let over = response.body.len() as u64 > cap;
-            let final_answer = (200..300).contains(&response.status)
-                || !(matches!(response.status, 301 | 302 | 303 | 307 | 308)
-                    && response.header("location").is_some()
-                    && hops.len() < MAX_HOPS);
+            let redirect = redirect_location(&response).filter(|_| hops.len() < MAX_HOPS);
+            let final_answer = (200..300).contains(&response.status) || redirect.is_none();
             if over && final_answer {
                 let seen = summary(&response);
                 return (
@@ -317,11 +317,7 @@ impl<R: NameResolver, C: Connector> Egress<R, C> {
             if (200..300).contains(&response.status) {
                 return (hops, Outcome::Completed(response), None);
             }
-            let location = match response.status {
-                301 | 302 | 303 | 307 | 308 => response.header("location"),
-                _ => None,
-            };
-            let Some(location) = location.filter(|_| hops.len() < MAX_HOPS) else {
+            let Some(location) = redirect else {
                 return (hops, Outcome::Failed(response), None);
             };
             let Some((next, target)) = follow(&current, location) else {
@@ -334,6 +330,14 @@ impl<R: NameResolver, C: Connector> Egress<R, C> {
             request = request.redirected(response.status, target, next == current);
             current = next;
         }
+    }
+}
+
+/// Where `response` redirects to, if it is a redirect that names a place.
+fn redirect_location(response: &Response) -> Option<&str> {
+    match response.status {
+        301 | 302 | 303 | 307 | 308 => response.header("location"),
+        _ => None,
     }
 }
 
