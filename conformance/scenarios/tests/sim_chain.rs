@@ -9,6 +9,8 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 
 use serde_json::{Value, json};
 
+mod readers_support;
+
 const NETWORK: &str = "sim-reserve-a-bank";
 
 struct Chain {
@@ -70,8 +72,13 @@ fn program() -> std::path::PathBuf {
 }
 
 fn start() -> Chain {
+    start_with(&[])
+}
+
+fn start_with(extra: &[&str]) -> Chain {
     let mut child = Command::new(program())
         .args(["--network", NETWORK])
+        .args(extra)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -225,4 +232,80 @@ fn stalled_client_does_not_block_another_report() {
         (status.as_str(), &answer["recorded"]),
         ("HTTP/1.1 200 OK", &json!(true))
     );
+}
+
+/// With a leaf and its key the ingest speaks TLS, as a provider's egress calls it: a client that trusts the CA and
+/// names what the leaf holds has its movement recorded, and the peer then confirms it; one that trusts another CA is
+/// refused at the handshake and records nothing.
+// verifies: REQ-MDL-8
+#[test]
+fn ingest_over_tls_records_a_movement_for_a_client_that_trusts_the_leafs_ca() {
+    use readers_support::TestCa;
+    use rustls::pki_types::{CertificateDer, ServerName};
+    use std::sync::Arc;
+
+    let name = format!("{NETWORK}.chain.example");
+    let ca = TestCa::new();
+    let leaf = ca.issue(&name, rcgen::ExtendedKeyUsagePurpose::ServerAuth);
+    let dir = std::env::temp_dir().join(format!("rutent-sim-chain-tls-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a directory");
+    let (cert, key) = (dir.join("leaf.pem"), dir.join("leaf.key.pem"));
+    std::fs::write(&cert, &leaf.chain_pem).expect("the leaf");
+    std::fs::write(&key, &leaf.key_pem).expect("its key");
+    let chain = start_with(&[
+        "--tls-cert",
+        cert.to_str().expect("a path"),
+        "--tls-key",
+        key.to_str().expect("a path"),
+    ]);
+
+    let post = |trusting: &TestCa, movement: &Value| -> std::io::Result<String> {
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(CertificateDer::from(trusting.der()))
+            .expect("a root");
+        let config = Arc::new(
+            rustls::ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .expect("versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+        );
+        let connection = rustls::ClientConnection::new(
+            config,
+            ServerName::try_from(name.clone()).expect("a name"),
+        )
+        .expect("a client");
+        let mut stream = rustls::StreamOwned::new(
+            connection,
+            TcpStream::connect(&chain.ingest).expect("the ingest endpoint"),
+        );
+        let body = movement.to_string();
+        write!(
+            stream,
+            "POST / HTTP/1.1\r\nhost: {name}\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        )?;
+        let mut response = String::new();
+        let _ = stream.read_to_string(&mut response);
+        if response.is_empty() {
+            return Err(std::io::Error::other("no answer"));
+        }
+        Ok(response)
+    };
+    let answer = post(&ca, &movement("0xtls:0", "42")).expect("an answer");
+    assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
+    assert_eq!(
+        ask(&chain, "rutent_movementStatus", json!(["0xtls:0"]))["status"],
+        "final"
+    );
+    // A client that trusts another CA is refused at the handshake, and the network records nothing for it.
+    assert!(post(&TestCa::other(), &movement("0xno:0", "7")).is_err());
+    assert_ne!(
+        ask(&chain, "rutent_movementStatus", json!(["0xno:0"]))["status"],
+        "final"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
