@@ -280,6 +280,10 @@ pub struct Platform {
     pub tokens: BTreeMap<String, PathBuf>,
     /// The PEM file of the certificate authorities a provider's outbound peer must chain to (`B-18`).
     pub egress_roots: PathBuf,
+    /// The providers' own state (`T-031-11`): its journal, its replicas and the term. Left out, a provider's state
+    /// writes are refused as unavailable.
+    #[serde(default)]
+    pub state: Option<ProviderState>,
     /// The cgroup v2 subtree each provider's process gets a cgroup of its own under (`T-030-10`), or `"none"`.
     /// Required, so a host never runs its providers unbounded by omission: `"none"` is for a development run where no
     /// subtree is delegated (macOS among them), and in a test or production deployment's settings it is a finding.
@@ -338,6 +342,21 @@ impl Platform {
             .map(|_| ())
             .map_err(|e| SettingsError::Invalid(e.to_string()))
     }
+}
+
+/// The providers' state journal (`T-031-11`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderState {
+    /// The journal's file: a write is durable in it before it is answered.
+    pub journal: PathBuf,
+    /// The replicas' files, off the core host's host: a write is acknowledged once a majority of the set (the journal
+    /// and these) holds it.
+    #[serde(default)]
+    pub replicas: Vec<PathBuf>,
+    /// The term this host holds the lease under. It never goes below the highest in the journal: a host started under
+    /// a lower one is refused.
+    pub term: u64,
 }
 
 /// Where each provider's process's cgroup is made (`T-030-10`).
