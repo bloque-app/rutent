@@ -236,6 +236,19 @@ fn scenario_files() -> BTreeMap<String, usize> {
 fn scenario_suite_runs_against_the_deployment_through_its_transport() {
     let deployment = Deployment::from_env();
     deployment.up();
+    the_notes_table_matches_the_tree();
+}
+
+/// The notes' table against the scenarios' tree, with no deployment: the main `ci` job runs it on every pull request
+/// (`deployment.yml` runs only on the paths that change a deployment), so a table the tree has left behind fails
+/// there and not on `m4` afterwards.
+// verifies: DEC-18
+#[test]
+fn the_notes_table_matches_the_scenarios_tree() {
+    the_notes_table_matches_the_tree();
+}
+
+fn the_notes_table_matches_the_tree() {
     let notes = repository().join("features/F-032-verification-evidence/notes.md");
     let text =
         std::fs::read_to_string(&notes).unwrap_or_else(|e| panic!("{}: {e}", notes.display()));
