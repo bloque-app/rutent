@@ -893,7 +893,7 @@ fn leaf_handed_as_the_ca_or_listed_by_its_digest_fails_closed() {
     let leaf = TestCa::new().issue(HOST_NAME, ExtendedKeyUsagePurpose::ServerAuth);
     assert_eq!(
         rutent_core_orch::closing::readers::ReaderTls::new(
-            leaf.chain_pem.as_bytes(),
+            leaf.leaf_pem.as_bytes(),
             readers.core_chain_pem.as_bytes(),
             readers.core_key_pem.as_bytes(),
         )
