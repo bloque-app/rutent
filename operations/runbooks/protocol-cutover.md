@@ -49,9 +49,10 @@ Run it **daily from the day the cutover is set until the date, and once after it
 `T-030-12`'s; **until that exists, the operator runs it by hand**. Each run is a read the log records, which is how
 the core host knows it ran.
 
-**The report missed.** If no report has run for 25 hours (a day and an hour's grace) and the date has not passed, the core
+**The report missed.** If no report has run for 25 hours (a day and an hour's grace) since the last one, or since the cutover was set
+where none came later, and no report has run after the date, the core
 host writes a line to its standard error once, and `rutent_cutover_reports_missed` is above zero (the
-`CutoverReportMissed` signal of `operations/slos.md`) until the next report. Look at why the timer or the run stopped,
+`CutoverReportMissed` signal of `operations/slos.md`) until the next report. It rises after the date too, until the one report the date calls for. Look at why the timer or the run stopped,
 fix it, and run `report` once: the signal clears.
 
 ## At the date

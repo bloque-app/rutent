@@ -22,10 +22,12 @@ log, for a regulator or a checker, and touch none of the three.
 3. Stop and start the core host on the new settings (the restart runbook). **A restart admits again, from the release
    store, every release already accepted, and asks no permission to do it**, so what is in force stays in force
    (drill below). Only a release held at start, which needs a new permitted admission, cannot be admitted while the
-   halt lasts; the start-up lines name it, and that is as intended.
+   halt lasts; the start-up lines name it, and that is as intended. The same goes for the releases held after an
+   unclean end: they wait on `change_release` with `confirm`, which the halt does not remove, so they can be confirmed
+   (`change:confirm_releases` is a permission of its own, and not one of the three).
 
 From the restart on: a new release is refused at its admission, a waiting one cannot be accepted, and a staged one
-cannot be promoted. Each refusal is a `not_done` answer and is in the log.
+cannot be promoted. Each refusal is a `not_done` answer.
 
 ## What is already staged
 
