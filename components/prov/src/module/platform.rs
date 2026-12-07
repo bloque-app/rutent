@@ -23,7 +23,8 @@ use rutent_contracts::module_interface::{
     DigestAlgorithm, DigestValue, Hop, Host, Identifier, Name, Nothing, OperationKind,
     OutboundCallRecord, OutsideOutcome, OutsideRequest, OutsideResponse, PartName, Parts,
     RefusalReason, Refused, RuleViolation, Scheme, SecretLookup, SecretRefusalReason, SecretValue,
-    StateBounds, StateWriteRecord, Time, validate_artefact, validate_release, widening,
+    StateBounds, StateWriteOutcome, StateWriteRecord, Time, validate_artefact, validate_release,
+    widening,
 };
 use rutent_contracts::provider_role::{
     Operation, RESULT_SHAPE, ResultBody, Signature, SignatureScheme, Statement, StatusQuery,
@@ -2080,7 +2081,7 @@ impl<W: World> Platform<W> {
     /// only a key the operation may read (`REQ-MDL-10`): another transaction's entry is never written. The provider
     /// is the one the request came from (`DEC-9`). A provider that declares no state writes none, and the world is
     /// not asked. Whatever comes of the write is recorded for its transaction, with the key's digest and the value's
-    /// size and never either, and a write that landed is kept for the operation's next outbound call record.
+    /// size and never either, and is kept, with its outcome, for the operation's next outbound call record.
     fn state_write(&mut self, key: String, value: String, expected: Option<u64>) -> Reply {
         if let Err(reply) = self.admit_request(
             &[
@@ -2106,17 +2107,25 @@ impl<W: World> Platform<W> {
                 .state_write(&provider, &key, &value, expected, bounds)
         };
         let key_digest = sha256(key.as_bytes());
-        if let StateWrite::Written(version) = outcome {
-            self.stack
-                .last_mut()
-                .expect("a context")
-                .written
-                .push(StateWriteRecord {
-                    key_digest: digest(&key_digest),
-                    size: value.len() as u64,
-                    version,
-                });
-        }
+        // Every write is kept for the operation's next outbound call record, a refused one with its reason and one
+        // whose result isn't known with that: the record shows each write the module made.
+        let (version, kind) = match outcome {
+            StateWrite::Written(version) => (version, StateWriteOutcome::Written),
+            StateWrite::Conflict => (0, StateWriteOutcome::Conflict),
+            StateWrite::OverBound => (0, StateWriteOutcome::OverBound),
+            StateWrite::Unavailable => (0, StateWriteOutcome::Unavailable),
+            StateWrite::Unknown => (0, StateWriteOutcome::Unknown),
+        };
+        self.stack
+            .last_mut()
+            .expect("a context")
+            .written
+            .push(StateWriteRecord {
+                key_digest: digest(&key_digest),
+                size: value.len() as u64,
+                version,
+                outcome: kind,
+            });
         self.events.state_writes.push(StateWriteEvent {
             provider,
             transaction,

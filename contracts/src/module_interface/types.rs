@@ -607,8 +607,35 @@ pub struct StateWriteRecord {
     pub key_digest: Digest,
     /// The value's size in bytes.
     pub size: u64,
-    /// The version the write made.
+    /// The version the write made; `0` for one that made none (a refused write) or whose result isn't known.
     pub version: u64,
+    /// What came of it. Absent for a write that landed, as every one recorded before this field was.
+    #[serde(default, skip_serializing_if = "StateWriteOutcome::is_written")]
+    pub outcome: StateWriteOutcome,
+}
+
+/// What came of a write a module made to its own state (`T-031-11`): the reason a write that didn't land didn't.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StateWriteOutcome {
+    /// It landed: held by a majority, and the version it made is the record's.
+    #[default]
+    Written,
+    /// The key's version wasn't the one the write named: nothing was written.
+    Conflict,
+    /// The write would have passed the declaration's bound on keys or bytes: nothing was written.
+    OverBound,
+    /// The write wasn't allowed, or there was no primary to take it: nothing was written.
+    Unavailable,
+    /// It may be in the journal, held by fewer than a majority: the module reads the version, and the entry may not
+    /// survive a takeover.
+    Unknown,
+}
+
+impl StateWriteOutcome {
+    fn is_written(&self) -> bool {
+        matches!(self, StateWriteOutcome::Written)
+    }
 }
 
 /// One connection of an outbound call.

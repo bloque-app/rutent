@@ -12,6 +12,11 @@
   `version`, never the key or the value). `RefusalReason` gains `response_too_large` (a body past the cap, after the
   call reached its destination: always `refused_after_delivery`, and `validate_record` refuses a `refused` record with that reason, or one that carries a `response`, as `RefusedThoughSent`). Ignorable: no. The fields' behaviour comes with the binding in two later changes;
   this one only teaches the contract and admission. (DEC-4, DEC-20, REQ-MDL-7, REQ-MDL-8, T-031-11)
+- Within 7.0.0, before it is released (`T-031-11` piece 3; the engineer's ruling of 2026-12-07): a `state_writes` entry
+  gains `outcome`: `conflict`, `over_bound`, `unavailable` or `unknown`, each the reason a write didn't land (absent for
+  one that did, so every entry written before is still valid), and its `version` may be `0` for a write that made none
+  or whose result isn't known. Every write the module makes is in the next outbound call record, not only the ones
+  that landed. Ignorable: yes. (DEC-4, REQ-MDL-7, T-031-11)
 
 ## 6.0.0
 - Breaking, forced by provider-role 5.0.0 / reader 2.0.0 (`T-031-09`; the contract guard's major rule; the milestone
