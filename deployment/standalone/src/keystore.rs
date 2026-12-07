@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::make::{CORE_KEYS, MOUNT, PROVIDER_KEYS, PROVIDERS, READER_KEYS};
+use crate::make::{CORE_KEYS, MOUNT, PROVIDER_KEYS, PROVIDER_SECRETS, PROVIDERS, READER_KEYS};
 use crate::run::{Plan, Run};
 use crate::util::{Failed, failed};
 
@@ -133,19 +133,34 @@ fn seed_providers(run: &Run, plan: &Plan, token: &str) -> Result<(), Failed> {
             .as_str()
             .ok_or("a provider's statement seed that is not text")?;
         let public = crate::make::public_key(seed)?;
-        let target = format!("/v1/{MOUNT}/data/{PROVIDER_KEYS}/{provider}/{public}");
-        let body = json!({ "data": { "value": seed } }).to_string();
-        match http(plan, "POST", &target, Some(token), Some(&body)) {
-            Ok((200 | 204, _)) => {}
-            Ok((status, _)) => {
-                return Err(format!(
-                    "the key store refused provider {provider}'s key: {status}"
-                ));
-            }
-            Err(e) => {
-                return Err(format!(
-                    "the key store, writing provider {provider}'s key: {e}"
-                ));
+        let credential = keys["credential"]
+            .as_str()
+            .ok_or("a provider's credential that is not text")?;
+        for (what, target, value) in [
+            (
+                "key",
+                format!("/v1/{MOUNT}/data/{PROVIDER_KEYS}/{provider}/{public}"),
+                seed,
+            ),
+            (
+                "credential",
+                format!("/v1/{MOUNT}/data/{PROVIDER_SECRETS}/{provider}/api-key"),
+                credential,
+            ),
+        ] {
+            let body = json!({ "data": { "value": value } }).to_string();
+            match http(plan, "POST", &target, Some(token), Some(&body)) {
+                Ok((200 | 204, _)) => {}
+                Ok((status, _)) => {
+                    return Err(format!(
+                        "the key store refused provider {provider}'s {what}: {status}"
+                    ));
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "the key store, writing provider {provider}'s {what}: {e}"
+                    ));
+                }
             }
         }
     }
