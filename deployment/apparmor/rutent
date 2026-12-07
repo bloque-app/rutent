@@ -2,6 +2,9 @@
 # nothing else on the host may. Ubuntu restricts unprivileged user namespaces
 # (kernel.apparmor_restrict_unprivileged_userns=1), and the hosts start each jailed process under
 # `unshare --user`; these profiles lift the restriction for that `unshare` alone, and keep it on.
+# `/usr/bin/unshare` is the one host tool of the deployment: the only executable outside the release's own that a host
+# runs, always as its direct child, which the deployment's workflow hashes on the runner (a host-tools manifest) and
+# the process test holds to that parent (`T-030-02`).
 #
 # - Each host's own profile is enforcing and has no `userns` rule, so the host itself can't make a user namespace.
 #   It may read and write files, use the network and signal its children, and execute only the release's binaries,
