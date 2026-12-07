@@ -405,6 +405,16 @@ impl Segments {
                         .entry((order.as_str().to_owned(), request.as_str().to_owned()))
                         .or_insert_with(|| receipt.clone());
                 }
+                // A segment of the order handed over after a refusal: the guard passed, and that refusal is history,
+                // not what a later refusal of the order is answered with (a Core that ran on cleared it as it passed).
+                What::Effect {
+                    action: Action::MoveValue { order, .. },
+                    ..
+                } => {
+                    segments
+                        .refused_in_log
+                        .retain(|(refused, _), _| refused != order.as_str());
+                }
                 What::Input { input } if input.observed == (Observed::WaitingAtFloor {}) => {
                     let (Some(part), Ok(general)) =
                         (&input.subject.part, GeneralEntry::try_from(entry.clone()))
@@ -1720,5 +1730,116 @@ mod rebuilt_tries_tests {
         assert_eq!(rebuilt_tries(&reads, &[]).get(&key("s1")), Some(&3));
         let only_tick: Vec<_> = (0..40).map(|_| (key("s1"), ReadBy::Tick)).collect();
         assert_eq!(rebuilt_tries(&only_tick, &[]).get(&key("s1")), None);
+    }
+}
+
+#[cfg(test)]
+mod refused_in_log_tests {
+    use std::cell::Cell;
+
+    use rutent_contracts::core_internal::{Entry, Receipt};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::snapshot::Reading;
+
+    struct At(Cell<Reading>);
+
+    impl Clock for At {
+        fn now(&self) -> Reading {
+            self.0.get()
+        }
+    }
+
+    /// A Core that reopens reads nothing beside its log: it fails closed on what it cannot read back.
+    struct Unread;
+
+    impl Reopening for Unread {
+        fn record(&self, _: &Id) -> Option<DecisionRecord> {
+            None
+        }
+
+        fn kept(&mut self, _: &Digest) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    fn receipt(index: usize) -> Receipt {
+        serde_json::from_value(json!({
+            "log": "log-1",
+            "index": index,
+            "entry": { "algorithm": "sha-256", "value": format!("{index:064x}") },
+        }))
+        .expect("a receipt")
+    }
+
+    fn fixture() -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../contracts/core-internal/fixtures/valid/verified-entry-of-an-effect.json");
+        serde_json::from_slice(&std::fs::read(path).expect("the fixture")).expect("JSON")
+    }
+
+    /// Core's refusal of `order` for no route right now, under the route's decision record `request`.
+    fn refusal(order: &str, request: &str) -> Entry {
+        let mut entry = fixture();
+        entry["what"] = json!({
+            "call": "order_refusal", "request": request, "order": order, "class": "no_route_right_now",
+        });
+        entry["outcome"] = json!({ "status": "observed" });
+        serde_json::from_value(entry).expect("a refusal")
+    }
+
+    /// The hand-over of `order`'s segment.
+    fn hand_over(order: &str) -> Entry {
+        let mut entry = fixture();
+        entry["what"]["action"]["order"] = json!(order);
+        serde_json::from_value(entry).expect("an effect")
+    }
+
+    fn reopened(entries: Vec<Entry>) -> Segments {
+        let history: Vec<(Receipt, Entry)> = entries
+            .into_iter()
+            .enumerate()
+            .map(|(at, entry)| (receipt(at), entry))
+            .collect();
+        let clock = At(Cell::new(Reading::at(1_000)));
+        Segments::reopened(
+            &clock,
+            &Catalogue::new(),
+            &history,
+            &mut Unread,
+            &mut Exposures::new(),
+        )
+    }
+
+    /// A refusal the log holds and the order's hand-over after it: the guard passed, so the refusal is history and a Core
+    /// that reopens answers no later refusal of the order with it. A refusal after the hand-over, and the refusals of
+    /// another order, stay.
+    // verifies: NFR-6, INV-8
+    #[test]
+    fn refusal_before_the_orders_hand_over_is_history_after_a_reopen() {
+        let segments = reopened(vec![
+            refusal("ord-17", "req-a"),
+            refusal("ord-18", "req-b"),
+            hand_over("ord-17"),
+            refusal("ord-17", "req-c"),
+        ]);
+        let held: Vec<_> = segments.refused_in_log.keys().cloned().collect();
+        assert_eq!(
+            held,
+            vec![
+                ("ord-17".to_owned(), "req-c".to_owned()),
+                ("ord-18".to_owned(), "req-b".to_owned()),
+            ],
+            "the refusal before the hand-over is gone, the one after it and another order's stay"
+        );
+    }
+
+    /// With no hand-over after it, the refusal stands: it is the answer while the guard refuses the same route.
+    // verifies: NFR-6, INV-8
+    #[test]
+    fn refusal_with_no_hand_over_after_it_stands_after_a_reopen() {
+        let segments = reopened(vec![refusal("ord-17", "req-a")]);
+        assert_eq!(segments.refused_in_log.len(), 1);
     }
 }
