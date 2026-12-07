@@ -837,6 +837,9 @@ jobs:
       # The notes' table of M3's scenarios against the tree, which needs no deployment. deployment.yml runs only on the
       # paths that change a deployment, so a branch that moved the tree and not the table (#502) turned `m4` red.
       - name: The notes' table of scenarios matches the scenarios' tree
-        run: >-
-          cargo test --locked --manifest-path deployment/Cargo.toml -p rutent-deployment-bdd
-          --test scenarios the_notes_table_matches_the_scenarios_tree
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path deployment/Cargo.toml -p rutent-deployment-bdd \
+            --test scenarios -- --exact the_notes_table_matches_the_scenarios_tree | tee "$RUNNER_TEMP/table.txt"
+          # A renamed test would pass with none run.
+          grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/table.txt"
