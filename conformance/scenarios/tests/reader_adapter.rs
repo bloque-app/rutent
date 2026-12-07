@@ -1034,11 +1034,45 @@ fn network_whose_started_raise_the_log_cannot_take_stays_unlisted_until_it_can()
         "not listed while the log does not say it started"
     );
     assert!(core.reader_started_raises().is_empty());
-    // The next tick says it again, the log takes it, and the network is listed.
+    // Asked again after its wait, the reader is checked once more, the log takes the raise, and the network is listed;
+    // inside the wait nothing is asked.
+    core.tick();
+    assert!(
+        !core.catalogue().nodes().is_started_network(&bank),
+        "inside the wait"
+    );
+    core.advance(5);
     core.tick();
     assert!(core.catalogue().nodes().is_started_network(&bank));
     assert_eq!(core.reader_started_raises().len(), 1, "told once");
     core.advance(10_000);
     assert!(core.recheck_readers().is_empty());
     assert_eq!(core.reader_started_raises().len(), 1);
+}
+
+/// The start-up check says it too: a Core reopened on a log whose last raise about a network says its reader did not
+/// start, the reader now passing, records that it started, citing the listing, and lists the network (`T-030-17b`).
+// verifies: REQ-CAT-22, DEC-28
+#[test]
+fn reopened_core_records_that_a_reader_which_failed_before_it_started_now_passes() {
+    let (mut core, _, _) = bank_only();
+    let bank = bank();
+    let nowhere = TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("a port");
+    core.move_reader_host(nowhere);
+    assert_eq!(core.reader_raises().len(), 1, "told it did not start");
+    assert!(core.reader_started_raises().is_empty());
+    let core = rutent_scenarios::harness::Scenario::new("execution", "AC-1", given(&[RESERVE]))
+        .reopen(core, 1, &mut rutent_scenarios::assembly::machine::Reference);
+    assert_eq!(core.readers().standing(&bank), Standing::Started);
+    assert!(core.catalogue().nodes().is_started_network(&bank));
+    let started = core.reader_started_raises();
+    assert_eq!(started.len(), 1, "told once, when it started");
+    assert_eq!(started[0].0, bank);
+    assert_eq!(
+        started[0].1,
+        core.reader_raises()[0].2,
+        "citing its listing"
+    );
 }

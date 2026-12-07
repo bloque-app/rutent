@@ -551,6 +551,7 @@ impl Readers {
         for network in gone {
             self.listed.remove(&network);
             self.standing.remove(&network);
+            self.pending_started.remove(&network);
             catalogue.drop_public_network(&network);
         }
         let mut not_started = BTreeMap::new();
@@ -560,6 +561,7 @@ impl Readers {
             let started = match self.check(name) {
                 Standing::NotStarted(why) => {
                     not_started.insert(name.to_owned(), why);
+                    self.pending_started.remove(name);
                     false
                 }
                 _ => true,
@@ -602,21 +604,6 @@ impl Readers {
         mut desk: RaiseDesk<'_>,
     ) -> (Vec<Rechecked>, Result<(), AppendFailure>) {
         let mut tried = Vec::new();
-        // A network whose reader passed and whose raise of it the log has not taken: that is this call's one network.
-        if let Some(network) = self.pending_started.iter().next().cloned() {
-            let attempts = self.retry.get(&network).map_or(1, |(n, _)| *n);
-            let said = self.announce_started(&network, history, desk.lent());
-            if said.is_ok() && self.listed.contains_key(&network) {
-                let _ = catalogue.list_public_network(&network, true, true);
-            }
-            tried.push(Rechecked {
-                network,
-                attempt: attempts,
-                started: said.is_ok(),
-                why: None,
-            });
-            return (tried, said);
-        }
         let mut due: Vec<String> = self
             .standing
             .iter()
@@ -631,6 +618,17 @@ impl Readers {
             })
             .map(|(network, _)| network.clone())
             .collect();
+        // A network whose reader passed and whose raise of it the log has not taken is asked again too, on the same waits:
+        // it is listed only after its reader passes once more and the log has the record, and it never starves another.
+        for network in &self.pending_started {
+            let waiting = self
+                .retry
+                .get(network.as_str())
+                .is_none_or(|(_, next)| now >= *next || now < next.saturating_sub(RECHECK_AT_MOST));
+            if waiting && self.listed.contains_key(network.as_str()) && !due.contains(network) {
+                due.push(network.clone());
+            }
+        }
         // One network in a call: each check can wait out a connect and an answer window, and the schedule runs this inside
         // its tick, whose bound a serial run of them could pass. The network waiting longest goes first (one never
         // asked, before any), so a network never starves another.
@@ -644,15 +642,23 @@ impl Readers {
                 Standing::NotStarted(why) => Some(why),
                 _ => None,
             };
+            let mut said = passed;
             if passed {
-                self.retry.remove(&network);
                 // The log is told it started before the network is listed again, where it says it did not.
                 match self.announce_started(&network, history, desk.lent()) {
                     Ok(()) => {
                         let _ = catalogue.list_public_network(&network, true, true);
                     }
-                    Err(failure) => announce_failed = Err(failure),
+                    Err(failure) => {
+                        said = false;
+                        announce_failed = Err(failure);
+                    }
                 }
+            } else {
+                self.pending_started.remove(&network);
+            }
+            if said {
+                self.retry.remove(&network);
             } else {
                 let wait = RECHECK_FIRST
                     .saturating_mul(1 << attempts.saturating_sub(1).min(16))
@@ -663,7 +669,7 @@ impl Readers {
             tried.push(Rechecked {
                 network,
                 attempt: attempts,
-                started: passed,
+                started: said,
                 why,
             });
         }

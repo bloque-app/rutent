@@ -108,7 +108,9 @@ impl Raised {
 
     /// Tells the operator that `network`'s reader started again (`T-030-17b`): a raise citing the listing it passed
     /// under, appended before the network is listed again, so the log never shows it started while Core held it off,
-    /// nor on while the log still says it failed. Answers the raise's receipt.
+    /// nor on while the log still says it failed. Answers the raise's receipt. `history` is the log as the caller read it
+    /// before the call, shared by a caller that tells several networks in one pass: the raise's id and the last raise
+    /// read are each of the network's own, which no other network's raise in the same pass changes.
     ///
     /// # Errors
     ///
