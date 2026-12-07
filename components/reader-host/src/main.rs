@@ -83,7 +83,20 @@ fn run() -> Result<(), String> {
         &flag("--core-name")?,
     )
     .map_err(|e| e.to_string())?;
-    let network = Network::production(&read("--rpc-roots")?).map_err(|e| e.to_string())?;
+    let mut network = Network::production(&read("--rpc-roots")?).map_err(|e| e.to_string())?;
+    // A test profile's mapped peers (`T-030-02`): the line names every address mapped, and a production host has
+    // refused them already, in `HostConfig::check`.
+    if let Some(line) = config
+        .profile
+        .sim_line("rutent-reader-host", &config.powers())
+    {
+        eprintln!("{line}");
+    }
+    if !config.sim_dial.is_empty() {
+        network.dialer = Arc::new(rutent_reader_host::egress::MappedDialer::new(
+            config.sim_dial.clone(),
+        ));
+    }
     let store: KeyStoreSettings = serde_json::from_slice(&read("--key-store")?).map_err(|_| {
         "--key-store is not a key store's settings (its keys' path, and no secrets path)".to_owned()
     })?;
