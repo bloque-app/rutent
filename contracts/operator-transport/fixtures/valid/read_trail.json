@@ -1,0 +1,6 @@
+{
+  "call": "read_trail",
+  "body": {
+    "role": "operator"
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "call": "list_public_network",
+  "body": {
+    "role": "operator",
+    "network": {
+      "network": "evm-test",
+      "listing": {
+        "identity": {
+          "kind": "chain_id",
+          "id": "424242"
+        },
+        "endpoint": {
+          "host_setting": "reader-host",
+          "reader": "evm-reader"
+        },
+        "reader": {
+          "ca": {
+            "algorithm": "sha-256",
+            "value": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "subject_name": "reader-host.rutent.internal",
+          "statement_key": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8"
+        },
+        "version": "0.1.0",
+        "trust": {
+          "rule": "rpc_pool",
+          "quorum": 2,
+          "endpoints": [
+            "https://rpc-a.evm.invalid",
+            "https://rpc-b.evm.invalid"
+          ]
+        }
+      }
+    }
+  }
+}

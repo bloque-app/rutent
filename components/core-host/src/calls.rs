@@ -11,6 +11,10 @@
 //! **Then Core's own entry point**, which asks policy for every action (`AC-25`): each answer is 200, `{"done": ...}`
 //! where the entry point carried the call out, and `{"not_done": why}` where it didn't, policy's refusal among them.
 //!
+//! The calls, their bodies, answers, errors and permissions are the `operator-transport` contract's
+//! (`contracts/operator-transport/`); `tests/operator_transport.rs` fails when this dispatch and that catalogue differ.
+//! The table below is the same list in prose.
+//!
 //! | Call | Body beside `role` | Core's entry point |
 //! |---|---|---|
 //! | `set_setting` | `setting`, an `OperatorSetting` | `Settings::set` (`T-020-49`) |

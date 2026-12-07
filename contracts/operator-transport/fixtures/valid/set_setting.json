@@ -1,0 +1,11 @@
+{
+  "call": "set_setting",
+  "body": {
+    "role": "operator",
+    "setting": {
+      "setting": "cadence",
+      "job": "price_refresh",
+      "seconds": 30
+    }
+  }
+}

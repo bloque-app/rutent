@@ -1,0 +1,9 @@
+{
+  "call": "admit_release",
+  "body": {
+    "role": "operator",
+    "assertion": "YSBzaWduZWQgc3RhdGVtZW50",
+    "sandboxed": "YSBzaWduZWQgc3RhdGVtZW50",
+    "outside": "YSBzaWduZWQgc3RhdGVtZW50"
+  }
+}
