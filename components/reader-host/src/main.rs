@@ -81,6 +81,7 @@ fn run() -> Result<(), String> {
         &read("--cert")?,
         &read("--key")?,
         &flag("--core-name")?,
+        &config.operator_ca_intermediates,
     )
     .map_err(|e| e.to_string())?;
     let mut network = Network::production(&read("--rpc-roots")?).map_err(|e| e.to_string())?;

@@ -430,3 +430,20 @@ fn a_sim_reader_run_is_a_test_profile_run_and_a_plain_run_maps_nothing() {
         serde_json::from_slice(&std::fs::read(plain.join("reader-host.json")).unwrap()).unwrap();
     assert!(host.get("profile").is_none(), "no profile: production");
 }
+
+/// The reader host lists the same intermediates as the core host (`T-030-23`, `m4-operator-ca`): its configuration names
+/// the intermediate that issues the run's leaves, by the fingerprint the core host's settings accept, so withdrawing one
+/// is taking it off both.
+// verifies: DEC-28
+#[test]
+fn the_reader_host_lists_the_intermediates_the_core_host_accepts() {
+    let dir = made("reader-intermediates", None, None);
+    let json = |file: &str| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(dir.join(file)).expect("the file")).expect("JSON")
+    };
+    let settings = json("settings.json");
+    let reader = json("reader-host.json");
+    let listed = settings["operator_ca"]["intermediates"].clone();
+    assert!(listed.as_array().is_some_and(|l| !l.is_empty()), "{listed}");
+    assert_eq!(reader["operator_ca_intermediates"], listed);
+}
