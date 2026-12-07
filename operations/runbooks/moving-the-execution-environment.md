@@ -33,7 +33,10 @@ every call, and each refusal fails a segment of an order that was carried on.
    holding check against the real providers from a source they have not approved, beside the live host. The first start
    from restored copies is the move's own (below). A rehearsal that starts a host runs only with simulated providers
    and none of the production credentials or modules, as the standalone deployment does on one host
-   (`deployment/standalone/README.md`). Nothing that holds the state is shared with the production stores.
+   (`deployment/standalone/README.md`). A restore alone checks nothing about what the copies hold: the start does
+   (`operations/runbooks/backup-and-restore.md`), so a restore-only rehearsal does not show that the log passes its
+   checks or that Core reopens on it. Only the rehearsal with simulated providers exercises the start. Nothing that
+   holds the state is shared with the production stores.
 4. **Check the settings that name an address.** The core host's transport listener, the replicas' hosts, the
    reader host's address (the host setting a listing names: moved by a listing decision, never live,
    `operations/runbooks/reader-host-and-readers.md`), the key store's. Each changes in the settings file, and the core
