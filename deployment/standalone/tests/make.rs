@@ -284,8 +284,10 @@ fn make_with_a_network_list_configures_and_lists_exactly_its_networks() {
         "the make refuses a network with no reader program"
     );
 
-    // No list, no switch: no listings.
+    // No list, no switch: no listings, and `up` has none to send and marks nothing.
     let plain = made_with_networks("without-a-list", None);
     assert!(!plain.join("networks.json").exists());
+    rutent_standalone::list_networks(&Run::at(&plain).expect("the run")).expect("nothing to list");
+    assert!(!plain.join("networks.listed").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
