@@ -489,6 +489,7 @@ mod tests {
         ));
     }
 
+    // verifies: REQ-AUZ-5
     #[test]
     fn the_cause_of_an_unreachable_chain_is_not_known_not_a_refusal() {
         struct Unreachable;

@@ -47,6 +47,10 @@ pub struct Snapshot {
     pub checkpoint_bound: Duration,
     /// Cutover reports the host waits for and hasn't had.
     pub cutover_reports_missed: usize,
+    /// Publishing and upgrades are halted, as the log holds it (`T-030-19`); true as well where the log can't be read.
+    pub halted: bool,
+    /// A lift of the halt is proposed and waits for its second actor, or for its proposal to expire.
+    pub lift_proposed: bool,
     /// How many times the readers' re-check asked each network's reader again since the host started (`T-030-17`).
     pub reader_recheck_attempts: std::collections::BTreeMap<String, u64>,
     /// The evidence store's own findings, taken when it was bound to the log, which the outside checker can't read
@@ -71,7 +75,7 @@ pub struct Alert {
 }
 
 /// Every alert, in the order `operations/slos.md` lists them.
-pub const ALERTS: [Alert; 8] = [
+pub const ALERTS: [Alert; 10] = [
     Alert {
         name: "TickLate",
         says: "The last tick ran longer than its bound: check what the tick is waiting on.",
@@ -104,6 +108,14 @@ pub const ALERTS: [Alert; 8] = [
         name: "EvidenceFindings",
         says: "The evidence store reports a statement missing, an erasure it refused, or one the log hadn't settled: read the host's standard error at start for which.",
     },
+    Alert {
+        name: "PublishingHalted",
+        says: "Publishing and upgrades are halted: a release's acceptance, admission and promotion are refused until two actors lift it (`T-030-19`). Meant in an incident; if it was not meant, find who halted it in the log.",
+    },
+    Alert {
+        name: "HaltLiftProposed",
+        says: "A lift of the halt is proposed and waits for a second actor of another desk, or expires (`T-030-19`): check that someone meant it.",
+    },
 ];
 
 impl Snapshot {
@@ -122,6 +134,8 @@ impl Snapshot {
                 + self.evidence_refused_erasures
                 + self.evidence_unsettled_erasures
                 > 0,
+            self.halted,
+            self.lift_proposed,
         ];
         ALERTS
             .iter()
@@ -212,6 +226,16 @@ impl Snapshot {
                 "rutent_evidence_unsettled_erasures",
                 "Erasures carried out that the log hadn't settled.",
                 self.evidence_unsettled_erasures,
+            ),
+            (
+                "rutent_publishing_halted",
+                "1 where publishing and upgrades are halted, and where the log can't be read.",
+                usize::from(self.halted),
+            ),
+            (
+                "rutent_halt_lift_proposed",
+                "1 where a lift of the halt is proposed and waits for a second actor.",
+                usize::from(self.lift_proposed),
             ),
             (
                 "rutent_cutover_reports_missed",

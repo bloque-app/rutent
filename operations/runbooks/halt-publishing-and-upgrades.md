@@ -3,31 +3,33 @@
 Owned by F-033 (`T-033-01`). For the operator when an incident means no new release should reach the platform and no
 staged one should go in force (`REQ-OPS-3`).
 
-## What there is, and what there is not
+## What there is
 
-**There is no halt switch and no halt call.** A release gets in by three catalogue changes, each a permission of its own
-(`REQ-AUZ-6`): `change:accept_module`, `change:admit_release` and `change:promote`. The operator's login holds them
-by the deployment's register of permissions (`registers.permissions` of the core host's settings). Halting is taking
-those three out of the register and starting the core host again.
+**A halt is a call, and it needs no restart** (`T-030-19`). Three catalogue changes let a release reach the platform or
+go into force, each a permission of its own (`REQ-AUZ-6`): `change:accept_module`, `change:admit_release` and
+`change:promote`. From a permitted `halt` on, Core refuses all three, each with a `not_done` answer, and nothing else
+stops: orders in flight, reads, stuck-order calls, `roll_back`, `withdraw`, `revoke` and `declare_exploited` all go on.
 
-Do not use `grant_permission` or `revoke_permission` for this: over the transport they grant and revoke a *read* of the
-log, for a regulator or a checker, and touch none of the three.
+The halt is the log's. It is a recorded decision, so it names who halted and when, it survives a restart with nothing else
+to store, and a log the host can't read counts as halted.
+
+Both calls are of the operator transport and take only `{"role": "operator"}`:
+
+| Call | Permission | Who |
+|---|---|---|
+| `halt` | `change:halt` | One person, whose login the register lists for it |
+| `lift_halt` | `change:lift_halt` | Two actors of different desks: the first proposes, the second confirms |
+
+The deployment's register lists `change:halt` for the logins that may halt, and `change:lift_halt` for those that may lift.
+Give `change:lift_halt` to at least two logins on different desks, or no halt can be lifted.
 
 ## Halting
 
-1. In the settings, remove the three entries from `registers.permissions` for each login that holds them. Leave
-   `change:roll_back`, `change:withdraw_release`, `change:revoke_release` and `change:declare_exploited`: the incident
-   is likely to need them, and none of them lets a release in.
-2. `rutent-core-host check SETTINGS`. It opens nothing and writes nothing; do not start on settings it refuses.
-3. Stop and start the core host on the new settings (the restart runbook). **A restart admits again, from the release
-   store, every release already accepted, and asks no permission to do it**, so what is in force stays in force
-   (drill below). Only a release held at start, which needs a new permitted admission, cannot be admitted while the
-   halt lasts; the start-up lines name it, and that is as intended. The same goes for the releases held after an
-   unclean end: they wait on `change_release` with `confirm`, which the halt does not remove, so they can be confirmed
-   (`change:confirm_releases` is a permission of its own, and not one of the three).
+1. Call `halt` as a login that holds `change:halt`. The answer is `done` with the decision's receipt. Nothing restarts.
+2. Check: a release's `admit_release` and `promote` now answer `not_done`, and the metrics file says
+   `rutent_publishing_halted 1` (alert `PublishingHalted`, `slos.md`).
 
-From the restart on: a new release is refused at its admission, a waiting one cannot be accepted, and a staged one
-cannot be promoted. Each refusal is a `not_done` answer.
+Halting again while halted is allowed, and cancels a pending proposal to lift.
 
 ## What is already staged
 
@@ -39,20 +41,38 @@ A release staged beside the one in force stays staged. For each:
 
 ## Ending the halt
 
-Put the three entries back, `check`, restart. Nothing else changes; the releases staged meanwhile are the operator's to
-promote or roll back as before.
+Lifting takes **two actors whose chains meet nowhere below the operator**: two desks directly under it, not two logins of
+one desk (`REQ-AUZ-4`, the rule a stuck order's two steps are held to). The halter may be either of the two, never both.
+
+1. The first actor calls `lift_halt`. It is recorded as a proposal, and the metrics file says `rutent_halt_lift_proposed 1`
+   (alert `HaltLiftProposed`).
+2. The second actor, on another desk, calls `lift_halt` **within 15 minutes** (as long as a session lasts). It ends the
+   halt: releases are admitted and promoted again, and nothing else changes; the releases staged meanwhile are the
+   operator's to promote or roll back as before.
+
+A confirmation after the 15 minutes is itself a new proposal, and a new `halt` cancels a pending proposal: propose again.
+The same actor calling `lift_halt` twice is refused as the same actor. A `lift_halt` when nothing is halted is refused.
 
 ## Drills
 
 | Drill | Where |
 |---|---|
-| The settings without the three permissions: the host starts, what is in force stays in force, a new release and a promotion are each refused, a roll-back still works | `components/core-host/tests/joined.rs`: `halted_deployment_admits_and_promotes_nothing_and_keeps_what_is_in_force` |
-| A promotion and a roll-back across a restart | the same file: `promoted_release_stays_in_force_across_a_restart`, `rolled_back_release_leaves_the_one_in_force_across_a_restart` |
+| A halt with no restart: admission and promotion refused, roll-back still works, a tick runs | `components/core-host/tests/halt.rs`: `a_halt_with_no_restart_refuses_admission_and_promotion_and_leaves_the_rest_open` |
+| The halter alone cannot lift, two desks can | the same file: `the_halter_alone_cannot_lift_and_two_actors_of_different_desks_can` |
+| A halt and a pending lift survive a restart | the same file: `a_halt_survives_a_restart_and_a_pending_lift_survives_it_too` |
+| Halt and lift are permissions of their own | the same file: `a_halt_and_its_lift_are_permissions_of_their_own` |
+| Orders and reads go on during a halt, and the alerts | the same file: `orders_and_reads_go_on_during_a_halt_and_the_host_says_it_is_halted` |
+| The rules at the engine: what a halt stops, the log's state, two accountable actors, expiry | `components/core-authz/src/halt.rs` (tests) |
 
-The drill runs the real core host in process on a deployment's settings, not the deployed one.
+The drills run the real core host in process on a deployment's settings, not the deployed one. The older drill that
+removed the three permissions from the register and restarted is still true of a deployment whose register lacks them
+(`components/core-host/tests/joined.rs`: `halted_deployment_admits_and_promotes_nothing_and_keeps_what_is_in_force`), and
+remains a way to stop publishing for good: it is a settings change, not a decision in the log.
 
 ## Not covered here
 
-A halt that takes effect without a restart: there is none yet, and a restart of the core host is a pause in everything
-it serves. The halt of a provider's own publishing on its side; this stops only what reaches the platform. A halt of
-value moving (that is a provider's grant, not a release).
+The halt of a provider's own publishing on its side: this stops only what reaches the platform. A halt of value moving
+(that is a provider's grant, not a release). An expired proposal is read from the recorded time of the proposal against
+the next request's, so no separate record is written for it. An order carried through to settlement during a halt is not
+drilled: the drill shows orders accepted and served, not settled.
+

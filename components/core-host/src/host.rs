@@ -1271,6 +1271,15 @@ impl CoreHost {
         }
     }
 
+    /// Where publishing and upgrades stand, as the log holds the halts and lifts (`T-030-19`); `None` where the log
+    /// can't be read, which the host counts as halted.
+    pub fn halt_stance(&self) -> Option<rutent_core_authz::halt::Stance> {
+        let log = self.log.try_borrow().ok()?;
+        Some(rutent_core_authz::halt::stance_in(
+            log.entries().iter().map(|(_, entry)| entry),
+        ))
+    }
+
     /// What the host's signals say now, with `timer`'s (`T-033-02`).
     pub fn metrics_snapshot(
         &self,
@@ -1296,6 +1305,11 @@ impl CoreHost {
             }),
             checkpoint_bound: self.checkpoints_every,
             cutover_reports_missed: self.report_watch.missed().len(),
+            halted: self.halt_stance().is_none_or(|stance| stance.is_halted()),
+            lift_proposed: matches!(
+                self.halt_stance(),
+                Some(rutent_core_authz::halt::Stance::Lifting { .. })
+            ),
             reader_recheck_attempts: self.reader_recheck_attempts.clone(),
             evidence_missing: self.bound.missing().len(),
             evidence_refused_erasures: self.bound.refused_erasures().len(),
