@@ -26,9 +26,14 @@ every call, and each refusal fails a segment of an order that was carried on.
    asked.
 2. **Ask each provider to approve the new source** before anything runs from it, and keep the answer. Do not move on a
    promise: a provider that has not approved the new address refuses the move's first call.
-3. **Rehearse the restore on the new machines first**, with a fresh directory for the stores and the settings that name
-   the new addresses, as the standalone deployment does on one host (`deployment/standalone/README.md`). Nothing that
-   holds the state is shared with the production stores.
+3. **Rehearse only the restore, and start no host.** On the new machines, with a fresh directory for the stores,
+   run `rutent-core-host restore` and `restore-stm` (`operations/runbooks/backup-and-restore.md`) and stop there. Do
+   **not** start a core host from restored copies as a rehearsal: a core host started on the log carries on every
+   order the log holds in flight, and with the production providers' modules and credentials it runs the schedule's
+   holding check against the real providers from a source they have not approved, beside the live host. The first start
+   from restored copies is the move's own (below). A rehearsal that starts a host runs only with simulated providers
+   and none of the production credentials or modules, as the standalone deployment does on one host
+   (`deployment/standalone/README.md`). Nothing that holds the state is shared with the production stores.
 4. **Check the settings that name an address.** The core host's transport listener, the replicas' hosts, the
    reader host's address (the host setting a listing names: moved by a listing decision, never live,
    `operations/runbooks/reader-host-and-readers.md`), the key store's. Each changes in the settings file, and the core
@@ -36,7 +41,7 @@ every call, and each refusal fails a segment of an order that was carried on.
 
 ## The move
 
-1. **Stop the core host** (it exits between calls; a call is never cut in half). Take a last export of the state
+1. **Stop the core host** (`operations/runbooks/restart-and-reopen.md` says how it stops). Take a last export of the state
    machine and wait for the log's and the evidence store's copies to be level (`LogCopyBehind` and `EvidenceCopyBehind`
    clear).
 2. **Restore onto the new volumes**: `rutent-core-host restore` and `restore-stm` as in
