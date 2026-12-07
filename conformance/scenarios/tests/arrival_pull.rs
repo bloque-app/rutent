@@ -199,3 +199,36 @@ fn notice_naming_another_node_is_no_proof() {
     );
     assert_ne!(state(&mut core, &order), OrderState::EndedWithoutCompleting);
 }
+
+/// A notice that reaches Core after the order's session has ended is never credited on the notice alone: the reserve is
+/// asked to confirm in the holder's session, which has ended, so the arrival waits and is recorded as no match
+/// (`REQ-ORD-40`, `T-030-21`; the milestone reviewer's ruling of 2026-12-07, fail closed).
+// verifies: REQ-ORD-40
+#[test]
+fn notice_after_the_session_ended_is_not_credited() {
+    let (mut core, session) = core_with("AC-28", &[RESERVE]);
+    core.set_status_cadence(RESERVE, 10);
+    // The first status question is answered with nothing; the notice comes with the second, after the session ended.
+    let order = waiting(&mut core, &session, "req-late", nothing);
+    let bank = format!("{RESERVE}-bank");
+    let notice = report(&core, RESERVE, &bank, unit("COP"), AMOUNT, "credit-pull-1");
+    let notice: serde_json::Value = serde_json::from_slice(&notice.notice).expect("a notice");
+    core.world().script_for(
+        RESERVE,
+        "status_query",
+        Behaviour {
+            status_proof: Some(StatusProof::Arrived(notice)),
+            ..Behaviour::default()
+        },
+    );
+    core.tick();
+    core.advance(86_400);
+    ticks(&mut core, 3);
+    assert!(
+        !arrivals(&core)
+            .iter()
+            .any(|(o, m)| o.as_deref() == Some(order.as_str()) && *m == ArrivalMatch::Matches),
+        "no credit on a notice whose session ended"
+    );
+    assert_ne!(state(&mut core, &order), OrderState::FirstSegmentSettled);
+}

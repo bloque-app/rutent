@@ -244,6 +244,17 @@ fn presence_demanded_of_a_person_gives_the_same_outcome_as_of_an_agent() {
     assert_eq!(by_agent, by_person);
 }
 
+/// A decision other than Core's question of a reserve's status: that is a read-only question of the reserve about a
+/// withdrawal it was handed (`T-030-21`, `REQ-ORD-40`), no step taken in anyone's place.
+fn is_step(what: &What) -> bool {
+    is_decision(what)
+        && !matches!(
+            what,
+            What::Decide { request, .. }
+                if matches!(request.action, rutent_contracts::core_internal::Action::AskStatus { .. })
+        )
+}
+
 /// After the reserve's demand Core takes no step of its own: no input follows the segment's start, no decision follows
 /// the move's, and nothing else is recorded after the reserve's statement but what the platform's own bookkeeping of
 /// the call holds. Run with the agent acting, whose scope holds no call that would let Core ask on, and with the
@@ -270,7 +281,7 @@ fn core_takes_no_step_after_a_reserves_demand_of_presence() {
         );
         let moved =
             last_of(&|v| matches!(&v.what, What::Effect { .. })).expect("the move's effect");
-        let decision = last_of(&|v| is_decision(&v.what)).expect("the move's decision");
+        let decision = last_of(&|v| is_step(&v.what)).expect("the move's decision");
         assert!(
             decision < moved,
             "{:?}: the move's decision comes before its effect",
@@ -278,7 +289,7 @@ fn core_takes_no_step_after_a_reserves_demand_of_presence() {
         );
         assert!(
             all.iter()
-                .filter(|(_, v)| is_decision(&v.what))
+                .filter(|(_, v)| is_step(&v.what))
                 .all(|(at, _)| *at <= decision),
             "{:?}: no decision follows the move's",
             acting.kind
@@ -295,7 +306,7 @@ fn core_takes_no_step_after_a_reserves_demand_of_presence() {
         assert!(
             all.iter()
                 .filter(|(at, _)| *at > statement)
-                .all(|(_, v)| !matches!(&v.what, What::Input { .. }) && !is_decision(&v.what)),
+                .all(|(_, v)| !matches!(&v.what, What::Input { .. }) && !is_step(&v.what)),
             "{:?}: no input and no decision after the reserve's statement",
             acting.kind
         );
