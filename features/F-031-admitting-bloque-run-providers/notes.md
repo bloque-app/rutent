@@ -328,3 +328,21 @@ reader's lock and the exception were in `licences/RECORD` already.
 - **Left to the image build** (deployment material, outside this repository): passing the tool's output as the image's
   labels, and checking at build time that the fork's repository stays public with every pinned commit reachable and its
   `LICENSE` keeping the Classpath exception, which no offline check here can see.
+
+## T-030-11, the launch networks, by role
+
+`deployment/networks/` holds one list per deployment (`T-030-11`, `REQ-CAT-22`): the public networks the launch providers'
+paths touch, each named by its public identity alone. rutent fixes no corridor (`DEC-8`, `m4-first-corridor`: a dollar
+stablecoin between two EVM networks): the list names networks, and the router finds the paths the listed providers make.
+
+| Network | Named in the list by | Behind it | Reader |
+|---|---|---|---|
+| Kreivo | its genesis hash (`production.json`) | the Bloque-run stablecoin provider's Kreivo leg; the first reader joins after `T-031-02` | the light client (`T-031-02`) |
+| the first EVM network of the stablecoin's path | the role `evm-a`, its chain id and pool endpoints `TBD` | the Bloque-run stablecoin provider's first EVM leg | the EVM reader (`T-031-03`, `T-031-08`) |
+| the second EVM network | the role `evm-b`, the same | the same provider's second EVM leg | the same reader |
+
+The concrete chains, their pool endpoints and confirmations are a launch-provider fact that lives in `rutent-internal`
+(`T-031-04`'s module declarations), so the public `production.json` is a template that holds `TBD` for them, and
+`rutent-internal` carries the filled values as an overlay the loader reads at `make` (`--networks-overlay`). `up` refuses a
+list that still holds a `TBD`, so a template is never listed from. A provider that joins after the release and touches a
+network not on the list brings its reader row and its listing (`T-055-01` to `T-055-10`): the list grows with no release.
