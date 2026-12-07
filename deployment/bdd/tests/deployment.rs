@@ -14,7 +14,27 @@ fn manifest() -> BTreeMap<PathBuf, String> {
     let path = std::env::var_os("RUTENT_RELEASE_MANIFEST").expect(
         "RUTENT_RELEASE_MANIFEST names no manifest of the release binaries' digests, written when they were built",
     );
-    std::fs::read_to_string(&path)
+    digests(&path)
+}
+
+/// The test-only manifest (`RUTENT_TEST_ONLY_MANIFEST`), in the same form, apart from the release one: the two examples
+/// a test run's simulated network adds (`sim_reader`, `sim_chain`, `T-030-02`). Empty where none is named.
+fn test_only() -> BTreeMap<PathBuf, String> {
+    std::env::var_os("RUTENT_TEST_ONLY_MANIFEST")
+        .map(|path| digests(&path))
+        .unwrap_or_default()
+}
+
+/// Whether the run's reader host is in the test profile, as its own configuration says (`reader-host.json`'s `profile`).
+fn test_profile(deployment: &Deployment) -> bool {
+    let config = std::fs::read(deployment.run().join("reader-host.json"))
+        .expect("the reader host's configuration");
+    let config: Value = serde_json::from_slice(&config).expect("JSON");
+    config["profile"] == "test"
+}
+
+fn digests(path: &std::ffi::OsStr) -> BTreeMap<PathBuf, String> {
+    std::fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("{}: {e}", PathBuf::from(&path).display()))
         .lines()
         .filter_map(|line| {
@@ -68,6 +88,15 @@ fn deployments_processes_start_from_the_release_binaries_alone() {
     );
     let release = manifest();
     assert!(!release.is_empty(), "the release manifest lists nothing");
+    // The release list is release binaries alone: neither of the test run's two examples is among them.
+    let extras = test_only();
+    assert!(
+        release.keys().all(|p| !extras.contains_key(p)
+            && !p
+                .file_name()
+                .is_some_and(|f| f == "sim_reader" || f == "sim_chain")),
+        "the release manifest holds a test-only binary"
+    );
     let live = deployment.live_processes();
     for leader in ["core-host", "reader-host"] {
         assert!(
@@ -75,25 +104,48 @@ fn deployments_processes_start_from_the_release_binaries_alone() {
             "{leader} isn't running: {live:?}"
         );
     }
-    for (name, pid) in &live {
-        let (path, bytes) = executable(*pid);
-        let path = path
-            .to_string_lossy()
-            .trim_end_matches(" (deleted)")
-            .to_owned();
-        let path = PathBuf::from(path);
-        let built = release.get(&path).unwrap_or_else(|| {
-            panic!(
-                "{name}'s process {pid} runs {}, which the release manifest doesn't list",
+    // A process of the test-only list is accepted only on a run whose reader host is in the test profile, and matched by
+    // its absolute path and digest, as a release one is, never by its name (`T-030-02`, the engineer's ruling).
+    let check = |deployment: &Deployment, live: &[(String, u32)]| {
+        let test = test_profile(deployment);
+        for (name, pid) in live {
+            let (path, bytes) = executable(*pid);
+            let path = path
+                .to_string_lossy()
+                .trim_end_matches(" (deleted)")
+                .to_owned();
+            let path = PathBuf::from(path);
+            let built = release
+                .get(&path)
+                .or_else(|| extras.get(&path).filter(|_| test))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{name}'s process {pid} runs {}, which the release manifest doesn't list{}",
+                        path.display(),
+                        if extras.contains_key(&path) {
+                            " (it is on the test-only list, which only a test-profile run may run)"
+                        } else {
+                            ""
+                        }
+                    )
+                });
+            assert_eq!(
+                &sha256(&bytes),
+                built,
+                "{name}'s process {pid} runs {} as other bytes than were built",
                 path.display()
-            )
-        });
-        assert_eq!(
-            &sha256(&bytes),
-            built,
-            "{name}'s process {pid} runs {} as other bytes than were built",
-            path.display()
+            );
+        }
+    };
+    check(&deployment, &live);
+    // And the production run beside it runs release binaries alone: a test-only binary there would fail this.
+    if std::env::var_os("RUTENT_STANDALONE_OTHER").is_some() {
+        let production = Deployment::other_from_env();
+        assert!(
+            !test_profile(&production),
+            "the other run is not a production run"
         );
+        check(&production, &production.live_processes());
     }
     let leads = |name: &str, binary: &str| {
         live.iter().any(|(n, pid)| {
