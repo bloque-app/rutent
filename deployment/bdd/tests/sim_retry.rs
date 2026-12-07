@@ -21,13 +21,18 @@ fn acceptance_retried_after_a_lost_answer_starts_the_order_once() {
     assert_eq!(first.1["status"]["status"], "accepted", "{first:?}");
     let permission = deployment.grant_the_trail();
     // What the trail holds about the order, by the kind of entry. Two kinds grow with no call about the order: the
-    // trail's own reads (`check_read`, one for each time this test reads it) and policy's decisions (`decide`). What a
-    // retry must not add is anything else, an acceptance or a charge among it: the order is started once.
+    // trail's own reads (`check_read`, one for each time this test reads it) and policy's decisions (`decide`), and a
+    // third waits on Core's own ticks: the hold of a started order whose route cannot close yet. What a retry must not
+    // add is anything else, an acceptance or a charge among it: the order is started once.
     const OURS: [&str; 2] = ["\"check_read\"", "\"decide\""];
     let about = |deployment: &Deployment| {
         let mut kinds = std::collections::BTreeMap::<String, usize>::new();
         for entry in deployment.read_the_trail(&permission) {
-            if entry["entry"].to_string().contains(&order) {
+            // Core's own schedule holds a started order whose route cannot close now, an unchecked or unreadable network
+            // among the reasons, and records that once (`no_route_right_now`, `segments`): it is waiting, not the retry.
+            let held = entry["entry"]["what"]["call"] == "order_refusal"
+                && entry["entry"]["what"]["class"] == "no_route_right_now";
+            if !held && entry["entry"].to_string().contains(&order) {
                 *kinds
                     .entry(entry["entry"]["what"]["call"].to_string())
                     .or_default() += 1;
