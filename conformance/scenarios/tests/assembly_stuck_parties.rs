@@ -1,5 +1,5 @@
 //! An unknown stuck move settled across two parties of the assembled Core (`T-030-18`): an order across a reserve, an
-//! exchange, a ramp and a second reserve (`rutent_conformance::sim`'s `sim-join-*` group), its last segment refused so
+//! exchange, a ramp and a second reserve (`rutent_conformance::sim`'s `sim-duo-*` group), its last segment refused so
 //! the value rests at the second reserve's node, and the move that delivers it answered unknown by that reserve. The
 //! mover's report rests on that reserve's statement; another actor's confirmation or decline rests on a statement of
 //! another party to the order, the first reserve's, which the one-reserve route of `assembly_stuck.rs` can't have.
@@ -317,6 +317,12 @@ fn report_then_confirm_on_another_partys_statement_settles_the_move_through_core
     let others = a.stated_by(EXCHANGE, &bytes);
     let effects = a.effects();
     let settled = a.answer(true, report, &with, &others).expect("confirmed");
+    // The confirmation rests on the exchange's statement, recorded after the reserve's that the report rests on.
+    assert_ne!(
+        a.latest_statement(),
+        with,
+        "the confirmation cites another party's statement"
+    );
     assert!(
         matches!(
             settled,
@@ -337,8 +343,8 @@ fn report_then_confirm_on_another_partys_statement_settles_the_move_through_core
     assert_eq!(again.outcome, Answer::Permit {}, "{again:?}");
 }
 
-/// A decline settles nothing and frees nothing: the part stays held, the declined report is not admitted again, and a
-/// new one is (`T-030-18`).
+/// A decline settles nothing and frees nothing: the part stays held, the declined report is not admitted again
+/// (`T-030-18`).
 // verifies: REQ-AUZ-4
 #[test]
 fn report_then_decline_on_another_partys_statement_holds_the_part_through_core() {
