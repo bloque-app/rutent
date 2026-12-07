@@ -1921,3 +1921,22 @@ registers the publishers' accounts with `register-sim-providers` and restarts th
 and accepts its first release, and restarts the core host again on that log, which re-admits the accepted release at
 start (`T-030-16`). **Not reached yet:** an order through the reserve (step 3), which also makes a provider process run
 and shows it in its cgroup. Green run id: to be added when the row closes.
+
+## T-030-02's remainder, steps 3 and 5a: a customer's order on the deployment (#485, #486, #494, #504)
+
+- **The customer** (`customer-login`, party `customer-party`) is a caller of every run; the register's `accounts`
+  (`acct-1`, `dest-acct`) come with `register-sim-providers`, as the publishers' accounts do.
+- **Orders through the transport** (`sim_order`, `sim_reopen`, `sim_retry`): quoted, accepted, told after a core-host
+  kill and restart; the order reopened and quoted again; an acceptance repeated twice records nothing more about the
+  order but the trail's own reads (`check_read`, `decide`). `T-030-15`'s "two quote-dependent tests" are
+  `T-030-01`'s two, which `sim_retry` and `sim_reopen` are; the half of the reopen test that carries a need a verifier
+  answers stays in `core-orch`'s `intake.rs`, as the deployment has no verifier.
+- **After a kill the platform holds a provider's releases until the operator confirms them** (`T-013-11`):
+  `change_release` `confirm`, permission `change:confirm_releases`. Nothing of a provider runs till then, and an
+  order is quoted `no_route_right_now` meanwhile. `Sim::ready` confirms; any test that kills the core host must.
+- **The credential** the reserve's module resolves (`api-key`) is seeded in the key store and is among `stores_scan`'s
+  secrets. **`secret uses of the production proxy reach the log` (`REQ-MDL-8`) is not shown on the deployment**: an
+  accepted order stays `accepted` and nothing in the trail (no handover, no proxy use) shows an operation that resolves
+  the credential, so the test (tried in #504, with its run's kinds) was withdrawn rather than loosened. It waits on an
+  order that reaches the reserve's withdrawal (the same the public-rail end-to-end order needs), which the customer's
+  five intake calls don't drive; the in-process proof of the drain stays in `prov` and `core-orch`.
