@@ -1,6 +1,15 @@
 # core-internal changelog
 
 ## 3.0.0
+- `T-030-17b` (the engineer's ruling of 2026-12-06, `REQ-CAT-22`, `DEC-28`): `Difference::ReaderStarted {network}`
+  (`reader_started`), the raise Core makes when a listed public network's reader passes its start-up check again after
+  it hadn't, so the network is on the catalogue's public list again. Core writes it, citing the listing its reader passed
+  against, **before** the network is served again; its time is the entry's, by Core's clock, and a regulator reads it
+  as it reads every raise. It moves nothing (ADR-0009). Its relation `raise-of-a-reader-started-cites-its-listing`
+  holds each receipt it cites to a decided `list_public_network` effect naming its own network, so the relation count is
+  one more. Folded into this unreleased version, as `reader_not_started` was. Fixtures: valid
+  `raise-of-a-network-whose-reader-started-again`; invalid `…-citing-nothing` (one schema rule more); admission cases
+  `--its-listing`, `--missing`, `--network`. (DEC-4, DEC-20, T-030-17b)
 - `T-030-16`, the engineer's ruling of 2026-12-04, item 12 (`DEC-4`, `DEC-20`; `REQ-QTE-1`, `REQ-ORD-32`, `REQ-AUD-2`):
   `answer-follows-its-question` admits a provider's result about no order where its question, under the same
   transaction, was an `operation` about that transaction alone, as the core host's price refresh asks a tuple's dry

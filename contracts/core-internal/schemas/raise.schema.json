@@ -52,6 +52,7 @@
             "pair_not_built",
             "holding_not_read",
             "reader_not_started",
+            "reader_started",
             "ambiguous_movement"
           ]
         }
@@ -205,6 +206,21 @@
           },
           "then": {
             "$ref": "#/$defs/difference_reader_not_started"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "reader_started"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/difference_reader_started"
           }
         },
         {
@@ -758,6 +774,24 @@
         },
         "why": {
           "$ref": "#/$defs/reader_not_started"
+        }
+      }
+    },
+    "difference_reader_started": {
+      "description": "A listed public network whose reader passed Core's start-up check again after it hadn't (T-030-17b, REQ-CAT-22, DEC-28): the network is on the catalogue's public list again. Written before the network is served again, citing the listing its reader passed against. It moves nothing (ADR-0009).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "network"
+      ],
+      "properties": {
+        "kind": {
+          "const": "reader_started"
+        },
+        "network": {
+          "description": "The network, as its listing names it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
         }
       }
     },
