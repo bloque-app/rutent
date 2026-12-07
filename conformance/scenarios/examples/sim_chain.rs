@@ -2,7 +2,7 @@
 //! sim chain service. Test code only, never shipped, and never in a production profile.
 //!
 //! ```text
-//! sim_chain --network <name> [--ingest <addr:port>] [--peer <addr:port>]
+//! sim_chain --network <name> [--ingest <addr:port>] [--tls-cert <pem> --tls-key <pem>] [--peer <addr:port>]
 //! ```
 //!
 //! It keeps the network's record, and nothing else keeps it (the milestone reviewer's and the engineer's ruling of
@@ -14,11 +14,13 @@
 //!
 //! The ingest endpoint takes one HTTP/1.1 `POST` of a movement as JSON (`network`, `id`, `destination`, `asset`,
 //! `amount`), answers `200` with `{"recorded": true}` where the network took it and `422` with the refusal where it
-//! didn't, and closes. (TLS in front of it is the deployment's.) On its standard output it prints one JSON line,
+//! didn't, and closes. With `--tls-cert` and `--tls-key` (PEM files) the ingest speaks TLS, as a provider's egress calls
+//! it (`https`, the name the leaf holds). On its standard output it prints one JSON line,
 //! `{"ingest": "<addr>", "peer": "<addr>"}`, once both listen, and serves until its standard input closes.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
 use std::thread;
 
 use rutent_conformance::sim::Movement;
@@ -33,6 +35,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let (mut network, mut ingest, mut peer) =
         (None, "127.0.0.1:0".to_owned(), "127.0.0.1:0".to_owned());
+    let (mut tls_cert, mut tls_key) = (None::<String>, None::<String>);
     while let Some(flag) = args.next() {
         let value = args
             .next()
@@ -41,10 +44,17 @@ fn main() {
             "--network" => network = Some(value),
             "--ingest" => ingest = value,
             "--peer" => peer = value,
+            "--tls-cert" => tls_cert = Some(value),
+            "--tls-key" => tls_key = Some(value),
             other => panic!("unknown flag {other}"),
         }
     }
     let network = network.expect("--network <name>");
+    let tls = match (tls_cert, tls_key) {
+        (None, None) => None,
+        (Some(cert), Some(key)) => Some(tls_config(&cert, &key)),
+        _ => panic!("--tls-cert and --tls-key go together"),
+    };
     // Final at once, never undone: the network's rules, which the reader's listing states.
     let world = Endpoints::default();
     world.serve(
@@ -71,10 +81,23 @@ fn main() {
         thread::spawn(move || {
             for stream in ingest.incoming().flatten() {
                 // One thread a connection, each with a read timeout: a client that stalls holds only itself.
-                let (world, network) = (world.clone(), network.clone());
+                let (world, network, tls) = (world.clone(), network.clone(), tls.clone());
                 thread::spawn(move || {
                     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
-                    let _ = take(&world, &network, stream);
+                    match tls {
+                        None => {
+                            let _ = take(&world, &network, stream);
+                        }
+                        Some(config) => {
+                            let Ok(connection) = rustls::ServerConnection::new(config) else {
+                                return;
+                            };
+                            let mut stream = rustls::StreamOwned::new(connection, stream);
+                            let _ = take(&world, &network, &mut stream);
+                            stream.conn.send_close_notify();
+                            let _ = stream.flush();
+                        }
+                    }
                 });
             }
         });
@@ -113,9 +136,8 @@ fn answer(world: &Endpoints, host: &str, stream: TcpStream) -> std::io::Result<(
 
 /// One movement a provider reports: recorded by the network, or refused with why. Each connection has a thread of its own and
 /// a read timeout, so a client that stalls holds only itself.
-fn take(world: &Endpoints, network: &str, stream: TcpStream) -> std::io::Result<()> {
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut writer = stream;
+fn take<S: Read + Write>(world: &Endpoints, network: &str, mut stream: S) -> std::io::Result<()> {
+    let mut reader = BufReader::new(&mut stream);
     let mut length = 0usize;
     let mut line = String::new();
     // The request line and the headers, to the blank line.
@@ -133,6 +155,7 @@ fn take(world: &Endpoints, network: &str, stream: TcpStream) -> std::io::Result<
     }
     let mut body = vec![0u8; length.min(1 << 20)];
     reader.read_exact(&mut body)?;
+    drop(reader);
     let (status, answer) = match serde_json::from_slice::<Movement>(&body) {
         Ok(movement) if movement.network == network => match held(world, network, &movement) {
             // The network holds it already, as reported: a provider retrying after a lost answer is told so, with a 200.
@@ -166,7 +189,7 @@ fn take(world: &Endpoints, network: &str, stream: TcpStream) -> std::io::Result<
     };
     let answer = answer.to_string();
     write!(
-        writer,
+        stream,
         "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
         answer.len()
     )
@@ -185,5 +208,27 @@ fn held(world: &Endpoints, network: &str, movement: &Movement) -> Option<bool> {
         held.destination == movement.destination
             && held.asset == movement.asset
             && held.amount == movement.amount,
+    )
+}
+
+/// The TLS configuration of the ingest: the leaf's chain and its key, from PEM files.
+fn tls_config(cert: &str, key: &str) -> Arc<rustls::ServerConfig> {
+    use rustls::pki_types::pem::PemObject as _;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let chain: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_slice_iter(&std::fs::read(cert).expect("the certificate file"))
+            .collect::<Result<_, _>>()
+            .expect("a certificate chain");
+    let key = PrivateKeyDer::from_pem_slice(&std::fs::read(key).expect("the key file"))
+        .expect("a private key");
+    Arc::new(
+        rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .expect("a certificate and its key"),
     )
 }
