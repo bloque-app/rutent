@@ -62,6 +62,34 @@ impl PolicyLog for Kept {
     }
 }
 
+impl Kept {
+    /// A log that holds a permitted halt, so a lift has a halt to lift (`T-030-19`).
+    fn halted() -> Self {
+        let halt: DecisionRequest = serde_json::from_value(serde_json::json!({
+            "request": "req-halt",
+            "caller": {"party": "operator", "acts": "op-login-2", "role": "operator", "kind": "person"},
+            "action": {"kind": "change_catalogue", "change": "halt", "provider": "operator"},
+            "at": "2026-11-27T08:00:00Z",
+        }))
+        .unwrap();
+        let receipt: Receipt = serde_json::from_value(serde_json::json!({
+            "log": "log-main",
+            "index": 7_000,
+            "entry": {"algorithm": "sha-256", "value": format!("{:064x}", 7_000)},
+        }))
+        .unwrap();
+        let entry: Entry = serde_json::from_value(serde_json::json!({
+            "kind": "verified",
+            "who": {"party": "rutent", "acts": "policy", "role": "core", "kind": "component"},
+            "what": {"call": "decide", "request": halt, "decision": "dec-halt"},
+            "when": {"at": "2026-11-27T08:00:00Z", "source": "core_clock"},
+            "outcome": {"status": "permitted"},
+        }))
+        .unwrap();
+        Kept(vec![(receipt, entry)])
+    }
+}
+
 /// What the log reads as permitted (`T-021-04`): the fixtures' authorisation, held before the test began, then each
 /// authorisation it took as permitted.
 impl crate::funds::Recorded for Kept {
@@ -567,6 +595,8 @@ fn every_permission(caller: &Actor) -> Vec<(Permission, DecisionRequest)> {
         CatalogueChange::ConfirmReleases,
         CatalogueChange::ListPublicNetwork,
         CatalogueChange::DelistPublicNetwork,
+        CatalogueChange::Halt,
+        CatalogueChange::LiftHalt,
     ] {
         match change {
             CatalogueChange::Grant
@@ -583,7 +613,9 @@ fn every_permission(caller: &Actor) -> Vec<(Permission, DecisionRequest)> {
             | CatalogueChange::RollBack
             | CatalogueChange::ConfirmReleases
             | CatalogueChange::ListPublicNetwork
-            | CatalogueChange::DelistPublicNetwork => {}
+            | CatalogueChange::DelistPublicNetwork
+            | CatalogueChange::Halt
+            | CatalogueChange::LiftHalt => {}
             // An operator's setting is a permission of its own for each setting, listed below (`T-021-15`).
             CatalogueChange::SetSetting => unreachable!("one permission for each setting, below"),
         }
@@ -624,6 +656,12 @@ fn every_permission(caller: &Actor) -> Vec<(Permission, DecisionRequest)> {
             if let Action::ChangeCatalogue { provider, .. } = &mut request.action {
                 *provider = caller.party.clone();
             }
+        }
+        // A halt and its lift name nothing but the caller's own party (`T-030-19`).
+        if change.is_about_the_halt()
+            && let Action::ChangeCatalogue { provider, .. } = &mut request.action
+        {
+            *provider = caller.party.clone();
         }
         asked.push((Permission::Change(change), request));
     }
@@ -1082,6 +1120,16 @@ fn every_call() -> Vec<Call> {
         }),
     };
     for (owner, request) in every_permission(&operator()) {
+        // A lift has something to lift only where the log holds a halt (`T-030-19`): its sweep runs on a halted log.
+        if owner == Permission::Change(CatalogueChange::LiftHalt) {
+            calls.push(Call {
+                name: format!("{owner:?}"),
+                owner,
+                caller: request.caller.clone(),
+                run: Box::new(move |holders| decided_in(Kept::halted(), holders, &request, true)),
+            });
+            continue;
+        }
         calls.push(decide(format!("{owner:?}"), owner, request, true));
     }
     calls.push(decide(
@@ -1461,9 +1509,9 @@ fn every_call() -> Vec<Call> {
 #[test]
 fn each_permission_alone_allows_only_its_own_action() {
     let all = every_permission_held();
-    assert_eq!(all.len(), 47, "every permission of the register's");
+    assert_eq!(all.len(), 49, "every permission of the register's");
     let calls = every_call();
-    assert_eq!(calls.len(), 50, "every call a permission lets through");
+    assert_eq!(calls.len(), 52, "every call a permission lets through");
     for permission in &all {
         assert!(
             calls.iter().any(|c| &c.owner == permission),
@@ -4137,7 +4185,7 @@ fn another_partys_login_listed_in_the_operator_role_is_refused_every_setting_and
             "{permission:?}"
         );
     }
-    assert_eq!(asked, 15 + 9, "every catalogue change and every setting");
+    assert_eq!(asked, 17 + 9, "every catalogue change and every setting");
     assert_eq!(
         policy.policy.1.ruled, 0,
         "none reached the deployment's policy"

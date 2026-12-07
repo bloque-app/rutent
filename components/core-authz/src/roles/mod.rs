@@ -268,7 +268,9 @@ fn needs_of(asked: Asked<'_>) -> Option<Needs> {
                 Action::ChangeCatalogue {
                     change:
                         change @ (CatalogueChange::ListPublicNetwork
-                        | CatalogueChange::DelistPublicNetwork),
+                        | CatalogueChange::DelistPublicNetwork
+                        | CatalogueChange::Halt
+                        | CatalogueChange::LiftHalt),
                     provider,
                     ..
                 } => (provider == &caller.party)

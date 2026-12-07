@@ -376,6 +376,17 @@ pub enum CatalogueChange {
     /// where the platform admitted it, `failed_for` where a binary's digest wasn't the assertion's or the platform
     /// refused it. Policy decides it under a permission of its own (`change:admit_release`).
     AdmitRelease,
+    /// Halting publishing and upgrades (`T-030-19`, `REQ-OPS-3`): from its permitted decision on, until a lift, Core
+    /// refuses [`CatalogueChange::AcceptModule`], [`CatalogueChange::AdmitRelease`] and [`CatalogueChange::Promote`].
+    /// One actor, under a permission of its own (`change:halt`), and no restart. It names no release, tuple or
+    /// network, and its `provider` is the caller's own party, as a public network's listing's is. A new halt while
+    /// halted cancels a pending lift's proposal.
+    Halt,
+    /// Lifting a halt (`T-030-19`), in two recorded steps by two actors of different parties, never the halter alone
+    /// and never one actor twice: the first permitted request proposes the lift, a later one by another accountable
+    /// actor, before the proposal expires, ends the halt. A permission of its own (`change:lift_halt`), and it names
+    /// no release, tuple or network; its `provider` is the caller's own party.
+    LiftHalt,
 }
 
 /// The platform's lifecycle actions on a module release, each a [`CatalogueChange`] of its own, which Core carries
@@ -423,6 +434,23 @@ impl CatalogueChange {
     /// Whether the change sets one of the operator's settings, and so names it.
     pub fn is_a_setting(self) -> bool {
         self == CatalogueChange::SetSetting
+    }
+
+    /// Whether the change halts publishing and upgrades or lifts the halt (`T-030-19`): it names nothing but the
+    /// caller's own party as its provider.
+    pub fn is_about_the_halt(self) -> bool {
+        matches!(self, CatalogueChange::Halt | CatalogueChange::LiftHalt)
+    }
+
+    /// Whether the change is one a halt stops: a release's acceptance, its admission and its promotion
+    /// (`T-030-19`). The three that let a release reach the platform or go into force.
+    pub fn is_stopped_by_a_halt(self) -> bool {
+        matches!(
+            self,
+            CatalogueChange::AcceptModule
+                | CatalogueChange::AdmitRelease
+                | CatalogueChange::Promote
+        )
     }
 
     /// Whether the change lists or delists a public network, and so names it (`T-020-59`).

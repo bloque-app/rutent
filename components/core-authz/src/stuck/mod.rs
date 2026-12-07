@@ -319,7 +319,7 @@ pub(crate) fn rule(asked: Asked<'_>, inputs: &[Input]) -> Reply<Ruling> {
 
 /// What a rule read from the log found: nothing against the step, a refusal, or an input out of reach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Check {
+pub(crate) enum Check {
     Clear,
     Refuse(RefusalClass),
     NotKnown(NotKnownCause),
@@ -327,7 +327,7 @@ enum Check {
 
 /// The consultation's `answer`, held to `check`: a refusal stands; otherwise the check's refusal is the answer, and
 /// its not known is where the consultation would have let the step through. It never permits.
-fn held(answer: Answer, check: Check) -> Answer {
+pub(crate) fn held(answer: Answer, check: Check) -> Answer {
     match (answer, check) {
         (Answer::Refuse { .. }, _) | (_, Check::Clear) => answer,
         (_, Check::Refuse(class)) => Answer::Refuse { class },
@@ -445,7 +445,7 @@ impl<L: PolicyLog + Receipted, P, S: Sources> Engine<L, P, S> {
     /// Whether `a` and `b` are one accountable actor: one login, one party, either's chain reaching the other's party,
     /// or their chains meeting below the deployment operator's party. Only chains that meet at the operator's party
     /// itself, its desks directly under it, are two actors. Refused as the same actor where they are one.
-    fn one_actor(&mut self, a: &Actor, b: &Actor) -> Check {
+    pub(crate) fn one_actor(&mut self, a: &Actor, b: &Actor) -> Check {
         if same_accountable_actor(a, b) {
             return Check::Refuse(RefusalClass::SameActor);
         }

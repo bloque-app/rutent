@@ -764,6 +764,9 @@ impl<L: PolicyLog + crate::funds::Recorded + crate::stuck::Receipted, P: Policy,
         // A customer's acceptance of fault is asked in a session still open, which only the register holds
         // (`reversal-carrier-rests-on-its-acceptance`).
         let answer = crate::funds::held(answer, self.register.refuses_acceptance(request));
+        // A halt stops a release's acceptance, admission and promotion, and a lift takes two actors (`T-030-19`),
+        // each read from the log, so the halt holds across a restart and a log that can't be read refuses.
+        let answer = crate::stuck::held(answer, self.halt_check(request));
         let what = |decision| What::Decide {
             request: request.clone(),
             decision,
@@ -1209,6 +1212,8 @@ mod tests {
             CatalogueChange::ConfirmReleases,
             CatalogueChange::ListPublicNetwork,
             CatalogueChange::DelistPublicNetwork,
+            CatalogueChange::Halt,
+            CatalogueChange::LiftHalt,
         ] {
             match change {
                 CatalogueChange::Grant
@@ -1225,13 +1230,20 @@ mod tests {
                 | CatalogueChange::RollBack
                 | CatalogueChange::ConfirmReleases
                 | CatalogueChange::ListPublicNetwork
-                | CatalogueChange::DelistPublicNetwork => {}
+                | CatalogueChange::DelistPublicNetwork
+                | CatalogueChange::Halt
+                | CatalogueChange::LiftHalt => {}
                 // An operator's setting is listed below, one for each (`T-021-15`).
                 CatalogueChange::SetSetting => unreachable!("listed below"),
             }
             actions.push(Action::ChangeCatalogue {
                 change,
-                provider: id("bridge-pay"),
+                // A halt and its lift name the caller's own party, the operator's (`T-030-19`).
+                provider: if change.is_about_the_halt() {
+                    id("operator")
+                } else {
+                    id("bridge-pay")
+                },
                 version: change.is_about_a_release().then(|| id("2.1.0")),
                 tuple: change.is_about_a_tuple().then(|| id("usd-cop")),
                 class: None,
@@ -1608,7 +1620,7 @@ mod tests {
     fn every_value_moving_action_is_refused_when_policy_denies() {
         let denies = || Service::ruling(Reply::Given(Ruling::Refuse(RefusalClass::NotPermitted)));
         let actions = every_decided_action();
-        assert_eq!(actions.len(), 32);
+        assert_eq!(actions.len(), 34);
         let requests: Vec<DecisionRequest> = actions.iter().cloned().map(request).collect();
         let mut policy = Engine::with_policy(
             Guarded::with_a_decision_record(),
@@ -1747,7 +1759,7 @@ mod tests {
         }
         assert_eq!(
             callers.len(),
-            3 * 32 + 2 * 3 + 3 + 3 + 3 + 3 + 3,
+            3 * 34 + 2 * 3 + 3 + 3 + 3 + 3 + 3,
             "the operator on every action, the user and Core on a move, Core on a reversal, a status, a read of a node's record, a balance read or a repeat asked"
         );
         let seen: Vec<Actor> = policy
