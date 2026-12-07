@@ -50,7 +50,7 @@ fn a_healthy_host_fires_no_alert_and_says_so_for_each() {
 // verifies: REQ-OPS-2
 #[test]
 fn each_signal_the_host_keeps_crosses_its_own_alert() {
-    let drills: [(&str, Snapshot); 8] = [
+    let drills: [(&str, Snapshot); 9] = [
         (
             "TickLate",
             Snapshot {
@@ -110,7 +110,26 @@ fn each_signal_the_host_keeps_crosses_its_own_alert() {
                 ..healthy()
             },
         ),
+        (
+            "CheckpointPublicationLate",
+            Snapshot {
+                checkpoints_unpublished: 2,
+                checkpoint_lag: Some(Duration::from_secs(3601)),
+                checkpoint_bound: Duration::from_secs(3600),
+                ..healthy()
+            },
+        ),
     ];
+    let within = Snapshot {
+        checkpoints_unpublished: 2,
+        checkpoint_lag: Some(Duration::from_secs(3600)),
+        checkpoint_bound: Duration::from_secs(3600),
+        ..healthy()
+    };
+    assert!(
+        names(&within).is_empty(),
+        "a checkpoint waiting no longer than its period is not late"
+    );
     for (alert, snapshot) in drills {
         assert_eq!(names(&snapshot), [alert], "only {alert} fires");
         assert!(
@@ -449,4 +468,59 @@ fn a_stated_statement_whose_bytes_are_gone_is_a_finding_in_the_hosts_own_file_an
         "{text}"
     );
     assert!(fires(&dir, "EvidenceFindings"));
+}
+
+/// A second statement, so the evidence store takes one more while its copy is broken or repaired.
+fn another_statement(host: &CoreHost, label: &str) -> Vec<u8> {
+    let mut statement: serde_json::Value =
+        serde_json::from_slice(&a_statement(host)).expect("a statement");
+    statement["statement"] = json!({ "kind": "holding_balance", "label": label });
+    statement.to_string().into_bytes()
+}
+
+// verifies: REQ-OPS-2, NFR-6
+#[test]
+fn an_evidence_copy_that_cannot_be_written_is_in_the_hosts_own_file_until_it_catches_up() {
+    // The drill the lag signal exists for (#381's review): the copy's directory can't be written, the store goes on,
+    // and the host's own file says the copy is behind, on every tick it stays so, until the copy takes a change again.
+    let mut deployment = quiet("metrics-evidence-copy-behind");
+    let dir = written(&mut deployment);
+    let kept = deployment.dir.join("copies/evidence/kept");
+    let away = deployment.dir.join("copies/evidence/kept-away");
+    let ticks = Cell::new(0);
+    run_with(&deployment, 4, |host| {
+        ticks.set(ticks.get() + 1);
+        match ticks.get() {
+            1 => {
+                std::fs::rename(&kept, &away).expect("the copy's directory moved");
+                std::fs::write(&kept, b"not a directory").expect("a file in its place");
+                host.keep_statement(&another_statement(host, "one"))
+                    .expect("the store takes it");
+            }
+            2 => {
+                assert!(
+                    fires(&dir, "EvidenceCopyBehind"),
+                    "the file the host wrote after tick 1 says the copy is behind"
+                );
+                assert!(!fires(&dir, "LogCopyBehind"), "only that copy");
+                host.keep_statement(&another_statement(host, "two"))
+                    .expect("the store takes it, the copy still can't");
+            }
+            3 => {
+                assert!(
+                    fires(&dir, "EvidenceCopyBehind"),
+                    "still behind on the next tick while the copy stays broken"
+                );
+                std::fs::remove_file(&kept).expect("the file");
+                std::fs::rename(&away, &kept).expect("the directory back");
+                host.keep_statement(&another_statement(host, "three"))
+                    .expect("the store takes it and the copy catches up");
+            }
+            _ => assert!(
+                !fires(&dir, "EvidenceCopyBehind"),
+                "caught up: the next change cleared it, in order"
+            ),
+        }
+        host.tick()
+    });
 }

@@ -51,7 +51,8 @@ depends on which one is behind (proved by `copies_that_lag_differently_fail_clos
   refused**: the log's history no longer holds against every checkpoint already issued for it. This is the right
   answer for entries that are lost: nothing chooses between the log and the checkpoints. The operator does not edit
   either copy, and does not delete the checkpoints to make the start pass. They look for a fuller copy of the log (a
-  snapshot of the copies' volume, from before the lag began), lose the volume again, put that copy where the setting `log.copy` names, and
+  snapshot of the copies' volume, from before the lag began),
+  lose the volume again, put that copy where the setting `log.copy` names, and
   run steps 2 to 4 again. If no fuller copy exists, the records are lost; that is a decision for the owner and the
   appointed checker, taken knowing the checkpoints already published over them, not one the operator takes alone.
 - **The checkpoints' copy is behind the log.** Not a hole: the host starts, the checkpointer issues again the

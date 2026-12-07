@@ -397,6 +397,13 @@ impl Ports for Due<'_> {
         } else {
             ran.published.len()
         };
+        // How long one has waited (`OBL-8`): from the tick that first left one unpublished until a tick publishes all.
+        host.checkpoints_unpublished_since = if host.checkpoints_pending == 0 {
+            None
+        } else {
+            host.checkpoints_unpublished_since
+                .or_else(|| Some(std::time::Instant::now()))
+        };
         match (ran.stopped, failed) {
             (Some(why), _) => Err(format!("{why:?}")),
             (None, Some(why)) => Err(why),
