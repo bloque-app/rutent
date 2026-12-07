@@ -151,6 +151,7 @@ pub fn list_networks(run: &Run) -> Result<(), Failed> {
     )
     .map_err(|e| failed("networks.json", e))?;
     let caller = |name: &str| run.path(&format!("callers/{name}"));
+    let mut told = Vec::new();
     for listing in &listings {
         let body = json!({ "role": "operator", "network": listing });
         let out = std::process::Command::new(plan.bin.join("rutent-core-call"))
@@ -175,8 +176,17 @@ pub fn list_networks(run: &Run) -> Result<(), Failed> {
                 String::from_utf8_lossy(&out.stderr)
             ));
         }
+        told.push(json!({ "network": listing["network"], "done": answer["done"] }));
     }
-    crate::util::write(&run.path(LISTED), format!("{}\n", listings.len()))
+    // What Core told of each listing, as the run's record of its first start: a network whose reader fails its start-up
+    // check is told `not_started`, and stays unlisted as started (`DEC-28`).
+    crate::util::write(
+        &run.path(LISTED),
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&told).map_err(|e| failed(LISTED, e))?
+        ),
+    )
 }
 
 /// Sends `signal` to process `name`; a signal that ends it is waited out. The key store's container is stopped,
