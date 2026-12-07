@@ -376,6 +376,10 @@ impl Ports for Due<'_> {
         }
     }
 
+    fn recheck_readers(&mut self) -> Vec<rutent_core_orch::closing::readers::Rechecked> {
+        self.0.recheck_readers()
+    }
+
     fn history(&self) -> Vec<(Receipt, Entry)> {
         self.0.log.borrow().entries().to_vec()
     }

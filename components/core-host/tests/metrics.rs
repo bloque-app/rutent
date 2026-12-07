@@ -470,6 +470,28 @@ fn a_stated_statement_whose_bytes_are_gone_is_a_finding_in_the_hosts_own_file_an
     assert!(fires(&dir, "EvidenceFindings"));
 }
 
+// verifies: REQ-OPS-2
+#[test]
+fn readers_recheck_attempts_are_a_counter_for_each_network_and_fire_no_alert() {
+    let none = healthy().render();
+    assert!(
+        !none.contains("rutent_reader_recheck_attempts_total"),
+        "{none}"
+    );
+    let snapshot = Snapshot {
+        reader_recheck_attempts: [("evm-a".to_owned(), 3), ("evm-b".to_owned(), 1)].into(),
+        ..healthy()
+    };
+    let text = snapshot.render();
+    assert!(text.contains("# TYPE rutent_reader_recheck_attempts_total counter"));
+    assert!(text.contains("rutent_reader_recheck_attempts_total{network=\"evm-a\"} 3"));
+    assert!(text.contains("rutent_reader_recheck_attempts_total{network=\"evm-b\"} 1"));
+    assert!(
+        names(&snapshot).is_empty(),
+        "attempts are noise, not an alert"
+    );
+}
+
 /// A second statement, so the evidence store takes one more while its copy is broken or repaired.
 fn another_statement(host: &CoreHost, label: &str) -> Vec<u8> {
     let mut statement: serde_json::Value =

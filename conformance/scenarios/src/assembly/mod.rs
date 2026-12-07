@@ -1617,6 +1617,45 @@ impl Core {
         );
     }
 
+    /// Core's own re-check of the readers that failed the start-up check, as its schedule runs it each tick
+    /// (`T-030-17`): each listed network whose reader hasn't passed, asked once more where its wait has passed, and
+    /// put on the catalogue's public list where its reader now passes. Each attempt.
+    pub fn recheck_readers(&mut self) -> Vec<rutent_core_orch::closing::readers::Rechecked> {
+        let Some(at) = rutent_core_orch::snapshot::Clock::now(&self.clock).timestamp() else {
+            return Vec::new();
+        };
+        let now = u64::try_from(at.unix_nanos() / 1_000_000_000).unwrap_or(0);
+        let history: Vec<(Receipt, Entry)> = self.log.borrow().entries().to_vec();
+        let core = kit::core();
+        let mut channel = rutent_core_orch::notice::Channel {
+            notices: &mut self.notices,
+            key: &mut self.notice_signer,
+            transport: &mut self.wire,
+        };
+        self.readers
+            .recheck(
+                now,
+                &history,
+                &mut self.catalogue,
+                rutent_core_orch::segments::RaiseDesk {
+                    log: &mut self.general,
+                    clock: &self.clock,
+                    fresh: &mut self.fresh,
+                    operator: &mut channel,
+                    core: &core,
+                },
+            )
+            .0
+    }
+
+    /// The deployment's host setting [`crate::sim::readers::HOST_SETTING`] holds `address` with no check: a reader host
+    /// that comes up at the address the setting names, which no listing or setting moved (`T-030-17`). Core's schedule
+    /// finds it up on a later tick.
+    pub fn reader_host_comes_up_at(&mut self, address: std::net::SocketAddr) {
+        self.readers
+            .set_host(crate::sim::readers::HOST_SETTING, address);
+    }
+
     /// The endpoints the world serves its networks' readers.
     pub fn world_endpoints(&self) -> crate::sim::readers::Endpoints {
         self.fleet.platform.world.reader_endpoints()
