@@ -24,6 +24,39 @@ pub struct HostConfig {
     pub readers: Vec<ReaderConfig>,
     /// The task's memory, which the readers' bounds and the host's own share (`T-030-07` (3), `DEC-28`).
     pub memory: TaskMemory,
+    /// What the host is: production unless the configuration says `test` (`rutent_prov::profile`, the one setting every
+    /// host with a test-only power checks).
+    #[serde(default)]
+    pub profile: rutent_prov::profile::Profile,
+    /// A simulated network's peer, which the host's dialer reaches at the address it maps to (`T-030-02`): the egress
+    /// layer holds a light client's peer to a public address, so a sim chain on loopback is dialled by a public-looking
+    /// address (TEST-NET-3) the dialer maps to it. Exact addresses, no wildcard. Refused at start under production.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sim_dial: Vec<SimDial>,
+}
+
+/// One address the dialer maps (`HostConfig::sim_dial`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SimDial {
+    /// The public-looking address a reader's rule names.
+    pub address: std::net::SocketAddr,
+    /// Where the dialer connects instead: the sim chain's peer endpoint.
+    pub to: std::net::SocketAddr,
+}
+
+impl HostConfig {
+    /// The powers this configuration asks for, for the profile to admit.
+    pub fn powers(&self) -> Vec<rutent_prov::profile::Power> {
+        vec![rutent_prov::profile::Power {
+            name: "sim_dial",
+            mapped: self
+                .sim_dial
+                .iter()
+                .map(|d| format!("{} -> {}", d.address, d.to))
+                .collect(),
+        }]
+    }
 }
 
 /// The task's memory (`T-030-07` (3), `DEC-28`; the milestone reviewer's ruling of 2026-12-04): its limit and the
@@ -273,6 +306,14 @@ impl HostConfig {
     /// Checks what JSON can't: each reader named once, its identity paired with its trust rule, a light-client rule
     /// exactly for a light client, and bounds above zero.
     pub fn check(&self) -> Result<(), ConfigError> {
+        self.profile
+            .admit(&self.powers())
+            .map_err(|e| ConfigError(e.to_string()))?;
+        let mut mapped: Vec<_> = self.sim_dial.iter().map(|d| d.address).collect();
+        mapped.sort();
+        if mapped.windows(2).any(|w| w[0] == w[1]) {
+            return Err(ConfigError("sim_dial maps an address twice".to_owned()));
+        }
         if self.memory.host_bytes >= self.memory.task_bytes {
             return Err(ConfigError(format!(
                 "the host's own memory, {} bytes, leaves none of the task's {} bytes for a reader",

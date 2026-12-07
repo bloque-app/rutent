@@ -317,6 +317,8 @@ pub fn host_config(readers: Vec<ReaderConfig>) -> HostConfig {
             task_bytes,
             host_bytes,
         },
+        profile: rutent_prov::profile::Profile::Production,
+        sim_dial: Vec::new(),
     }
 }
 
