@@ -45,7 +45,7 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | File | Scenarios | Needs | Why not run yet |
 |---|---|---|---|
 | `acceptance.rs` | 4 | order | an order quoted and run end to end (`T-030-16`'s later parts, then `T-030-02`'s end-to-end order) |
-| `arrival_pull.rs` | 6 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `arrival_pull.rs` | 7 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `assembly.rs` | 5 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `assembly_arrivals.rs` | 2 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `assembly_arrivals.rs` | 1 | internal | the one named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
