@@ -213,7 +213,7 @@ fn reader_hosts_certificate_rotates_with_no_listing_change() {
 #[test]
 fn every_listed_reader_at_its_memory_bound_fits_the_task_and_the_kernel_stops_a_reader_before_the_host()
  {
-    let deployment = Deployment::from_env();
+    let deployment = Deployment::listed_from_env();
     deployment.up();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let log = loop {
