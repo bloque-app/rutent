@@ -1621,3 +1621,35 @@ fn order_reopened_before_its_acceptance_is_quoted_again_with_its_needs() {
     assert_eq!(env.len_but_reads(), recorded);
     assert_admitted(&env);
 }
+
+// A route whose first segment is declared to settle in longer than the session has left is refused at acceptance, as no
+// route right now; one that fits is accepted (`REQ-ORD-40`, `T-030-21`).
+// verifies: REQ-ORD-40
+#[test]
+fn route_that_cannot_finish_inside_the_session_is_not_accepted() {
+    // The reserve's withdrawal is declared to settle in sixty seconds.
+    for (left, accepted) in [(30, false), (120, true)] {
+        let mut env = Env::new();
+        let mut sim = env.sim();
+        let (order, digest) = env.quoted(&mut sim, &order_request("client-req-1", customer()));
+        env.clock.set(SESSION_ENDS - left);
+        let told = env.accept(&mut sim, &order, &customer(), &digest).unwrap();
+        if accepted {
+            assert!(
+                matches!(status_of(&told), Status::Accepted { .. }),
+                "{told:?}"
+            );
+        } else {
+            assert!(
+                matches!(
+                    status_of(&told),
+                    Status::CantProceed {
+                        class: rutent_contracts::core_internal::OrderRefusalClass::NoRouteRightNow
+                    }
+                ),
+                "{told:?}"
+            );
+            assert!(env.acceptances().is_empty() && env.started().is_empty());
+        }
+    }
+}

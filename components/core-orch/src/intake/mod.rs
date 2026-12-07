@@ -1503,6 +1503,32 @@ impl Intake {
             return Ok(kept.told());
         }
 
+        // A route whose reserve says its withdrawal takes longer than the session has left is never accepted: the proof
+        // of the withdrawal would reach Core after the session the reserve confirms it in has ended, and the order
+        // would wait on an operator's evidence (`REQ-ORD-40`, `T-030-21`). The customer is told no route is open now and
+        // asks again in a longer session.
+        if let Some(held) = desk.sessions.held(&request.session) {
+            let now = record::now(desk.parts.clock)?;
+            let left = (held.expires_at.unix_nanos() - now.unix_nanos()).div_euclid(1_000_000_000);
+            let first_takes = offered
+                .quote
+                .price
+                .segments
+                .iter()
+                .filter(|segment| segment.operation == 0)
+                .filter_map(|segment| segment.declared_seconds)
+                .max();
+            // A session already ended is refused by policy's own check below, as before.
+            if left > 0 && first_takes.is_some_and(|seconds| i128::from(seconds) > left) {
+                let class = OrderRefusalClass::NoRouteRightNow;
+                refuse(desk, &request.request, Some(order), class)?;
+                kept.status = Status::CantProceed { class };
+                kept.offered = None;
+                kept.changed_owner = None;
+                return Ok(kept.told());
+            }
+        }
+
         // The destination, resolved when the route is accepted (`REQ-ORD-24`), against the owner the customer
         // accepted: the first resolved, or the one it now confirms.
         let accepted_owner = kept.changed_owner.clone().or_else(|| kept.owner.clone());
