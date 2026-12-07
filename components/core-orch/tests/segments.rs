@@ -946,26 +946,44 @@ fn reserve_that_turns_batched_mid_route_is_refused_at_the_next_segment() {
 
 /// A part the guard refused is read as refused only while the guard refuses it: the withdrawal settled, the exchange
 /// not listed, then listed, the part runs on and no longer reads as failed (`guard_refused`), so no recalculation is
-/// read into a part that later ran. The refusal stays in the log as history.
+/// read into a part that later ran. The refusal stays in the log as history. After the pass the part ran: the
+/// withdrawal is settled and the next segment was tried, so what stops it now is the platform's answer on that segment
+/// (the kit's fake has none), never the guard; and a run after it is no more refused.
 // verifies: REQ-ORD-22
 #[test]
 fn part_refused_by_the_guard_and_then_admitted_no_longer_reads_as_refused() {
+    use rutent_core_orch::segments::SegmentOutcome;
     let mut modules = fake();
     modules.settles_the_withdrawal = true;
     let refusing = admitting_with_wallet(Some("per_order"));
     let admitting = with_the_exchange(admitting_with_wallet(Some("per_order")));
     let (ran, refused, log) = run_over_each_probed(
         &mut modules,
-        vec![refusing, admitting],
+        vec![refusing, admitting.clone(), admitting],
         &mut ProvidersWord,
         &mut Permitting(0),
     );
     assert!(matches!(ran[0], Ran::Refused { .. }), "{:?}", ran[0]);
-    assert!(matches!(ran[1], Ran::Segments(_)), "{:?}", ran[1]);
+    let Ran::Segments(second) = &ran[1] else {
+        panic!("{:?}", ran[1]);
+    };
+    // The part ran on after the pass: its withdrawal settled, and the exchange's segment was tried and the platform did
+    // not take it (the fake has no answer for it): the guard did not stop it.
+    assert!(
+        matches!(second[0].outcome, SegmentOutcome::Settled { .. }),
+        "{:?}",
+        second[0]
+    );
+    assert!(
+        matches!(second[1].outcome, SegmentOutcome::NotHandedOver(_)),
+        "{:?}",
+        second[1]
+    );
+    assert!(matches!(ran[2], Ran::Segments(_)), "{:?}", ran[2]);
     assert_eq!(
         refused,
-        vec![true, false],
-        "refused while refused, not after"
+        vec![true, false, false],
+        "refused while refused, not after, and not again"
     );
     assert_eq!(
         order_refusals(&log),
