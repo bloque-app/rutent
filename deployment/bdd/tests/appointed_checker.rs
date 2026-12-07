@@ -93,13 +93,21 @@ fn lines(items: &[(u64, String)], skipping: Option<u64>) -> String {
         .collect()
 }
 
-/// `audit-check` run as the checker runs it, over `kept` with the checkpoint of `skipping` withheld: its exit status
-/// and what it printed.
-fn audit_check(
-    deployment: &Deployment,
-    kept: &Kept,
-    skipping: Option<u64>,
-) -> (Option<i32>, String) {
+/// What the operator withheld from the checker, if anything: a tick's checkpoint, or a tick's opening.
+#[derive(Clone, Copy)]
+enum Withheld {
+    Nothing,
+    Checkpoint(u64),
+    Opening(u64),
+}
+
+/// `audit-check` run as the checker runs it, over `kept` with `withheld` left out: its exit status and what it printed.
+fn audit_check(deployment: &Deployment, kept: &Kept, withheld: Withheld) -> (Option<i32>, String) {
+    let (checkpoint_out, opening_out) = match withheld {
+        Withheld::Nothing => (None, None),
+        Withheld::Checkpoint(tick) => (Some(tick), None),
+        Withheld::Opening(tick) => (None, Some(tick)),
+    };
     let checker = &deployment.file["checker"];
     let write = |name: &str, body: String| -> PathBuf {
         let path = kept.dir.join(name);
