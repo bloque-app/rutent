@@ -263,20 +263,22 @@ fn harness_reaches_the_deployment_only_through_its_transport() {
     let file = &deployment.file;
     let keys =
         |v: &Value| -> Vec<String> { v.as_object().expect("an object").keys().cloned().collect() };
-    assert_eq!(
-        keys(file),
-        [
-            "callers",
-            "control",
-            "cutover",
-            "deployment",
-            "protocol_version",
-            "publication",
-            "reader_listing",
-            "sim_providers",
-            "transport"
-        ]
-    );
+    // And, on a run made with `--sim-reader` (`T-030-02`), the sim network's listing, asked for the same way.
+    let mut expected = vec![
+        "callers",
+        "control",
+        "cutover",
+        "deployment",
+        "protocol_version",
+        "publication",
+        "reader_listing",
+        "sim_providers",
+    ];
+    if file.get("sim_reader_listing").is_some() {
+        expected.push("sim_reader_listing");
+    }
+    expected.push("transport");
+    assert_eq!(keys(file), expected);
     assert_eq!(keys(&file["cutover"]), ["program"]);
     // The runner links no crate of rutent's but the contract guard, for its one rule; it calls Core as the harness
     // does, through the release command line.
