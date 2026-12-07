@@ -102,17 +102,7 @@ impl TestCa {
     }
 
     fn of(seed: [u8; 32], common_name: &str) -> Self {
-        // PKCS #8 v1 of an Ed25519 key (RFC 8410): the fixed prefix, then the 32-byte seed.
-        let mut pkcs8 = vec![
-            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
-            0x04, 0x20,
-        ];
-        pkcs8.extend_from_slice(&seed);
-        let key = KeyPair::from_pkcs8_der_and_sign_algo(
-            &PrivatePkcs8KeyDer::from(pkcs8),
-            &rcgen::PKCS_ED25519,
-        )
-        .expect("the test CA's key");
+        let key = Self::ed25519(seed, "the test CA's key");
         let mut params = CertificateParams::new(Vec::<String>::new()).expect("parameters");
         let mut name = DistinguishedName::new();
         name.push(DnType::CommonName, common_name);
@@ -121,9 +111,18 @@ impl TestCa {
         params.serial_number = Some(SerialNumber::from(vec![0x01]));
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         let certificate = params.self_signed(&key).expect("the test CA");
-        let issuing = KeyPair::generate().expect("the intermediate's key");
+        // The intermediate, deterministic too: its key from the root's seed with every byte flipped, fixed name, serial and
+        // validity. The reader host runs in a process of its own and is started again under a plan, each process making
+        // this CA anew; Core keeps the client certificate the first one issued, so every process must list the same
+        // intermediate (`T-030-23`).
+        let issuing = Self::ed25519(seed.map(|byte| !byte), "the test CA's intermediate key");
         let mut intermediate = CertificateParams::new(Vec::<String>::new()).expect("parameters");
+        let mut issued_name = DistinguishedName::new();
+        issued_name.push(DnType::CommonName, format!("{common_name}, intermediate"));
+        intermediate.distinguished_name = issued_name;
         intermediate.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        intermediate.serial_number = Some(SerialNumber::from(vec![0x02]));
+        intermediate.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         let intermediate = intermediate
             .signed_by(&issuing, &certificate, &key)
             .expect("the test CA's intermediate");
@@ -132,6 +131,20 @@ impl TestCa {
             key,
             intermediate: (intermediate, issuing),
         }
+    }
+
+    /// An Ed25519 key of `seed`: PKCS #8 v1 (RFC 8410), the fixed prefix then the 32-byte seed.
+    fn ed25519(seed: [u8; 32], what: &str) -> KeyPair {
+        let mut pkcs8 = vec![
+            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
+            0x04, 0x20,
+        ];
+        pkcs8.extend_from_slice(&seed);
+        KeyPair::from_pkcs8_der_and_sign_algo(
+            &PrivatePkcs8KeyDer::from(pkcs8),
+            &rcgen::PKCS_ED25519,
+        )
+        .expect(what)
     }
 
     /// The fingerprints the reader host's configuration lists its accepted intermediates by: the one intermediate that
