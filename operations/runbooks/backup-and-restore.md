@@ -90,6 +90,7 @@ Each runs in CI; a drill that is not run on the deployment says so.
 | A tampered log copy restores, and the host refuses to start and never listens | `deployment/bdd/tests/restore.rs`, on the deployment |
 | The copies lag differently | `components/core-host/tests/storage.rs`, against the core host only: no verb of the supervisor drops the last record of a copy yet, and a drop on a running deployment can miss the checkpoint's cover |
 | Another file at a tick's place | `components/core-host/tests/storage.rs`, against the core host only |
+| A copy that lags while the host runs: the signal fires, a restart clears it | Outside in, on `T-030-02`'s deployment run, with no verb of Core's: stop the follower that holds the copy's volume, or block its port, and read `LogCopyBehind` or `EvidenceCopyBehind` fire; make the volume healthy again, restart the core host and read the alert clear (the run id goes in `F-030`'s notes once that run has it) |
 | Orders held after a restore, and their release | `components/core-orch/tests/restored.rs` and `components/core-host/tests/backup.rs`; on the deployment with `T-030-02`'s order paths |
 
 ## Not covered here

@@ -15,6 +15,10 @@ log, its copy, the evidence store and its copy byte for byte as they were.
 - **Killing it outright is safe.** The supervisor clears nothing, and the next start rebuilds from the log
   (`core_host_restarted_rebuilds_its_state_from_the_log_and_leaves_the_log_and_its_copies_unchanged`, on the
   deployment).
+- **After a kill, the platform's releases are held until the operator confirms them.** A start after a kill does not
+  put a provider's releases back in force by itself: the start prints the `the platform holds <provider>'s releases
+  [...] until the operator confirms them` line (below) and each release waits for `change_release` with `confirm`.
+  Read that line after every kill and confirm each release, or the provider's module is not in force.
 - A copy file that failed a write stays failed until the host restarts: that is what the `LogCopyBehind` and
   `EvidenceCopyBehind` alerts ask for. Restart it once the copy's volume is healthy, and read the alert clear.
 - A change to `operator_ca.intermediates` (a withdrawn intermediate) is in force from the next start: restart at once.
