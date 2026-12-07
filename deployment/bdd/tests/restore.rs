@@ -29,7 +29,15 @@ fn log_and_checkpoints_restored_on_the_deployment_from_their_copies_keep_every_r
     // before the next is due.
     deployment.a_checkpoint_after(&deployment.checkpoints(), A_CHECKPOINT);
     deployment.controlled("kill", &["core-host", "--signal", "KILL"]);
-    let published = deployment.publication();
+    // What is published is the finished checkpoints and openings. A `*.part` is a write the kill cut off: it was never
+    // published, and the host that starts again completes it from the checkpoint it hands out again (at least once;
+    // `Publication::publish`, `write_once` in `stores.rs`, which truncates the part and renames it only once it holds
+    // the whole checkpoint), so it is no more part of the map than a file that was never there.
+    let published: std::collections::BTreeMap<_, _> = deployment
+        .publication()
+        .into_iter()
+        .filter(|(path, _)| path.extension().is_none_or(|e| e != "part"))
+        .collect();
 
     deployment.controlled("lose-volume", &[]);
     let refused = deployment.control("start", &["core-host"]);
