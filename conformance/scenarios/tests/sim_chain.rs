@@ -143,6 +143,12 @@ fn network_confirms_only_the_movements_it_recorded() {
     let tied = ask(&chain, "rutent_movementsIn", json!(["0xabc"]));
     assert_eq!(tied, json!(["0xabc:0"]));
 
+    // The recorded movement is also the one to its destination of its amount, and no other amount is.
+    assert_eq!(
+        ask(&chain, "rutent_movementsTo", json!(["dest-acct", "1000"])),
+        json!(["0xabc:0"])
+    );
+
     // A transaction the network never recorded: unknown, tied to nothing, and no amount at that destination.
     let unknown = ask(&chain, "rutent_movementStatus", json!(["0xdef:0"]));
     assert_ne!(unknown["status"], "final", "{unknown}");

@@ -103,7 +103,9 @@ fn answer(world: &Endpoints, host: &str, stream: TcpStream) -> std::io::Result<(
     Ok(())
 }
 
-/// One movement a provider reports: recorded by the network, or refused with why.
+/// One movement a provider reports: recorded by the network, or refused with why. The ingest is served one connection at
+/// a time and a connection that sends nothing holds it, as the harness's own endpoints are: a test service, run beside
+/// one provider host, whose callers are the harness's.
 fn take(world: &Endpoints, network: &str, stream: TcpStream) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut writer = stream;
