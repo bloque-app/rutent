@@ -90,4 +90,4 @@ run has one EVM reader whose pool never resolves, which fails its checks and is 
 ## Not covered here
 
 Provisioning a reader's statement key, the reader host's certificate issue and rotation by the operator CA (a key
-rotation runbook, under `m4-operator-ca`), and the Kreivo reader's saved state.
+rotation runbook, `operations/runbooks/operator-ca-and-key-rotation.md`), and the Kreivo reader's saved state.
