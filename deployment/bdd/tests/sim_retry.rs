@@ -52,10 +52,19 @@ fn acceptance_retried_after_a_lost_answer_starts_the_order_once() {
         before.remove(kind);
         after.remove(kind);
     }
+    // The entries of a kind the order's trail did not hold before the retries, whole, so a failure names what was
+    // recorded and why: Core's own schedule writes about an accepted order too (a route guard's refusal, `segments`), and
+    // nothing in the counts says which wrote it.
+    let added: Vec<serde_json::Value> = deployment
+        .read_the_trail(&permission)
+        .into_iter()
+        .filter(|e| e["entry"].to_string().contains(&order))
+        .filter(|e| !recorded.contains_key(&e["entry"]["what"]["call"].to_string()))
+        .collect();
     assert_eq!(
         after,
         before,
-        "a retried acceptance recorded something more about the order: {recorded:?} then {:?}",
+        "a retried acceptance recorded something more about the order: {recorded:?} then {:?}; the entries of the new kinds: {added:#?}",
         about(&deployment)
     );
 }
