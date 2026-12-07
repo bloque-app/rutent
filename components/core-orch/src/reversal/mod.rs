@@ -213,6 +213,9 @@ pub struct StatusAsked {
     /// The receipt of the provider's answer's stated entry, where it answered and the answer could be kept: the
     /// provider's statement, which moves nothing.
     pub answer: Option<Receipt>,
+    /// The proof of the withdrawal the answer carried, where it carried one and held to the question (`T-030-21`):
+    /// not kept as a statement here, since the arrival notice is kept by `Arrivals::arrive` and nothing is kept twice.
+    pub proof: Option<Proof>,
 }
 
 /// Whose fault a failed provider shows a failure was (`REQ-ORD-11`): provider-role's, read from its failed result.
@@ -1237,6 +1240,9 @@ impl Reversals {
         let answer = state.answer.clone().and_then(|bytes| {
             held_to_its_question(&bytes, &statement.statement, &state.transaction, &provider)
         });
+        let proof = state.answer.as_ref().and_then(|bytes| {
+            status_proof(bytes, &statement.statement, &state.transaction, &provider)
+        });
         let kept = match answer {
             Some(bytes) => match self.later(
                 parts,
@@ -1260,7 +1266,7 @@ impl Reversals {
             .get_mut(&at_key)
             .ok_or(ReversalError::Unknown)?;
         if state.result.is_none() {
-            let outcome = if kept.is_some() {
+            let outcome = if kept.is_some() || proof.is_some() {
                 Outcome::Done {}
             } else if state.refused {
                 Outcome::Failed {}
@@ -1287,6 +1293,7 @@ impl Reversals {
             effect: effect_receipt,
             transaction,
             answer: kept,
+            proof,
         })
     }
 
@@ -2869,18 +2876,73 @@ fn held_to_its_question(
     asking: &Id,
     provider: &Id,
 ) -> Option<Vec<u8>> {
+    use rutent_contracts::provider_role::StatusOutcome;
+    let Some(checked) = checked_status_answer(bytes, asked_about, asking, provider) else {
+        return Some(bytes.to_vec());
+    };
+    match checked? {
+        StatusOutcome::Answered(carried) => serde_json::to_vec(&*carried.result).ok(),
+        // An arrival notice or a failure answers the arrival question, not the reversal's (`T-030-21`).
+        StatusOutcome::Arrived(_)
+        | StatusOutcome::Failed(_)
+        | StatusOutcome::NotKnown(_)
+        | StatusOutcome::Refused(_) => None,
+    }
+}
+
+/// What a status answer proves about a withdrawal Core is waiting on (`T-030-21`, `REQ-ORD-40`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Proof {
+    /// The reserve's own signed arrival notice, as the answer carried it: it goes to `Arrivals::arrive` unchanged,
+    /// whose checks are the only judge of it.
+    Arrival(Vec<u8>),
+    /// The reserve says, signed with its own key and naming the transaction asked about, that the withdrawal failed.
+    Failed,
+}
+
+/// The proof of a withdrawal in `bytes`, where they are a status answer to the question Core put about `asked_about`
+/// under `asking`, checked against it (`check_status_answer`), that carries one. `None` for anything else: a result, a
+/// status that knows none, a refusal, or an answer that isn't the answer to that question.
+pub(crate) fn status_proof(
+    bytes: &[u8],
+    asked_about: &ProviderOperation,
+    asking: &Id,
+    provider: &Id,
+) -> Option<Proof> {
+    use rutent_contracts::provider_role::StatusOutcome;
+    match checked_status_answer(bytes, asked_about, asking, provider)?? {
+        StatusOutcome::Arrived(carried) => serde_json::to_vec(&*carried.notice)
+            .ok()
+            .map(Proof::Arrival),
+        StatusOutcome::Failed(_) => Some(Proof::Failed),
+        _ => None,
+    }
+}
+
+/// The outcome of a status answer that passed `check_status_answer` against its question: `None` where `bytes` are
+/// no status answer (a result alone, as a module that answers with the result gives), `Some(None)` where the answer
+/// fails the check, `Some(Some(outcome))` otherwise.
+fn checked_status_answer(
+    bytes: &[u8],
+    asked_about: &ProviderOperation,
+    asking: &Id,
+    provider: &Id,
+) -> Option<Option<rutent_contracts::provider_role::StatusOutcome>> {
     use rutent_contracts::provider_role::{
-        Operation as Question, ResultBody, StatusOutcome, StatusQuery, check_status_answer,
+        Operation as Question, ResultBody, StatusQuery, check_status_answer,
     };
     let Ok(answer) = serde_json::from_slice::<Statement<ResultBody>>(bytes) else {
-        return Some(bytes.to_vec());
+        return None;
     };
     if !matches!(answer.statement, ResultBody::StatusQuery(_)) {
-        return Some(bytes.to_vec());
+        return None;
     }
-    let about = serde_json::to_value(asked_about).ok()?["transaction"]
-        .as_str()?
-        .to_owned();
+    let Some(about) = serde_json::to_value(asked_about)
+        .ok()
+        .and_then(|v| v["transaction"].as_str().map(str::to_owned))
+    else {
+        return Some(None);
+    };
     // The question as the platform made it from the operation asked about: the same deployment, version, maker and
     // time, naming the question's own transaction, the provider and the transaction asked about.
     let question = Statement {
@@ -2896,17 +2958,12 @@ fn held_to_its_question(
             about,
         }),
     };
-    check_status_answer(&question, &answer).ok()?;
+    if check_status_answer(&question, &answer).is_err() {
+        return Some(None);
+    }
     match answer.statement {
-        ResultBody::StatusQuery(answered) => match answered.outcome {
-            StatusOutcome::Answered(carried) => serde_json::to_vec(&*carried.result).ok(),
-            // An arrival notice or a failure answers the arrival question, not the reversal's (`T-030-21`).
-            StatusOutcome::Arrived(_)
-            | StatusOutcome::Failed(_)
-            | StatusOutcome::NotKnown(_)
-            | StatusOutcome::Refused(_) => None,
-        },
-        _ => None,
+        ResultBody::StatusQuery(answered) => Some(Some(answered.outcome)),
+        _ => Some(None),
     }
 }
 
