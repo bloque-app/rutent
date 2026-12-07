@@ -50,7 +50,7 @@ fn a_healthy_host_fires_no_alert_and_says_so_for_each() {
 // verifies: REQ-OPS-2
 #[test]
 fn each_signal_the_host_keeps_crosses_its_own_alert() {
-    let drills: [(&str, Snapshot); 9] = [
+    let drills: [(&str, Snapshot); 11] = [
         (
             "TickLate",
             Snapshot {
@@ -116,6 +116,20 @@ fn each_signal_the_host_keeps_crosses_its_own_alert() {
                 checkpoints_unpublished: 2,
                 checkpoint_lag: Some(Duration::from_secs(3601)),
                 checkpoint_bound: Duration::from_secs(3600),
+                ..healthy()
+            },
+        ),
+        (
+            "PublishingHalted",
+            Snapshot {
+                halted: true,
+                ..healthy()
+            },
+        ),
+        (
+            "HaltLiftProposed",
+            Snapshot {
+                lift_proposed: true,
                 ..healthy()
             },
         ),

@@ -1271,6 +1271,19 @@ impl CoreHost {
         }
     }
 
+    /// Where publishing and upgrades stand now, as the log holds the halts and lifts (`T-030-19`), a proposal past its
+    /// window counted as none; `None` where the log or the clock can't be read, which the host counts as halted.
+    pub fn halt_stance(&self) -> Option<rutent_core_authz::halt::Stance> {
+        let now = rutent_core_orch::snapshot::Clock::now(&self.clock)
+            .timestamp()?
+            .unix_nanos();
+        let log = self.log.try_borrow().ok()?;
+        Some(
+            rutent_core_authz::halt::stance_in(log.entries().iter().map(|(_, entry)| entry))
+                .at(now),
+        )
+    }
+
     /// What the host's signals say now, with `timer`'s (`T-033-02`).
     pub fn metrics_snapshot(
         &self,
@@ -1278,6 +1291,8 @@ impl CoreHost {
         now: std::time::Instant,
     ) -> crate::metrics::Snapshot {
         let clock = self.backups.clock();
+        // Read once for both figures: the log is scanned a time per tick, not two.
+        let stance = self.halt_stance();
         crate::metrics::Snapshot {
             tick_length: timer.last().map(|ticked| ticked.length),
             tick_bound: timer.late_after(),
@@ -1296,6 +1311,11 @@ impl CoreHost {
             }),
             checkpoint_bound: self.checkpoints_every,
             cutover_reports_missed: self.report_watch.missed().len(),
+            halted: stance.as_ref().is_none_or(|stance| stance.is_halted()),
+            lift_proposed: matches!(
+                stance,
+                Some(rutent_core_authz::halt::Stance::Lifting { .. })
+            ),
             reader_recheck_attempts: self.reader_recheck_attempts.clone(),
             evidence_missing: self.bound.missing().len(),
             evidence_refused_erasures: self.bound.refused_erasures().len(),

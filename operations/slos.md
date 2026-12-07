@@ -34,6 +34,8 @@ Each is `rutent_alert_firing{alert="<name>"}`, 1 while it fires and 0 when it do
 | `CutoverReportMissed` | A protocol cutover's report did not arrive when due. | Ask the cutover's runner why. |
 | `CheckpointPublicationLate` | A checkpoint the store holds has waited longer than one period of the checkpoint schedule to be published (`OBL-8`). Clears when a tick publishes every one. | Look at the publication point (a file in a tick's place, a volume that is full or unwritable) and the host's standard error; the host hands the checkpoint out again every tick until it is published. |
 | `EvidenceFindings` | The evidence store reports a statement missing, an erasure it refused, or one the log had not settled (`REQ-AUD-13`). The outside checker cannot read these. | Read the host's standard error at start: it names each receipt and, for an erasure, why. The findings are taken when the host starts, so the alert clears only on a restart after the cause is fixed. |
+| `PublishingHalted` | Publishing and upgrades are halted (`T-030-19`): the log holds a halt that no lift has ended, or it can't be read. A release's acceptance, admission and promotion are refused. | Meant in an incident, so first confirm it was: the log names who halted. To lift it, see `runbooks/halt-publishing-and-upgrades.md`. |
+| `HaltLiftProposed` | A lift of the halt is proposed and waits for a second actor of another desk, or for the proposal to expire (15 minutes). | Check that someone meant it. The second actor confirms, or the proposal lapses and the halt stands. |
 
 The lag of `CheckpointPublicationLate` counts from when this process first saw a checkpoint left unpublished, not from the checkpoint's own age, so a restart resets it; and "oldest" means the oldest of the backlog as the host last held it, so a backlog that empties and fills again starts counting afresh.
 
@@ -42,6 +44,7 @@ The figures behind them: `rutent_tick_length_seconds`, `rutent_tick_bound_second
 `rutent_evidence_copy_behind_records`, `rutent_checkpoints_copy_behind_records`, `rutent_cutover_reports_missed`,
 `rutent_evidence_missing_statements`, `rutent_evidence_refused_erasures`, `rutent_evidence_unsettled_erasures`,
 `rutent_checkpoints_unpublished`, `rutent_checkpoint_publication_lag_seconds`, `rutent_checkpoint_publication_bound_seconds`,
+`rutent_publishing_halted`, `rutent_halt_lift_proposed`,
 and `rutent_reader_recheck_attempts_total{network}`, a counter of the times the core host asked a network's reader the
 start-up check again (`T-030-17`); it fires no alert.
 

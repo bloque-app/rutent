@@ -151,6 +151,11 @@ struct SetSetting {
     setting: OperatorSetting,
 }
 
+/// A call whose body names nothing but the role it is made in: a halt and its lift name no release, tuple or network.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Nothing {}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OfVersion {
@@ -370,6 +375,16 @@ impl CoreHost {
             "decline_stuck_outcome" => self.settle_stuck_outcome(&caller, body, false),
             "erase_statement" => self.erase_statement(&caller, body),
             "release_held" => self.release_held(&caller, body),
+            "halt" => self.halt_call(
+                &caller,
+                body,
+                rutent_contracts::core_internal::CatalogueChange::Halt,
+            ),
+            "lift_halt" => self.halt_call(
+                &caller,
+                body,
+                rutent_contracts::core_internal::CatalogueChange::LiftHalt,
+            ),
             "grant_permission" => self.permission(&caller, body, true),
             "revoke_permission" => self.permission(&caller, body, false),
             "read_trail" => self.read_trail(&caller, body),
@@ -508,6 +523,49 @@ impl CoreHost {
             .now()
             .timestamp()
             .ok_or_else(|| not_done(&AppendFailure::Unavailable))
+    }
+
+    /// Halting publishing and upgrades, or a step of lifting the halt (`T-030-19`): a decided catalogue change of the
+    /// caller's own party, recorded in the log with its answer. The halt's state is the log's, so nothing else is kept and
+    /// no restart is needed: from the permitted halt on, Core refuses a release's acceptance, admission and promotion.
+    fn halt_call(
+        &mut self,
+        caller: &Actor,
+        body: Value,
+        change: rutent_contracts::core_internal::CatalogueChange,
+    ) -> Result<Answered, Answered> {
+        use rutent_contracts::core_internal::calls::Decisions as _;
+        use rutent_contracts::core_internal::{Action, Answer, DecisionRequest};
+        let Nothing {} = fields(body)?;
+        let request = DecisionRequest {
+            request: self.fresh.id(),
+            caller: caller.clone(),
+            action: Action::ChangeCatalogue {
+                change,
+                provider: caller.party.clone(),
+                version: None,
+                tuple: None,
+                class: None,
+                advertising_keys: Vec::new(),
+                statement_key: None,
+                setting: None,
+                versions: Vec::new(),
+                public_network: None,
+            },
+            at: self.now()?,
+        };
+        let decided = self.policy.clone().decide(&request);
+        Ok(match decided {
+            Ok(decision) => match decision.outcome {
+                Answer::Permit {} => done(&json!({
+                    "decision": decision.decision,
+                    "receipt": decision.receipt,
+                })),
+                Answer::Refuse { class } => not_done(&class),
+                Answer::NotKnown { cause } => not_done(&cause),
+            },
+            Err(why) => not_done(&why),
+        })
     }
 
     fn set_setting(&mut self, caller: &Actor, body: Value) -> Result<Answered, Answered> {

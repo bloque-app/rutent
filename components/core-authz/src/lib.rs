@@ -12,6 +12,7 @@ pub mod core_sources;
 pub mod cpl;
 pub mod engine;
 pub mod funds;
+pub mod halt;
 pub mod parties;
 pub mod roles;
 pub mod session;
