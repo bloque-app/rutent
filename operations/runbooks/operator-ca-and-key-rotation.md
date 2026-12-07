@@ -90,6 +90,10 @@ runbook's.
    `notAfter` of every leaf that was issued under the withdrawn intermediate (a leaf also ends there, which bounds the
    reader host's side above); the owner is told.
 
+**If the operator's own key is stolen**, that is not a case of this runbook's: a key-change entry the stolen key signed
+proves nothing, so the case is **always a fresh deployment identity** (halt, a new identity, re-announce it), even if the
+owner chooses to have a key-change entry at all (`m4-key-rotation`, on the form, reserved).
+
 ## What never happens
 
 - The root's key is **never** in Vault, in a pipeline, or on a host; it is brought out by the owner alone for a ceremony
@@ -103,7 +107,7 @@ runbook's.
 
 The operator's, the receipts', the checkpoints' and the notices' keys, and a provider's or a reader's statement keys:
 this repository holds no procedure that rotates them, and the operator's key is part of the deployment's identity (the
-name every statement made for it carries), so a change of it is the owner's to decide, not a step of this runbook. The
+name every statement made for it carries), so a change of it is the owner's to decide (`m4-key-rotation`), not a step of this runbook. The
 Vault accounts, paths and the ceremony's place and attendees (the operator's private repository). A drill that rotates
 every key and certificate in one run is not run: the drills are the two named above, on the transport and the reader
 host.
