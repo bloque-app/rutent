@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use rutent_contracts::module_interface::{
     AdmissionArtefact, Identifier, Name, OutboundCallRecord, SecretLookup, SecretRefusalReason,
-    SecretValue,
+    SecretValue, StateBounds,
 };
 use rutent_contracts::provider_role::{Advertisement, Statement};
 
@@ -28,7 +28,7 @@ use super::resolver::Resolver;
 use super::shared::{Caller, CredentialProxy, InFlight, Refusal};
 use crate::egress::{self, Call, Connector, Egress, NameResolver, Outcome};
 use crate::module::platform::World;
-use crate::module::types::Endpoint;
+use crate::module::types::{Endpoint, StateWrite};
 
 /// Each provider's own state, as the outside part reads it.
 pub trait StateStore {
@@ -38,6 +38,27 @@ pub trait StateStore {
     /// Why the last [`StateStore::read`] answered `None` by refusing, not for want of the entry: taken, so asked once.
     fn refusal(&mut self) -> Option<&'static str> {
         None
+    }
+
+    /// `provider`'s state entry `key` with its version, if any (`T-031-11`). The default is [`StateStore::read`]'s
+    /// value at version `0`: a seed layer's, which no write has touched.
+    fn entry(&mut self, provider: &str, key: &str) -> Option<(String, u64)> {
+        self.read(provider, key).map(|value| (value, 0))
+    }
+
+    /// Writes `value` to `provider`'s entry `key` if its version is `expected` (`None`: the key must not exist), and
+    /// durably before it returns, unless that takes the provider past `bounds` (`T-031-11`). The default is a store
+    /// that can't be written: nothing is.
+    fn write(
+        &mut self,
+        provider: &str,
+        key: &str,
+        value: &str,
+        expected: Option<u64>,
+        bounds: StateBounds,
+    ) -> StateWrite {
+        let _ = (provider, key, value, expected, bounds);
+        StateWrite::Unavailable
     }
 }
 
@@ -136,6 +157,21 @@ impl<R: Resolver, N: NameResolver, C: Connector, S: StateStore> World
 
     fn state_refusal(&mut self) -> Option<&'static str> {
         self.state.refusal()
+    }
+
+    fn state_entry(&mut self, provider: &str, key: &str) -> Option<(String, u64)> {
+        self.state.entry(provider, key)
+    }
+
+    fn state_write(
+        &mut self,
+        provider: &str,
+        key: &str,
+        value: &str,
+        expected: Option<u64>,
+        bounds: StateBounds,
+    ) -> StateWrite {
+        self.state.write(provider, key, value, expected, bounds)
     }
 
     fn route(&mut self, _: &Endpoint) -> Option<(IpAddr, Option<Endpoint>)> {

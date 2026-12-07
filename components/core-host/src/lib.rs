@@ -46,6 +46,7 @@ pub mod policy;
 pub mod ports;
 pub mod releases;
 pub mod settings;
+pub mod state_journal;
 pub mod stores;
 pub mod timer;
 pub mod transport;
