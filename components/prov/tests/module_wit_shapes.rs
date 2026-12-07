@@ -510,3 +510,112 @@ fn outside_part_is_handed_the_answer_without_its_credential_headers_and_within_i
         );
     }
 }
+
+/// A `spec` whose declaration lets the module keep `max_keys` entries and `max_bytes` bytes of its own state.
+fn spec_with_state(provider: &str, max_keys: u32, max_bytes: u64) -> ModuleSpec {
+    let mut spec = spec(provider);
+    let mut value = serde_json::to_value(&spec.declaration).expect("JSON");
+    value["outside"]["state"] = json!({ "max_keys": max_keys, "max_bytes": max_bytes });
+    spec.declaration = serde_json::from_value(value).expect("a valid declaration");
+    spec
+}
+
+fn write(key: &str, value: &str, expected: Option<u64>) -> Probe {
+    Probe::WriteState {
+        key: key.to_owned(),
+        value: value.to_owned(),
+        expected,
+    }
+}
+
+// verifies: REQ-MDL-10, REQ-MDL-11, DEC-9
+#[test]
+fn outside_part_writes_its_state_conditionally_within_the_bounds_its_declaration_gives() {
+    // Only the Rust stand-in has the write step.
+    let language = "rs".to_owned();
+    if !languages().contains(&language) {
+        return;
+    }
+    let provider = format!("writes-{language}");
+    let spec = spec_with_state(&provider, 2, 64);
+    let probes = [
+        write("a", "one", None),
+        write("a", "two", Some(1)),
+        write("a", "three", None),
+        write("a", "four", Some(1)),
+        Probe::GetState {
+            key: "a".to_owned(),
+        },
+        write("b", "x", None),
+        write("c", "x", None),
+    ];
+    let (mut binding, _, handled, _) = run(&language, &provider, &spec, &probes);
+    let writes = binding.take_state_writes();
+    assert_eq!(
+        reference(handled, &provider),
+        format!(
+            "{provider}-1.0.0-wrote 1-wrote 2-refused conflict-refused conflict-entry 2 two-wrote 1-refused over-bound"
+        ),
+        "the writes' outcomes, as the module got them"
+    );
+    // Every write is recorded for its transaction, the refused ones too, with the key's digest and never the key or
+    // the value.
+    let outcomes: Vec<_> = writes.iter().map(|e| e.outcome).collect();
+    assert_eq!(outcomes.len(), 6, "{outcomes:?}");
+    assert!(writes.iter().all(|e| e.provider == provider));
+    let text = format!("{writes:?}");
+    assert!(!text.contains("three") && !text.contains("four"), "{text}");
+    assert_eq!(
+        writes[0].key_digest,
+        rutent_prov::module::wire::sha256(b"a")
+    );
+}
+
+// verifies: REQ-MDL-8, REQ-MDL-10
+#[test]
+fn state_writes_made_before_a_call_are_kept_in_the_calls_record_as_digest_size_and_version() {
+    let language = "rs".to_owned();
+    if !languages().contains(&language) {
+        return;
+    }
+    let provider = format!("kept-{language}");
+    let api = Endpoint::https(&format!("api.{provider}.example"));
+    let spec = spec_with_state(&provider, 4, 256);
+    let probes = [
+        write("k", "secret-value", None),
+        fetch(&api, "/a", Vec::new()),
+    ];
+    let (_, _, _, events) = run(&language, &provider, &spec, &probes);
+    let record = &events.records[0];
+    assert_eq!(record.state_writes.len(), 1);
+    let kept = &record.state_writes[0];
+    assert_eq!((kept.size, kept.version), (12, 1));
+    assert_eq!(
+        kept.key_digest.value.as_str(),
+        rutent_prov::module::wire::sha256(b"k")
+    );
+    let text = serde_json::to_string(&events.records).expect("JSON");
+    assert!(!text.contains("secret-value"), "the value reached a record");
+    validate_record(record).expect("a valid record");
+}
+
+// verifies: REQ-MDL-11
+#[test]
+fn a_module_that_declares_no_state_writes_none() {
+    let language = "rs".to_owned();
+    if !languages().contains(&language) {
+        return;
+    }
+    let provider = format!("none-{language}");
+    let probes = [write("a", "x", None)];
+    let (mut binding, _, handled, _) = run(&language, &provider, &spec(&provider), &probes);
+    let writes = binding.take_state_writes();
+    assert_eq!(
+        reference(handled, &provider),
+        format!("{provider}-1.0.0-refused over-bound")
+    );
+    assert_eq!(
+        writes.iter().map(|e| e.outcome).collect::<Vec<_>>(),
+        [rutent_prov::module::types::StateWrite::OverBound]
+    );
+}

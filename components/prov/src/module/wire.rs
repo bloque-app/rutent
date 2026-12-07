@@ -79,6 +79,20 @@ pub enum FromProvider {
         /// The entry.
         key: String,
     },
+    /// The outside part's read of an entry with its version (`T-031-11`).
+    StateGet {
+        /// The entry.
+        key: String,
+    },
+    /// The outside part's conditional write to its provider's state (`T-031-11`).
+    StateWrite {
+        /// The entry.
+        key: String,
+        /// The value.
+        value: String,
+        /// The version the entry must hold now; `None` means the key must not exist yet.
+        expected: Option<u64>,
+    },
     /// The outside part's outbound call.
     Egress {
         /// The outside operation it is for.
@@ -187,6 +201,18 @@ pub enum Reply {
     State {
         /// Its value.
         value: Option<String>,
+    },
+    /// The entry a `StateGet` asked for, if any.
+    StateEntry {
+        /// Its value and its version.
+        entry: Option<(String, u64)>,
+    },
+    /// What came of a state write: the version it made, else why not.
+    StateWritten {
+        /// The version the write made.
+        version: Option<u64>,
+        /// `conflict`, `over_bound`, `unavailable` or `unknown`, where none was made.
+        error: Option<String>,
     },
     /// What came of an outbound call.
     Egress {
