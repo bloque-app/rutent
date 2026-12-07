@@ -121,6 +121,19 @@ impl core::fmt::Display for LinkError {
 
 impl core::error::Error for LinkError {}
 
+/// The fingerprint an accepted intermediate is listed by: the SHA-256 digest of its certificate (DER), in lower-case
+/// hexadecimal.
+pub fn fingerprint_of(certificate: &[u8]) -> String {
+    use core::fmt::Write as _;
+    ring::digest::digest(&ring::digest::SHA256, certificate)
+        .as_ref()
+        .iter()
+        .fold(String::with_capacity(64), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
+}
+
 /// The intermediates of the operator's CA the host accepts, each by the SHA-256 digest of its certificate (DER) in
 /// lower-case hexadecimal (`m4-operator-ca`, `T-030-23`): the list Core's transport and Core's link read, read here from the
 /// host's own configuration at start. A chain through any other intermediate is refused, even one the root signed.
@@ -160,10 +173,7 @@ impl Intermediates {
     pub fn listed<'a>(&self, presented: &[CertificateDer<'a>]) -> Vec<CertificateDer<'a>> {
         presented
             .iter()
-            .filter(|c| {
-                self.0
-                    .contains(&rutent_prov::module::wire::sha256(c.as_ref()))
-            })
+            .filter(|c| self.0.contains(&fingerprint_of(c.as_ref())))
             .cloned()
             .collect()
     }
