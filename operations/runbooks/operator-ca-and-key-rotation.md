@@ -86,8 +86,9 @@ runbook's.
 4. **Read the log for what was done in the window.** The log names the login of each call, **not the intermediate that
    issued the certificate**: it cannot say which calls came through the compromised one. Read the calls of the logins
    whose leaves it issued, from when it may first have been used.
-5. Record the incident, the digest withdrawn and the digest accepted, in the operator's private repository; the owner is
-   told.
+5. Record the incident, the digest withdrawn and the digest accepted, in the operator's private repository, with the
+   `notAfter` of every leaf that was issued under the withdrawn intermediate (a leaf also ends there, which bounds the
+   reader host's side above); the owner is told.
 
 ## What never happens
 
