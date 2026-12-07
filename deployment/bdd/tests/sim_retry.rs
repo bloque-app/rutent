@@ -21,17 +21,28 @@ fn acceptance_retried_after_a_lost_answer_starts_the_order_once() {
     assert_eq!(first.1["status"]["status"], "accepted", "{first:?}");
     let permission = deployment.grant_the_trail();
     // What the trail holds about the order, by the kind of entry. Two kinds grow with no call about the order: the
-    // trail's own reads (`check_read`, one for each time this test reads it) and policy's decisions (`decide`). What a
-    // retry must not add is anything else, an acceptance or a charge among it: the order is started once.
+    // trail's own reads (`check_read`, one for each time this test reads it) and policy's decisions (`decide`), and a
+    // third waits on Core's own ticks: the hold of a started order whose route cannot close yet. What a retry must not
+    // add is anything else, an acceptance or a charge among it: the order is started once.
     const OURS: [&str; 2] = ["\"check_read\"", "\"decide\""];
+    // Core's hold, counted apart: the schedule may record it once more, and no more than once.
+    const HELD: &str = "hold: order_refusal no_route_right_now";
     let about = |deployment: &Deployment| {
         let mut kinds = std::collections::BTreeMap::<String, usize>::new();
         for entry in deployment.read_the_trail(&permission) {
-            if entry["entry"].to_string().contains(&order) {
-                *kinds
-                    .entry(entry["entry"]["what"]["call"].to_string())
-                    .or_default() += 1;
+            // Core's own schedule holds a started order whose route cannot close now, an unchecked or unreadable network
+            // among the reasons, and records that once (`no_route_right_now`, `segments`): it is waiting, not the retry.
+            if !entry["entry"].to_string().contains(&order) {
+                continue;
             }
+            let held = entry["entry"]["what"]["call"] == "order_refusal"
+                && entry["entry"]["what"]["class"] == "no_route_right_now";
+            let kind = if held {
+                HELD.to_owned()
+            } else {
+                entry["entry"]["what"]["call"].to_string()
+            };
+            *kinds.entry(kind).or_default() += 1;
         }
         kinds
     };
@@ -52,6 +63,12 @@ fn acceptance_retried_after_a_lost_answer_starts_the_order_once() {
         before.remove(kind);
         after.remove(kind);
     }
+    let held_before = before.remove(HELD).unwrap_or(0);
+    let held_after = after.remove(HELD).unwrap_or(0);
+    assert!(
+        held_after <= held_before + 1,
+        "more than one hold recorded for the order: {held_before} then {held_after}"
+    );
     // The entries of a kind the order's trail did not hold before the retries, whole, so a failure names what was
     // recorded and why: Core's own schedule writes about an accepted order too (a route guard's refusal, `segments`), and
     // nothing in the counts says which wrote it.
