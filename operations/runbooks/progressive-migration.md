@@ -27,17 +27,26 @@ A path moves only when **all** of this holds. Check each, in this order, and wri
 4. **The two actors for stuck orders exist** (`runbooks/stuck-order.md`). A path's first stuck order is the wrong day to
    find out they do not.
 
+Before the first share, the operator enters in the log (step 4) **the bounds of step 2, the shares and the periods
+below, and the minimum order counts**. A share is never raised on bounds that are not in the log.
+
 Then the operator asks the SDK owner to flip the path switch for **a share of the path's new orders**, and raises the share
-in steps. Each step holds until the path has run clean for the whole period set for it.
+in steps. A step is passed only when **both** hold: the path has run clean for the whole period, **and** at least the
+minimum number of its orders have reached a final outcome in that period. A quiet day proves nothing, so a step that
+has the time but not the orders **stays where it is** until it has them.
 
-| Step | Share of the path's new orders | Clean for at least |
-|---|---|---|
-| First | A small share, chosen by the operator | 24 hours |
-| Second | Half | 24 hours |
-| All | Every new order | 7 days before the path is called moved |
+| Step | Share of the path's new orders | Clean for at least | And at least this many of its orders final |
+|---|---|---|---|
+| First | A small share, chosen by the operator | 24 hours | 20 |
+| Second | Half | 24 hours | 100 |
+| All | Every new order | 7 days before the path is called moved | 500 |
 
-These shares and periods are **proposals for v0**; the operator sets them, and a deployment that sets others writes them
-into the log with its first move. "Clean" means no alert of `slos.md` fired for the path, and no order of it is stuck.
+These shares, periods and counts are **proposals for v0**; the operator sets them, and a deployment that sets others
+writes them into the log with its first move. "Clean" means none of the path's own signals is past its bound (step 2) and
+no order of it is stuck. The host's alerts are **host-wide**, not the path's: while any alert of `slos.md` is firing, hold
+the share where it is, whichever path it seems to concern, until it clears or its cause is known to be elsewhere.
+If a signal the path is watched by **stops being reported**, hold the share too: a path that cannot be watched does not
+move on.
 
 **Orders already open at the swaps service finish there.** Nothing is moved mid-route in either direction.
 
@@ -59,8 +68,11 @@ path are not all reported yet (step 1, item 3), so the bounds can be written but
 A path goes back when **it is past a bound**, or when **the incident contact pulls it**, at any hour and without the
 operator's agreement first. The step is the same either way:
 
-1. The operator, or the incident contact, asks the SDK owner to flip the path switch back: the path's **new** orders go to
-   the swaps service again, and rutent is no longer offered them.
+1. The operator, or the incident contact, asks the SDK owner to flip the path switch back: the path's **new** orders go
+   to the swaps service again, and rutent is no longer offered them. **The SDK owner must be reachable at any hour.**
+   Before the first share, the operator enters in the log the SDK owner's channel by role and a **second person by role**
+   who can flip the switch when the first does not answer within the acknowledgement bound of `operations/README.md`.
+   A path with no such channel does not move forward.
 2. **Orders already open at rutent finish at rutent.** None is moved to the swaps service mid-route. An order that stops
    follows `runbooks/stuck-order.md` (ADR-0011), as any does.
 3. **The path's providers' grants stay.** Moving forward again is the same step as the first, with no new admission.
