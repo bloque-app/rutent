@@ -353,6 +353,22 @@ impl CoreHost {
     ///
     /// As [`CoreHost::start`].
     pub fn start_syncing(settings: &Settings, sync: Syncer) -> Result<Self, StartRefused> {
+        Self::start_with(settings, sync, stores::CopyWriters::default())
+    }
+
+    /// Starts the core host as [`CoreHost::start_syncing`] does, its log's copy and its checkpoints' copy written by
+    /// `copies` rather than the operating system's write: a test's, which fails where the test says, so the lag of a
+    /// copy the host opens itself can be drilled through the host. The binary starts the host with [`CoreHost::start`]
+    /// and no setting, verb or environment variable reaches this.
+    ///
+    /// # Errors
+    ///
+    /// As [`CoreHost::start`].
+    pub fn start_with(
+        settings: &Settings,
+        sync: Syncer,
+        copies: stores::CopyWriters,
+    ) -> Result<Self, StartRefused> {
         // 0. Held apart from the deployments the settings name (`REQ-PRT-1`, `T-030-09`): its name before any key is
         //    read, since the key store's bucket is under the name.
         if let Some(other) = settings
@@ -408,7 +424,8 @@ impl CoreHost {
 
         // 2. The log's store, locked first; 3. the evidence store and the log.
         let (store, log_failed) =
-            stores::log_store(&settings.log, sync.clone()).map_err(StartRefused::Store)?;
+            stores::log_store_writing(&settings.log, sync.clone(), copies.log)
+                .map_err(StartRefused::Store)?;
         let log_settings = rutent_core_audit::log::Settings::new(
             id(&settings.log.name)?,
             deployment.clone(),
@@ -512,7 +529,8 @@ impl CoreHost {
         )
         .map_err(|v| StartRefused::Checkpoints(AppendFailure::Refused(v)))?;
         let (checkpoint_store, checkpoints_failed) =
-            stores::checkpoint_store(&settings.checkpoints, sync).map_err(StartRefused::Store)?;
+            stores::checkpoint_store_writing(&settings.checkpoints, sync, copies.checkpoints)
+                .map_err(StartRefused::Store)?;
         let checkpoints =
             Checkpointer::new(Rc::clone(&log), checkpoint_store, checkpoints_key, schedule)
                 .map_err(StartRefused::Checkpoints)?;

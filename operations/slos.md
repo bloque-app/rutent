@@ -52,10 +52,16 @@ host's standard error, which names each signal when it is raised.
 **What is drilled for the copies' lag.** The evidence store's copy is drilled through the host's own file
 (`an_evidence_copy_that_cannot_be_written_is_in_the_hosts_own_file_until_it_catches_up`): the copy's directory can't be
 written, the store goes on, `EvidenceCopyBehind` is in the file on every tick the copy stays broken, and it clears when the
-copy takes a change again. The log's and the checkpoints' copies are files the host opens itself, with no seam to make
-their writes fail from a test of the host: their lag count and its alert are checked at the store (`Copied::behind`, in
-`core-audit`'s tests) and as numbers fed to the alert (`each_signal_the_host_keeps_crosses_its_own_alert`), and a
-deployment-level drill of them waits on such a seam.
+copy takes a change again.
+
+**The log's and the checkpoints' copies are drilled through the host's file too**, with a test seam: `FileStore::open_writing`
+takes the line writer as `open_syncing` takes the syncer, and `CoreHost::start_with` hands the host's two copies a writer
+that fails (`CopyWriters`). Only a test calls it: the binary starts the host with `CoreHost::start`, the production writer is
+the only one it builds, and no setting, verb or environment variable reaches the seam. The drills are
+`a_log_copy_whose_write_fails_is_in_the_hosts_own_file_until_a_restart_reads_it_back` and its checkpoints twin: the alert is
+in the file on every tick, it stays even once the volume is healthy again (the copy's file is refused until a process reads it
+back), and a restart catches the copy up and clears it. A deployment's own drill stays outside-in: make the copy directory
+unwritable, or stop the follower.
 
 ## Targets (draft)
 

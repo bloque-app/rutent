@@ -30,7 +30,7 @@ use std::rc::Rc;
 use rutent_contracts::core_internal::calls::AppendFailure;
 use rutent_contracts::module_interface::Digest;
 use rutent_core_audit::log::store::{
-    Copied, Failed, FileStore, Store, StoreError, Syncer, os_sync,
+    Copied, Failed, FileStore, Store, StoreError, Syncer, Writer, os_sync, os_write,
 };
 use rutent_core_audit::log::{AuditLog, Settings};
 use rutent_core_audit::receipts::store::{
@@ -62,11 +62,36 @@ pub enum StoreRefused {
     Publication(String),
 }
 
+/// How the log's copy and the checkpoints' copy are written: the operating system's, which is the only one the host's
+/// binary builds. A test builds others through [`crate::CoreHost::start_with`], to make a copy's write fail. A test
+/// seam, as the syncer is: no setting, verb or environment variable reaches it in a deployment.
+#[derive(Clone)]
+pub struct CopyWriters {
+    /// The log's copy.
+    pub log: Writer,
+    /// The checkpoints' copy.
+    pub checkpoints: Writer,
+}
+
+impl Default for CopyWriters {
+    fn default() -> Self {
+        Self {
+            log: os_write(),
+            checkpoints: os_write(),
+        }
+    }
+}
+
 /// A store's file, synced by `sync`, and its copy's: the copy is opened, and locked, before the store is read.
-fn copied(path: &Path, copy: &Path, sync: Syncer) -> Result<(LogStore, Failed), StoreError> {
+fn copied(
+    path: &Path,
+    copy: &Path,
+    sync: Syncer,
+    copy_write: Writer,
+) -> Result<(LogStore, Failed), StoreError> {
     let store = FileStore::open_syncing(path, sync)?;
     let failed = store.failed();
-    let copy = FileStore::open(copy)?;
+    let copy = FileStore::open_writing(copy, os_sync(), copy_write)?;
     Ok((Copied::open(store, copy)?, failed))
 }
 
@@ -77,7 +102,20 @@ fn copied(path: &Path, copy: &Path, sync: Syncer) -> Result<(LogStore, Failed), 
 ///
 /// Where another store holds either file, either can't be opened, or the copy holds what the store doesn't.
 pub fn log_store(log: &settings::Log, sync: Syncer) -> Result<(LogStore, Failed), StoreRefused> {
-    copied(&log.store, &log.copy, sync).map_err(StoreRefused::LogStore)
+    log_store_writing(log, sync, os_write())
+}
+
+/// [`log_store`], its copy written by `copy_write`: a test's.
+///
+/// # Errors
+///
+/// As [`log_store`].
+pub fn log_store_writing(
+    log: &settings::Log,
+    sync: Syncer,
+    copy_write: Writer,
+) -> Result<(LogStore, Failed), StoreRefused> {
+    copied(&log.store, &log.copy, sync, copy_write).map_err(StoreRefused::LogStore)
 }
 
 /// The evidence store on its directory and its copy's, and the log opened on `store` with the evidence store's read,
@@ -108,7 +146,21 @@ pub fn checkpoint_store(
     checkpoints: &settings::Checkpoints,
     sync: Syncer,
 ) -> Result<(LogStore, Failed), StoreRefused> {
-    copied(&checkpoints.store, &checkpoints.copy, sync).map_err(StoreRefused::Checkpoints)
+    checkpoint_store_writing(checkpoints, sync, os_write())
+}
+
+/// [`checkpoint_store`], its copy written by `copy_write`: a test's.
+///
+/// # Errors
+///
+/// As [`checkpoint_store`].
+pub fn checkpoint_store_writing(
+    checkpoints: &settings::Checkpoints,
+    sync: Syncer,
+    copy_write: Writer,
+) -> Result<(LogStore, Failed), StoreRefused> {
+    copied(&checkpoints.store, &checkpoints.copy, sync, copy_write)
+        .map_err(StoreRefused::Checkpoints)
 }
 
 /// How far each store's copy is behind it: what the store took that the copy isn't known to hold (`T-033-02`'s signal).
