@@ -183,3 +183,34 @@ fn check_refuses_the_test_profile_in_a_production_deployment() {
     let (out, ..) = checked(&deployment, &settings);
     assert!(out.status.success());
 }
+
+/// A production deployment keeps its providers' state in a production set: `platform.state.profile` is the file's own
+/// word, as the host's profile is, and a `standalone` or `test` set allows a journal alone, which is no majority. So it is
+/// held to the deployment's kind too.
+// verifies: REQ-PRT-1
+#[test]
+fn check_refuses_a_state_set_not_labelled_production_in_a_production_deployment() {
+    let deployment = Deployment::new("state-in-production");
+    let mut settings = deployment.settings.clone();
+    settings["platform"]["cgroup"] = serde_json::json!({ "root": "/sys/fs/cgroup/rutent" });
+    settings["deployment"]["apart_from"] =
+        serde_json::json!([{ "name": "rutent-other", "keys": [] }]);
+    let journal = deployment.dir.join("state");
+    for profile in ["test", "standalone"] {
+        settings["platform"]["state"] = serde_json::json!({
+            "profile": profile,
+            "journal": journal.join("journal"),
+            "replicas": [],
+            "copy": "core-1",
+        });
+        for (kind, ok) in [("development", true), ("test", true), ("production", false)] {
+            settings["deployment"]["kind"] = serde_json::json!(kind);
+            let (out, ..) = checked(&deployment, &settings);
+            let why = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert_eq!(out.status.success(), ok, "{profile} in {kind}: {why}");
+            if !ok {
+                assert!(why.contains("platform.state.profile"), "{why}");
+            }
+        }
+    }
+}
