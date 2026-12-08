@@ -286,7 +286,27 @@ impl HostConfig {
         let config: HostConfig = serde_json::from_slice(&text)
             .map_err(|e| ConfigError(format!("{}: {e}", path.display())))?;
         config.check()?;
+        config.check_quorums_are_whole()?;
         Ok(config)
+    }
+
+    /// Refuses a pool whose quorum isn't its size (`A-M3`). Quorum is agreed per call, not per question, so in a pool
+    /// with more endpoints than its quorum one compromised endpoint can join a stale honest node's answer. Until
+    /// agreement is per question, a pool's quorum is its size and every endpoint must agree. It runs on the
+    /// configuration file the binary reads ([`HostConfig::read`]); the tests' rigs hand `Host::start` a configuration
+    /// of their own, a pool of three with a quorum of two among them, to exercise the agreement itself.
+    pub fn check_quorums_are_whole(&self) -> Result<(), ConfigError> {
+        for reader in &self.readers {
+            if let TrustRule::RpcPool { endpoints, quorum } = &reader.trust
+                && endpoints.len() as u64 != u64::from(*quorum)
+            {
+                return Err(ConfigError(format!(
+                    "reader {}: an rpc pool's quorum is its size: every endpoint must agree",
+                    reader.name
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The readers whose memory bound fits the task, in the configuration's order, and each refused with why: its
