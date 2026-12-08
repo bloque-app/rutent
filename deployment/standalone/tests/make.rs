@@ -302,6 +302,115 @@ fn make_with_sim_guests_writes_each_providers_manifest_for_join_provider() {
     assert!(!plain.join("providers").exists());
 }
 
+/// A network added after the first start (`PROV-ADMIT` (2), `add-network`): its reader's entry goes into the reader
+/// host's configuration with a statement key the run makes (the host's memory grown for it), the key's seed under the
+/// run's secrets, the owner's alone, beside any other; the listing names that key and the run's root as the reader's CA.
+/// An entry that names its own key, lacks a field, or names a reader or network the run has is refused, writing
+/// nothing.
+// verifies: REQ-CAT-22, REQ-OPS-4
+#[test]
+fn a_network_added_after_the_first_start_gets_its_reader_and_seed_and_a_listing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let json = |path: &Path| -> Value {
+        serde_json::from_slice(&std::fs::read(path).expect("the file")).expect("JSON")
+    };
+    let dir = made("add-network", None, None);
+    let run = Run::at(&dir).expect("the run");
+    let entry = dir.join("entry.json");
+    let reader = serde_json::json!({
+        "name": "added-reader",
+        "network": "added-net",
+        "version": "0.1.0",
+        "identity": { "kind": "chain_id", "id": 4242 },
+        "trust": { "rule": "rpc_pool", "quorum": 1, "endpoints": ["https://rpc.added.example"] },
+        "program": "/bin/rutent-evm-reader",
+        "args": [],
+    });
+    std::fs::write(&entry, reader.to_string()).unwrap();
+    let before = json(&dir.join("reader-host.json"));
+    let (listing, name, seed) =
+        rutent_standalone::network_add::prepare(&run, &entry).expect("prepared");
+    assert_eq!(name, "added-reader");
+    let config = json(&dir.join("reader-host.json"));
+    let readers = config["readers"].as_array().unwrap();
+    assert_eq!(
+        readers.len(),
+        before["readers"].as_array().unwrap().len() + 1
+    );
+    let added = readers.last().unwrap();
+    let statement_key = rutent_standalone::make::public_key(&seed).unwrap();
+    assert_eq!(added["statement_key"], statement_key.as_str());
+    assert_eq!(added["trust"], reader["trust"]);
+    assert_eq!(
+        config["memory"]["task_bytes"],
+        serde_json::json!(
+            rutent_standalone::make::READER_HOST_OWN
+                + readers.len() as u64 * rutent_standalone::make::READER_BOUND
+        )
+    );
+    let seeds_path = dir.join("secrets/reader-seeds.json");
+    assert_eq!(json(&seeds_path)["added-reader"], seed.as_str());
+    assert_eq!(
+        std::fs::metadata(&seeds_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(listing["network"], "added-net");
+    assert_eq!(
+        listing["listing"]["reader"]["statement_key"],
+        statement_key.as_str()
+    );
+    assert_eq!(
+        listing["listing"]["endpoint"],
+        serde_json::json!({ "host_setting": "reader-host", "reader": "added-reader" })
+    );
+    assert_eq!(listing["listing"]["identity"], reader["identity"]);
+    let digest = listing["listing"]["reader"]["ca"]["value"]
+        .as_str()
+        .unwrap();
+    assert_eq!(digest.len(), 64);
+    assert!(
+        !listing.to_string().contains(&seed),
+        "the listing holds the seed"
+    );
+
+    // Refusals, each writing nothing.
+    let config_before = std::fs::read(dir.join("reader-host.json")).unwrap();
+    for (edit, reason) in [
+        (
+            serde_json::json!({ "statement_key": "a2V5" }),
+            "statement key",
+        ),
+        (
+            serde_json::json!({ "name": "other", "network": "added-net" }),
+            "already has",
+        ),
+        (serde_json::json!({ "network": "other-net" }), "already has"),
+        (
+            serde_json::json!({ "colour": "blue", "name": "x", "network": "y" }),
+            "unknown field",
+        ),
+    ] {
+        let mut changed = reader.clone();
+        for (k, v) in edit.as_object().unwrap() {
+            changed[k] = v.clone();
+        }
+        std::fs::write(&entry, changed.to_string()).unwrap();
+        let refused = rutent_standalone::network_add::prepare(&run, &entry).expect_err(reason);
+        assert!(refused.contains(reason), "{reason}: {refused}");
+    }
+    let mut lacking = reader.clone();
+    lacking.as_object_mut().unwrap().remove("trust");
+    lacking["name"] = serde_json::json!("x");
+    lacking["network"] = serde_json::json!("y");
+    std::fs::write(&entry, lacking.to_string()).unwrap();
+    let refused = rutent_standalone::network_add::prepare(&run, &entry).expect_err("no trust");
+    assert!(refused.contains("names no trust"), "{refused}");
+    assert_eq!(
+        std::fs::read(dir.join("reader-host.json")).unwrap(),
+        config_before
+    );
+}
+
 /// A run made with a network list configures exactly the readers its networks name and writes exactly its listings, one for
 /// each network (`T-030-11`, `REQ-CAT-22`); a network whose reader the run has no program for refuses the make; a run made
 /// with no list writes none.
