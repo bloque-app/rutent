@@ -121,32 +121,39 @@ fn backup_runs_at_least_every_fifteen_minutes_and_a_late_one_raises_a_signal() {
         Err(StartRefused::Backup(BackupRefused::LongerThanWindow { .. }))
     ));
 
-    // Started with a period of 100 ms: a backup is due once the period passes, taken and written.
-    deployment.settings["backup"] = json!({ "dir": backups, "period_ms": 100 });
+    // Started with a period of ten minutes: a backup is due once the period passes, taken and written. Each check is
+    // made at an instant the test names, a period away from the one it must not be due at, and none waits on the
+    // wall clock: a slow start-up, or a descheduled test, moves no check across its line (the m4 run of 92d4e956 failed
+    // "the first is a period away" on a loaded runner, the period then being 100 ms).
+    let period = Duration::from_millis(600_000);
+    deployment.settings["backup"] = json!({ "dir": backups, "period_ms": 600_000 });
     let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    let at = Instant::now();
+    assert!(!host.backup_due(at), "the first is a period away");
     assert!(
-        !host.backup_due(Instant::now()),
-        "the first is a period away"
+        host.backup_due(at + period + Duration::from_secs(1)),
+        "and due once it has passed"
     );
-    std::thread::sleep(Duration::from_millis(150));
-    assert!(host.backup_due(Instant::now()));
     let taken = host.back_up().expect("taken");
     assert!(taken.file.exists(), "{taken:?}");
     assert!(
         !host.backup_due(Instant::now()),
         "the next is a period away"
     );
+    // The backups' names carry the moment they were taken, to the millisecond: the second is taken after it.
     std::thread::sleep(Duration::from_millis(150));
     let second = host.back_up().expect("taken");
     assert_eq!(backup::backups(&backups), vec![taken.file, second.file]);
 
-    // The late signal, on a window of 100 ms: raised once while none completes, ended when one does.
+    // The late signal, on a window of 100 ms: raised once while none completes, ended when one does. Each check is made
+    // at an instant the test names: before the clock was made it can't be late, and a window and more past it, it is.
+    let before = Instant::now();
     let clock = BackupClock::within(Duration::from_millis(100));
-    assert!(!clock.signal_if_late(Instant::now()), "not late yet");
-    std::thread::sleep(Duration::from_millis(150));
-    assert!(clock.signal_if_late(Instant::now()), "late: raised");
+    assert!(!clock.signal_if_late(before), "not late yet");
+    let later = Instant::now() + Duration::from_millis(500);
+    assert!(clock.signal_if_late(later), "late: raised");
     assert!(clock.raised());
-    assert!(!clock.signal_if_late(Instant::now()), "raised once");
+    assert!(!clock.signal_if_late(later), "raised once");
     let dir = deployment.dir.join("clocked");
     let mut backups = Backups::new(
         &Backup {
@@ -156,9 +163,13 @@ fn backup_runs_at_least_every_fifteen_minutes_and_a_late_one_raises_a_signal() {
         clock.clone(),
     );
     let mut stm = machine::purpose_built(&dir.join("stm")).expect("a store");
+    let started = Instant::now();
     backups.take(&mut *stm).expect("taken");
     assert!(!clock.raised(), "a backup completed: the signal ends");
-    assert!(!clock.late(Instant::now()));
+    assert!(
+        !clock.late(started + Duration::from_millis(100)),
+        "and it is not late a window past its start (red if the backup never marks itself completed)"
+    );
 }
 
 /// A restore makes the state machine hold exactly what the backup held: the directory it replaces is moved aside,
