@@ -772,3 +772,14 @@ fn providers_in_no_cgroup_are_said_as_a_metric() {
             .contains("rutent_providers_unbounded 1\n")
     );
 }
+
+// verifies: REQ-OPS-2
+#[test]
+fn the_test_profile_is_said_as_a_metric() {
+    assert!(healthy().render().contains("rutent_test_profile 0\n"));
+    let test = Snapshot {
+        test_profile: true,
+        ..healthy()
+    };
+    assert!(test.render().contains("rutent_test_profile 1\n"));
+}

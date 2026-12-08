@@ -155,3 +155,31 @@ fn check_refuses_settings_that_would_fail_open() {
     assert_eq!(code, Some(1), "{why}");
     assert!(why.contains("staging"), "{why}");
 }
+
+/// A production deployment refuses the test profile (`B-M-PROF-1`): `platform.profile: "test"` gives the egress layer a
+/// name map and an extra CA, so one setting in a production file would turn the test powers on. The profile is the file's
+/// own word, so it is held to the deployment's kind: a test profile is for a development or test deployment alone.
+// verifies: REQ-PRT-1
+#[test]
+fn check_refuses_the_test_profile_in_a_production_deployment() {
+    let deployment = Deployment::new("profile-in-production");
+    let delegated = serde_json::json!({ "root": "/sys/fs/cgroup/rutent" });
+    let apart = serde_json::json!([{ "name": "rutent-other", "keys": [] }]);
+    let mut settings = deployment.settings.clone();
+    settings["platform"]["cgroup"] = delegated;
+    settings["deployment"]["apart_from"] = apart;
+    settings["platform"]["profile"] = serde_json::json!("test");
+    for (kind, ok) in [("development", true), ("test", true), ("production", false)] {
+        settings["deployment"]["kind"] = serde_json::json!(kind);
+        let (out, ..) = checked(&deployment, &settings);
+        let why = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.success(), ok, "{kind}: {why}");
+        if !ok {
+            assert!(why.contains("test profile"), "{why}");
+        }
+    }
+    // The production profile in a production deployment is the one that starts.
+    settings["platform"]["profile"] = serde_json::json!("production");
+    let (out, ..) = checked(&deployment, &settings);
+    assert!(out.status.success());
+}

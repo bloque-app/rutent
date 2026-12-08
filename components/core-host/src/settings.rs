@@ -155,6 +155,11 @@ impl Settings {
                 "a production deployment's providers each run in a cgroup of their own: cgroup is a delegated subtree, not \"none\"",
             );
         }
+        if kind.is_production() && self.platform.profile == rutent_prov::profile::Profile::Test {
+            return refused(
+                "a production deployment runs under the production profile: platform.profile is not the test profile, which turns the test powers on",
+            );
+        }
         if kind != Kind::Development && self.deployment.apart_from.is_empty() {
             return refused(
                 "outside a development deployment the settings name the deployments this one is held apart from (deployment.apart_from)",
