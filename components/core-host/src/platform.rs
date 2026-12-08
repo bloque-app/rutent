@@ -32,7 +32,9 @@ use rutent_contracts::router_api::{DecisionRecord, Id};
 use rutent_core_orch::rounds::Providers;
 use rutent_core_orch::segments::{Answered, Modules, Uses};
 use rutent_prov::catalogue::Instant;
-use rutent_prov::egress::{SystemResolver, ThreadedResolver, TlsConnector};
+use rutent_prov::egress::{
+    MappedDialer, MappedNames, NameMap, SystemResolver, ThreadedResolver, TlsConnector,
+};
 use rutent_prov::module::children::Paths;
 use rutent_prov::module::lifecycle::{LifecycleRefusal, SegmentRecord, Staging};
 use rutent_prov::module::platform::Platform;
@@ -48,8 +50,8 @@ use crate::settings;
 /// The platform's world in production (`T-014-05`).
 pub type ProductionWorld = rutent_prov::proxy::ProductionWorld<
     KvResolver<HttpsTransport>,
-    ThreadedResolver<SystemResolver>,
-    TlsConnector,
+    ThreadedResolver<MappedNames<SystemResolver>>,
+    TlsConnector<MappedDialer>,
     Option<FileState>,
 >;
 
@@ -90,6 +92,21 @@ fn read(path: &Path) -> Result<Vec<u8>, PlatformRefused> {
     std::fs::read(path).map_err(|e| PlatformRefused(format!("{}: {e}", path.display())))
 }
 
+/// The PEM the egress layer's connector trusts: `egress_roots`, and under a test profile `extra_ca` after it
+/// (`T-030-02`), trusted for every destination.
+///
+/// # Errors
+///
+/// Where either file can't be read.
+pub fn egress_roots(settings: &settings::Platform) -> Result<Vec<u8>, PlatformRefused> {
+    let mut roots = read(&settings.egress_roots)?;
+    if let Some(extra) = &settings.extra_ca {
+        roots.push(b'\n');
+        roots.extend(read(extra)?);
+    }
+    Ok(roots)
+}
+
 /// The production world `settings` describe, for the deployment `envelope` names: the proxy's settings read and checked,
 /// each role's bucket reached over HTTPS with its token, and the egress layer over the system's resolver and the roots.
 ///
@@ -125,7 +142,15 @@ pub fn world(
         kv_bucket(role_settings, token, transport)
     })
     .map_err(|e: InvalidSettings| PlatformRefused(e.to_string()))?;
-    let connector = TlsConnector::new(&read(&settings.egress_roots)?)
+    // A test profile's name override and extra CA, where the settings give them: the profile admitted them at the start,
+    // and under production there are none, so the resolver and the dialer pass every name and address through.
+    settings
+        .check_profile()
+        .map_err(|e| PlatformRefused(e.to_string()))?;
+    let names =
+        NameMap::new(settings.egress_names.clone()).map_err(|e| PlatformRefused(e.to_string()))?;
+    let roots = egress_roots(settings)?;
+    let connector = TlsConnector::with_dialer(&roots, names.dialer())
         .map_err(|e| PlatformRefused(format!("the egress roots: {e:?}")))?;
     // The simulated providers' scripts, where the proxy's settings name a directory of state files (`T-032-05` (d)).
     let state = proxy_settings
@@ -136,7 +161,7 @@ pub fn world(
         .map_err(|e| PlatformRefused(e.to_string()))?;
     Ok(rutent_prov::proxy::ProductionWorld::with_state(
         proxy,
-        ThreadedResolver::new(SystemResolver),
+        ThreadedResolver::new(names.resolver(SystemResolver)),
         connector,
         state,
     ))

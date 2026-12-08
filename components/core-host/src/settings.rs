@@ -133,7 +133,8 @@ impl Settings {
             &self.actors.core.party,
         )
         .map(|_| ())
-        .map_err(|e| SettingsError::Invalid(format!("the registers are refused: {e:?}")))
+        .map_err(|e| SettingsError::Invalid(format!("the registers are refused: {e:?}")))?;
+        self.platform.check_profile()
     }
 }
 
@@ -283,6 +284,60 @@ pub struct Platform {
     /// Required, so a host never runs its providers unbounded by omission: `"none"` is for a development run where no
     /// subtree is delegated (macOS among them), and in a test or production deployment's settings it is a finding.
     pub cgroup: Cgroup,
+    /// What the host is: production unless the settings say `test` (`rutent_prov::profile`, the one setting every host
+    /// with a test-only power checks). An unknown value is refused at read.
+    #[serde(default)]
+    pub profile: rutent_prov::profile::Profile,
+    /// A test profile's name override for the egress layer (`T-030-02`): each exact declared host name, and the address
+    /// its connection goes to, which a sim chain's ingest on loopback is reached at; the name resolves to a stand-in
+    /// public address the dialer maps (`rutent_prov::egress::NameMap`). No wildcard, no empty name. Refused at start
+    /// under production.
+    #[serde(default)]
+    pub egress_names: BTreeMap<String, std::net::SocketAddr>,
+    /// The PEM file of one more certificate authority the egress layer trusts, beside `egress_roots`: the run's own CA,
+    /// which issued the sim chain ingest's leaf (`T-030-02`). It is trusted for every destination of the host, not only
+    /// a mapped name's: a test profile's power, refused at start under production.
+    #[serde(default)]
+    pub extra_ca: Option<PathBuf>,
+}
+
+impl Platform {
+    /// The powers these settings ask for, for the profile to admit.
+    pub fn powers(&self) -> Vec<rutent_prov::profile::Power> {
+        vec![
+            rutent_prov::profile::Power {
+                name: "egress_names",
+                mapped: self
+                    .egress_names
+                    .iter()
+                    .map(|(name, to)| format!("{name} -> {to}"))
+                    .collect(),
+            },
+            rutent_prov::profile::Power {
+                name: "extra_ca",
+                mapped: self
+                    .extra_ca
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect(),
+            },
+        ]
+    }
+
+    /// The platform's test-only powers held to the profile, and the names exact: refused under production, and under a
+    /// test profile where a name is a wildcard, empty or a bare suffix.
+    ///
+    /// # Errors
+    ///
+    /// The profile's refusal, or the name map's.
+    pub fn check_profile(&self) -> Result<(), SettingsError> {
+        self.profile
+            .admit(&self.powers())
+            .map_err(|e| SettingsError::Invalid(e.to_string()))?;
+        rutent_prov::egress::NameMap::new(self.egress_names.clone())
+            .map(|_| ())
+            .map_err(|e| SettingsError::Invalid(e.to_string()))
+    }
 }
 
 /// Where each provider's process's cgroup is made (`T-030-10`).
