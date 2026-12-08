@@ -137,6 +137,31 @@ pub enum SecretRefusal {
     StoreUnavailable,
 }
 
+/// A state entry as it stands: its value and its version. A key nobody wrote has version `0` where a seed layer holds
+/// it; each write makes the next version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// The value.
+    pub value: String,
+    /// The version.
+    pub version: u64,
+}
+
+/// Why a state write wasn't made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteError {
+    /// The entry doesn't hold the version expected (or exists where none was expected): nothing was written; read the
+    /// entry again for its version.
+    Conflict,
+    /// The write would take the provider past its declared bounds. Recorded.
+    OverBound,
+    /// The store couldn't be written: nothing is known to have been written.
+    Unavailable,
+    /// It may or may not have been written: read the entry again, then retry. Finding the version there does not mean
+    /// the write is durable.
+    Unknown,
+}
+
 /// How a cross-module call ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallOutcome {
@@ -273,6 +298,11 @@ pub trait Platform {
     ) -> Result<String, SecretRefusal>;
     /// `state.read`: the provider's own state entry `key`.
     fn read(&mut self, key: &str) -> Option<String>;
+    /// `state.get`: the provider's own state entry `key` with its version.
+    fn get(&mut self, key: &str) -> Option<Entry>;
+    /// `state.write`: `value` to the provider's entry `key` if it holds version `expected` (`None`: the key must not
+    /// exist yet), durable before it returns; the version it made.
+    fn write(&mut self, key: &str, value: &str, expected: Option<u64>) -> Result<u64, WriteError>;
     /// `egress.call`: one outbound call for `operation` to the destination `scheme://host:port`.
     fn call(
         &mut self,
@@ -296,6 +326,11 @@ impl Setup<'_> {
     /// The provider's state entry `key`, if any.
     pub fn state(&mut self, key: &str) -> Option<String> {
         self.platform.read(key)
+    }
+
+    /// The provider's state entry `key` with its version, if any.
+    pub fn entry(&mut self, key: &str) -> Option<Entry> {
+        self.platform.get(key)
     }
 }
 
@@ -329,6 +364,23 @@ impl Served<'_> {
     /// The provider's state entry `key`, if any.
     pub fn state(&mut self, key: &str) -> Option<String> {
         self.platform.read(key)
+    }
+
+    /// The provider's state entry `key` with its version, if any.
+    pub fn entry(&mut self, key: &str) -> Option<Entry> {
+        self.platform.get(key)
+    }
+
+    /// A conditional write: `value` to `key` if the entry holds version `expected` now (`None`: the key must not exist
+    /// yet), durable before it returns; the version it made. Never a blind put: on [`WriteError::Conflict`] or
+    /// [`WriteError::Unknown`], read [`Served::entry`] again before deciding.
+    pub fn write(
+        &mut self,
+        key: &str,
+        value: &str,
+        expected: Option<u64>,
+    ) -> Result<u64, WriteError> {
+        self.platform.write(key, value, expected)
     }
 
     /// The destination `https://host:port`, which the operation must declare.
@@ -505,6 +557,23 @@ impl Platform for Wasm {
 
     fn read(&mut self, key: &str) -> Option<String> {
         bindings::rutent::binding::state::read(key)
+    }
+
+    fn get(&mut self, key: &str) -> Option<Entry> {
+        bindings::rutent::binding::state::get(key).map(|entry| Entry {
+            value: entry.value,
+            version: entry.version,
+        })
+    }
+
+    fn write(&mut self, key: &str, value: &str, expected: Option<u64>) -> Result<u64, WriteError> {
+        use bindings::rutent::binding::state;
+        state::write(key, value, expected).map_err(|error| match error {
+            state::WriteError::Conflict => WriteError::Conflict,
+            state::WriteError::OverBound => WriteError::OverBound,
+            state::WriteError::Unavailable => WriteError::Unavailable,
+            state::WriteError::Unknown => WriteError::Unknown,
+        })
     }
 
     fn call(
