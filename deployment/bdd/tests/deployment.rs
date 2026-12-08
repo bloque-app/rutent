@@ -260,13 +260,19 @@ fn harness_reaches_the_deployment_only_through_its_transport() {
     // and each provider's public statement key: the binaries are there, and no seed is in the file the harness is handed.
     assert_eq!(
         keys(&file["sim_providers"]),
-        ["guests", "providers", "seeds"]
+        ["guests", "launch_origin", "providers", "seeds"]
+    );
+    assert_eq!(
+        keys(&file["sim_providers"]["launch_origin"]),
+        ["address", "chain", "host", "key"]
     );
     let guests = std::path::Path::new(file["sim_providers"]["guests"].as_str().expect("a path"));
     for binary in [
         "sim-reserve-sandboxed.wasm",
         "sim-exchange-sandboxed.wasm",
         "sim-outside.wasm",
+        "launch-stub-sandboxed.wasm",
+        "launch-stub-outside.wasm",
     ] {
         assert!(
             guests.join(binary).exists(),

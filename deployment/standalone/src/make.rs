@@ -24,10 +24,21 @@ pub const PROVIDER_SECRETS: &str = "rutent/providers/secrets";
 pub const PROVIDER_ROLE: &str = "providers";
 /// The simulated providers a run made with `--sim-guests` lets join: the provider, its publisher and its private ledger
 /// node, as `core-host`'s rig names them (`components/core-host/tests/rig`).
-pub const SIM_PROVIDERS: [(&str, &str, &str); 2] = [
+///
+/// The third is the launch stub (`D-M1`): a reserve whose holding balance comes from its outside part, built on the
+/// outside-part runner, which calls [`LAUNCH_ORIGIN_HOST`] once per question.
+pub const SIM_PROVIDERS: [(&str, &str, &str); 3] = [
     ("sim-reserve", "sim-reserve-publisher", "sim-reserve-ledger"),
     ("sim-join-exchange", "sim-join-publisher", "sim-join-ledger"),
+    (LAUNCH_STUB, "launch-stub-publisher", "launch-stub-ledger"),
 ];
+/// The launch stub's provider (`D-M1`), whose binaries are `launch-stub-{sandboxed,outside}.wasm` in the guests'
+/// directory.
+pub const LAUNCH_STUB: &str = "launch-stub";
+/// The one destination the launch stub's outside part calls: a name under `.example`, which a run made with
+/// `--sim-guests` maps, under the core host's test profile, to the harness's own server on loopback
+/// ([`crate::run::Ports::launch_origin`]), whose leaf the run's intermediate issues for this name.
+pub const LAUNCH_ORIGIN_HOST: &str = "origin.launch-stub.example";
 /// The path under [`MOUNT`] of the readers' keys.
 pub const READER_KEYS: &str = "rutent/readers/keys";
 /// The simulated reserve's network, which the sim chain keeps and a test run's reader reads (`T-030-02`).
@@ -167,6 +178,19 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         )?;
         write_secret(
             &run.path(&format!("secrets/{name}.key.pem")),
+            leaf.key_pem().as_bytes(),
+        )?;
+    }
+    // The launch stub's destination's leaf (`D-M1`), on a run that lets the simulated providers join: the harness serves
+    // it on loopback, and the core host's egress verifies it against the run's root, its `egress_roots`.
+    if plan.sim_guests.is_some() {
+        let leaf = ca::leaf(&intermediate, &[LAUNCH_ORIGIN_HOST], &[])?;
+        write(
+            &run.path("certs/launch-origin.pem"),
+            ca::chain(&leaf, &intermediate),
+        )?;
+        write_secret(
+            &run.path("secrets/launch-origin.key.pem"),
             leaf.key_pem().as_bytes(),
         )?;
     }
@@ -616,12 +640,20 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             "change:revoke_release",
             "change:declare_exploited",
             "setting:evidence_floor",
+            // How often a job runs: the launch stub's test checks its holding account sooner than hourly (`D-M1`).
+            "setting:cadence",
         ] {
             settings["registers"]["permissions"]
                 .as_array_mut()
                 .ok_or("the permissions")?
                 .push(json!({ "acts": CALLERS[0].1, "permission": permission }));
         }
+        // The launch stub's one destination reaches the harness's server on loopback (`D-M1`): a test profile's name
+        // override, refused at start under production, which the core host admits and says it runs under.
+        settings["platform"]["profile"] = json!("test");
+        settings["platform"]["egress_names"] = json!({
+            LAUNCH_ORIGIN_HOST: format!("127.0.0.1:{}", plan.ports.launch_origin()),
+        });
     }
     write(&run.path("settings.json"), pretty(&settings)?)?;
 
@@ -672,6 +704,13 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             "guests": guests,
             "seeds": at("secrets/sim-providers.json"),
             "providers": providers,
+            // Where the harness serves the launch stub's destination, and the leaf it serves (`D-M1`).
+            "launch_origin": {
+                "address": format!("127.0.0.1:{}", plan.ports.launch_origin()),
+                "host": LAUNCH_ORIGIN_HOST,
+                "chain": at("certs/launch-origin.pem"),
+                "key": at("secrets/launch-origin.key.pem"),
+            },
         });
     }
     write(&run.path("harness.json"), pretty(&harness)?)?;
