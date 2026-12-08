@@ -30,6 +30,10 @@ fn the_reader_refuses_to_start_unconfined_before_it_reads_anything() {
         stderr.contains("not confined"),
         "it says it is not confined, got: {stderr}"
     );
-    assert_eq!(out.status.code(), Some(5), "and exits with the confinement code");
+    assert_eq!(
+        out.status.code(),
+        Some(5),
+        "and exits with the confinement code"
+    );
     assert!(out.stdout.is_empty(), "and writes nothing to the host");
 }
