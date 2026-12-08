@@ -259,8 +259,10 @@ fn object(body: Value) -> Map<String, Value> {
     }
 }
 
-/// A secret's value, as the credential proxy answered it for the request in flight. It is never printed, and its bytes
-/// are overwritten when it is dropped. Use it for that request and drop it: keep no copy.
+/// A secret's value, as the credential proxy answered it for the request in flight. It is never printed, and its own
+/// bytes are overwritten when it is dropped. A request that carries it holds a copy: [`Endpoint::post_json`] overwrites
+/// the header it built once the call returns, but the copy the binding passes to the platform is the binding's, and is
+/// only freed. Use it for that request and drop it: keep no copy of your own.
 pub struct Secret(String);
 
 impl Secret {
@@ -278,12 +280,17 @@ impl fmt::Debug for Secret {
 
 impl Drop for Secret {
     fn drop(&mut self) {
-        // SAFETY: zeroes are valid UTF-8, and the string is not read again.
-        let bytes = unsafe { self.0.as_mut_vec() };
-        for byte in bytes.iter_mut() {
-            // SAFETY: a valid, aligned pointer into the string's own buffer.
-            unsafe { std::ptr::write_volatile(byte, 0) };
-        }
+        overwrite(&mut self.0);
+    }
+}
+
+/// Overwrites `text`'s bytes with zeroes, in a way the compiler doesn't drop as a dead store.
+fn overwrite(text: &mut String) {
+    // SAFETY: zeroes are valid UTF-8, and the string is not read again for what it held.
+    let bytes = unsafe { text.as_mut_vec() };
+    for byte in bytes.iter_mut() {
+        // SAFETY: a valid, aligned pointer into the string's own buffer.
+        unsafe { std::ptr::write_volatile(byte, 0) };
     }
 }
 
@@ -456,12 +463,18 @@ impl Endpoint<'_> {
                 sensitive: true,
             });
         }
-        self.text(&Request {
+        let mut request = Request {
             method: Method::Post,
             path: path.to_owned(),
             headers,
             body: body.to_owned(),
-        })
+        };
+        let answer = self.text(&request);
+        // The credential header this built is overwritten, as the secret itself is when it is dropped.
+        for header in request.headers.iter_mut().filter(|h| h.sensitive) {
+            overwrite(&mut header.value);
+        }
+        answer
     }
 
     fn text(&mut self, request: &Request) -> Result<(u16, String), String> {
