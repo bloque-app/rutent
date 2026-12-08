@@ -241,6 +241,12 @@ impl List {
                     network.reader.program
                 )));
             }
+            // The simulated reader is a test list's alone: a production list never names it.
+            if network.reader.program == "sim-reader" && self.deployment != "test" {
+                return refuse(at(
+                    "its reader runs `sim-reader`, which only a `test` list may name",
+                ));
+            }
             if !readers.insert(network.reader.name.as_str()) {
                 return refuse(at(
                     "its reader is named as another network's: each network has a reader of its own",
@@ -509,9 +515,9 @@ mod tests {
             List::parse(&std::fs::read_to_string(dir.join("production.json")).unwrap()).unwrap();
         let overlay = List::parse(
             r#"{"deployment":"production","networks":[
-            {"network":"evm-a","identity":{"kind":"chain_id","id":"137"},"reader":{"name":"evm-reader-a","program":"evm-reader","version":"0.1.0"},
+            {"network":"evm-a","identity":{"kind":"chain_id","id":"8453"},"reader":{"name":"evm-reader-a","program":"evm-reader","version":"0.1.0"},
              "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://a.example","https://b.example"]},"confirmations":5},
-            {"network":"evm-b","identity":{"kind":"chain_id","id":"56"},"reader":{"name":"evm-reader-b","program":"evm-reader","version":"0.1.0"},
+            {"network":"evm-b","identity":{"kind":"chain_id","id":"137"},"reader":{"name":"evm-reader-b","program":"evm-reader","version":"0.1.0"},
              "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://c.example","https://d.example"]},"confirmations":5}]}"#,
         )
         .unwrap();
@@ -556,6 +562,15 @@ mod tests {
             List::parse(&apart).is_ok(),
             "two readers of one program, named apart"
         );
+        // The simulated reader: a test list may name it, a production list may not.
+        let sim = evm(pool, "").replace(r#""program":"evm-reader""#, r#""program":"sim-reader""#);
+        assert!(
+            List::parse(&sim).is_ok(),
+            "a test list may name the simulated reader"
+        );
+        let production_sim = sim.replace(r#""deployment":"test""#, r#""deployment":"production""#);
+        let refused = List::parse(&production_sim).unwrap_err().0;
+        assert!(refused.contains("only a `test` list"), "{refused}");
         // A program outside the set.
         assert!(
             List::parse(

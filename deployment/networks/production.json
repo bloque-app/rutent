@@ -20,7 +20,7 @@
       "network": "evm-a",
       "identity": {
         "kind": "chain_id",
-        "id": "TBD"
+        "id": "8453"
       },
       "reader": {
         "name": "evm-reader-a",
@@ -40,7 +40,7 @@
       "network": "evm-b",
       "identity": {
         "kind": "chain_id",
-        "id": "TBD"
+        "id": "137"
       },
       "reader": {
         "name": "evm-reader-b",
