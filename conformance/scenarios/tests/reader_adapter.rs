@@ -1061,6 +1061,48 @@ fn network_whose_started_raise_the_log_cannot_take_stays_unlisted_until_it_can()
     assert_eq!(core.reader_started_raises().len(), 1);
 }
 
+/// Deciding the listing again, once the reader passes, tells the log it started, as the re-check does (the review of #512,
+/// M1): the runbook's "decide the listing again" step, which used to leave the log's last word at "did not start" while the
+/// network was served.
+// verifies: REQ-CAT-22, DEC-28
+#[test]
+fn deciding_the_listing_again_once_its_reader_passes_tells_the_log_it_started() {
+    let (mut core, _, listed) = bank_only();
+    let bank = bank();
+    let host = core.reader_service().address();
+    core.delist_public_network(&id(&bank))
+        .expect("delisted: no order uses it");
+    let nowhere = TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("a port");
+    core.move_reader_host(nowhere);
+    core.list_public_network(listed[0].clone(), "list-bank-while-down")
+        .expect("the listing is carried out");
+    assert!(!core.catalogue().nodes().is_started_network(&bank));
+    assert!(core.reader_started_raises().is_empty());
+    assert!(
+        matches!(core.reader_raises().last(), Some((n, ReaderNotStarted::Unreachable, _)) if *n == bank),
+        "the log's word is that it did not start"
+    );
+    // The reader is fixed, and the operator decides the listing again.
+    core.reader_host_comes_up_at(host);
+    core.list_public_network(listed[0].clone(), "list-bank-again")
+        .expect("the listing is carried out");
+    assert!(
+        core.catalogue().nodes().is_started_network(&bank),
+        "the network is served"
+    );
+    assert_eq!(
+        core.reader_started_raises().len(),
+        1,
+        "and the log says its reader started"
+    );
+    // Said once: deciding it a third time tells nothing more.
+    core.list_public_network(listed[0].clone(), "list-bank-a-third-time")
+        .expect("the listing is carried out");
+    assert_eq!(core.reader_started_raises().len(), 1);
+}
+
 /// The start-up check says it too: a Core reopened on a log whose last raise about a network says its reader did not
 /// start, the reader now passing, records that it started, citing the listing, and lists the network (`T-030-17b`).
 // verifies: REQ-CAT-22, DEC-28
