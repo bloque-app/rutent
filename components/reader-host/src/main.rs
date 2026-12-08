@@ -92,7 +92,8 @@ fn run() -> Result<(), String> {
     {
         eprintln!("{line}");
     }
-    if !config.sim_dial.is_empty() {
+    // Only a test profile maps anything (the check refused it under production already; this holds it here too).
+    if config.profile == rutent_prov::profile::Profile::Test && !config.sim_dial.is_empty() {
         network.dialer = Arc::new(rutent_reader_host::egress::MappedDialer::new(
             config.sim_dial.clone(),
         ));
