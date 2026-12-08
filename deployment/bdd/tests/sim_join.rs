@@ -51,14 +51,11 @@ fn simulated_reserve_is_granted_admitted_and_accepted_over_the_transport_and_sur
         "the advertisement: {told}"
     );
     assert_eq!(
-        told["evidence_floors"].as_array().map(Vec::len),
+        told["floors"].as_array().map(Vec::len),
         Some(2),
         "an evidence floor on each of its two tuples: {told}"
     );
-    assert!(
-        told["admit_release"]["done"].is_object(),
-        "the admission: {told}"
-    );
+    assert!(told["admit"]["done"].is_object(), "the admission: {told}");
     assert!(told["accept"]["done"].is_string(), "the acceptance: {told}");
     let held = acceptances(&deployment, "sim-reserve");
     assert!(

@@ -57,6 +57,28 @@ fn civil(seconds: u64) -> String {
     )
 }
 
+/// What `join-provider` printed, one JSON line a step as Core carried it out, by step: each step's answer, and the
+/// evidence floors' answers in order under `floors`.
+pub fn steps(printed: &str) -> Value {
+    let mut by_step = serde_json::Map::new();
+    for line in printed.lines().filter(|l| !l.trim().is_empty()) {
+        let line: Value =
+            serde_json::from_str(line).unwrap_or_else(|e| panic!("join-provider said {line}: {e}"));
+        let step = line["step"].as_str().expect("a step").to_owned();
+        if step == "floors" {
+            by_step
+                .entry(step)
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .expect("the floors")
+                .push(line["answer"].clone());
+        } else {
+            by_step.insert(step, line["answer"].clone());
+        }
+    }
+    Value::Object(by_step)
+}
+
 /// One simulated provider, as `harness.json` names it, able to join the deployment.
 #[derive(Debug)]
 pub struct Sim<'a> {
@@ -92,14 +114,29 @@ impl Sim<'_> {
         format!("{}-bank", self.provider)
     }
 
+    /// Its manifest, as `make --sim-guests` wrote it.
+    pub fn manifest(&self) -> &std::path::Path {
+        &self.manifest
+    }
+
     /// Joined by the operator through `rutent-standalone join-provider RUN MANIFEST` (`PROV-ADMIT` (2)): granted, its
     /// advertisement taken, the evidence floor its declared grade meets set on each of its tuples, its release 1.0.0
-    /// admitted and accepted. What Core answered each step, by its call (`grant`, `advertise`, `evidence_floors`,
-    /// `admit_release`, `accept`).
+    /// admitted and accepted. What Core answered each step, by step (`grant`, `advertise`, `floors` (each floor's, in
+    /// order), `admit`, `accept`).
     pub fn join(&self) -> Value {
+        self.join_with(&[])
+    }
+
+    /// [`Sim::join`] from step `from` on (`--from`): the finish of a join that stopped part-way.
+    pub fn join_from(&self, from: &str) -> Value {
+        self.join_with(&["--from", from])
+    }
+
+    fn join_with(&self, flags: &[&str]) -> Value {
         let manifest = self.manifest.to_str().expect("a manifest's path");
-        let told = self.deployment.controlled("join-provider", &[manifest]);
-        serde_json::from_str(&told).unwrap_or_else(|e| panic!("join-provider said {told}: {e}"))
+        let mut args = vec![manifest];
+        args.extend_from_slice(flags);
+        steps(&self.deployment.controlled("join-provider", &args))
     }
 
     /// The customer's session `session` on its account, valid for ten minutes (policy bounds a session to fifteen): the

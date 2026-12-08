@@ -258,11 +258,11 @@ fn harness_reaches_the_deployment_only_through_its_transport() {
     assert!(file["protocol_version"].is_string());
     // Its name and the operator key's public half, never a key.
     assert_eq!(keys(&file["deployment"]), ["name", "operator_key"]);
-    // And, on this CI run (`--sim-guests`, `T-030-02`), where the simulated providers' binaries are, their seeds' file
-    // and each provider's public statement key: the binaries are there, and no seed is in the file the harness is handed.
+    // And, on this CI run (`--sim-guests`, `T-030-02`), where the simulated providers' binaries are and each provider's
+    // public statement key and manifest: the binaries are there, and no seed is in the file the harness is handed.
     assert_eq!(
         keys(&file["sim_providers"]),
-        ["guests", "launch_origin", "providers", "seeds"]
+        ["guests", "launch_origin", "providers"]
     );
     assert_eq!(
         keys(&file["sim_providers"]["launch_origin"]),
@@ -283,7 +283,7 @@ fn harness_reaches_the_deployment_only_through_its_transport() {
         );
     }
     let seeds: Value = serde_json::from_slice(
-        &std::fs::read(file["sim_providers"]["seeds"].as_str().expect("a path"))
+        &std::fs::read(deployment.run().join("secrets/sim-providers.json"))
             .expect("the seeds' file"),
     )
     .expect("JSON");

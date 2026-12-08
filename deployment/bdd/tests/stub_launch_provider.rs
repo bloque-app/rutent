@@ -148,17 +148,48 @@ fn launch_stub_joins_over_the_transport_and_its_balance_comes_through_the_runner
         "the core host didn't start with the accounts"
     );
 
-    let told = stub.join();
+    // A join that stops part-way says what is in force, and is finished from where it stopped (`--from`): here its
+    // outside part can't be read, so it stops at the admission, after the grant, the advertisement and the floors.
+    let broken =
+        std::env::temp_dir().join(format!("launch-stub-broken-{}.json", std::process::id()));
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(stub.manifest()).expect("the manifest"))
+            .expect("JSON");
+    manifest["parts"]["outside"] = json!("/nonexistent/launch-stub-outside.wasm");
+    std::fs::write(&broken, manifest.to_string()).expect("the broken manifest");
+    let out = deployment.control("join-provider", &[broken.to_str().expect("a path")]);
+    let _ = std::fs::remove_file(&broken);
+    assert!(
+        !out.status.success(),
+        "a join with no outside part went through"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("stopped at admit"),
+        "the failed step isn't named: {stderr}"
+    );
+    let told = rutent_deployment_bdd::sim::steps(&String::from_utf8_lossy(&out.stdout));
     assert!(told["grant"]["done"].is_object(), "the grant: {told}");
     assert!(
         told["advertise"]["done"]["listed"].is_object(),
         "the advertisement: {told}"
     );
+    assert_eq!(told["floors"].as_array().map(Vec::len), Some(2), "{told}");
+    assert!(told.get("admit").is_none(), "{told}");
+
+    let finished = stub.join_from("admit");
     assert!(
-        told["admit_release"]["done"].is_object(),
-        "the admission: {told}"
+        finished.get("grant").is_none() && finished.get("floors").is_none(),
+        "--from admit sent earlier steps: {finished}"
     );
-    assert!(told["accept"]["done"].is_string(), "the acceptance: {told}");
+    assert!(
+        finished["admit"]["done"].is_object(),
+        "the admission: {finished}"
+    );
+    assert!(
+        finished["accept"]["done"].is_string(),
+        "the acceptance: {finished}"
+    );
 
     // Core checks the holding accounts every five seconds while this test waits, and hourly again after.
     let permission = deployment.grant_the_trail();
