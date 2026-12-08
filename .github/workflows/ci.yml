@@ -121,6 +121,17 @@ jobs:
           done
           cargo clippy --manifest-path components/prov/module-guests/Cargo.toml -p rutent-sim-provider \
             --target wasm32-unknown-unknown --features outside -- -D warnings
+          # The outside-part runner (`D-M1`), natively with its tests and for the guests' target, and the launch stub built
+          # on it, each part on its own.
+          cargo clippy --manifest-path components/prov/module-guests/Cargo.toml -p rutent-outside --all-targets -- -D warnings
+          cargo clippy --manifest-path components/prov/module-guests/Cargo.toml -p rutent-outside \
+            --target wasm32-unknown-unknown -- -D warnings
+          for part in sandboxed outside; do
+            cargo clippy --manifest-path components/prov/module-guests/Cargo.toml -p rutent-launch-stub \
+              --target wasm32-unknown-unknown --features "$part" -- -D warnings
+          done
+      - name: Test, outside-part runner
+        run: cargo test --manifest-path components/prov/module-guests/Cargo.toml -p rutent-outside -p rutent-launch-stub
       - name: Lint, plain wallet guest
         run: |
           cargo clippy --manifest-path components/prov/guests/plain-wallet/Cargo.toml --target wasm32-unknown-unknown \
@@ -188,6 +199,11 @@ jobs:
           done
           cargo doc --manifest-path components/prov/module-guests/Cargo.toml -p rutent-sim-provider \
             --target wasm32-unknown-unknown --features outside --no-deps
+          cargo doc --manifest-path components/prov/module-guests/Cargo.toml -p rutent-outside --no-deps
+          for part in sandboxed outside; do
+            cargo doc --manifest-path components/prov/module-guests/Cargo.toml -p rutent-launch-stub \
+              --target wasm32-unknown-unknown --features "$part" --no-deps
+          done
         env:
           RUSTDOCFLAGS: -D warnings
       - name: Documentation check, plain wallet guest
