@@ -77,6 +77,14 @@ fn main() -> ExitCode {
     {
         eprintln!("{line}");
     }
+    // TERM and INT, from here on, end the serving loop after the call or tick in flight (`CLEAN-STOP`): the host is then
+    // dropped, below, so its platform's record ends closed and the next start holds nothing. Installed before the host
+    // starts (#604's review): a stop asked while it opens ends it as soon as it serves, never as a crash. The restores
+    // above keep the default action, which ends them where they are.
+    if let Err(e) = rutent_core_host::stop::on_signals() {
+        eprintln!("rutent-core-host: TERM and INT can't ask a clean stop: {e}");
+        return ExitCode::FAILURE;
+    }
     let mut host = match CoreHost::start(&settings) {
         Ok(host) => host,
         Err(e) => {
@@ -143,13 +151,6 @@ fn main() -> ExitCode {
     // A backup that hangs, or that never completes, raises the late signal from a thread of its own (`T-030-06`).
     let _backups =
         rutent_core_host::backup::watch(host.backup_clock(), std::time::Duration::from_secs(1));
-    // TERM and INT end the loop after the call or tick in flight (`CLEAN-STOP`): the host is then dropped, below, so its
-    // platform's record ends closed and the next start holds nothing. Before this, the default action ends the process
-    // as a crash does.
-    if let Err(e) = rutent_core_host::stop::on_signals() {
-        eprintln!("rutent-core-host: TERM and INT can't ask a clean stop: {e}");
-        return ExitCode::FAILURE;
-    }
     let served = serve(&mut host, &asked, &mut timer, rutent_core_host::stop::asked);
     if rutent_core_host::stop::asked() {
         eprintln!("rutent-core-host: a stop was asked; closing");

@@ -120,8 +120,19 @@ pub fn prepare(run: &Run, entry: &Path) -> Result<(Value, String, String), Faile
         serde_json::Map::new()
     };
     seeds.insert(name.clone(), json!(seed));
+    let seeds_before = std::fs::read(&seeds_path).ok();
     write_secret(&seeds_path, Value::Object(seeds).to_string().as_bytes())?;
-    write(&config_path, config.to_string())?;
+    if let Err(e) = write(&config_path, config.to_string()) {
+        // Nothing half-written: the seeds as they were.
+        let back = match &seeds_before {
+            Some(bytes) => write_secret(&seeds_path, bytes),
+            None => std::fs::remove_file(&seeds_path).map_err(|e| failed(seeds_path.display(), e)),
+        };
+        return Err(match back {
+            Ok(()) => format!("{e}; the seeds put back"),
+            Err(back) => format!("{e}; the seeds couldn't be put back: {back}"),
+        });
+    }
     Ok((
         json!({ "network": network, "listing": listing }),
         name,
@@ -220,11 +231,19 @@ fn list(
     reached.reader_restarted = true;
     crate::restart(run, crate::run::READER_HOST).map_err(stopped("reader host"))?;
     let body = json!({ "role": "operator", "network": listing });
+    // An answer that never came back (the client failed, or said nothing Core answers) doesn't say Core didn't list
+    // it: the roll-back below still runs, and the operator is told to look first.
+    const MAY_HAVE: &str = "Core may have listed it; check its networks before adding it again";
     let (answered, answer, said) = crate::operator_call(run, plan, "list_public_network", &body)
-        .map_err(stopped("listing"))?;
+        .map_err(|e| format!("add-network stopped at listing: {e}; {MAY_HAVE}"))?;
     if !answered || !answer["done"].is_object() {
+        let lost = if answer.is_null() {
+            format!("; {MAY_HAVE}")
+        } else {
+            String::new()
+        };
         return Err(format!(
-            "add-network stopped at listing: the listing of {} wasn't carried out: {answer} {said}",
+            "add-network stopped at listing: the listing of {} wasn't carried out: {answer} {said}{lost}",
             listing["network"]
         ));
     }

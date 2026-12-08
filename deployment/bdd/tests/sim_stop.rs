@@ -37,6 +37,24 @@ fn core_host_stopped_by_term_starts_again_holding_nothing_and_by_kill_holds_unti
         deployment.transport_listens(),
         "the core host didn't come back"
     );
+    // Held: an order is told no route right now until the operator confirms (#604's review).
+    let session = reserve.customer("open_session", &reserve.session("session-stop-held"));
+    assert_eq!(session.0, 200, "{session:?}");
+    let opened = reserve.customer(
+        "open",
+        &reserve.order("client-order-stop-held", "session-stop-held", "100000"),
+    );
+    assert_eq!(opened.0, 200, "{opened:?}");
+    let order = opened.1["order"].as_str().expect("an order").to_owned();
+    let held = reserve.customer("quote", &serde_json::json!({ "order": order }));
+    assert_eq!(
+        (
+            held.1["status"]["status"].as_str(),
+            held.1["status"]["class"].as_str()
+        ),
+        (Some("cant_proceed"), Some("no_route_right_now")),
+        "after a KILL the reserve's release is held: {held:?}"
+    );
     let confirmed = reserve.confirm(&["1.0.0"]);
     assert!(
         confirmed["done"].is_object() || confirmed["done"].is_string(),

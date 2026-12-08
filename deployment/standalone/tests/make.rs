@@ -460,6 +460,43 @@ fn add_network_stopped_after_its_files_were_written_puts_them_back() {
     rutent_standalone::network_add::prepare(&run, &entry).expect("the same entry, again");
 }
 
+/// `prepare` that writes the reader's seed and then can't write the reader host's configuration puts the seeds back:
+/// it leaves nothing half-written (#603's review, Low (b)).
+// verifies: REQ-CAT-22
+#[test]
+fn prepare_that_cannot_write_the_configuration_puts_the_seeds_back() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = made("add-network-half", None, None);
+    let run = Run::at(&dir).expect("the run");
+    let entry = dir.join("entry.json");
+    std::fs::write(
+        &entry,
+        serde_json::json!({
+            "name": "added-reader",
+            "network": "added-net",
+            "version": "0.1.0",
+            "identity": { "kind": "chain_id", "id": "4242" },
+            "trust": { "rule": "rpc_pool", "quorum": 1, "endpoints": ["https://rpc.added.example"] },
+            "program": "/bin/rutent-evm-reader",
+            "args": [],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let config_path = dir.join("reader-host.json");
+    let seeds_path = dir.join("secrets/reader-seeds.json");
+    let config = std::fs::read(&config_path).unwrap();
+    let seeds = std::fs::read(&seeds_path).ok();
+    // The configuration can be read, not written.
+    std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let refused = rutent_standalone::network_add::prepare(&run, &entry);
+    std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let refused = refused.expect_err("a configuration that can't be written");
+    assert!(refused.contains("seeds put back"), "{refused}");
+    assert_eq!(std::fs::read(&config_path).unwrap(), config);
+    assert_eq!(std::fs::read(&seeds_path).ok(), seeds);
+}
+
 /// A run made with a network list configures exactly the readers its networks name and writes exactly its listings, one for
 /// each network (`T-030-11`, `REQ-CAT-22`); a network whose reader the run has no program for refuses the make; a run made
 /// with no list writes none.
