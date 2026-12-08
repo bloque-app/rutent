@@ -148,6 +148,8 @@ impl Settings {
     ///
     /// - A production deployment's providers each run in a cgroup of their own: `cgroup` is `"none"` only in a
     ///   development or a test deployment's settings.
+    /// - A production deployment's providers' state, where the settings name a journal, is a production set
+    ///   (`platform.state.profile`): a `standalone` or `test` set allows a set of one, which is no majority.
     /// - Outside a development deployment, the settings name the deployments this one is held apart from
     ///   (`REQ-PRT-1`): an empty list skips the check that its name and keys differ from theirs.
     pub(crate) fn check_fails_closed(&self) -> Result<(), SettingsError> {
@@ -161,6 +163,17 @@ impl Settings {
         if kind.is_production() && self.platform.profile == rutent_prov::profile::Profile::Test {
             return refused(
                 "a production deployment runs under the production profile: platform.profile is not the test profile, which turns the test powers on",
+            );
+        }
+        if kind.is_production()
+            && self
+                .platform
+                .state
+                .as_ref()
+                .is_some_and(|state| state.profile != StateProfile::Production)
+        {
+            return refused(
+                "a production deployment keeps its providers' state in a production set: platform.state.profile is production, so a set of one is never taken for a majority",
             );
         }
         if kind != Kind::Development && self.deployment.apart_from.is_empty() {
