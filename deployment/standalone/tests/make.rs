@@ -367,7 +367,18 @@ fn a_network_added_after_the_first_start_gets_its_reader_and_seed_and_a_listing(
     let digest = listing["listing"]["reader"]["ca"]["value"]
         .as_str()
         .unwrap();
-    assert_eq!(digest.len(), 64);
+    // The CA the reader's leaf chains to: the SHA-256 of the run's root certificate's DER, in lower-case hex.
+    let root = {
+        use rustls::pki_types::CertificateDer;
+        use rustls::pki_types::pem::PemObject as _;
+        CertificateDer::from_pem_file(dir.join("ca/root.pem")).expect("the run's root")
+    };
+    let expected: String = ring::digest::digest(&ring::digest::SHA256, root.as_ref())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(digest, expected, "the listing's CA isn't the run's root");
     assert!(
         !listing.to_string().contains(&seed),
         "the listing holds the seed"
@@ -409,6 +420,44 @@ fn a_network_added_after_the_first_start_gets_its_reader_and_seed_and_a_listing(
         std::fs::read(dir.join("reader-host.json")).unwrap(),
         config_before
     );
+}
+
+/// `add-network` on a run whose key store doesn't answer stops after the reader's entry and seed were written, and puts
+/// both files back as they were, so the same entry can be added once the cause is fixed (`PROV-ADMIT` (2), #603's
+/// review). The failure names the step it stopped at, and says what was rolled back.
+// verifies: REQ-CAT-22
+#[test]
+fn add_network_stopped_after_its_files_were_written_puts_them_back() {
+    let dir = made("add-network-back", None, None);
+    let run = Run::at(&dir).expect("the run");
+    let entry = dir.join("entry.json");
+    std::fs::write(
+        &entry,
+        serde_json::json!({
+            "name": "added-reader",
+            "network": "added-net",
+            "version": "0.1.0",
+            "identity": { "kind": "chain_id", "id": "4242" },
+            "trust": { "rule": "rpc_pool", "quorum": 1, "endpoints": ["https://rpc.added.example"] },
+            "program": "/bin/rutent-evm-reader",
+            "args": [],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let config = std::fs::read(dir.join("reader-host.json")).unwrap();
+    let seeds_path = dir.join("secrets/reader-seeds.json");
+    let seeds = std::fs::read(&seeds_path).ok();
+    // The run was made, never started: its key store doesn't answer.
+    let refused = rutent_standalone::network_add::add_network(&run, &entry)
+        .expect_err("no key store answers");
+    assert!(refused.contains("stopped at key store"), "{refused}");
+    assert!(refused.contains("rolled back"), "{refused}");
+    assert_eq!(std::fs::read(dir.join("reader-host.json")).unwrap(), config);
+    assert_eq!(std::fs::read(&seeds_path).ok(), seeds);
+    assert!(!dir.join("networks.added").exists());
+    // Nothing of it stays: the same entry is prepared again.
+    rutent_standalone::network_add::prepare(&run, &entry).expect("the same entry, again");
 }
 
 /// A run made with a network list configures exactly the readers its networks name and writes exactly its listings, one for
