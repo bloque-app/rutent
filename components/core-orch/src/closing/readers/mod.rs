@@ -229,6 +229,9 @@ pub struct Readers {
     /// The local address each recent link to a reader host left from, for the deployment to record (`T-030-07` (2)),
     /// at most [`LINK_SOURCES`].
     sources: RefCell<VecDeque<SocketAddr>>,
+    /// Whether the last question Core put to each network's reader was answered readable, for the host's metrics
+    /// (`LAUNCH-ALARMS` (b)). A network whose reader was never asked has no entry.
+    last: RefCell<BTreeMap<String, bool>>,
 }
 
 /// How long the re-check waits after a network's first failed attempt, in seconds; each failure after doubles the wait
@@ -287,6 +290,7 @@ impl Readers {
             clock,
             put: RefCell::new(VecDeque::new()),
             sources: RefCell::new(VecDeque::new()),
+            last: RefCell::new(BTreeMap::new()),
             raised: Raised::default(),
             retry: BTreeMap::new(),
             pending_started: BTreeSet::new(),
@@ -812,7 +816,18 @@ impl Readers {
         if self.standing.contains_key(network) {
             return Err(Unreadable::NotStarted);
         }
-        self.ask_listed(network, listing, asked, clock)
+        let result = self.ask_listed(network, listing, asked, clock);
+        self.last
+            .borrow_mut()
+            .insert(network.to_owned(), result.is_ok());
+        result
+    }
+
+    /// Whether the last question put to each network's reader was answered readable. A reader that is down, or an
+    /// RPC pool that lacks its quorum (every endpoint of the pool must agree since the quorum equals its size), reads
+    /// as `false` until a question is answered again. A network not asked yet is absent.
+    pub fn last_answers(&self) -> BTreeMap<String, bool> {
+        self.last.borrow().clone()
     }
 
     fn ask_listed(

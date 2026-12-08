@@ -62,6 +62,9 @@ pub struct Snapshot {
     pub evidence_refused_erasures: usize,
     /// Erasures carried out that the log hadn't settled.
     pub evidence_unsettled_erasures: usize,
+    /// Whether the last question Core put to each network's reader was answered readable. A network not asked yet is
+    /// left out.
+    pub reader_last_readable: std::collections::BTreeMap<String, bool>,
     /// When the snapshot was taken, in seconds since the epoch. A monitor alerts on a file that stops advancing: a tick
     /// that hangs holds the thread that writes it.
     pub written_at: u64,
@@ -77,7 +80,7 @@ pub struct Alert {
 }
 
 /// Every alert, in the order `operations/slos.md` lists them.
-pub const ALERTS: [Alert; 8] = [
+pub const ALERTS: [Alert; 9] = [
     Alert {
         name: "TickLate",
         says: "The last tick ran longer than its bound: check what the tick is waiting on.",
@@ -110,6 +113,10 @@ pub const ALERTS: [Alert; 8] = [
         name: "EvidenceFindings",
         says: "The evidence store reports a statement missing, an erasure it refused, or one the log hadn't settled: read the host's standard error at start for which.",
     },
+    Alert {
+        name: "ReaderUnreadable",
+        says: "The last question to a network's reader was unreadable: with each RPC pool's quorum equal to its size, one endpoint down stops that network, so check every endpoint of its pool first.",
+    },
 ];
 
 impl Snapshot {
@@ -128,6 +135,7 @@ impl Snapshot {
                 + self.evidence_refused_erasures
                 + self.evidence_unsettled_erasures
                 > 0,
+            self.reader_last_readable.values().any(|readable| !readable),
         ];
         ALERTS
             .iter()
@@ -236,6 +244,20 @@ impl Snapshot {
             ),
         ] {
             gauge(name, help, Some(value as f64));
+        }
+        if !self.reader_last_readable.is_empty() {
+            let _ = writeln!(
+                out,
+                "# HELP rutent_reader_last_answer_readable 1 where the last question to the network's reader was answered readable, 0 where it was unreadable."
+            );
+            let _ = writeln!(out, "# TYPE rutent_reader_last_answer_readable gauge");
+            for (network, readable) in &self.reader_last_readable {
+                let _ = writeln!(
+                    out,
+                    "rutent_reader_last_answer_readable{{network=\"{network}\"}} {}",
+                    u8::from(*readable)
+                );
+            }
         }
         if !self.reader_recheck_attempts.is_empty() {
             let _ = writeln!(

@@ -122,7 +122,8 @@ fn each_signal_the_host_keeps_crosses_its_own_alert() {
         (
             "ReaderUnreadable",
             Snapshot {
-                reader_last_readable: [("base".to_owned(), true), ("polygon".to_owned(), false)].into(),
+                reader_last_readable: [("base".to_owned(), true), ("polygon".to_owned(), false)]
+                    .into(),
                 ..healthy()
             },
         ),
@@ -808,7 +809,15 @@ fn each_readers_last_answer_is_a_gauge_per_network_and_only_an_unreadable_one_fi
         ..healthy()
     };
     assert!(names(&whole).is_empty());
-    assert!(whole.render().contains("rutent_reader_last_answer_readable{network=\"base\"} 1"));
+    assert!(
+        whole
+            .render()
+            .contains("rutent_reader_last_answer_readable{network=\"base\"} 1")
+    );
     // A reader not asked yet says nothing, never a zero that would read as down.
-    assert!(!healthy().render().contains("rutent_reader_last_answer_readable"));
+    assert!(
+        !healthy()
+            .render()
+            .contains("rutent_reader_last_answer_readable")
+    );
 }

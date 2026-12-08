@@ -1346,6 +1346,7 @@ impl CoreHost {
             test_profile: self.test_profile,
             cutover_reports_missed: self.report_watch.missed().len(),
             reader_recheck_attempts: self.reader_recheck_attempts.clone(),
+            reader_last_readable: self.readers.last_answers(),
             evidence_missing: self.bound.missing().len(),
             evidence_refused_erasures: self.bound.refused_erasures().len(),
             evidence_unsettled_erasures: self.bound.unsettled_erasures().len(),
