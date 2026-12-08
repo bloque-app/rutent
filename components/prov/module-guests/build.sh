@@ -7,7 +7,7 @@
 # It needs: cargo and rustc with the wasm32-unknown-unknown target (rustup), whose sysroot ships rust-lld; and a
 # clang that targets wasm32, from $CLANG, else Homebrew's LLVM on macOS, else `clang`. It downloads nothing beyond
 # the crates `Cargo.lock` pins. It runs on macOS (arm64) and Linux (x86_64). It writes `{language}-{category}-{part}.wasm`
-# `role-{category}-sandboxed.wasm` and the admission tests' `hostile-*.wasm` to the output directory, and `built` there when it is done.
+# `role-{category}-sandboxed.wasm`, `launch-stub-{part}.wasm` and the admission tests' `hostile-*.wasm` to the output directory, and `built` there when it is done.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -51,6 +51,14 @@ for category in "${categories[@]}"; do
         --target wasm32-unknown-unknown --features "$category"
     "$tool" componentize "$target/wasm32-unknown-unknown/release/rutent_wasm_role_standin.wasm" \
         "$out/role-$category-sandboxed.wasm"
+done
+
+say "building the launch stub on the outside-part runner"
+for part in "${parts[@]}"; do
+    cargo build --quiet --release --locked --manifest-path "$here/Cargo.toml" -p rutent-launch-stub \
+        --target wasm32-unknown-unknown --features "$part"
+    "$tool" componentize "$target/wasm32-unknown-unknown/release/rutent_launch_stub.wasm" \
+        "$out/launch-stub-$part.wasm"
 done
 
 say "building the C stand-ins"
