@@ -1,6 +1,7 @@
-//! A simulated provider joins the deployment over its transport (`T-030-02`, step 2): the operator grants the simulated
-//! reserve and takes its advertisement, admits its release and accepts it, as the core host's own `joined.rs` does in
-//! process. The reserve's statements are made and signed here with its own advertising key (`rutent_deployment_bdd::sim`).
+//! A simulated provider joins the deployment over its transport (`T-030-02`, step 2; `PROV-ADMIT` (3)): the operator
+//! grants the simulated reserve and takes its advertisement, admits its release and accepts it, as the core host's own
+//! `joined.rs` does in process, through `rutent-standalone join-provider` and the manifest `make` wrote for it, as any
+//! provider joins. Its statements are signed with its own advertising key by the supervisor, never by the harness.
 //!
 //! It runs after the other test files (`sim_join` sorts after `scenarios`), as it leaves a provider granted and a
 //! release accepted on the run, which `stores_scan` then searches. Fails without a run made with `--sim-guests`.
@@ -42,17 +43,23 @@ fn simulated_reserve_is_granted_admitted_and_accepted_over_the_transport_and_sur
         "the core host didn't start with the accounts"
     );
 
-    let (grant, advertised) = reserve.join();
-    assert!(grant["done"].is_object(), "the grant: {grant}");
-    assert!(
-        advertised["done"]["listed"].is_object(),
-        "the advertisement: {advertised}"
-    );
-    let admitted = reserve.admit("1.0.0");
-    assert!(admitted["done"].is_object(), "the admission: {admitted}");
     let before = acceptances(&deployment, "sim-reserve").len();
-    let accepted = reserve.accept("1.0.0");
-    assert!(accepted["done"].is_string(), "the acceptance: {accepted}");
+    let told = reserve.join();
+    assert!(told["grant"]["done"].is_object(), "the grant: {told}");
+    assert!(
+        told["advertise"]["done"]["listed"].is_object(),
+        "the advertisement: {told}"
+    );
+    assert_eq!(
+        told["evidence_floors"].as_array().map(Vec::len),
+        Some(2),
+        "an evidence floor on each of its two tuples: {told}"
+    );
+    assert!(
+        told["admit_release"]["done"].is_object(),
+        "the admission: {told}"
+    );
+    assert!(told["accept"]["done"].is_string(), "the acceptance: {told}");
     let held = acceptances(&deployment, "sim-reserve");
     assert!(
         held.len() > before,

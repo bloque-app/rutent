@@ -1,6 +1,7 @@
 //! A launch provider's stub joins the deployment over its transport and runs through the outside-part runner (`D-M1`'s
 //! checkpoint): the operator grants it, takes its advertisement, admits its release (declared at module-interface
-//! 7.0.0) through the catalogue and accepts it, as the simulated reserve joins in `sim_join`. Then Core's check of its
+//! 7.0.0) through the catalogue and accepts it, through `rutent-standalone join-provider` as any provider joins
+//! (`PROV-ADMIT` (3)). Then Core's check of its
 //! holding account asks its module for the balance; its sandboxed part asks its outside part, built on `rutent-outside`,
 //! and the outside part makes its one outbound call through the core host's egress to the destination its declaration
 //! names. Under the run's test profile that name reaches the server this test holds on loopback, with a leaf the run's
@@ -147,16 +148,17 @@ fn launch_stub_joins_over_the_transport_and_its_balance_comes_through_the_runner
         "the core host didn't start with the accounts"
     );
 
-    let (grant, advertised) = stub.join();
-    assert!(grant["done"].is_object(), "the grant: {grant}");
+    let told = stub.join();
+    assert!(told["grant"]["done"].is_object(), "the grant: {told}");
     assert!(
-        advertised["done"]["listed"].is_object(),
-        "the advertisement: {advertised}"
+        told["advertise"]["done"]["listed"].is_object(),
+        "the advertisement: {told}"
     );
-    let admitted = stub.admit("1.0.0");
-    assert!(admitted["done"].is_object(), "the admission: {admitted}");
-    let accepted = stub.accept("1.0.0");
-    assert!(accepted["done"].is_string(), "the acceptance: {accepted}");
+    assert!(
+        told["admit_release"]["done"].is_object(),
+        "the admission: {told}"
+    );
+    assert!(told["accept"]["done"].is_string(), "the acceptance: {told}");
 
     // Core checks the holding accounts every five seconds while this test waits, and hourly again after.
     let permission = deployment.grant_the_trail();

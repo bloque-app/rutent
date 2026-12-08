@@ -245,6 +245,63 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
     assert!(!plain.join("secrets/sim-providers.json").exists());
 }
 
+/// A run made with `--sim-guests DIR` writes each simulated provider's manifest beside its advertising key's file
+/// (`PROV-ADMIT` (3)), for `join-provider` to join it as it joins any provider: the key's file the owner's alone and
+/// holding the provider's seed, the manifest naming no seed, its declaration the statement key the harness is handed,
+/// its binaries in the guests' directory, and an evidence floor on each of its tuples.
+// verifies: REQ-OPS-4, REQ-MDL-8
+#[test]
+fn make_with_sim_guests_writes_each_providers_manifest_for_join_provider() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let json = |path: &Path| -> Value {
+        serde_json::from_slice(&std::fs::read(path).expect("the file")).expect("JSON")
+    };
+    let joined = made("sim-manifests", None, Some("/guests"));
+    let harness = json(&joined.join("harness.json"));
+    let seeds = json(&joined.join("secrets/sim-providers.json"));
+    for (provider, floors, sandboxed) in [
+        ("sim-reserve", 2, "/guests/sim-reserve-sandboxed.wasm"),
+        (
+            "sim-join-exchange",
+            1,
+            "/guests/sim-exchange-sandboxed.wasm",
+        ),
+        ("launch-stub", 2, "/guests/launch-stub-sandboxed.wasm"),
+    ] {
+        let named = &harness["sim_providers"]["providers"][provider];
+        let path = PathBuf::from(named["manifest"].as_str().expect("a manifest"));
+        assert_eq!(path, joined.join(format!("providers/{provider}.json")));
+        let text = std::fs::read_to_string(&path).expect("the manifest");
+        let seed = seeds[provider]["advertising"].as_str().expect("a seed");
+        assert!(!text.contains(seed), "{provider}'s manifest holds its seed");
+        let manifest = rutent_standalone::provider::Manifest::read(&path).expect("a manifest");
+        assert_eq!(manifest.provider, provider);
+        assert_eq!(manifest.version(), "1.0.0");
+        assert_eq!(
+            manifest.statement_key(),
+            named["statement_key"].as_str().unwrap()
+        );
+        assert_eq!(manifest.evidence_floors.len(), floors, "{provider}");
+        assert_eq!(manifest.terms.as_ref().unwrap()["provider"], provider);
+        let raw = json(&path);
+        assert_eq!(raw["parts"]["sandboxed"], sandboxed);
+        let key = PathBuf::from(raw["advertising_key"].as_str().expect("a key's file"));
+        assert_eq!(
+            key,
+            joined.join(format!("secrets/providers/{provider}.advertising"))
+        );
+        assert_eq!(
+            std::fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::read_to_string(&key).unwrap(), seed);
+        let key = manifest.advertising_key().expect("the key reads");
+        assert!(!format!("{key:?}").contains(seed));
+    }
+    let plain = made("no-sim-manifests", None, None);
+    assert!(!plain.join("providers").exists());
+}
+
 /// A run made with a network list configures exactly the readers its networks name and writes exactly its listings, one for
 /// each network (`T-030-11`, `REQ-CAT-22`); a network whose reader the run has no program for refuses the make; a run made
 /// with no list writes none.
