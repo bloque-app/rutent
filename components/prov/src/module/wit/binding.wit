@@ -61,7 +61,9 @@ interface state {
     get: func(key: string) -> option<entry>;
     /// A conditional write, never a blind put: `expected` is the version the entry must hold now, `none` meaning
     /// the key must not exist yet. Durable before it returns: committed to the store, not buffered. Returns the
-    /// version the write made. The outside part's own provider only (`DEC-9`).
+    /// version the write made. The outside part's own provider only (`DEC-9`). Each write, refused ones too, is in
+    /// the operation's outbound call records: the next one, or the last one for a write after the last call; an
+    /// operation that makes no outbound call records none of its writes.
     write: func(key: string, value: string, expected: option<u64>) -> result<u64, write-error>;
 }
 

@@ -285,9 +285,12 @@ struct Context {
     /// a failure is never given as a reason that says nothing took effect (`PlatformRefusal::OutcomeUnknown`,
     /// `REQ-ORD-1`).
     passed_out: bool,
-    /// The state writes this operation made since its last outbound call, as its next call's record keeps them
-    /// (`T-031-11`).
+    /// The state writes this operation made since its last outbound call record, as its next call's record keeps them
+    /// (`T-031-11`). A call that writes no record leaves them here for the next one.
     written: Vec<StateWriteRecord>,
+    /// Where this operation's last outbound call record is in the records not yet taken: the writes it makes after
+    /// its last call are put on that record when it ends (`T-031-11`).
+    last_record: Option<usize>,
 }
 
 /// What the binding measured, for `B-06`.
@@ -468,9 +471,21 @@ pub trait World {
         request: egress::Request,
         log: &mut Vec<OutboundCallRecord>,
     ) -> Outcome {
-        let served = Served(RefCell::new(self));
-        Egress::new(&served, &served).send(call, endpoint, request, log)
+        send_through_egress(self, call, endpoint, request, log)
     }
+}
+
+/// [`World::send`]'s default: one outbound call through [`Egress`] over `world`'s [`World::route`] and
+/// [`World::deliver`], its record written to `log`. A world that wraps the default calls it.
+pub fn send_through_egress<W: World + ?Sized>(
+    world: &mut W,
+    call: &Call<'_>,
+    endpoint: egress::Endpoint,
+    request: egress::Request,
+    log: &mut Vec<OutboundCallRecord>,
+) -> Outcome {
+    let served = Served(RefCell::new(world));
+    Egress::new(&served, &served).send(call, endpoint, request, log)
 }
 
 /// Why a world's clock gives no time a record can hold.
@@ -2045,16 +2060,9 @@ impl<W: World> Platform<W> {
         // The call passed something out if a hop of its record connected, so a destination was sent the request.
         // A call refused, or one whose name never resolved or whose dial connected to nothing, sent nothing. A world
         // that wrote no record is judged by the outcome alone.
-        // The state writes made since the operation's last call are the new record's (`T-031-11`).
-        let wrote = self
-            .stack
-            .last_mut()
-            .map(|context| std::mem::take(&mut context.written))
-            .unwrap_or_default();
-        let from = written.min(self.events.records.len());
-        if let Some(record) = self.events.records[from..].last_mut() {
-            record.state_writes = wrote;
-        }
+        // The state writes made since the operation's last record are the new record's, if the call wrote one
+        // (`T-031-11`); if it wrote none they wait for the next.
+        self.attach_writes(written);
         let records = &self.events.records[written.min(self.events.records.len())..];
         let sent = if records.is_empty() {
             !matches!(outcome, Outcome::Refused(_) | Outcome::Unreachable)
@@ -2164,6 +2172,21 @@ impl<W: World> Platform<W> {
     ///
     /// A world whose clock gives no time leaves the call unrecorded rather than dated with a made-up time
     /// (`REQ-AUD-1`): the call was refused before anything of it was sent, so no call goes unrecorded (`REQ-MDL-8`).
+    /// Hands the operation's pending state writes to the outbound call record made since `from`, the newest one, and
+    /// remembers where it is; where none was made, the writes stay pending (`T-031-11`).
+    fn attach_writes(&mut self, from: usize) {
+        let made = self.events.records.len();
+        if made <= from {
+            return;
+        }
+        let Some(context) = self.stack.last_mut() else {
+            return;
+        };
+        let wrote = std::mem::take(&mut context.written);
+        context.last_record = Some(made - 1);
+        self.events.records[made - 1].state_writes.extend(wrote);
+    }
+
     fn record_refused_call(&mut self, scheme: &str, host: &str, port: u16, reason: RefusalReason) {
         let context = self.stack.last().expect("a context");
         let Some(operation) = context.serving.as_ref().map(|s| s.operation.clone()) else {
@@ -2190,6 +2213,7 @@ impl<W: World> Platform<W> {
         let Ok(started_at) = self.world.now() else {
             return;
         };
+        let from = self.events.records.len();
         self.events.records.push(OutboundCallRecord {
             transaction,
             provider,
@@ -2208,6 +2232,7 @@ impl<W: World> Platform<W> {
             response: None,
             state_writes: Vec::new(),
         });
+        self.attach_writes(from);
     }
 
     /// The cross-module router: a call is made only if the caller's running declaration declares the callee and
@@ -2455,6 +2480,7 @@ impl<W: World> Platform<W> {
             limited: None,
             passed_out: false,
             written: Vec::new(),
+            last_record: None,
         });
         let mut outcome = Err(PlatformRefusal::Unavailable);
         let mut alive = process
@@ -2507,7 +2533,16 @@ impl<W: World> Platform<W> {
         if ran {
             *self.runs.entry(ran_as).or_default() += 1;
         }
-        let context = self.stack.pop();
+        let mut context = self.stack.pop();
+        // The writes made after the operation's last outbound call go on that call's record, so a module that sends,
+        // then records what happened, leaves its record in the log (`T-031-11`). An operation that made no call keeps
+        // no record of its writes: the contract says so (module-interface's `state_writes`).
+        if let Some(c) = context.as_mut()
+            && !c.written.is_empty()
+            && let Some(record) = c.last_record.and_then(|i| self.events.records.get_mut(i))
+        {
+            record.state_writes.append(&mut c.written);
+        }
         // However the operation ended, nothing of it stays in flight in the world.
         if let Some(caller) = &caller {
             self.world.end_operation(caller);

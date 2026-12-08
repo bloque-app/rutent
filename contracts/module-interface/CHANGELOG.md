@@ -16,7 +16,8 @@
   gains `outcome`: `conflict`, `over_bound`, `unavailable` or `unknown`, each the reason a write didn't land (absent for
   one that did, so every entry written before is still valid), and its `version` may be `0` for a write that made none
   or whose result isn't known. Every write the module makes is in the next outbound call record, not only the ones
-  that landed. `validate_record` refuses a write whose version doesn't fit its outcome (`StateWriteVersion`: landed 1 or more, any other 0); two invalid fixtures. Ignorable: yes. (DEC-4, REQ-MDL-7, T-031-11)
+  that landed; a write made after the operation's last call is in that last call's record, and a call that leaves no
+  record passes its writes on to the next. An operation that makes no outbound call keeps no record of its writes. `validate_record` refuses a write whose version doesn't fit its outcome (`StateWriteVersion`: landed 1 or more, any other 0); two invalid fixtures. Ignorable: yes. (DEC-4, REQ-MDL-7, T-031-11)
 
 ## 6.0.0
 - Breaking, forced by provider-role 5.0.0 / reader 2.0.0 (`T-031-09`; the contract guard's major rule; the milestone

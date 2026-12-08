@@ -24,10 +24,17 @@ hold it: 2 of 3 in production.
    journal appends a frame under the next term, naming who ran it, which a majority must confirm; the effect's result
    is `done`, or `failed` where the journal refused. Raise the term, never lower it.
 4. The old primary rejoins only as a replica. If it is still running, its next write is refused (a replica follows a
-   higher term) and it writes nothing more.
+   higher term) and it writes nothing more. **This holds only once each replica is on a host of its own.** The tests
+   show it over in-memory stores. Over files, the store takes an exclusive lock on its file, so a new primary can't
+   open a file the old one still holds: on one host the takeover waits for the old process to exit, and fencing never
+   comes into play. Whether that lock holds across hosts depends on how a replica's file is reached (a network mount
+   may not honour it, and then two writers could append to one file). That is an open question for the second host
+   (`T-034-01r` R-1), to be settled, with a test over files and the old primary alive, before a second host is
+   switched on. Production launches on one host.
 
 Drill: kill the primary; take over; show that no acknowledged write is lost and that the old primary's late write is
-refused.
+refused. Until replicas run on their own hosts, the drill shows the first half only: with the old process killed, its
+lock is released and the takeover opens the files.
 
 Cost: before each write the journal re-reads each replica's whole file to catch it up and to see a higher term, so a long journal makes writes slower; compaction is not built.
 

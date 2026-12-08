@@ -333,8 +333,10 @@ The platform's egress layer writes it, not the module, since the outside part is
 - the `hops`;
 - the `response`, when one came (`T-031-11`): the HTTP status, the body's size and its digest, never the body. The
   platform writes it before the module sees the answer;
-- the `state_writes` the module made during the call (`T-031-11`): each write's key digest, size and the version it
-  made, never a key or a value;
+- the `state_writes` the module's operation made since its previous record, and, on the operation's last record, those
+  it made after the call too, so a module that sends and then records what happened leaves that write in the log
+  (`T-031-11`): each write's key digest, size and the version it made, never a key or a value. An operation that makes
+  no outbound call keeps no record of its writes;
 - an `outcome`: `completed`, `failed` or `unknown` as the destination answered or didn't; `refused` with the
   reason, when the platform refused the call before anything of it was sent; or, since 4.0.0,
   `refused_after_delivery` with the reason, when the platform refused a hop after a destination was sent the
