@@ -337,7 +337,7 @@ pub trait World {
 
     /// Why the read [`World::state`] just answered `None` was a refusal rather than an absence, if it was: a fixed
     /// phrase. Asked once after each read, so a world keeps at most the last. None by default.
-    fn state_refusal(&mut self) -> Option<&'static str> {
+    fn state_refusal(&mut self) -> Option<rutent_contracts::core_internal::StateReadRefusal> {
         None
     }
 

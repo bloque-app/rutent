@@ -369,7 +369,7 @@ impl<S: Store, R: Store, Seed: StateStore> StateJournal<S, R, Seed> {
 }
 
 impl<S: Store, R: Store, Seed: StateStore> StateStore for StateJournal<S, R, Seed> {
-    fn refusal(&mut self) -> Option<&'static str> {
+    fn refusal(&mut self) -> Option<rutent_contracts::core_internal::StateReadRefusal> {
         self.seed.refusal()
     }
 
@@ -506,7 +506,7 @@ impl HostState {
 }
 
 impl StateStore for HostState {
-    fn refusal(&mut self) -> Option<&'static str> {
+    fn refusal(&mut self) -> Option<rutent_contracts::core_internal::StateReadRefusal> {
         match self {
             HostState::None(s) => s.refusal(),
             HostState::Journal(h) => h.journal.borrow_mut().refusal(),

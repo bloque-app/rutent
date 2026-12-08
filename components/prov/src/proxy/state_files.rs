@@ -32,6 +32,7 @@ use std::io::{self, Read as _};
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 
+use rutent_contracts::core_internal::StateReadRefusal;
 use serde::Deserialize;
 
 use super::world::StateStore;
@@ -93,9 +94,9 @@ pub struct FileState {
     max_file_bytes: u64,
     /// Each provider's directory, opened once, by its identifier.
     providers: BTreeMap<String, OwnedFd>,
-    /// Why the last read was refused, taken by [`StateStore::refusal`]: one phrase, never a list that grows with the
+    /// Why the last read was refused, taken by [`StateStore::refusal`]: one reason, never a list that grows with the
     /// keys a provider chooses.
-    refused: Option<&'static str>,
+    refused: Option<StateReadRefusal>,
 }
 
 impl FileState {
@@ -119,16 +120,16 @@ impl FileState {
         })
     }
 
-    fn refuse(&mut self, why: &'static str) -> Option<String> {
+    fn refuse(&mut self, why: StateReadRefusal) -> Option<String> {
         self.refused = Some(why);
         None
     }
 
     /// `provider`'s directory, opened the first time it is asked for and kept; none where it has no directory.
-    fn directory(&mut self, provider: &str) -> Result<Option<RawFd>, &'static str> {
+    fn directory(&mut self, provider: &str) -> Result<Option<RawFd>, StateReadRefusal> {
         if !self.providers.contains_key(provider) {
             if !nameable(provider) {
-                return Err("the provider's identifier is not a name");
+                return Err(StateReadRefusal::NotAName);
             }
             match open_at(
                 self.root.as_raw_fd(),
@@ -139,7 +140,7 @@ impl FileState {
                     self.providers.insert(provider.to_owned(), fd);
                 }
                 Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(None),
-                Err(_) => return Err("the provider's directory can't be opened"),
+                Err(_) => return Err(StateReadRefusal::Unreadable),
             }
         }
         Ok(self.providers.get(provider).map(|fd| fd.as_raw_fd()))
@@ -147,14 +148,14 @@ impl FileState {
 }
 
 impl StateStore for FileState {
-    fn refusal(&mut self) -> Option<&'static str> {
+    fn refusal(&mut self) -> Option<StateReadRefusal> {
         self.refused.take()
     }
 
     fn read(&mut self, provider: &str, key: &str) -> Option<String> {
         self.refused = None;
         if !nameable(key) {
-            return self.refuse("the key is not a name");
+            return self.refuse(StateReadRefusal::NotAName);
         }
         let directory = match self.directory(provider) {
             Ok(Some(directory)) => directory,
@@ -165,19 +166,19 @@ impl StateStore for FileState {
             Ok(file) => file,
             Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return None,
             Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
-                return self.refuse("the entry is a symlink");
+                return self.refuse(StateReadRefusal::Symlink);
             }
-            Err(_) => return self.refuse("the entry can't be opened"),
+            Err(_) => return self.refuse(StateReadRefusal::Unreadable),
         };
         let mut file = File::from(file);
         let Ok(meta) = file.metadata() else {
-            return self.refuse("the entry can't be inspected");
+            return self.refuse(StateReadRefusal::Unreadable);
         };
         if !meta.is_file() {
-            return self.refuse("the entry is not a regular file");
+            return self.refuse(StateReadRefusal::NotARegularFile);
         }
         if meta.len() > self.max_file_bytes {
-            return self.refuse("the file is past the size cap");
+            return self.refuse(StateReadRefusal::PastSizeCap);
         }
         let mut bytes = Vec::new();
         if (&mut file)
@@ -185,14 +186,14 @@ impl StateStore for FileState {
             .read_to_end(&mut bytes)
             .is_err()
         {
-            return self.refuse("the file can't be read");
+            return self.refuse(StateReadRefusal::Unreadable);
         }
         if bytes.len() as u64 > self.max_file_bytes {
-            return self.refuse("the file is past the size cap");
+            return self.refuse(StateReadRefusal::PastSizeCap);
         }
         match String::from_utf8(bytes) {
             Ok(text) => Some(text),
-            Err(_) => self.refuse("the file is not UTF-8"),
+            Err(_) => self.refuse(StateReadRefusal::NotText),
         }
     }
 }

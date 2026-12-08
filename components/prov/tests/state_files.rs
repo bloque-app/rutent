@@ -5,6 +5,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
+use rutent_contracts::core_internal::StateReadRefusal;
 use rutent_prov::proxy::{FileState, StateSettings, StateStore as _, escape};
 
 fn root(name: &str) -> PathBuf {
@@ -109,7 +110,7 @@ fn keys_that_climb_name_nothing_and_the_empty_key_and_dots_are_refused() {
     }
     for key in ["..", ".", ""] {
         assert_eq!(state.read("p", key), None);
-        assert_eq!(state.refusal(), Some("the key is not a name"), "{key:?}");
+        assert_eq!(state.refusal(), Some(StateReadRefusal::NotAName), "{key:?}");
     }
     assert_eq!(state.read("p", "k").as_deref(), Some("v"));
     for provider in ["", ".", ".."] {
@@ -138,12 +139,9 @@ fn a_symlink_planted_in_the_directory_is_refused_not_followed() {
         "a provider directory that is a symlink"
     );
     assert_eq!(state.read("p", "planted"), None);
-    assert_eq!(state.refusal(), Some("the entry is a symlink"));
+    assert_eq!(state.refusal(), Some(StateReadRefusal::Symlink));
     assert_eq!(state.read("q", "k"), None);
-    assert_eq!(
-        state.refusal(),
-        Some("the provider's directory can't be opened")
-    );
+    assert_eq!(state.refusal(), Some(StateReadRefusal::Unreadable));
     assert_eq!(state.read("p", "k").as_deref(), Some("v"));
 }
 
@@ -174,10 +172,10 @@ fn only_a_regular_file_within_the_cap_and_in_utf8_is_answered_and_never_truncate
         "a fifo neither blocks nor answers"
     );
     for (key, expected) in [
-        ("over", "the file is past the size cap"),
-        ("binary", "the file is not UTF-8"),
-        ("a-directory", "the entry is not a regular file"),
-        ("a-fifo", "the entry is not a regular file"),
+        ("over", StateReadRefusal::PastSizeCap),
+        ("binary", StateReadRefusal::NotText),
+        ("a-directory", StateReadRefusal::NotARegularFile),
+        ("a-fifo", StateReadRefusal::NotARegularFile),
     ] {
         assert_eq!(state.read("p", key), None);
         assert_eq!(state.refusal(), Some(expected), "{key}");

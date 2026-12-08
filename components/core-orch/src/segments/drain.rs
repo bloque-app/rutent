@@ -116,6 +116,7 @@ pub(super) fn of_events(events: &Events) -> Result<Vec<HandedOver>, Uncarried> {
                 what: "a state key",
             })?,
             found: read.found,
+            refused: read.refused,
         });
     }
     for hit in limits {
@@ -366,5 +367,45 @@ mod tests {
             items.as_slice(),
             [HandedOver::OperationUnanswered { .. }]
         ));
+    }
+
+    // verifies: REQ-MDL-8
+    #[test]
+    fn a_read_the_store_refused_is_carried_with_its_reason_and_a_missing_entry_with_none() {
+        use rutent_contracts::core_internal::StateReadRefusal;
+        use rutent_contracts::module_interface::PartName;
+        use rutent_prov::module::types::StateEvent;
+        let read = |key: &str, refused| StateEvent {
+            provider: "sim-reserve".to_owned(),
+            part: PartName::Outside,
+            transaction: "tx-1".to_owned(),
+            key: key.to_owned(),
+            found: false,
+            refused,
+        };
+        let events = Events {
+            state_reads: vec![
+                read("planted", Some(StateReadRefusal::Symlink)),
+                read("absent", None),
+            ],
+            ..Events::default()
+        };
+        let items = of_events(&events).expect("carried");
+        let refusals: Vec<_> = items
+            .iter()
+            .map(|item| match item {
+                HandedOver::StateRead { refused, found, .. } => (*found, *refused),
+                other => panic!("not a state read: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            refusals,
+            [(false, Some(StateReadRefusal::Symlink)), (false, None)],
+            "a planted symlink is its own evidence, never a plain missing entry"
+        );
+        // And the item is the contract's: it serialises with its reason, and a missing entry's with none.
+        let text = serde_json::to_string(&items).expect("JSON");
+        assert!(text.contains(r#""refused":"symlink""#), "{text}");
+        assert_eq!(text.matches("refused").count(), 1, "{text}");
     }
 }
