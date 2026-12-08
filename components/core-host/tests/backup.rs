@@ -167,8 +167,8 @@ fn backup_runs_at_least_every_fifteen_minutes_and_a_late_one_raises_a_signal() {
     backups.take(&mut *stm).expect("taken");
     assert!(!clock.raised(), "a backup completed: the signal ends");
     assert!(
-        !clock.late(started),
-        "and it is not late from the moment it began"
+        !clock.late(started + Duration::from_millis(100)),
+        "and it is not late a window past its start (red if the backup never marks itself completed)"
     );
 }
 
