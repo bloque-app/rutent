@@ -188,7 +188,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     // The launch stub's destination's leaf (`D-M1`), on a run that lets the simulated providers join: the harness serves
     // it on loopback, and the core host's egress verifies it against the run's root, its `egress_roots`.
     if plan.sim_guests.is_some() {
-        let leaf = ca::leaf(&intermediate, &[LAUNCH_ORIGIN_HOST], &[])?;
+        let leaf = ca::leaf(&intermediate, &[LAUNCH_ORIGIN_HOST], &[], ServerAuth)?;
         write(
             &run.path("certs/launch-origin.pem"),
             ca::chain(&leaf, &intermediate),
