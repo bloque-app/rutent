@@ -752,7 +752,6 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         }
         harness["sim_providers"] = json!({
             "guests": guests,
-            "seeds": at("secrets/sim-providers.json"),
             "providers": providers,
             // Where the harness serves the launch stub's destination, and the leaf it serves (`D-M1`).
             "launch_origin": {

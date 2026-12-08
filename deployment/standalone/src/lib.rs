@@ -215,19 +215,75 @@ pub fn operator_call(
     let out = child
         .wait_with_output()
         .map_err(|e| failed("rutent-core-call", e))?;
-    written.map_err(|e| failed("rutent-core-call's standard input", e))?;
+    // A client that ended before reading its whole body closed the pipe: what it said and how it ended are the error,
+    // not the pipe.
+    match written {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+            return Err(failed("rutent-core-call's standard input", e));
+        }
+        _ => {}
+    }
+    let mut said = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    if !out.status.success() {
+        said = format!("rutent-core-call ended {}: {said}", out.status);
+    }
     Ok((
         out.status.success(),
         serde_json::from_slice(&out.stdout).unwrap_or(Value::Null),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
+        said,
     ))
 }
 
+/// A step of [`join_provider`], in its order: where a join stopped part-way is finished from (`--from`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum JoinStep {
+    /// `grant`.
+    Grant,
+    /// `advertise`.
+    Advertise,
+    /// Each evidence floor's `set_setting`.
+    Floors,
+    /// `admit_release`.
+    Admit,
+    /// `change_release` (accept).
+    Accept,
+}
+
+impl JoinStep {
+    /// The step `name` names on the command line: `grant`, `advertise`, `floors`, `admit` or `accept`.
+    pub fn named(name: &str) -> Option<JoinStep> {
+        Some(match name {
+            "grant" => JoinStep::Grant,
+            "advertise" => JoinStep::Advertise,
+            "floors" => JoinStep::Floors,
+            "admit" => JoinStep::Admit,
+            "accept" => JoinStep::Accept,
+            _ => return None,
+        })
+    }
+
+    /// Its name, as each line of a join's output and a failure name it.
+    pub fn name(self) -> &'static str {
+        match self {
+            JoinStep::Grant => "grant",
+            JoinStep::Advertise => "advertise",
+            JoinStep::Floors => "floors",
+            JoinStep::Admit => "admit",
+            JoinStep::Accept => "accept",
+        }
+    }
+}
+
 /// Joins the provider `manifest` names to the run (`PROV-ADMIT` (2)), through Core's transport as the operator, as the
-/// harness's `sim.rs` joins a simulated provider but for any provider: its statements signed with its advertising key
+/// harness's `sim.rs` joined a simulated provider but for any provider: its statements signed with its advertising key
 /// ([`provider`]); it granted, under the manifest's terms; its advertisement taken, made after the grant's effect; the
 /// evidence floor set on each tuple the manifest names; its release admitted; and that release accepted under its
-/// statement key. What Core answered each step, by its call.
+/// statement key. Each step's answer is handed to `told` as Core gives it, before the next step is sent, so a join that
+/// stops part-way has said what is already in force.
+///
+/// It starts at `from`: a join stopped part-way is finished by running it again from the step that failed (`--from`),
+/// as Core refuses a second grant or a second admission of one version. Nothing tracks where a join stopped: the
+/// operator says where to start.
 ///
 /// The run's settings must let the operator grant, accept a module and set an evidence floor (`make --sim-guests`'s), and
 /// hold the provider's publisher's account at each private node it declares (as `register-sim-providers` does for the
@@ -235,53 +291,92 @@ pub fn operator_call(
 ///
 /// # Errors
 ///
-/// Where the manifest or its key can't be read, or Core didn't carry out a step: the first such step, and its answer.
-pub fn join_provider(run: &Run, manifest: &Path) -> Result<Value, Failed> {
+/// Where the manifest or its key can't be read, or Core didn't carry out a step: the step, and Core's answer or the
+/// client's own error.
+pub fn join_provider(
+    run: &Run,
+    manifest: &Path,
+    from: JoinStep,
+    mut told: impl FnMut(JoinStep, &Value),
+) -> Result<(), Failed> {
     use provider::Body;
     let plan = run.plan()?;
     let manifest = provider::Manifest::read(manifest)?;
     let key = manifest.advertising_key()?;
     let context = provider::Context::read(&run.path("harness.json"))?;
-    let done = |call: &str, body: &Value| -> Result<Value, Failed> {
+    // What carried out means, by step: an object (the effect and its result) for each call but the acceptance, which
+    // answers the change's text.
+    let done = |step: JoinStep, call: &str, body: &Value| -> Result<Value, Failed> {
         let (answered, answer, said) = operator_call(run, &plan, call, body)?;
-        if !answered || answer.get("done").is_none() {
+        let carried_out = match step {
+            JoinStep::Accept => answer["done"].as_str().is_some_and(|d| !d.is_empty()),
+            _ => answer["done"].is_object(),
+        };
+        if !answered || !carried_out {
             return Err(format!(
-                "{}'s {call} wasn't carried out: {answer} {said}",
-                manifest.provider
+                "{}'s join stopped at {} ({call}): {answer} {said}",
+                manifest.provider,
+                step.name()
             ));
         }
         Ok(answer)
     };
-    let send = |which: Body| {
-        done(
-            which.call(),
-            &provider::body(which, &manifest, &context, &key, which.ahead())?,
-        )
+    // A body that can't be made (a binary that can't be read) stops the join at its step, as Core's refusal does.
+    let body = |step: JoinStep, which: Body| {
+        provider::body(which, &manifest, &context, &key, which.ahead()).map_err(|e| {
+            format!(
+                "{}'s join stopped at {}: {e}",
+                manifest.provider,
+                step.name()
+            )
+        })
     };
-    let grant = send(Body::Grant)?;
-    // A provider's first advertisement is accepted only made after its grant's effect, dated at the next whole second.
-    std::thread::sleep(Duration::from_millis(1_100));
-    let advertise = send(Body::Advertise)?;
-    let mut floors = Vec::new();
-    for floor in &manifest.evidence_floors {
-        let mut setting = floor.clone();
-        setting["setting"] = json!("evidence_floor");
-        floors.push(done(
-            "set_setting",
-            &json!({ "role": "operator", "setting": setting }),
-        )?);
+    if from <= JoinStep::Grant {
+        let answer = done(
+            JoinStep::Grant,
+            "grant",
+            &body(JoinStep::Grant, Body::Grant)?,
+        )?;
+        told(JoinStep::Grant, &answer);
+        // A provider's first advertisement is accepted only made after its grant's effect, dated at the next whole
+        // second.
+        std::thread::sleep(Duration::from_millis(1_100));
     }
-    let admit_release = send(Body::AdmitRelease)?;
-    let accept = send(Body::Accept)?;
-    Ok(json!({
-        "provider": manifest.provider,
-        "version": manifest.version(),
-        "grant": grant,
-        "advertise": advertise,
-        "evidence_floors": floors,
-        "admit_release": admit_release,
-        "accept": accept,
-    }))
+    if from <= JoinStep::Advertise {
+        let answer = done(
+            JoinStep::Advertise,
+            "advertise",
+            &body(JoinStep::Advertise, Body::Advertise)?,
+        )?;
+        told(JoinStep::Advertise, &answer);
+    }
+    if from <= JoinStep::Floors {
+        for floor in &manifest.evidence_floors {
+            let mut setting = floor.clone();
+            setting["setting"] = json!("evidence_floor");
+            let answer = done(
+                JoinStep::Floors,
+                "set_setting",
+                &json!({ "role": "operator", "setting": setting }),
+            )?;
+            told(JoinStep::Floors, &answer);
+        }
+    }
+    if from <= JoinStep::Admit {
+        let answer = done(
+            JoinStep::Admit,
+            "admit_release",
+            &body(JoinStep::Admit, Body::AdmitRelease)?,
+        )?;
+        told(JoinStep::Admit, &answer);
+    }
+    let accepted = done(
+        JoinStep::Accept,
+        "change_release",
+        &provider::acceptance(&manifest),
+    )?;
+    told(JoinStep::Accept, &accepted);
+    Ok(())
 }
 
 /// Sends `signal` to process `name`; a signal that ends it is waited out. The key store's container is stopped,

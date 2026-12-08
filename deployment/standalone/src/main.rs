@@ -33,12 +33,13 @@
 //! rutent-standalone reader-host-cert RUN first|next|other-ca
 //! rutent-standalone reader-link-handshake RUN none|stranger|operator|core
 //! rutent-standalone register-sim-providers RUN
-//! rutent-standalone join-provider RUN MANIFEST
+//! rutent-standalone join-provider RUN MANIFEST [--from grant|advertise|floors|admit|accept]
 //! rutent-standalone add-network RUN READER-ENTRY
 //! ```
 //!
 //! It exits 0 once done, 1 where what it was asked failed (and says why on its standard error), and 2 on a usage
-//! error. `status`, `processes`, `digest`, `join-provider` and `add-network` print JSON.
+//! error. `status`, `processes`, `digest` and `add-network` print JSON; `join-provider` prints a JSON line
+//! for each step as Core carries it out (`{"step": ..., "answer": ...}`).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -149,9 +150,12 @@ fn main() -> ExitCode {
             rutent_standalone::network_add::add_network(&run, std::path::Path::new(entry))
                 .map(|told| println!("{told}"))
         }
-        ("join-provider", [manifest]) => {
-            rutent_standalone::join_provider(&run, std::path::Path::new(manifest))
-                .map(|told| println!("{told}"))
+        ("join-provider", [manifest]) => join(&run, manifest, rutent_standalone::JoinStep::Grant),
+        ("join-provider", [manifest, flag, step]) if flag == "--from" => {
+            match rutent_standalone::JoinStep::named(step) {
+                Some(from) => join(&run, manifest, from),
+                None => return usage(),
+            }
         }
         _ => return usage(),
     };
@@ -162,6 +166,16 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `join-provider`: one JSON line on the standard output for each step Core carried out, as it is carried out.
+fn join(run: &Run, manifest: &str, from: rutent_standalone::JoinStep) -> Result<(), Failed> {
+    rutent_standalone::join_provider(run, std::path::Path::new(manifest), from, |step, answer| {
+        println!(
+            "{}",
+            serde_json::json!({ "step": step.name(), "answer": answer })
+        );
+    })
 }
 
 fn usage() -> ExitCode {
