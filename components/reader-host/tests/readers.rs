@@ -1021,3 +1021,32 @@ fn host_does_not_wait_for_a_reader_that_exits_on_the_stop_frame() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// verifies: REQ-MDL-11
+#[test]
+fn the_configuration_file_refuses_a_pool_whose_quorum_is_not_its_size() {
+    // The rigs' pool is three endpoints with a quorum of two: the host runs it to test agreement, the file is refused.
+    let reader = rpc_reader("base", &[]);
+    let config = host_config(vec![reader.clone()]);
+    assert!(config.check().is_ok());
+    let refused = config.check_quorums_are_whole().unwrap_err();
+    assert!(refused.0.contains("quorum is its size"), "{refused}");
+    // A pool of two with a quorum of two is whole; so is a light client's reader (not in this host's pool rule).
+    let mut whole = reader;
+    if let rutent_contracts::reader::TrustRule::RpcPool { endpoints, .. } = &mut whole.trust {
+        endpoints.truncate(2);
+    }
+    assert!(host_config(vec![whole]).check_quorums_are_whole().is_ok());
+    // The file the binary reads takes the same refusal.
+    let dir = std::env::temp_dir().join(format!("reader-host-quorum-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a directory");
+    let path = dir.join("config.json");
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&host_config(vec![rpc_reader("base", &[])])).expect("the configuration"),
+    )
+    .expect("the file");
+    let read = rutent_reader_host::config::HostConfig::read(&path).unwrap_err();
+    assert!(read.0.contains("quorum is its size"), "{read}");
+    std::fs::remove_dir_all(&dir).ok();
+}
