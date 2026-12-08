@@ -228,20 +228,34 @@ fn seed_readers(run: &Run, plan: &Plan, token: &str) -> Result<(), Failed> {
             .map_err(|e| failed(path.display(), e))?;
     for (reader, seed) in seeds {
         let seed = seed.as_str().ok_or("a reader's seed that is not text")?;
-        let public = crate::make::public_key(seed)?;
-        let target = format!("/v1/{MOUNT}/data/{READER_KEYS}/{reader}/{public}");
-        let body = json!({ "data": { "value": seed } }).to_string();
-        match http(plan, "POST", &target, Some(token), Some(&body)) {
-            Ok((200 | 204, _)) => {}
-            Ok((status, _)) => {
-                return Err(format!(
-                    "the key store refused reader {reader}'s key: {status}"
-                ));
-            }
-            Err(e) => return Err(format!("the key store, writing reader {reader}'s key: {e}")),
-        }
+        put_reader_key(plan, token, &reader, seed)?;
     }
     Ok(())
+}
+
+/// Writes reader `reader`'s statement key `seed` to the key store, under the readers' keys, the reader's name, then its
+/// public key's text.
+fn put_reader_key(plan: &Plan, token: &str, reader: &str, seed: &str) -> Result<(), Failed> {
+    let public = crate::make::public_key(seed)?;
+    let target = format!("/v1/{MOUNT}/data/{READER_KEYS}/{reader}/{public}");
+    let body = json!({ "data": { "value": seed } }).to_string();
+    match http(plan, "POST", &target, Some(token), Some(&body)) {
+        Ok((200 | 204, _)) => Ok(()),
+        Ok((status, _)) => Err(format!(
+            "the key store refused reader {reader}'s key: {status}"
+        )),
+        Err(e) => Err(format!("the key store, writing reader {reader}'s key: {e}")),
+    }
+}
+
+/// Writes reader `reader`'s statement key `seed` to the running key store, as its start does for the readers the run
+/// was made with: a reader added after the first start (`PROV-ADMIT` (2), `add-network`).
+///
+/// # Errors
+///
+/// Where the key store refuses it or can't be reached.
+pub fn write_reader_key(run: &Run, plan: &Plan, reader: &str, seed: &str) -> Result<(), Failed> {
+    put_reader_key(plan, &token(run)?, reader, seed)
 }
 
 /// Writes [`READER_POLICY`] and makes the reader host's token under it alone, with the id the run holds.

@@ -34,10 +34,11 @@
 //! rutent-standalone reader-link-handshake RUN none|stranger|operator|core
 //! rutent-standalone register-sim-providers RUN
 //! rutent-standalone join-provider RUN MANIFEST
+//! rutent-standalone add-network RUN READER-ENTRY
 //! ```
 //!
 //! It exits 0 once done, 1 where what it was asked failed (and says why on its standard error), and 2 on a usage
-//! error. `status`, `processes`, `digest` and `join-provider` print JSON.
+//! error. `status`, `processes`, `digest`, `join-provider` and `add-network` print JSON.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -144,6 +145,10 @@ fn main() -> ExitCode {
             .and_then(|other| rutent_standalone::take_identity(&run, &other, what)),
         ("own-identity", []) => rutent_standalone::own_identity(&run),
         ("register-sim-providers", []) => rutent_standalone::make::register_sim_providers(&run),
+        ("add-network", [entry]) => {
+            rutent_standalone::network_add::add_network(&run, std::path::Path::new(entry))
+                .map(|told| println!("{told}"))
+        }
         ("join-provider", [manifest]) => {
             rutent_standalone::join_provider(&run, std::path::Path::new(manifest))
                 .map(|told| println!("{told}"))
