@@ -387,7 +387,7 @@ type SchemaRule = (
     &'static str,
 );
 
-const SCHEMA_RULES: [SchemaRule; 170] = [
+const SCHEMA_RULES: [SchemaRule; 171] = [
     (
         "grant-terms-for-no-effect",
         &[("/effects", "minItems")],
@@ -924,6 +924,11 @@ const SCHEMA_RULES: [SchemaRule; 170] = [
         "handover-secret-use-carrying-the-value",
         &[("/outcome", "additionalProperties")],
         "unknown field `value`",
+    ),
+    (
+        "handover-state-read-found-and-refused",
+        &[("", "not")],
+        "a state read the store refused found nothing",
     ),
     (
         "handover-secret-use-without-its-transaction",

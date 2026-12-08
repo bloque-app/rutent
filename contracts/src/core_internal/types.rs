@@ -2041,6 +2041,14 @@ pub enum HandedOver {
         key: StateKey,
         /// Whether the read found a value.
         found: bool,
+        /// Why the store refused to answer the read, where it did: then nothing was found, and the read is not "the
+        /// entry was not there" (`T-032-05` (d); 4.0.0, unreleased). Absent where the entry was simply missing, or found.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        refused: Option<crate::module_interface::StateReadRefusal>,
     },
     /// A bound a module hit (`REQ-MDL-11`).
     Limit {

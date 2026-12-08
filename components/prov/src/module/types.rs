@@ -93,9 +93,9 @@ pub struct StateEvent {
     /// Whether the read found a value.
     pub found: bool,
     /// Why the world refused to answer it, where it did (a file-backed store's refusal: a symlink, a file past its cap,
-    /// text that is not UTF-8). The reason alone, a fixed phrase, never the provider's key: the key is the module's
-    /// own text and is in `key`. None where the entry was simply not there, or the read was answered.
-    pub refused: Option<&'static str>,
+    /// text that is not UTF-8). The reason alone, never the provider's key: the key is the module's own text and is in
+    /// `key`. None where the entry was simply not there, or the read was answered.
+    pub refused: Option<rutent_contracts::module_interface::StateReadRefusal>,
 }
 
 /// What the world made of a conditional state write (`T-031-11`).
