@@ -46,6 +46,11 @@ const CUSTOMER_ACCOUNT: &str = "acct-1";
 const BENEFICIARY_ACCOUNT: &str = "dest-acct";
 /// The module interface's version a declaration names.
 const INTERFACE_VERSION: &str = "7.0.0";
+/// The launch stub (`D-M1`): its provider, its one outside operation, and that operation's one destination, as
+/// `module-guests/launch-stub` names them.
+pub const LAUNCH_STUB: &str = "launch-stub";
+const LAUNCH_FETCH: &str = "fetch";
+const LAUNCH_ORIGIN_HOST: &str = "origin.launch-stub.example";
 
 /// `bytes` in unpadded base64url, as the contracts write a key and a signature.
 fn base64url(bytes: &[u8]) -> String {
@@ -297,6 +302,14 @@ impl Sim<'_> {
 
     /// Its two binaries, as the simulated providers' build made them.
     fn binaries(&self) -> (Vec<u8>, Vec<u8>) {
+        if self.provider == LAUNCH_STUB {
+            return (
+                std::fs::read(self.guests.join("launch-stub-sandboxed.wasm"))
+                    .expect("the launch stub's sandboxed part"),
+                std::fs::read(self.guests.join("launch-stub-outside.wasm"))
+                    .expect("the launch stub's outside part"),
+            );
+        }
         (
             std::fs::read(
                 self.guests
@@ -311,6 +324,9 @@ impl Sim<'_> {
     /// The declaration of its module at `version`: the outside operations it calls, its rail, its bank's network as a
     /// destination (the reserve's), and its statement key.
     fn declaration(&self, version: &str) -> Value {
+        if self.provider == LAUNCH_STUB {
+            return self.launch_declaration(version);
+        }
         let mut destinations = vec![json!({
             "name": "rail", "scheme": "https", "host": format!("rail.{}.example", self.provider),
             "port": 443, "response_cap_bytes": 1048576, "addresses": "public",
@@ -337,6 +353,30 @@ impl Sim<'_> {
                 "operations": operations,
                 "destinations": destinations,
                 "secrets": [CREDENTIAL],
+                "calls": [],
+                "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
+                "statement_key": self.statement_key,
+            },
+        })
+    }
+
+    /// The launch stub's declaration at `version` (`D-M1`): the reserve stand-in's operations and the holding account's
+    /// question, one outside operation with one destination under a response cap, no secret, no state.
+    fn launch_declaration(&self, version: &str) -> Value {
+        let mut handles: Vec<&str> = KINDS.to_vec();
+        handles.push("holding_balance");
+        json!({
+            "provider": self.provider,
+            "version": version,
+            "interface": INTERFACE_VERSION,
+            "sandboxed": { "handles": handles },
+            "outside": {
+                "operations": [{ "name": LAUNCH_FETCH, "destinations": ["origin"], "secrets": [] }],
+                "destinations": [{
+                    "name": "origin", "scheme": "https", "host": LAUNCH_ORIGIN_HOST, "port": 443,
+                    "response_cap_bytes": 4096, "addresses": "public",
+                }],
+                "secrets": [],
                 "calls": [],
                 "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
                 "statement_key": self.statement_key,
