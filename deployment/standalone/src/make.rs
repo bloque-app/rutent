@@ -346,6 +346,29 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             &run.path("secrets/providers.token"),
             format!("{}\n", base64url(&random::<24>()?)).as_bytes(),
         )?;
+        // Each provider's manifest and its advertising key's file (`PROV-ADMIT` (3)): the run joins them through
+        // `join-provider`, as it joins any provider.
+        let guests = plan.sim_guests.as_deref().ok_or("the guests")?;
+        private_dir(&run.path("secrets/providers"))?;
+        std::fs::create_dir_all(run.path("providers")).map_err(|e| failed("providers", e))?;
+        for named @ (provider, _, _) in SIM_PROVIDERS {
+            let seeds = &sim_seeds[provider];
+            let key = run.path(&format!("secrets/providers/{provider}.advertising"));
+            write_secret(
+                &key,
+                seeds["advertising"].as_str().ok_or("a seed")?.as_bytes(),
+            )?;
+            let statement_key = public_key(seeds["statement"].as_str().ok_or("a seed")?)?;
+            write(
+                &run.path(&format!("providers/{provider}.json")),
+                pretty(&crate::sim_manifests::manifest(
+                    named,
+                    &statement_key,
+                    guests,
+                    &key,
+                ))?,
+            )?;
+        }
     }
     // The reader host's readers and the listings of their networks (`T-030-11`): from the network list the run is made
     // with (`--networks FILE`); a run made with no list has no reader. Each reader's statement key's seed is kept for the key store to hold under the readers' path, and the listings are the ones `up`
@@ -721,7 +744,10 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             let seed = sim_seeds[provider]["statement"].as_str().ok_or("a seed")?;
             providers.insert(
                 provider.to_owned(),
-                json!({ "publisher": publisher, "node": node, "statement_key": public_key(seed)? }),
+                json!({
+                    "publisher": publisher, "node": node, "statement_key": public_key(seed)?,
+                    "manifest": at(&format!("providers/{provider}.json")),
+                }),
             );
         }
         harness["sim_providers"] = json!({

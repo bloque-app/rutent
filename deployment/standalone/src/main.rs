@@ -32,10 +32,12 @@
 //! rutent-standalone own-identity RUN
 //! rutent-standalone reader-host-cert RUN first|next|other-ca
 //! rutent-standalone reader-link-handshake RUN none|stranger|operator|core
+//! rutent-standalone register-sim-providers RUN
+//! rutent-standalone join-provider RUN MANIFEST
 //! ```
 //!
 //! It exits 0 once done, 1 where what it was asked failed (and says why on its standard error), and 2 on a usage
-//! error. `status`, `processes` and `digest` print JSON.
+//! error. `status`, `processes`, `digest` and `join-provider` print JSON.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -142,6 +144,10 @@ fn main() -> ExitCode {
             .and_then(|other| rutent_standalone::take_identity(&run, &other, what)),
         ("own-identity", []) => rutent_standalone::own_identity(&run),
         ("register-sim-providers", []) => rutent_standalone::make::register_sim_providers(&run),
+        ("join-provider", [manifest]) => {
+            rutent_standalone::join_provider(&run, std::path::Path::new(manifest))
+                .map(|told| println!("{told}"))
+        }
         _ => return usage(),
     };
     match done {

@@ -18,6 +18,7 @@ pub mod probe;
 pub mod process;
 pub mod provider;
 pub mod run;
+pub mod sim_manifests;
 pub mod util;
 
 use std::ffi::OsString;
@@ -151,30 +152,14 @@ pub fn list_networks(run: &Run) -> Result<(), Failed> {
         &std::fs::read(run.path("networks.json")).map_err(|e| failed("networks.json", e))?,
     )
     .map_err(|e| failed("networks.json", e))?;
-    let caller = |name: &str| run.path(&format!("callers/{name}"));
     let mut told = Vec::new();
     for listing in &listings {
         let body = json!({ "role": "operator", "network": listing });
-        let out = std::process::Command::new(plan.bin.join("rutent-core-call"))
-            .arg("--root")
-            .arg(run.path("ca/root.pem"))
-            .arg("--chain")
-            .arg(caller("operator-login.pem"))
-            .arg("--key")
-            .arg(caller("operator-login.key.pem"))
-            .args(["--host", crate::run::HOST_NAME, "--at"])
-            .arg(run.transport(&plan).to_string())
-            .arg("list_public_network")
-            .arg(body.to_string())
-            .output()
-            .map_err(|e| failed("rutent-core-call", e))?;
-        let answer: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
-        if !out.status.success() || answer.get("done").is_none() {
+        let (answered, answer, said) = operator_call(run, &plan, "list_public_network", &body)?;
+        if !answered || answer.get("done").is_none() {
             return Err(format!(
-                "the listing of {} wasn't carried out: {} {}",
+                "the listing of {} wasn't carried out: {answer} {said}",
                 listing["network"],
-                answer,
-                String::from_utf8_lossy(&out.stderr)
             ));
         }
         told.push(json!({ "network": listing["network"], "done": answer["done"] }));
@@ -188,6 +173,114 @@ pub fn list_networks(run: &Run) -> Result<(), Failed> {
             serde_json::to_string_pretty(&told).map_err(|e| failed(LISTED, e))?
         ),
     )
+}
+
+/// The operator's call `call` with `body` through Core's transport, by the release `rutent-core-call` as the run's
+/// operator login, the body on its standard input (a release's binaries are past what one argument may hold): whether
+/// Core answered (status 200), the answer's body (null where there was none), and what the client said on its standard
+/// error.
+///
+/// # Errors
+///
+/// Where the client can't be run.
+pub fn operator_call(
+    run: &Run,
+    plan: &Plan,
+    call: &str,
+    body: &Value,
+) -> Result<(bool, Value, String), Failed> {
+    use std::io::Write as _;
+    let caller = |name: &str| run.path(&format!("callers/{name}"));
+    let mut child = std::process::Command::new(plan.bin.join("rutent-core-call"))
+        .arg("--root")
+        .arg(run.path("ca/root.pem"))
+        .arg("--chain")
+        .arg(caller("operator-login.pem"))
+        .arg("--key")
+        .arg(caller("operator-login.key.pem"))
+        .args(["--host", crate::run::HOST_NAME, "--at"])
+        .arg(run.transport(plan).to_string())
+        .args([call, "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| failed("rutent-core-call", e))?;
+    let written = child
+        .stdin
+        .take()
+        .ok_or("rutent-core-call's standard input")?
+        .write_all(body.to_string().as_bytes());
+    let out = child
+        .wait_with_output()
+        .map_err(|e| failed("rutent-core-call", e))?;
+    written.map_err(|e| failed("rutent-core-call's standard input", e))?;
+    Ok((
+        out.status.success(),
+        serde_json::from_slice(&out.stdout).unwrap_or(Value::Null),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    ))
+}
+
+/// Joins the provider `manifest` names to the run (`PROV-ADMIT` (2)), through Core's transport as the operator, as the
+/// harness's `sim.rs` joins a simulated provider but for any provider: its statements signed with its advertising key
+/// ([`provider`]); it granted, under the manifest's terms; its advertisement taken, made after the grant's effect; the
+/// evidence floor set on each tuple the manifest names; its release admitted; and that release accepted under its
+/// statement key. What Core answered each step, by its call.
+///
+/// The run's settings must let the operator grant, accept a module and set an evidence floor (`make --sim-guests`'s), and
+/// hold the provider's publisher's account at each private node it declares (as `register-sim-providers` does for the
+/// simulated providers), for its tuples to enter the catalogue.
+///
+/// # Errors
+///
+/// Where the manifest or its key can't be read, or Core didn't carry out a step: the first such step, and its answer.
+pub fn join_provider(run: &Run, manifest: &Path) -> Result<Value, Failed> {
+    use provider::Body;
+    let plan = run.plan()?;
+    let manifest = provider::Manifest::read(manifest)?;
+    let key = manifest.advertising_key()?;
+    let context = provider::Context::read(&run.path("harness.json"))?;
+    let done = |call: &str, body: &Value| -> Result<Value, Failed> {
+        let (answered, answer, said) = operator_call(run, &plan, call, body)?;
+        if !answered || answer.get("done").is_none() {
+            return Err(format!(
+                "{}'s {call} wasn't carried out: {answer} {said}",
+                manifest.provider
+            ));
+        }
+        Ok(answer)
+    };
+    let send = |which: Body| {
+        done(
+            which.call(),
+            &provider::body(which, &manifest, &context, &key, which.ahead())?,
+        )
+    };
+    let grant = send(Body::Grant)?;
+    // A provider's first advertisement is accepted only made after its grant's effect, dated at the next whole second.
+    std::thread::sleep(Duration::from_millis(1_100));
+    let advertise = send(Body::Advertise)?;
+    let mut floors = Vec::new();
+    for floor in &manifest.evidence_floors {
+        let mut setting = floor.clone();
+        setting["setting"] = json!("evidence_floor");
+        floors.push(done(
+            "set_setting",
+            &json!({ "role": "operator", "setting": setting }),
+        )?);
+    }
+    let admit_release = send(Body::AdmitRelease)?;
+    let accept = send(Body::Accept)?;
+    Ok(json!({
+        "provider": manifest.provider,
+        "version": manifest.version(),
+        "grant": grant,
+        "advertise": advertise,
+        "evidence_floors": floors,
+        "admit_release": admit_release,
+        "accept": accept,
+    }))
 }
 
 /// Sends `signal` to process `name`; a signal that ends it is waited out. The key store's container is stopped,

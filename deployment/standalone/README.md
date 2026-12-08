@@ -90,6 +90,8 @@ host) and 18442 (the key store). `--name` sets the deployment's name (`rutent-st
 | `identity RUN` | the run's name and the public halves of its keys, as another deployment's settings name it (`T-030-09`) |
 | `hold-apart RUN IDENTITY` | the core host's settings hold the run apart from the deployment `IDENTITY` (another run's `identity`) names |
 | `take-identity RUN OTHER-RUN name\|key`, `own-identity RUN` | the harness's fault: the run wears the other run's name, or its receipts key in this run's key store; and puts its own back |
+| `register-sim-providers RUN` | puts the simulated providers' publishers' accounts and the customer's accounts in the core host's register, read at its next start |
+| `join-provider RUN MANIFEST` | joins the provider `MANIFEST` names through Core's transport as the operator (`PROV-ADMIT` (2)): signs its statements with its advertising key (see below), grants it, takes its advertisement, sets the evidence floor on each tuple the manifest names, admits its release and accepts it; prints what Core answered each step, and fails at the first step not carried out. `make --sim-guests` writes each simulated provider's manifest under `RUN/providers/`, its key under `RUN/secrets/providers/` |
 
 The host actions (`lose-volume`, `restore`, the copy's tampering) are refused while the core host runs.
 
