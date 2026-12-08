@@ -201,7 +201,22 @@ fn run(
     Handled,
     rutent_conformance::boundary::Events,
 ) {
-    let mut binding = binding("reserve");
+    run_with(binding("reserve"), language, provider, spec, probes)
+}
+
+/// [`run`] over `binding`, which a test has set up first.
+fn run_with(
+    mut binding: common::WasmBinding,
+    language: &str,
+    provider: &str,
+    spec: &ModuleSpec,
+    probes: &[Probe],
+) -> (
+    common::WasmBinding,
+    Endpoint,
+    Handled,
+    rutent_conformance::boundary::Events,
+) {
     let api = Endpoint::https(&format!("api.{provider}.example"));
     binding.serve(&api, IpAddr::V4(Ipv4Addr::new(185, 12, 64, 40)), None);
     install(&mut binding, spec, language, "reserve", probes);
@@ -618,6 +633,81 @@ fn state_writes_made_before_a_call_are_kept_in_the_calls_record_as_digest_size_a
         "a value reached a record"
     );
     validate_record(record).expect("a valid record");
+}
+
+// verifies: REQ-MDL-8, REQ-MDL-10
+#[test]
+fn state_writes_made_after_the_last_call_are_kept_in_that_calls_record() {
+    let language = "rs".to_owned();
+    if !languages().contains(&language) {
+        return;
+    }
+    let provider = format!("after-{language}");
+    let api = Endpoint::https(&format!("api.{provider}.example"));
+    let spec = spec_with_state(&provider, 4, 256);
+    // The usual shape: send, then record what happened.
+    let probes = [
+        write("before", "1", None),
+        fetch(&api, "/a", Vec::new()),
+        write("sent", "yes", None),
+    ];
+    let (_, _, _, events) = run(&language, &provider, &spec, &probes);
+    assert_eq!(events.records.len(), 1);
+    let record = &events.records[0];
+    let digests: Vec<_> = record
+        .state_writes
+        .iter()
+        .map(|w| w.key_digest.value.as_str().to_owned())
+        .collect();
+    assert_eq!(
+        digests,
+        [
+            rutent_prov::module::wire::sha256(b"before"),
+            rutent_prov::module::wire::sha256(b"sent")
+        ],
+        "the write after the last call is not in its record"
+    );
+    validate_record(record).expect("a valid record");
+}
+
+// verifies: REQ-MDL-8, REQ-MDL-10
+#[test]
+fn state_writes_before_a_call_that_left_no_record_go_to_the_next_record() {
+    let language = "rs".to_owned();
+    if !languages().contains(&language) {
+        return;
+    }
+    let provider = format!("carried-{language}");
+    let api = Endpoint::https(&format!("api.{provider}.example"));
+    let undeclared = Endpoint::https(&format!("other.{provider}.example"));
+    let spec = spec_with_state(&provider, 4, 256);
+    let mut binding = binding("reserve");
+    // The world leaves no record of a call to `api`, as a world that writes none would.
+    binding
+        .world
+        .unrecorded
+        .insert(rutent_prov::module::types::Endpoint {
+            scheme: api.scheme,
+            host: api.host.clone(),
+            port: api.port,
+        });
+    // A write, a call that leaves no record, then a call the platform refuses and records.
+    let probes = [
+        write("one", "1", None),
+        fetch(&api, "/a", Vec::new()),
+        fetch(&undeclared, "/b", Vec::new()),
+    ];
+    let (_, _, _, events) = run_with(binding, &language, &provider, &spec, &probes);
+    assert_eq!(events.records.len(), 1, "{:?}", events.records);
+    assert_eq!(
+        events.records[0]
+            .state_writes
+            .iter()
+            .map(|w| w.key_digest.value.as_str().to_owned())
+            .collect::<Vec<_>>(),
+        [rutent_prov::module::wire::sha256(b"one")],
+        "a write made before a call that left no record was dropped"
+    );
 }
 
 // verifies: REQ-MDL-11

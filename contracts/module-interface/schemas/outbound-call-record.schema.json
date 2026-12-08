@@ -80,7 +80,7 @@
       }
     },
     "state_writes": {
-      "description": "Each write the module made to its own state during the call (T-031-11): the key's digest, the value's size, the version the write made (0 for one that made none or whose result isn't known) and what came of it. Never the key or the value. Absent where there was none.",
+      "description": "Each write the module's operation made to its own state since its previous record, and, on the operation's last record, those it made after this call too (T-031-11): the key's digest, the value's size, the version the write made (0 for one that made none or whose result isn't known) and what came of it. Never the key or the value. Absent where there was none. A write an operation makes with no outbound call record at all reaches no record.",
       "type": "array",
       "minItems": 1,
       "items": {

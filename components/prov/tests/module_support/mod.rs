@@ -164,6 +164,9 @@ pub struct TestWorld {
     written: HashMap<(String, String), (String, u64)>,
     /// What each endpoint answers, where a test sets it: the status, headers and body (`T-031-11`).
     answers: HashMap<types::Endpoint, rutent_prov::egress::Response>,
+    /// The endpoints whose calls leave no record, as a world that writes none would: the call goes through the egress
+    /// layer, and its record is dropped (`T-031-11`).
+    pub unrecorded: std::collections::HashSet<types::Endpoint>,
     /// The secrets whose store is down: a lookup of one is `store_unavailable`, never `not_found`.
     unavailable: BTreeSet<(String, String)>,
     /// Every state key the platform asked the world for, in order.
@@ -288,6 +291,27 @@ impl World for TestWorld {
     fn state(&mut self, provider: &str, key: &str) -> Option<String> {
         self.state_asked.push(key.to_owned());
         self.state_entry(provider, key).map(|(value, _)| value)
+    }
+
+    fn send(
+        &mut self,
+        call: &rutent_prov::egress::Call<'_>,
+        endpoint: rutent_prov::egress::Endpoint,
+        request: rutent_prov::egress::Request,
+        log: &mut Vec<rutent_contracts::module_interface::OutboundCallRecord>,
+    ) -> rutent_prov::egress::Outcome {
+        let dropped = self.unrecorded.contains(&types::Endpoint {
+            scheme: endpoint.scheme,
+            host: endpoint.host.clone(),
+            port: endpoint.port,
+        });
+        let before = log.len();
+        let outcome =
+            rutent_prov::module::platform::send_through_egress(self, call, endpoint, request, log);
+        if dropped {
+            log.truncate(before);
+        }
+        outcome
     }
 
     fn state_label(&self) -> Option<(String, u64)> {
