@@ -1,24 +1,23 @@
 # intake changelog
 
-## 2.1.0
-- Additive (`T-030-15b`): the told stream follows an order to its end. Until now it stopped at `accepted`. Two
-  statuses are added to `Status`, and nothing else changes, so a caller that reads only the earlier statuses is
-  unmoved:
-  - `delivered`: the value reached the destination. It carries `evidence`, the id the log's record of the last
-    settlement cites, and `at`, when the log recorded it.
-  - `stuck`: the operators have the order to settle (`REQ-ORD-6`). It carries `class` (`over_time` or `dispute`,
-    intake's own copy of Core's two reasons) and, once the operators have settled it, `resolution` (`to`, `destination`
-    or `origin`, with the `evidence` it rests on and `at`). `resolution` is absent while the order is stuck.
-  - New definitions in `told.schema.json`: `stuck_class`, `settled_to` and `resolution`. Rust: `Status::Delivered`,
-    `Status::Stuck`, `StuckClass`, `SettledTo`, `Resolution`.
-  - Fixtures, counted from the files: 33 valid and 47 invalid; the three new invalid ones each break one rule.
-  (DEC-4, REQ-ORD-6, T-030-15b)
-
 ## 2.0.0
 - Breaking, forced by module-interface 7.0.0 (`T-031-11`; the contract guard's major rule): its schemas reference module-interface's URNs and its Rust module uses `crate::module_interface`, so its shapes changed with module-interface's major (the declaration's required
   `response_cap_bytes`, `sensitive_response_headers` and `state`, the outbound call record's `response` and
   `state_writes`, the refusal reason `response_too_large`). No shape, type or rule of its own changed. `VERSION` is
   `2.0.0`. (DEC-4, DEC-20, T-031-11)
+- The told stream follows an order to its end (`T-030-15b`), folded into this unreleased major by Rutent's ruling of
+  2026-12-08 (a new output variant is breaking for a strict client, so it belongs in a major, not a minor). Until now it
+  stopped at `accepted`. Two statuses are added to `Status`:
+  - `delivered`: the value reached the destination. It carries `evidence`, the id the log's record of the last
+    settlement cites, and `at`, when the log recorded it.
+  - `stuck`: the operators have the order to settle (`REQ-ORD-6`). It carries `class` (`over_time` or `dispute`,
+    intake's own copy of Core's two reasons) and, once the operators have settled it, `resolution` (`to`, `origin`
+    alone, with the `evidence` it rests on and `at`; an order settled on to the destination completes, so it is told
+    `delivered`). `resolution` is absent while the order is stuck.
+  - New definitions in `told.schema.json`: `stuck_class`, `settled_to` and `resolution`. Rust: `Status::Delivered`,
+    `Status::Stuck`, `StuckClass`, `SettledTo`, `Resolution`.
+  - Fixtures: 3 valid and 3 invalid added; the new invalid ones each break one rule.
+  (DEC-4, REQ-ORD-6, T-030-15b)
 
 ## 1.0.0
 - The eighth contract, Core's order intake on the core host's transport: the surface an integrator's SDK pins to

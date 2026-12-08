@@ -43,7 +43,7 @@ mod types;
 pub use types::*;
 
 /// The contract's version: the first `## ` heading of `contracts/intake/CHANGELOG.md`.
-pub const VERSION: &str = "2.1.0";
+pub const VERSION: &str = "2.0.0";
 
 /// A rule of the contract that a value breaks.
 #[derive(Debug, Clone, PartialEq, Eq)]

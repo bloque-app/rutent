@@ -47,7 +47,11 @@ class, or `exists`, with the order and its status: `outcome_to_come`, `quoted` (
 anything bounds it, until when it is valid), `waiting` (why), `cant_proceed` (its class), `accepted` (the
 acceptance), `delivered` (the evidence the arrival rests on, and when the log recorded it) or `stuck` (its class
 `over_time` or `dispute`, and, once the operators have settled it, the resolution: where the value went, the
-evidence and when). An order is told `accepted` until it is delivered or stuck. `NotTold` says why nothing is told, and nothing after the failing step was recorded: `conflicting`,
+evidence and when). An order is told `accepted` until it is delivered or stuck.
+
+**A new output variant is breaking.** From release, a new `Status` or `NotTold` tag is a major change: intake holds its
+clients to the closed lists, so a strict client rejects a tag it doesn't know, and the contract does not tell clients to
+ignore unknown tags. `delivered` and `stuck` are inside the unreleased 2.0.0 for that reason. `NotTold` says why nothing is told, and nothing after the failing step was recorded: `conflicting`,
 `no_such_order`, `not_the_requester`, `read_refused`, `other_actor`, `refused` (its class), `not_the_quote_shown`,
 `not_now`, `unofferable`, `hold_not_redeemed`, or `unavailable` (send the same call again).
 

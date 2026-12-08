@@ -201,9 +201,8 @@
       ]
     },
     "settled_to": {
-      "description": "Where the operators settled a stuck order's value: on to the destination, or back to the origin.",
+      "description": "Where the operators settled a stuck order's value: back to the origin. Settled on to the destination, the order completes and is told delivered.",
       "enum": [
-        "destination",
         "origin"
       ]
     },

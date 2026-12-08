@@ -577,12 +577,12 @@ pub enum StuckClass {
     Dispute,
 }
 
-/// Where the operators settled a stuck order's value. Schema: `urn:rutent:intake:told#/$defs/settled_to`.
+/// Where the operators settled a stuck order's value: back to the origin. Settled on to the destination, the order
+/// completes and is told `delivered`, so that is no resolution of a stuck order. Schema:
+/// `urn:rutent:intake:told#/$defs/settled_to`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SettledTo {
-    /// On to the destination.
-    Destination,
     /// Back to the origin.
     Origin,
 }
