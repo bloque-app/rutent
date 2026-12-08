@@ -148,6 +148,7 @@ pub fn write_answer(stream: &mut impl Write, status: u16, body: &[u8]) -> io::Re
         405 => "Method Not Allowed",
         411 => "Length Required",
         413 => "Content Too Large",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
         _ => "Service Unavailable",
     };

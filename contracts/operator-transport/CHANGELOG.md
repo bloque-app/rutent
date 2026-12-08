@@ -9,4 +9,10 @@
   `decide_stuck`, `move_stuck`, `report_stuck_outcome`, `confirm_stuck_outcome`, `decline_stuck_outcome`,
   `erase_statement`, `release_held`, `grant_permission`, `revoke_permission`, `read_trail`,
   `read_advertised_versions`, `list_public_network`, `delist_public_network`, `admit_release`, `grant`, `advertise`);
-  `T-030-19`'s halt calls join it in the pull request that adds them. (DEC-4, DEC-20, T-030-20)
+  `T-030-19`'s halt calls join it in the pull request that adds them.
+  - **Corrected before anyone relied on it** (the review of #514, M1 to M3, and `C-M2` of the security review's pass 1;
+    unreleased, so absorbed here and no version moves): the catalogue says what the transport does of its own (the
+    `admit_release` gate, 403 and 503; the head's 405, 411, 413 and 431; the reads' 503), `advertise` is the operator's
+    role behind `Change(Grant)` and ten calls a minute for each login (403 and 429; the host holds it, which it did not),
+    and `grant_permission` and `revoke_permission` answer the policy `Decision`, not an entry.
+  (DEC-4, DEC-20, T-030-20)
