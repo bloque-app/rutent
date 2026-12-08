@@ -18,6 +18,10 @@
   or whose result isn't known. Every write the module makes is in the next outbound call record, not only the ones
   that landed; a write made after the operation's last call is in that last call's record, and a call that leaves no
   record passes its writes on to the next. An operation that makes no outbound call keeps no record of its writes. `validate_record` refuses a write whose version doesn't fit its outcome (`StateWriteVersion`: landed 1 or more, any other 0); two invalid fixtures. Ignorable: yes. (DEC-4, REQ-MDL-7, T-031-11)
+- Within 7.0.0, before it is released (`T-032-05` (d); #489's M1): the Rust type `StateReadRefusal` (`not_a_name`,
+  `symlink`, `not_a_regular_file`, `past_size_cap`, `not_text`, `unreadable`), why a provider's state store refused to
+  answer a read. It lives here so the platform, an outer library, can name it; core-internal's `state_read` hand-over
+  item carries it as `refused`. No schema of this contract changes. Ignorable: yes. (DEC-2, DEC-4, T-032-05)
 
 ## 6.0.0
 - Breaking, forced by provider-role 5.0.0 / reader 2.0.0 (`T-031-09`; the contract guard's major rule; the milestone

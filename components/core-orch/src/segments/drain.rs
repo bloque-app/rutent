@@ -372,8 +372,8 @@ mod tests {
     // verifies: REQ-MDL-8
     #[test]
     fn a_read_the_store_refused_is_carried_with_its_reason_and_a_missing_entry_with_none() {
-        use rutent_contracts::core_internal::StateReadRefusal;
         use rutent_contracts::module_interface::PartName;
+        use rutent_contracts::module_interface::StateReadRefusal;
         use rutent_prov::module::types::StateEvent;
         let read = |key: &str, refused| StateEvent {
             provider: "sim-reserve".to_owned(),

@@ -5,7 +5,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use rutent_contracts::core_internal::StateReadRefusal;
+use rutent_contracts::module_interface::StateReadRefusal;
 use rutent_prov::proxy::{FileState, StateSettings, StateStore as _, escape};
 
 fn root(name: &str) -> PathBuf {

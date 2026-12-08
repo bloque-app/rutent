@@ -32,7 +32,7 @@ use std::io::{self, Read as _};
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 
-use rutent_contracts::core_internal::StateReadRefusal;
+use rutent_contracts::module_interface::StateReadRefusal;
 use serde::Deserialize;
 
 use super::world::StateStore;

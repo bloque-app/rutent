@@ -2048,7 +2048,7 @@ pub enum HandedOver {
             deserialize_with = "some",
             skip_serializing_if = "Option::is_none"
         )]
-        refused: Option<StateReadRefusal>,
+        refused: Option<crate::module_interface::StateReadRefusal>,
     },
     /// A bound a module hit (`REQ-MDL-11`).
     Limit {
@@ -4237,23 +4237,4 @@ pub struct CheckpointOpening {
     pub salt: Salt,
     /// The number of entries the log held, whose root the checkpoint commits to.
     pub size: SafeInteger,
-}
-
-/// Why a provider's state store refused to answer a read (`T-032-05` (d)): a file-backed store's own refusals, so a
-/// planted symlink, an oversize file or text that is not UTF-8 is evidence of its own, never a plain missing entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StateReadRefusal {
-    /// The key can't name an entry (empty, `.` or `..`).
-    NotAName,
-    /// The entry is a symbolic link, which the store never follows.
-    Symlink,
-    /// The entry is not a regular file (a directory, a FIFO, a device).
-    NotARegularFile,
-    /// The entry is larger than the store answers.
-    PastSizeCap,
-    /// The entry is not UTF-8 text.
-    NotText,
-    /// The entry couldn't be opened, inspected or read.
-    Unreadable,
 }

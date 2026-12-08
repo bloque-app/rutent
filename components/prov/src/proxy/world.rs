@@ -36,7 +36,7 @@ pub trait StateStore {
     fn read(&mut self, provider: &str, key: &str) -> Option<String>;
 
     /// Why the last [`StateStore::read`] answered `None` by refusing, not for want of the entry: taken, so asked once.
-    fn refusal(&mut self) -> Option<rutent_contracts::core_internal::StateReadRefusal> {
+    fn refusal(&mut self) -> Option<rutent_contracts::module_interface::StateReadRefusal> {
         None
     }
 
@@ -75,7 +75,7 @@ impl StateStore for Option<super::FileState> {
         self.as_mut()?.read(provider, key)
     }
 
-    fn refusal(&mut self) -> Option<rutent_contracts::core_internal::StateReadRefusal> {
+    fn refusal(&mut self) -> Option<rutent_contracts::module_interface::StateReadRefusal> {
         self.as_mut()?.refusal()
     }
 }
@@ -166,7 +166,7 @@ impl<R: Resolver, N: NameResolver, C: Connector, S: StateStore> World
         self.state.read(provider, key)
     }
 
-    fn state_refusal(&mut self) -> Option<rutent_contracts::core_internal::StateReadRefusal> {
+    fn state_refusal(&mut self) -> Option<rutent_contracts::module_interface::StateReadRefusal> {
         self.state.refusal()
     }
 
