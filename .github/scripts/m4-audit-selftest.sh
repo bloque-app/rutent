@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Self-test of m4-audit.sh on a throwaway repository and a stand-in `gh`: the audit must pass a green pull request's
 # merge and must name a direct push, a merge of another head than the pull request's, a merge on a red or unfinished
-# check, a merge with no check at all, and honour the accepted list. Run before the real audit, so a broken audit
+# check (the latest completed run of each check name: a cancelled or failed run that ran again green passes, a green run
+# followed by a red one does not), a merge with no check at all, and honour the accepted list. Run before the real audit, so a broken audit
 # fails loudly instead of passing everything.
 set -euo pipefail
 
@@ -34,6 +35,8 @@ merge wronghead 3
 git commit -q --allow-empty -m "direct push"
 direct=$(git rev-parse HEAD)
 merge nochecks 4
+merge rerun 5
+merge regressed 6
 
 # The stand-in gh answers the three calls the audit makes from the table in $work/prs.
 cat > "$work/bin/gh" <<'STUB'
@@ -52,8 +55,12 @@ case "$path" in
   */commits/*/check-runs*)
     h=${path#*/commits/}; h=${h%%/*}
     case "$(row 2 "$h" | awk '{print $1}')" in
-      1) printf 'ci\tcompleted\tsuccess\nlint\tcompleted\tskipped\n' ;;
-      2) printf 'ci\tcompleted\tsuccess\ndeployment-settings\tcompleted\tfailure\nslow\tin_progress\tnone\n' ;;
+      1) printf 'ci\tcompleted\tsuccess\t2026-12-08T01:00:00Z\nlint\tcompleted\tskipped\t2026-12-08T01:00:00Z\n' ;;
+      2) printf 'ci\tcompleted\tsuccess\t2026-12-08T01:00:00Z\ndeployment-settings\tcompleted\tfailure\t2026-12-08T01:00:00Z\nslow\tin_progress\tnone\t2026-12-08T01:00:00Z\n' ;;
+      # A run cancelled or failed and then run again, in any order of the listing: the latest completed run counts.
+      5) printf 'ci\tcompleted\tcancelled\t2026-12-08T01:00:00Z\nci\tcompleted\tsuccess\t2026-12-08T02:00:00Z\ndeployment-settings\tcompleted\tsuccess\t2026-12-08T03:00:00Z\ndeployment-settings\tcompleted\tfailure\t2026-12-08T01:00:00Z\n' ;;
+      # Green first, red after: the red one is the latest.
+      6) printf 'ci\tcompleted\tsuccess\t2026-12-08T01:00:00Z\nci\tcompleted\tfailure\t2026-12-08T02:00:00Z\n' ;;
     esac ;;
 esac
 STUB
@@ -68,8 +75,11 @@ expect "the direct push" "^$direct is not the merge"
 expect "the wrong head" "not pull request #3's head"
 expect "the red check" "deployment-settings (failure), slow (in_progress)"
 expect "the merge with no check" "on which no check ran"
+expect "a green run followed by a red one" "merged pull request #6 at .* with checks not green: ci (failure)"
 green=$(awk '$1 == 1 {print $3}' "$work/prs")
 absent "$green" "the green merge"
+rerun=$(awk '$1 == 5 {print $3}' "$work/prs")
+absent "$rerun" "the merge whose cancelled and failed runs were run again green"
 
 # Accepting the findings (by the owner's list) makes the audit pass; a reason is required on each line.
 { git rev-list --first-parent m4 | while read -r sha; do echo "$sha accepted in the self-test"; done; } > "$work/accepted"
