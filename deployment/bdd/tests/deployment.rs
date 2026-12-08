@@ -26,29 +26,36 @@ fn manifest() -> BTreeMap<PathBuf, String> {
         .collect()
 }
 
-/// The executable process `pid` runs, read through `/proc`, and its bytes. A process that made itself undumpable
-/// (the reader host does, so no process of its user reads its memory) has its `/proc` entries owned by root: they are
-/// read through `sudo -n`, never skipped.
-fn executable(pid: u32) -> (PathBuf, Vec<u8>) {
+/// The executable process `pid` runs, read through `/proc`, and its bytes; `None` where the process is gone, which a
+/// process listed a moment ago may be by the time it is read (its `/proc` entry is then missing, and every way of reading
+/// it fails). A process that made itself undumpable (the reader host does, so no process of its user reads its memory) has
+/// its `/proc` entries owned by root: they are read through `sudo -n`, never skipped. A process that is still there and
+/// can't be read fails the test.
+fn executable(pid: u32) -> Option<(PathBuf, Vec<u8>)> {
     let exe = format!("/proc/{pid}/exe");
+    let gone = || !std::path::Path::new(&format!("/proc/{pid}")).exists();
     match (std::fs::read_link(&exe), std::fs::read(&exe)) {
-        (Ok(path), Ok(bytes)) => (path, bytes),
+        (Ok(path), Ok(bytes)) => Some((path, bytes)),
+        _ if gone() => None,
         _ => {
-            let sudo = |args: &[&str]| {
+            let sudo = |args: &[&str]| -> Option<Vec<u8>> {
                 let out = std::process::Command::new("sudo")
                     .arg("-n")
                     .args(args)
                     .output()
                     .unwrap_or_else(|e| panic!("sudo: {e}"));
+                if !out.status.success() && gone() {
+                    return None;
+                }
                 assert!(
                     out.status.success(),
                     "{exe} can't be read, even through sudo: {}",
                     String::from_utf8_lossy(&out.stderr)
                 );
-                out.stdout
+                Some(out.stdout)
             };
-            let path = String::from_utf8(sudo(&["readlink", &exe])).expect("a path");
-            (PathBuf::from(path.trim()), sudo(&["cat", &exe]))
+            let path = String::from_utf8(sudo(&["readlink", &exe])?).expect("a path");
+            Some((PathBuf::from(path.trim()), sudo(&["cat", &exe])?))
         }
     }
 }
@@ -76,7 +83,10 @@ fn deployments_processes_start_from_the_release_binaries_alone() {
         );
     }
     for (name, pid) in &live {
-        let (path, bytes) = executable(*pid);
+        // A process that ended since the listing has nothing to check; one that runs is held to the manifest.
+        let Some((path, bytes)) = executable(*pid) else {
+            continue;
+        };
         let path = path
             .to_string_lossy()
             .trim_end_matches(" (deleted)")
@@ -97,7 +107,9 @@ fn deployments_processes_start_from_the_release_binaries_alone() {
     }
     let leads = |name: &str, binary: &str| {
         live.iter().any(|(n, pid)| {
-            n == name && executable(*pid).0.file_name().is_some_and(|f| f == binary)
+            n == name
+                && executable(*pid)
+                    .is_some_and(|(path, _)| path.file_name().is_some_and(|f| f == binary))
         })
     };
     assert!(leads("core-host", "rutent-core-host"));
