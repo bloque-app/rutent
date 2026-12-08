@@ -31,8 +31,6 @@ on:
       - "f-030/t-030-09*"
       # T-030-16: its parts change the core host and the scenarios the deployment runs; #454 never ran this job.
       - "f-030/t-030-16*"
-      # T-030-22: the git database's artifact, which only this job's run on a branch shows.
-      - "f-030/t-030-22*"
       - "f-030/t-030-10*"
       - "f-030/t-030-08*"
       # The supervisor's kill race (restart.rs), which only this job sees.
@@ -56,7 +54,8 @@ on:
       - ".github/workflows/deployment.yml"
   workflow_dispatch:
 
-# T-030-22: `actions: read` lets the step that downloads the git database's artifact, from a run of m4's, list it.
+# T-030-22: `actions: read` is read-only, and is the workflow's because it has one job: it lets the step that downloads
+# the git database's artifact, from a run of m4's, list it.
 permissions:
   contents: read
   actions: read
@@ -149,22 +148,40 @@ jobs:
       # fetch below asks Codeberg only for what it lacks. No artifact, or a failed download, behaves as before: the
       # fetch below still runs, with its retries. The artifact holds git objects the locked revisions name, so a
       # database from another commit of m4 changes nothing built.
-      - name: cargo's git database, from m4's latest run
+      #
+      # B-M-CI-1: the artifact is taken only from a *push* run of m4 in this repository (a pull request never has that
+      # event, and a fork's branch named m4 is one). A run that failed after the upload counts: the upload comes before
+      # the checks that fail, and a red m4 must not leave every branch without a database. What is unzipped is made
+      # inert before git reads it: the repository's `config` is replaced by a bare minimum, and its `hooks/` and
+      # `objects/info/alternates` are removed, so nothing in an artifact can name a command to run or another object
+      # store to read.
+      - name: cargo's git database, from m4's latest push run
         if: steps.cargo-git.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           GIT_DB_SOURCE_BRANCH: m4
         run: |
-          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=cargo-git-db&per_page=100" \
-            --jq "[.artifacts[] | select(.expired == false and .workflow_run.head_branch == \"$GIT_DB_SOURCE_BRANCH\")] | first | .id // empty") || id=
+          id=
+          runs=$(gh run list --workflow deployment.yml --branch "$GIT_DB_SOURCE_BRANCH" --event push \
+            --limit 5 --json databaseId --jq '.[].databaseId') || runs=
+          for run in $runs; do
+            id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=cargo-git-db" \
+              --jq '[.artifacts[] | select(.expired == false)] | first | .id // empty') || id=
+            [ -n "$id" ] && break
+          done
           if [ -z "$id" ]; then
-            echo "no artifact of $GIT_DB_SOURCE_BRANCH's: the fetch below asks Codeberg for everything"
+            echo "no artifact of a push run of $GIT_DB_SOURCE_BRANCH's: the fetch below asks Codeberg for everything"
             exit 0
           fi
           mkdir -p "$HOME/.cargo/git/db"
           if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/git-db.zip" \
               && unzip -q -o "$RUNNER_TEMP/git-db.zip" -d "$HOME/.cargo/git/db"; then
-            echo "git database from artifact $id: $(du -sh "$HOME/.cargo/git/db" | cut -f1)"
+            for repo in "$HOME"/.cargo/git/db/*/; do
+              rm -rf "${repo}hooks" "${repo}objects/info/alternates" "${repo}config" "${repo}config.worktree"
+              printf '[core]\n\trepositoryformatversion = 0\n\tbare = true\n' > "${repo}config"
+            done
+            echo "git database from artifact $id (run $run), made inert: $(du -sh "$HOME/.cargo/git/db" | cut -f1)"
           else
             echo "artifact $id could not be taken: the fetch below asks Codeberg for everything"
             rm -rf "$HOME/.cargo/git/db"
@@ -201,7 +218,7 @@ jobs:
 
       # T-030-22: m4's push run keeps the git database for the branches whose runs have no cache (above).
       - name: cargo's git database, as an artifact for the branches
-        if: github.ref == 'refs/heads/m4' || startsWith(github.ref_name, 'f-030/t-030-22')
+        if: github.ref == 'refs/heads/m4'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cargo-git-db
