@@ -1,6 +1,7 @@
 //! `make`: a run's directory, its CA, the core host's settings, the reader host's configuration, the deployment's keys
 //! and the harness's file. Nothing starts.
 
+use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, ServerAuth};
 use serde_json::{Value, json};
 
 use crate::ca;
@@ -151,16 +152,19 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         &run.path("ca/intermediate.pem"),
         intermediate.certificate.pem(),
     )?;
+    // Each leaf has the one purpose its verifier holds it to (`B-M-PKI-1`): the transport and the reader host answer as
+    // servers, and Core presents itself to the reader host as a client.
     let leaves = [
-        ("transport", vec![HOST_NAME]),
-        ("core", vec![CORE_NAME]),
+        ("transport", vec![HOST_NAME], ServerAuth),
+        ("core", vec![CORE_NAME], ClientAuth),
         (
             "reader-host",
             vec!["reader-host", "localhost", READER_SUBJECT],
+            ServerAuth,
         ),
     ];
-    for (name, dns) in leaves {
-        let leaf = ca::leaf(&intermediate, &dns, &[])?;
+    for (name, dns, purpose) in leaves {
+        let leaf = ca::leaf(&intermediate, &dns, &[], purpose)?;
         write(
             &run.path(&format!("certs/{name}.pem")),
             ca::chain(&leaf, &intermediate),
@@ -191,7 +195,12 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         ("reader-host.next", &intermediate),
         ("reader-host.other-ca", &other_intermediate),
     ] {
-        let leaf = ca::leaf(issuer, &["reader-host", "localhost", READER_SUBJECT], &[])?;
+        let leaf = ca::leaf(
+            issuer,
+            &["reader-host", "localhost", READER_SUBJECT],
+            &[],
+            ServerAuth,
+        )?;
         write(
             &run.path(&format!("certs/{name}.pem")),
             ca::chain(&leaf, issuer),
@@ -472,7 +481,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     let checkpoints_first = rfc3339(now());
     let mut settings = json!({
         // The deployments this one is held apart from (`REQ-PRT-1`, `T-030-09`): none until `hold-apart` names one.
-        "deployment": { "name": plan.name, "apart_from": [] },
+        "deployment": { "name": plan.name, "kind": "development", "apart_from": [] },
         "actors": {
             "core": { "party": "core-party", "acts": "core" },
             "operator": { "party": "operator-party", "acts": "operator" },

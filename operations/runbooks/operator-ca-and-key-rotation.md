@@ -17,6 +17,11 @@ Where Vault paths, accounts and the ceremony's place are, is the operator's priv
   (`operations/runbooks/restart-and-reopen.md`).
 - **A caller's leaf names one login**, exactly one URI subject alternative name `urn:rutent:login:<login>`; a certificate
   that names none or two fails its handshake. The login is who calls and nothing more: Core's policy decides every action.
+- **A caller's leaf, and Core's own client certificate, name the `clientAuth` purpose** (extended key usage,
+  `B-M-PKI-1`): the transport and the reader host each refuse a client certificate that has no such extension or that
+  names other purposes alone, though the web PKI would let one with none through. The hosts' own certificates name
+  `serverAuth`. Issue each leaf under a Vault PKI role of its own purpose, with the names and the purpose fixed by the
+  role, so a role that issues callers' leaves issues no host's, and the reverse.
 - **The core host's own certificate** (`transport.chain`: its leaf then its intermediate; `transport.key`) is issued by the
   same CA and read at start.
 
@@ -26,8 +31,8 @@ Where Vault paths, accounts and the ceremony's place are, is the operator's priv
 
 | Leaf | What it names | In force when |
 |---|---|---|
-| The core host's transport certificate | the name callers check the host by | the core host is restarted on the new chain and key |
-| A caller's (staff, an agent, a regulator) | exactly one `urn:rutent:login:<login>`, a login that is an actor of the register | the caller presents it; the login must already be in the register (`operations/runbooks/regulator-read.md` for a regulator) |
+| The core host's transport certificate | the name callers check the host by, purpose `serverAuth` | the core host is restarted on the new chain and key |
+| A caller's (staff, an agent, a regulator) | exactly one `urn:rutent:login:<login>`, a login that is an actor of the register, purpose `clientAuth` | the caller presents it; the login must already be in the register (`operations/runbooks/regulator-read.md` for a regulator) |
 | The reader host's | the subject name each listing names | the reader host is restarted on it, then the core host (`operations/runbooks/reader-host-and-readers.md`); a rotated leaf under the same CA and name needs no listing change |
 
 **Revoking a caller** is by login, not by certificate: the login goes into the revocation list the core host reads

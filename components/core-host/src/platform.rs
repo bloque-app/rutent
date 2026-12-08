@@ -99,6 +99,7 @@ fn read(path: &Path) -> Result<Vec<u8>, PlatformRefused> {
 /// the roots aren't certificates.
 pub fn world(
     settings: &settings::Platform,
+    kind: settings::Kind,
     envelope: &Envelope,
 ) -> Result<ProductionWorld, PlatformRefused> {
     let text = String::from_utf8(read(&settings.proxy)?)
@@ -108,6 +109,14 @@ pub fn world(
     if proxy_settings.deployment != envelope.deployment {
         return Err(PlatformRefused(
             "the proxy's settings name another deployment".to_owned(),
+        ));
+    }
+    // The proxy's state directory seeds the simulated providers' state under the journal: with one set, files on a
+    // production host could seed a real provider's state. A production deployment names none.
+    if kind.is_production() && proxy_settings.state.is_some() {
+        return Err(PlatformRefused(
+            "a production deployment's proxy settings name no state directory: it seeds the simulated providers' state"
+                .to_owned(),
         ));
     }
     let proxy = CredentialProxy::new(&proxy_settings, |role, role_settings| {
