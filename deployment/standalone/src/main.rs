@@ -5,6 +5,7 @@
 //!     [--state-machine vos --stm-serve PATH --stm-host-check PATH --vos-bin PATH --vos-agent-elf PATH
 //!      --stm-program-elf PATH | --state-machine purpose-built] [--networks FILE [--networks-overlay FILE]]
 //!     [--cgroup DIR] [--sim-guests DIR [--sim-reader PROGRAM --sim-chain ADDR:PORT]]
+//!     (sim_chain is found beside PROGRAM: build both examples together)
 //! rutent-standalone up RUN
 //! rutent-standalone down RUN
 //! rutent-standalone status RUN

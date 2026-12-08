@@ -29,6 +29,9 @@ use crate::util::{Failed, failed};
 
 /// The processes the supervisor runs, by name, in the order `up` starts them.
 pub const PROCESSES: [&str; 3] = [KEY_STORE, CORE_HOST, READER_HOST];
+/// The sim chain (`T-030-02`, a test run's alone): one simulated public network as a process, which alone keeps the
+/// network's record, started after the key store when the run is made with `--sim-reader`.
+pub const SIM_CHAIN: &str = "sim-chain";
 /// The core host.
 pub const CORE_HOST: &str = "core-host";
 /// The reader host.
@@ -134,6 +137,30 @@ pub struct SimReader {
     /// The sim chain's peer endpoint (`sim_chain --peer`), which the reader host's dialer maps the network's public
     /// address to.
     pub chain_peer: std::net::SocketAddr,
+}
+
+impl SimReader {
+    /// The sim chain's program: `sim_chain`, beside the reader's own (`rutent-scenarios`' two examples).
+    pub fn chain_program(&self) -> PathBuf {
+        self.program.with_file_name("sim_chain")
+    }
+
+    /// Where the sim chain takes a provider's reported movements: the peer's address, the next port up.
+    pub fn chain_ingest(&self) -> std::net::SocketAddr {
+        std::net::SocketAddr::new(self.chain_peer.ip(), self.chain_peer.port() + 1)
+    }
+}
+
+impl Plan {
+    /// The processes the supervisor runs for this plan, in the order `up` starts them: [`PROCESSES`], with the sim chain
+    /// after the key store for a run made with `--sim-reader`.
+    pub fn processes(&self) -> Vec<&'static str> {
+        let mut processes = PROCESSES.to_vec();
+        if self.sim_reader.is_some() {
+            processes.insert(1, SIM_CHAIN);
+        }
+        processes
+    }
 }
 
 /// A run's directory.
