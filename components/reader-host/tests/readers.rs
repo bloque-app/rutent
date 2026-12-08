@@ -167,12 +167,18 @@ fn reader_that_keeps_talking_or_stops_reading_is_stopped_at_its_bound_and_the_ot
     }
     let mut results = asked.into_iter().map(|h| h.join().unwrap());
     let (flooded, took) = results.next().unwrap();
-    // Each large reply waits for a reader that doesn't read: stopped by the bound on what waits to be written to it,
-    // well before its own frames reach the bound on what waits for the host.
-    assert_eq!(
+    // Each large reply waits for a reader that doesn't read, and each request waits for the host. Two bounds hold it:
+    // the one on what waits to be written to it (`reader_stopped_reading`) and the one on its frames waiting for the
+    // host (`reader_hit_a_limit`). Which trips first depends on how fast this machine drains the frames (a loaded
+    // runner lets 64 queue up before the replies fill the write side), so both are right, and the test asks for
+    // either: any other reason, or none, is still a failure.
+    assert!(
+        matches!(
+            unreadable(&flooded),
+            Some("reader_stopped_reading" | "reader_hit_a_limit")
+        ),
+        "{:?} {:?}",
         unreadable(&flooded),
-        Some("reader_stopped_reading"),
-        "{:?}",
         rig.host.log(&flooder.name)
     );
     assert!(
