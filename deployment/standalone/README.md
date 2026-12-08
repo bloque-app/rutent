@@ -93,6 +93,37 @@ host) and 18442 (the key store). `--name` sets the deployment's name (`rutent-st
 
 The host actions (`lose-volume`, `restore`, the copy's tampering) are refused while the core host runs.
 
+## A provider's statements: `rutent-provider-sign`
+
+`rutent-provider-sign`, built beside the supervisor, signs a provider's statements outside any run (`PROV-ADMIT` (1)).
+It works against any deployment, this one or the production stack. It writes the body of each operator call that
+brings the provider in on its standard output, for `rutent-core-call`'s `BODY` (`-`):
+
+```sh
+rutent-provider-sign grant|advertise|admit-release|accept MANIFEST --context FILE [--ahead SECONDS]
+```
+
+| Body | Call |
+|---|---|
+| `grant` | `grant`: the provider's first advertisement, and the operator's terms |
+| `advertise` | `advertise`: its advertisement, made after the grant's effect |
+| `admit-release` | `admit_release`: its release assertion (its declaration and its two binaries' SHA-256 digests) and the binaries |
+| `accept` | `change_release`: its release accepted under its statement key |
+
+- **`MANIFEST`** names the provider's advertisement, its module's declaration, its two binaries and its advertising
+  key's file; `src/provider.rs` gives its form.
+- **`FILE`** holds the deployment's identity and its protocol version (`deployment`, `protocol_version`); a run's
+  `harness.json` holds both.
+- **Signing:** each statement is signed with the advertising key over its RFC 8785 canonical form, as the contracts'
+  signing rule gives. A value with no exact canonical form here is refused, never repaired: a number that is not an
+  integer, or a noncharacter.
+- **The key:** its file must be exactly 0600 or 0400, checked on the one handle the seed is read from; `accept` reads no key. The key is never printed, logged or put in
+  an error.
+- **Timing:** a statement is made `SECONDS` from now. The defaults are those of the harness's `sim.rs`: 0 for the
+  grant, 3 for the advertisement and 4 for the release assertion, and never more than 300 (the catalogue's skew). Make each one just before you send it: an
+  advertisement is accepted only if it was made after its grant's effect, and within the catalogue's skew of its
+  receipt.
+
 ## On a Mac: the purpose-built store, for local runs only
 
 VOS's nodes need Linux (a kernel of 6.7 or later, with userfaultfd write-protect). On another host, `make` takes

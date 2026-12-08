@@ -16,6 +16,7 @@ pub mod make;
 pub mod networks;
 pub mod probe;
 pub mod process;
+pub mod provider;
 pub mod run;
 pub mod util;
 
