@@ -522,11 +522,11 @@ impl ReaderEgress {
                 }
             }
         };
-        let Some(address) = addresses
-            .first()
-            .copied()
-            .filter(|_| addresses.iter().all(|a| !special(*a)))
-        else {
+        let Some(address) = addresses.first().copied().filter(|_| {
+            addresses
+                .iter()
+                .all(|a| !special(*a) || self.network.mapped.contains(&SocketAddr::new(*a, port)))
+        }) else {
             return refused(
                 self,
                 ConnectionOutcome::AddressNotAllowed,
