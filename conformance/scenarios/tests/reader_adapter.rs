@@ -909,7 +909,7 @@ fn leaf_handed_as_the_ca_or_listed_by_its_digest_fails_closed() {
     let leaf = TestCa::new().issue(HOST_NAME, ExtendedKeyUsagePurpose::ServerAuth);
     assert_eq!(
         rutent_core_orch::closing::readers::ReaderTls::new(
-            leaf.chain_pem.as_bytes(),
+            leaf.leaf_pem.as_bytes(),
             readers.core_chain_pem.as_bytes(),
             readers.core_key_pem.as_bytes(),
         )
@@ -1127,5 +1127,22 @@ fn reopened_core_records_that_a_reader_which_failed_before_it_started_now_passes
         started[0].1,
         core.reader_raises()[0].2,
         "citing its listing"
+    );
+}
+
+/// The test CA is the same in every process (`T-030-23`): the reader host runs in a process of its own and is started
+/// again under a plan, each process making the CA anew, while Core keeps the client certificate the first one issued; so
+/// the intermediate the host lists, and the root, must be the same each time, and a leaf of one process is taken by the
+/// other.
+// verifies: DEC-28
+#[test]
+fn test_ca_and_its_intermediate_are_the_same_in_every_process() {
+    let (first, second) = (TestCa::new(), TestCa::new());
+    assert_eq!(first.der(), second.der(), "the root");
+    assert_eq!(first.intermediates(), second.intermediates());
+    assert_ne!(
+        first.intermediates(),
+        TestCa::other().intermediates(),
+        "another CA's intermediate is another"
     );
 }

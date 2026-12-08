@@ -135,6 +135,7 @@ fn the_configuration_make_writes_for_a_sim_reader_run_reads_and_is_refused_witho
             "statement_key": key,
             "light_client": { "ports": [{ "protocol": "p2p", "port": 30333 }], "max_connections": 2 },
         }],
+        "operator_ca_intermediates": ["0".repeat(64)],
         "profile": "test",
         "sim_dial": [{ "address": "203.0.113.7:30333", "to": "127.0.0.1:41000" }],
     });
