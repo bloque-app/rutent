@@ -4,14 +4,22 @@
 //! secret (`harness.json`'s `checker`); the appointment's own record is a later pull request's, and so is the customer's
 //! reading of it. Fails without a deployment.
 //!
+//! The checker's horizon is the schedule and the clock, never its own copies: the checker is told the time (`--now`), and
+//! `audit-check` owes a checkpoint for every tick whose period has ended by then, as the real checker's period run does.
+//! A horizon taken from the copies held could not see the newest checkpoint withheld.
+//!
 //! The deployment publishes a checkpoint every `CHECKPOINT_EVERY_SECONDS` of the standalone settings (five seconds), so
-//! three take fifteen seconds and a runner's slowness a little more: the wait for them is two minutes, and a timeout
-//! here reads as timing, the host not publishing, not as a finding of the checker's.
+//! three owed take about twenty seconds (a tick is owed once its period has ended) and a runner's slowness a little
+//! more: the wait for them is two minutes, and a timeout here reads as timing, the host not publishing, not as a finding
+//! of the checker's.
+//!
+//! The history is the log's copy as read while the core host may still be appending to it; `audit-check` drops a last
+//! line cut short (`read_lines`), so a read that lands mid-append is a shorter history, not a flake.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rutent_deployment_bdd::Deployment;
 use serde_json::Value;
@@ -22,8 +30,75 @@ struct Kept {
     dir: PathBuf,
     checkpoints: Vec<(u64, String)>,
     openings: Vec<(u64, String)>,
-    through: u64,
+    /// The time the checker was told (`--now`), in RFC 3339.
+    now: String,
+    /// The last tick owed at that time, by the schedule: what the clock says, whatever the copies hold.
+    owed: u64,
     from: u64,
+}
+
+/// Days since the epoch of a civil date (Howard Hinnant's `days_from_civil`).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = year - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let yoe = year.rem_euclid(400);
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Seconds since the epoch of `YYYY-MM-DDTHH:MM:SSZ`, the form the deployment's settings carry the schedule's start in.
+fn epoch_seconds(text: &str) -> i64 {
+    let number = |range: std::ops::Range<usize>| -> i64 {
+        text.get(range)
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("the schedule's start is not YYYY-MM-DDTHH:MM:SSZ: {text}"))
+    };
+    days_from_civil(number(0..4), number(5..7), number(8..10)) * 86_400
+        + number(11..13) * 3_600
+        + number(14..16) * 60
+        + number(17..19)
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` of `seconds` since the epoch.
+fn rfc3339(seconds: i64) -> String {
+    let (days, rest) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
+/// The last tick whose period has ended by `now` for a schedule that starts at `first` and ticks every `every` seconds,
+/// as `audit-check --now` counts it: the tick now falling is not owed yet.
+fn owed_at(first: i64, every: i64, now: i64) -> Option<u64> {
+    u64::try_from((now - first).div_euclid(every) - 1).ok()
+}
+
+#[test]
+fn the_clock_and_the_calendar_are_counted_as_the_checker_counts_them() {
+    assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
+    assert_eq!(rfc3339(1_798_761_599), "2026-12-31T23:59:59Z");
+    for at in [0, 951_782_400, 1_798_761_599, 1_765_152_000] {
+        assert_eq!(epoch_seconds(&rfc3339(at)), at);
+    }
+    // Tick k falls at first + k periods and is owed once tick k + 1 falls: the one now falling is not owed.
+    assert_eq!(owed_at(100, 5, 99), None);
+    assert_eq!(owed_at(100, 5, 104), None);
+    assert_eq!(owed_at(100, 5, 105), Some(0));
+    assert_eq!(owed_at(100, 5, 109), Some(0));
+    assert_eq!(owed_at(100, 5, 110), Some(1));
 }
 
 /// The files at `dir` of `kind` (`checkpoints` or `openings`) at the publication point, by tick: each whole, on one line.
@@ -47,16 +122,35 @@ fn text(value: &Value, at: &str) -> String {
         .unwrap_or_else(|| panic!("harness.json's checker has no {at}"))
 }
 
-/// Waits until the publication point holds `count` checkpoints, each with its opening, and takes them as the checker's
-/// own copies, with the history from the log's copy taken after them, so the history covers what they commit to.
+/// Waits until `count` ticks are owed by the schedule and the clock and the publication point holds a checkpoint for
+/// each owed tick, with its opening, and takes what it holds as the checker's own copies, with the history from the log's
+/// copy taken after them, so the history covers what they commit to. The newest owed tick is the clock's, not the
+/// copies': it is what a checkpoint withheld at the tail is missing against.
 fn received(deployment: &Deployment, count: usize) -> Kept {
     let until = Instant::now() + Duration::from_secs(120);
     let checker = &deployment.file["checker"];
+    let first = epoch_seconds(&text(checker, "/first"));
+    let every: i64 = text(checker, "/every_seconds")
+        .parse()
+        .expect("the schedule's period");
     loop {
+        let now = i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("the clock")
+                .as_secs(),
+        )
+        .expect("the clock");
+        let owed = owed_at(first, every, now);
         let publication = deployment.publication();
         let checkpoints = published(&publication, "checkpoints");
         let openings = published(&publication, "openings");
-        if checkpoints.len() >= count && openings.len() >= checkpoints.len() {
+        let held_owed = owed.is_some_and(|owed| {
+            checkpoints.iter().any(|(tick, _)| *tick == owed) && openings.len() >= checkpoints.len()
+        });
+        if let (true, Some(owed)) = (held_owed, owed)
+            && checkpoints.len() >= count
+        {
             let dir = std::env::temp_dir().join(format!(
                 "rutent-checker-{}-{}",
                 std::process::id(),
@@ -66,19 +160,19 @@ fn received(deployment: &Deployment, count: usize) -> Kept {
             std::fs::create_dir_all(&dir).expect("the checker's directory");
             let history = std::fs::read(text(checker, "/history")).expect("the log's copy");
             std::fs::write(dir.join("history.jsonl"), history).expect("the history");
-            let through = checkpoints.last().map(|(t, _)| *t).expect("one");
             let from = checkpoints.first().map(|(t, _)| *t).expect("one");
             return Kept {
                 dir,
                 checkpoints,
                 openings,
-                through,
+                now: rfc3339(now),
+                owed,
                 from,
             };
         }
         assert!(
             Instant::now() < until,
-            "the deployment published {} checkpoints in two minutes, not {count}",
+            "the deployment published {} checkpoints in two minutes, none for the newest tick owed, or not {count}",
             checkpoints.len()
         );
         std::thread::sleep(Duration::from_millis(500));
@@ -131,7 +225,7 @@ fn audit_check(deployment: &Deployment, kept: &Kept, withheld: Withheld) -> (Opt
         .args(["--first", &text(checker, "/first")])
         .args(["--every", &text(checker, "/every_seconds")])
         .args(["--from", &kept.from.to_string()])
-        .args(["--through", &kept.through.to_string()])
+        .args(["--now", &kept.now])
         .output()
         .expect("audit-check runs");
     (
@@ -167,20 +261,44 @@ fn appointed_checker_runs_audit_check_on_the_published_checkpoints() {
 }
 
 /// A checkpoint the operator withheld from the checker shows as missing at the checker's next run (`OBL-8`): the same
-/// copies with one tick's checkpoint left out are found short, naming that tick, and the exit is 1.
+/// copies with one tick's checkpoint left out, inside the range the checker holds, are found short, naming that tick, and
+/// the exit is 1.
 // verifies: REQ-AUD-10, OBL-8
 #[test]
 fn checkpoint_withheld_from_the_checker_shows_as_missing_at_its_next_run() {
     let deployment = Deployment::from_env();
     deployment.up();
     let kept = received(&deployment, 3);
-    // Not the first or the last published: a tick between two the checker holds.
+    // Not the first or the newest owed: a tick between two the checker holds (the newest is the next drill's).
     let (middle, _) = kept.checkpoints[1].clone();
     let (status, said) = audit_check(&deployment, &kept, Withheld::Checkpoint(middle));
     forget(&kept.dir);
     assert_eq!(status, Some(1), "{said}");
     assert!(
         said.contains(&format!("Missing {{ from: {middle}, to: {middle} }}")),
+        "{said}"
+    );
+    assert!(
+        !said.contains("the history holds against every checkpoint"),
+        "{said}"
+    );
+}
+
+/// The newest checkpoint owed, withheld from the checker, shows as missing at its next run too (`OBL-8`): the operator
+/// holds back the latest tick, so what the checker holds looks complete up to a shorter horizon. The checker's horizon
+/// is the schedule's and the clock's, so the tick is owed and the exit is 1, naming it.
+// verifies: REQ-AUD-10, OBL-8
+#[test]
+fn newest_checkpoint_withheld_from_the_checker_shows_as_missing_at_its_next_run() {
+    let deployment = Deployment::from_env();
+    deployment.up();
+    let kept = received(&deployment, 3);
+    let newest = kept.owed;
+    let (status, said) = audit_check(&deployment, &kept, Withheld::Checkpoint(newest));
+    forget(&kept.dir);
+    assert_eq!(status, Some(1), "{said}");
+    assert!(
+        said.contains(&format!("Missing {{ from: {newest}, to: {newest} }}")),
         "{said}"
     );
     assert!(
