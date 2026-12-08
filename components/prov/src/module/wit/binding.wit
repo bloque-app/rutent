@@ -67,6 +67,17 @@ interface state {
     write: func(key: string, value: string, expected: option<u64>) -> result<u64, write-error>;
 }
 
+/// Core's clock, for the outside part (`T-031-12`). An added import keeps the package's version: imports are matched by
+/// name, so a part built before it imports a subset and links as it did, and a part that imports it is refused by a
+/// platform that hasn't it. The outside world links no WASI clock: this is its one time. It decides nothing of Core's: deadlines, a part declared
+/// stuck and a session's end stay Core's. A time that changes a part's answer (a quote's expiry, a signature's date) is
+/// returned in the answer, so Core records it.
+interface clock {
+    /// Now, by Core's clock, as RFC 3339 UTC to the second (`YYYY-MM-DDTHH:MM:SSZ`); none where Core's clock gives no
+    /// time a record can hold. Never a guess.
+    now: func() -> option<string>;
+}
+
 /// The egress layer (item `exp2-outside-egress`): one outbound call for the outside operation being served. The call
 /// carries a whole request. The platform checks every hop against the running declaration, frames the message itself
 /// (a request never sets `Host` or what delimits its body), drops every credential header when a redirect leaves the
@@ -158,6 +169,7 @@ world sandboxed {
 world outside {
     import proxy;
     import state;
+    import clock;
     import egress;
     import modules;
 

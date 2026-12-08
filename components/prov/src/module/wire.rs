@@ -79,6 +79,8 @@ pub enum FromProvider {
         /// The entry.
         key: String,
     },
+    /// The outside part's question of the time, by Core's clock (`T-031-12`).
+    Now,
     /// The outside part's read of an entry with its version (`T-031-11`).
     StateGet {
         /// The entry.
@@ -201,6 +203,11 @@ pub enum Reply {
     State {
         /// Its value.
         value: Option<String>,
+    },
+    /// Now, by Core's clock, as RFC 3339 UTC; none where the clock gives no time a record can hold (`T-031-12`).
+    Now {
+        /// The time.
+        at: Option<String>,
     },
     /// The entry a `StateGet` asked for, if any.
     StateEntry {

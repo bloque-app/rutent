@@ -1478,3 +1478,20 @@ parsed no failed result and passed vacuously; it parses one now.
 | The operation's kind is the record's, never the caller's (4) | `status_question_about_a_segment_with_nothing_carried_out_in_it_is_refused` |
 | A refusal for good binds the nested result (5) | `nested_result_that_differs_from_a_final_answer_the_platform_holds_is_not_signed` |
 | `confirm` and `status` pinned in the scan (1) | `carry_out_is_pinned` in `cargo test -p rutent-core-authz --lib`: red at `bbbe3ddd` as the re-review found, not switched off again here; green now |
+
+## T-031-12: the outside part's one clock (`f-031/t-031-12-clock`)
+
+- **The binding's `outside` world imports `clock`** (`now: func() -> option<string>`): now, by Core's clock, as RFC 3339
+  UTC to the second, or none where that clock gives no time a record can hold. The provider's process asks the
+  platform (`FromProvider::Now`), which answers `World::now()`, the time every record it writes takes. No part may
+  import a WASI interface (`allowed_imports`, and a test that holds both parts' lists and the WIT to it); the sandboxed
+  part has no clock at all.
+- **Versioning.** An added import keeps the package at `0.3.0`: imports are matched by exact name, so a part built
+  before `clock` imports a subset and links as it did, and a part that imports it is refused by a platform that hasn't
+  it (`DisallowedImport`). `BINDING_VERSION` names what made machine code and doesn't move. A guest that vendors the WIT
+  takes the new file when it next moves its pin.
+- **It decides nothing of Core's.** Deadlines, a part declared stuck and a session's end stay Core's. A time that changes
+  a part's answer (a quote's expiry, a signature's date) goes in the answer, so Core records it.
+- Tests: `outside_part_reads_the_time_from_cores_clock_and_from_no_wasi_clock` (the world's clock, and a moved clock,
+  through the Rust stand-in's `now` step), `no_part_may_import_a_wasi_interface_and_only_the_outside_part_has_the_clock`;
+  `rutent-outside`'s `Served::now`, with `a_part_takes_the_time_from_cores_clock_and_has_none_when_it_gives_none`.

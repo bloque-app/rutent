@@ -140,6 +140,8 @@ enum Step {
         value: String,
         expected: Option<u64>,
     },
+    /// The outside part asks Core's clock and tells the time as `now <time>`, or `now none` (`T-031-12`).
+    Now,
     Spin,
     Grow(u32),
     Touch(u32),
@@ -166,6 +168,7 @@ impl Step {
             | Self::Fetch { .. }
             | Self::GetState { .. }
             | Self::WriteState { .. }
+            | Self::Now
             | Self::Reason { .. } => true,
             Self::Spin | Self::Grow(_) | Self::Touch(_) | Self::Trap => false,
         }
@@ -247,6 +250,7 @@ fn program() -> Option<Program> {
             ["get", k] => program.steps.push(Step::GetState {
                 key: (*k).to_owned(),
             }),
+            ["now"] => program.steps.push(Step::Now),
             ["write", k, v, e] => program.steps.push(Step::WriteState {
                 key: (*k).to_owned(),
                 value: (*v).to_owned(),
@@ -363,6 +367,7 @@ mod sandboxed {
                 | Step::Fetch { .. }
                 | Step::GetState { .. }
                 | Step::WriteState { .. }
+                | Step::Now
                 | Step::Reason { .. } => {}
             }
         }
@@ -529,7 +534,7 @@ mod outside {
     wit_bindgen::generate!({ world: "outside", path: "../../src/module/wit" });
 
     use rutent::binding::egress::{self, Scheme};
-    use rutent::binding::{modules, proxy, state};
+    use rutent::binding::{clock, modules, proxy, state};
 
     struct Part;
 
@@ -681,6 +686,12 @@ mod outside {
                             }
                         ),
                     });
+                }
+                Some(Step::Now) => {
+                    obtained.push(format!(
+                        "now {}",
+                        clock::now().unwrap_or_else(|| "none".to_owned())
+                    ));
                 }
                 Some(Step::Reason { name, .. }) => {
                     if let Err(refusal) = proxy::look_up(transaction, operation, &name) {

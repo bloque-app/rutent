@@ -24,6 +24,7 @@ struct Scripted {
     versions: BTreeMap<String, u64>,
     writes: Vec<(String, String, Option<u64>)>,
     answer: Option<Result<Response, NoAnswer>>,
+    clock: Option<String>,
     looked_up: Vec<(String, String, String)>,
     /// Every state read, versioned read and write the platform was asked, by key.
     state_asked: Vec<String>,
@@ -96,6 +97,10 @@ impl Platform for Scripted {
     fn call_module(&mut self, _: &str, _: &str) -> CallOutcome {
         CallOutcome::Refused
     }
+
+    fn now(&mut self) -> Option<String> {
+        self.clock.clone()
+    }
 }
 
 /// A part with one operation of each kind the tests need.
@@ -139,6 +144,10 @@ impl Part for Probe {
                 }
             }
             "count" => Outcome::completed(json!(3)),
+            "now" => match served.now() {
+                Some(now) => Outcome::completed(json!({ "now": now })),
+                None => Outcome::Unknown,
+            },
             "claim" => {
                 let key = arguments.get("key").and_then(Value::as_str).unwrap_or("k");
                 match served.write(key, "claimed", None) {
@@ -405,4 +414,23 @@ fn a_conditional_write_claims_a_key_once_and_a_second_claim_reads_the_version() 
             ("claim/x".to_owned(), "claimed".to_owned(), None)
         ]
     );
+}
+
+// verifies: REQ-MDL-8
+#[test]
+fn a_part_takes_the_time_from_cores_clock_and_has_none_when_it_gives_none() {
+    let mut platform = Scripted {
+        clock: Some("2026-12-08T13:00:00Z".to_owned()),
+        ..Scripted::default()
+    };
+    let answer = run(&mut platform, &request("setup", "now", json!({})));
+    assert_eq!(
+        answer["outcome"],
+        json!({ "status": "completed", "body": { "now": "2026-12-08T13:00:00Z" } })
+    );
+    let answer = run(
+        &mut Scripted::default(),
+        &request("setup", "now", json!({})),
+    );
+    assert_eq!(answer["outcome"], json!({ "status": "unknown" }));
 }

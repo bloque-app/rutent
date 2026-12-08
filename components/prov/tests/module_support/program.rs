@@ -84,6 +84,8 @@ pub enum Probe {
         /// The version the entry must hold.
         expected: Option<u64>,
     },
+    /// The outside part asks Core's clock and obtains `now <time>`, or `now none` (`T-031-12`).
+    Now,
     /// The outside part looks up the secret `name` for `operation` and obtains the refusal's reason, by the name the
     /// binding gives it, when the lookup is refused (`T-013-07`).
     Reason {
@@ -207,6 +209,7 @@ pub fn encode(spec: &ModuleSpec, probes: &[Probe]) -> String {
             }
             Probe::Reason { operation, name } => format!("reason {operation} {name}"),
             Probe::GetState { key } => format!("get {key}"),
+            Probe::Now => "now".to_owned(),
             Probe::WriteState {
                 key,
                 value,
