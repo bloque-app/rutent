@@ -101,7 +101,7 @@ fn reader_host(run: &Run, plan: &Plan) -> Result<Managed, Failed> {
 
 /// The sim chain as the supervisor starts it, ready once its peer endpoint listens: one simulated public network, which
 /// alone keeps the network's record (`T-030-02`, a test run's alone).
-fn sim_chain(plan: &Plan) -> Result<Managed, Failed> {
+fn sim_chain(run: &Run, plan: &Plan) -> Result<Managed, Failed> {
     let sim = plan
         .sim_reader
         .as_ref()
@@ -126,6 +126,11 @@ fn sim_chain(plan: &Plan) -> Result<Managed, Failed> {
             sim.chain_peer.to_string().into(),
             "--ingest".into(),
             sim.chain_ingest().to_string().into(),
+            // Its ingest speaks TLS on the run's leaf for it, as a provider's egress calls it.
+            "--tls-cert".into(),
+            run.path("certs/sim-chain.pem").into(),
+            "--tls-key".into(),
+            run.path("secrets/sim-chain.key.pem").into(),
         ],
         env: Vec::new(),
         ready: Ready::Listens(sim.chain_peer),
@@ -133,14 +138,29 @@ fn sim_chain(plan: &Plan) -> Result<Managed, Failed> {
     })
 }
 
+/// A production-profile run (one made without `--sim-reader`) refuses any stand-ins manifest, whoever put it there (the
+/// engineer's ruling of 2026-12-08): it runs release binaries alone.
+fn no_stand_ins(run: &Run, plan: &Plan) -> Result<(), Failed> {
+    let manifest = run.path(crate::make::STAND_INS);
+    if plan.sim_reader.is_none() && manifest.exists() {
+        return Err(format!(
+            "a production-profile run refuses any stand-ins manifest, and {} is in it: only a run made with --sim-reader \
+             has one",
+            manifest.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Starts process `name`, and waits until it is ready.
 pub fn start(run: &Run, name: &str) -> Result<(), Failed> {
     let plan = run.plan()?;
+    no_stand_ins(run, &plan)?;
     match name {
         KEY_STORE => keystore::start(run, &plan),
         CORE_HOST => process::start(run, &core_host(run, &plan)).map(drop),
         READER_HOST => process::start(run, &reader_host(run, &plan)?).map(drop),
-        SIM_CHAIN => process::start(run, &sim_chain(&plan)?).map(drop),
+        SIM_CHAIN => process::start(run, &sim_chain(run, &plan)?).map(drop),
         other => Err(format!("no process {other}")),
     }
 }
@@ -156,7 +176,9 @@ pub fn runs(run: &Run, name: &str) -> Result<bool, Failed> {
 
 /// Starts every process not running, in order: the key store, the core host, the reader host.
 pub fn up(run: &Run) -> Result<(), Failed> {
-    for name in run.plan()?.processes() {
+    let plan = run.plan()?;
+    no_stand_ins(run, &plan)?;
+    for name in plan.processes() {
         if !runs(run, name)? {
             start(run, name)?;
         }

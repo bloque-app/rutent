@@ -5,7 +5,7 @@ use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, ServerAuth};
 use serde_json::{Value, json};
 
 use crate::ca;
-use crate::run::{CORE_NAME, HOST_NAME, Plan, Run, StateMachine};
+use crate::run::{CORE_NAME, HOST_NAME, Plan, READER_HOST, Run, SIM_CHAIN, StateMachine};
 use crate::util::{
     Failed, base64url, failed, now, private_dir, random, rfc3339, write, write_secret,
 };
@@ -46,6 +46,11 @@ pub const READER_KEYS: &str = "rutent/readers/keys";
 pub const SIM_NETWORK: &str = "sim-reserve-a-bank";
 /// The simulated reader's name.
 pub const SIM_READER: &str = "sim-reader";
+/// The name the sim chain's ingest leaf holds (`--tls-cert`), under the run's intermediate (`T-030-02`).
+pub const SIM_CHAIN_HOST: &str = "ingest.sim-chain.example";
+/// The manifest of the stand-ins a test run runs that aren't release binaries (the engineer's ruling of 2026-12-08):
+/// written by `make --sim-reader` from the files it hashes, never by hand, and refused by a production-profile run.
+pub const STAND_INS: &str = "stand-ins.json";
 /// Where a `--sim-reader` run writes the simulated reader's entry, for `add-network RUN RUN/sim-reader.json` after `up`
 /// (`PROV-ADMIT` (3)).
 pub const SIM_READER_ENTRY: &str = "sim-reader.json";
@@ -198,6 +203,18 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         )?;
         write_secret(
             &run.path("secrets/launch-origin.key.pem"),
+            leaf.key_pem().as_bytes(),
+        )?;
+    }
+    // The sim chain's ingest leaf (`T-030-02`), on a run with the sim chain: it speaks TLS, as a provider's egress calls it.
+    if plan.sim_reader.is_some() {
+        let leaf = ca::leaf(&intermediate, &[SIM_CHAIN_HOST], &[], ServerAuth)?;
+        write(
+            &run.path("certs/sim-chain.pem"),
+            ca::chain(&leaf, &intermediate),
+        )?;
+        write_secret(
+            &run.path("secrets/sim-chain.key.pem"),
             leaf.key_pem().as_bytes(),
         )?;
     }
@@ -446,6 +463,24 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     // here.
     let mut host_profile = json!({});
     if let Some(sim) = &plan.sim_reader {
+        // The stand-ins, hashed from the files themselves: the sim chain, and the simulated reader the reader host starts
+        // as its child. One that isn't built stops make.
+        let mut stand_ins = Vec::new();
+        for (process, program) in [
+            (SIM_CHAIN, sim.chain_program()),
+            (READER_HOST, sim.program.clone()),
+        ] {
+            let path = std::fs::canonicalize(&program)
+                .map_err(|e| failed(format!("{} (a stand-in, built?)", program.display()), e))?;
+            let bytes = std::fs::read(&path).map_err(|e| failed(path.display().to_string(), e))?;
+            stand_ins.push(
+                json!({ "process": process, "path": path, "sha256": crate::util::sha256(&bytes) }),
+            );
+        }
+        write(
+            &run.path(STAND_INS),
+            pretty(&json!({ "profile": "test", "stand_ins": stand_ins }))?,
+        )?;
         let genesis = format!(
             "0x{}",
             crate::util::sha256(format!("rutent-sim-genesis/{SIM_NETWORK}").as_bytes())
