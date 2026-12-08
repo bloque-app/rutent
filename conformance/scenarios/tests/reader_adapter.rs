@@ -805,6 +805,12 @@ fn reader_that_hangs_is_unreadable_once_its_host_gives_it_up_and_its_segment_wai
         matches!(&read, Err(Unreadable::Reader(why)) if why.as_str() == "reader_hung"),
         "the host answers for the reader it gave up: {read:?}"
     );
+    // LAUNCH-ALARMS (b): Core remembers the last question's outcome for the network, for the host's metrics.
+    assert_eq!(
+        core.readers().last_answers().get(bank.as_str()),
+        Some(&false),
+        "the last question to a reader that hung was unreadable"
+    );
     assert!(
         waited < rutent_core_orch::closing::readers::ANSWER_WINDOW,
         "within Core's own bound: {waited:?}"

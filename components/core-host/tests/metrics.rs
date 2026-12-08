@@ -50,7 +50,7 @@ fn a_healthy_host_fires_no_alert_and_says_so_for_each() {
 // verifies: REQ-OPS-2
 #[test]
 fn each_signal_the_host_keeps_crosses_its_own_alert() {
-    let drills: [(&str, Snapshot); 9] = [
+    let drills: [(&str, Snapshot); 10] = [
         (
             "TickLate",
             Snapshot {
@@ -116,6 +116,13 @@ fn each_signal_the_host_keeps_crosses_its_own_alert() {
                 checkpoints_unpublished: 2,
                 checkpoint_lag: Some(Duration::from_secs(3601)),
                 checkpoint_bound: Duration::from_secs(3600),
+                ..healthy()
+            },
+        ),
+        (
+            "ReaderUnreadable",
+            Snapshot {
+                reader_last_readable: [("base".to_owned(), true), ("polygon".to_owned(), false)].into(),
                 ..healthy()
             },
         ),
@@ -782,4 +789,26 @@ fn the_test_profile_is_said_as_a_metric() {
         ..healthy()
     };
     assert!(test.render().contains("rutent_test_profile 1\n"));
+}
+
+// verifies: REQ-OPS-2
+#[test]
+fn each_readers_last_answer_is_a_gauge_per_network_and_only_an_unreadable_one_fires() {
+    let mixed = Snapshot {
+        reader_last_readable: [("base".to_owned(), true), ("polygon".to_owned(), false)].into(),
+        ..healthy()
+    };
+    let text = mixed.render();
+    assert!(text.contains("rutent_reader_last_answer_readable{network=\"base\"} 1"));
+    assert!(text.contains("rutent_reader_last_answer_readable{network=\"polygon\"} 0"));
+    assert_eq!(names(&mixed), ["ReaderUnreadable"]);
+    // Every reader readable: the gauges say 1 and nothing fires.
+    let whole = Snapshot {
+        reader_last_readable: [("base".to_owned(), true)].into(),
+        ..healthy()
+    };
+    assert!(names(&whole).is_empty());
+    assert!(whole.render().contains("rutent_reader_last_answer_readable{network=\"base\"} 1"));
+    // A reader not asked yet says nothing, never a zero that would read as down.
+    assert!(!healthy().render().contains("rutent_reader_last_answer_readable"));
 }
