@@ -642,9 +642,9 @@ fn the_harness_hands_the_checker_the_log_copy_the_public_key_and_the_schedule() 
 }
 
 /// A run made with `--sim-reader` and `--sim-chain` is a test run: the reader host's configuration says `test` and maps
-/// the one TEST-NET-3 address the simulated network's peer is named by to the sim chain's, exactly, the reader is the
-/// simulated reader in light-client mode under a rule that names that port, and the harness's file holds the listing
-/// Core is asked for. A run made without them is a production-profile run: no profile, no mapped address, no
+/// the one TEST-NET-3 address the simulated network's peer is named by to the sim chain's, exactly; the simulated
+/// reader, in light-client mode under a rule that names that port, is written as an entry `add-network` adds after
+/// `up` (`PROV-ADMIT` (3)), not configured at make. A run made without them is a production-profile run: no profile, no mapped address, no
 /// TEST-NET-3 address and no simulated reader anywhere in it (`T-030-02`, the engineer's ruling of 2026-12-07).
 // verifies: DEC-28, NFR-6
 #[test]
@@ -661,22 +661,48 @@ fn a_sim_reader_run_is_a_test_profile_run_and_a_plain_run_maps_nothing() {
         host["sim_dial"],
         serde_json::json!([{ "address": "203.0.113.7:30333", "to": "127.0.0.1:41000" }])
     );
-    let reader = &host["readers"][0];
-    assert_eq!(reader["name"], "sim-reader");
-    assert_eq!(reader["network"], "sim-reserve-a-bank");
+    // The simulated reader isn't configured at make: the run writes its entry for `add-network` after `up` (`PROV-ADMIT`
+    // (3)), as any network added after the first start is, and holds no seed or listing for it yet.
+    assert_eq!(host["readers"], serde_json::json!([]), "no reader at make");
+    let entry: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(test.join("sim-reader.json")).expect("the sim reader's entry"),
+    )
+    .unwrap();
+    assert_eq!(entry["name"], "sim-reader");
+    assert_eq!(entry["network"], "sim-reserve-a-bank");
     assert_eq!(
-        reader["args"],
+        entry["args"],
         serde_json::json!(["light-client", "--peer", "203.0.113.7:p2p:30333"])
     );
     assert_eq!(
-        reader["light_client"]["ports"],
+        entry["light_client"]["ports"],
         serde_json::json!([{ "protocol": "p2p", "port": 30333 }])
+    );
+    assert!(
+        entry.get("statement_key").is_none(),
+        "add-network makes the key"
+    );
+    assert!(
+        !std::fs::read_to_string(test.join("secrets/reader-seeds.json"))
+            .unwrap_or_default()
+            .contains("sim-reader"),
+        "no seed for it before add-network"
     );
     let harness: serde_json::Value =
         serde_json::from_slice(&std::fs::read(test.join("harness.json")).unwrap()).unwrap();
+    assert!(harness.get("sim_reader_listing").is_none());
+    // add-network's files step takes the entry as it is, and lists the simulated network under its genesis hash, read
+    // by a light client.
+    let run = Run::at(&test).expect("the run");
+    let (listing, name, _seed) =
+        rutent_standalone::network_add::prepare(&run, &test.join("sim-reader.json"))
+            .expect("prepared");
+    assert_eq!(name, "sim-reader");
+    assert_eq!(listing["network"], "sim-reserve-a-bank");
+    assert_eq!(listing["listing"]["identity"]["kind"], "genesis_hash");
     assert_eq!(
-        harness["sim_reader_listing"]["network"],
-        "sim-reserve-a-bank"
+        listing["listing"]["trust"],
+        serde_json::json!({ "rule": "light_client" })
     );
     // The sim chain is a process of the run, started after the key store; the reader's own program has it beside it,
     // and its ingest is the next port up from its peer.
@@ -694,7 +720,7 @@ fn a_sim_reader_run_is_a_test_profile_run_and_a_plain_run_maps_nothing() {
         std::fs::read_to_string(test.join("secrets/reader-seeds.json"))
             .unwrap()
             .contains("sim-reader"),
-        "its statement key's seed is under the run's secrets"
+        "after add-network's files step, its statement key's seed is under the run's secrets"
     );
 
     let plain = made("plain-test-run", None, Some("/sim"));
