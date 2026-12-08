@@ -307,7 +307,13 @@ pub fn join_provider(
     // What carried out means, by step: an object (the effect and its result) for each call but the acceptance, which
     // answers the change's text.
     let done = |step: JoinStep, call: &str, body: &Value| -> Result<Value, Failed> {
-        let (answered, answer, said) = operator_call(run, &plan, call, body)?;
+        let (answered, answer, said) = operator_call(run, &plan, call, body).map_err(|e| {
+            format!(
+                "{}'s join stopped at {} ({call}): {e}",
+                manifest.provider,
+                step.name()
+            )
+        })?;
         let carried_out = match step {
             JoinStep::Accept => answer["done"].as_str().is_some_and(|d| !d.is_empty()),
             _ => answer["done"].is_object(),

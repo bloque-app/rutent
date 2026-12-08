@@ -258,6 +258,25 @@ pub fn write_reader_key(run: &Run, plan: &Plan, reader: &str, seed: &str) -> Res
     put_reader_key(plan, &token(run)?, reader, seed)
 }
 
+/// Removes reader `reader`'s statement key `public` from the running key store, every version of it: what
+/// `add-network` wrote, taken back when the add stops after it (`PROV-ADMIT` (2)). A key that isn't there is no error.
+///
+/// # Errors
+///
+/// Where the key store refuses it or can't be reached.
+pub fn remove_reader_key(run: &Run, plan: &Plan, reader: &str, public: &str) -> Result<(), Failed> {
+    let target = format!("/v1/{MOUNT}/metadata/{READER_KEYS}/{reader}/{public}");
+    match http(plan, "DELETE", &target, Some(&token(run)?), None) {
+        Ok((200 | 204 | 404, _)) => Ok(()),
+        Ok((status, _)) => Err(format!(
+            "the key store refused to remove reader {reader}'s key: {status}"
+        )),
+        Err(e) => Err(format!(
+            "the key store, removing reader {reader}'s key: {e}"
+        )),
+    }
+}
+
 /// Writes [`READER_POLICY`] and makes the reader host's token under it alone, with the id the run holds.
 fn confine_reader_host(run: &Run, plan: &Plan, root: &str) -> Result<(), Failed> {
     let policy =

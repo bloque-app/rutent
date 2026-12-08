@@ -142,26 +142,49 @@ fn root_digest(run: &Run) -> Result<String, Failed> {
     Ok(crate::util::sha256(root.as_ref()))
 }
 
+/// What `add-network` changes in the run's files, as they were before it: put back when it stops after [`prepare`].
+struct Before {
+    config: Vec<u8>,
+    seeds: Option<Vec<u8>>,
+    reader_ran: bool,
+}
+
+/// How far an add got after [`prepare`]: what a roll-back takes back.
+#[derive(Default)]
+struct Reached {
+    key_written: bool,
+    reader_restarted: bool,
+}
+
 /// [`prepare`], then the seed put in the key store, the reader host restarted, and Core asked to list the network: what
 /// Core told (`done`), also appended to `RUN/networks.added`.
 ///
+/// An add that stops after [`prepare`] (the key store, the reader host or Core's listing) is rolled back: the reader
+/// host's configuration and the readers' seeds are put back as they were, the key written is removed from the key
+/// store, and the reader host, if it was restarted, is restarted on its old configuration. So the same entry can be
+/// added again once the cause is fixed.
+///
 /// # Errors
 ///
-/// Where [`prepare`] refuses, the key store or the reader host fails, or Core doesn't carry out the listing.
+/// Where [`prepare`] refuses, the key store or the reader host fails, or Core doesn't carry out the listing: the step
+/// it stopped at, and what was rolled back (or what of the roll-back failed).
 pub fn add_network(run: &Run, entry: &Path) -> Result<Value, Failed> {
     let plan = run.plan()?;
-    let (listing, name, seed) = prepare(run, entry)?;
-    crate::keystore::write_reader_key(run, &plan, &name, &seed)?;
-    crate::restart(run, crate::run::READER_HOST)?;
-    let body = json!({ "role": "operator", "network": listing });
-    let (answered, answer, said) = crate::operator_call(run, &plan, "list_public_network", &body)?;
-    if !answered || answer.get("done").is_none() {
-        return Err(format!(
-            "the listing of {} wasn't carried out: {answer} {said}",
-            listing["network"]
-        ));
-    }
-    let told = json!({ "network": listing["network"], "done": answer["done"] });
+    let config_path = run.path("reader-host.json");
+    let seeds_path = run.path("secrets/reader-seeds.json");
+    let before = Before {
+        config: std::fs::read(&config_path).map_err(|e| failed(config_path.display(), e))?,
+        seeds: std::fs::read(&seeds_path).ok(),
+        reader_ran: crate::runs(run, crate::run::READER_HOST).unwrap_or(false),
+    };
+    let (listing, name, seed) =
+        prepare(run, entry).map_err(|e| format!("add-network stopped at prepare: {e}"))?;
+    let mut reached = Reached::default();
+    let told = match list(run, &plan, &listing, &name, &seed, &mut reached) {
+        Ok(told) => told,
+        Err(e) => return Err(roll_back(run, &plan, &before, &reached, &name, &seed, e)),
+    };
+    // Core listed it: from here nothing is rolled back.
     let path = run.path(ADDED);
     let mut added: Vec<Value> = if path.exists() {
         serde_json::from_slice(&std::fs::read(&path).map_err(|e| failed(ADDED, e))?)
@@ -178,4 +201,85 @@ pub fn add_network(run: &Run, entry: &Path) -> Result<Value, Failed> {
         ),
     )?;
     Ok(told)
+}
+
+/// The steps after [`prepare`], each failure naming its step.
+fn list(
+    run: &Run,
+    plan: &crate::run::Plan,
+    listing: &Value,
+    name: &str,
+    seed: &str,
+    reached: &mut Reached,
+) -> Result<Value, Failed> {
+    fn stopped(step: &'static str) -> impl Fn(Failed) -> Failed {
+        move |e| format!("add-network stopped at {step}: {e}")
+    }
+    crate::keystore::write_reader_key(run, plan, name, seed).map_err(stopped("key store"))?;
+    reached.key_written = true;
+    reached.reader_restarted = true;
+    crate::restart(run, crate::run::READER_HOST).map_err(stopped("reader host"))?;
+    let body = json!({ "role": "operator", "network": listing });
+    let (answered, answer, said) = crate::operator_call(run, plan, "list_public_network", &body)
+        .map_err(stopped("listing"))?;
+    if !answered || !answer["done"].is_object() {
+        return Err(format!(
+            "add-network stopped at listing: the listing of {} wasn't carried out: {answer} {said}",
+            listing["network"]
+        ));
+    }
+    Ok(json!({ "network": listing["network"], "done": answer["done"] }))
+}
+
+/// Takes back what an add that stopped after [`prepare`] changed, and says so after `cause`.
+fn roll_back(
+    run: &Run,
+    plan: &crate::run::Plan,
+    before: &Before,
+    reached: &Reached,
+    name: &str,
+    seed: &str,
+    cause: Failed,
+) -> Failed {
+    let mut undone = Vec::new();
+    let mut failures = Vec::new();
+    let config_path = run.path("reader-host.json");
+    let seeds_path = run.path("secrets/reader-seeds.json");
+    match write(&config_path, &before.config) {
+        Ok(()) => undone.push("reader-host.json restored".to_owned()),
+        Err(e) => failures.push(e),
+    }
+    let seeds = match &before.seeds {
+        Some(seeds) => write_secret(&seeds_path, seeds),
+        None => std::fs::remove_file(&seeds_path).map_err(|e| failed(seeds_path.display(), e)),
+    };
+    match seeds {
+        Ok(()) => undone.push("reader-seeds.json restored".to_owned()),
+        Err(e) => failures.push(e),
+    }
+    if reached.key_written {
+        let public = public_key(seed).unwrap_or_default();
+        match crate::keystore::remove_reader_key(run, plan, name, &public) {
+            Ok(()) => undone.push(format!("key {public} removed from the key store")),
+            Err(e) => failures.push(e),
+        }
+    }
+    if reached.reader_restarted {
+        let restarted = if before.reader_ran {
+            crate::restart(run, crate::run::READER_HOST)
+        } else if crate::runs(run, crate::run::READER_HOST).unwrap_or(false) {
+            crate::kill(run, crate::run::READER_HOST, libc::SIGTERM)
+        } else {
+            Ok(())
+        };
+        match restarted {
+            Ok(()) => undone.push("the reader host on its old configuration".to_owned()),
+            Err(e) => failures.push(e),
+        }
+    }
+    let mut said = format!("{cause}; rolled back: {}", undone.join(", "));
+    if !failures.is_empty() {
+        said.push_str(&format!("; the roll-back failed: {}", failures.join("; ")));
+    }
+    said
 }
