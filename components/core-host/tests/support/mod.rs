@@ -143,7 +143,12 @@ impl Issuer {
     }
 
     /// A leaf it issues: `dns` names, and `uri` names.
-    fn leaf(&self, dns: &[&str], uris: &[String]) -> Issuer {
+    fn leaf(
+        &self,
+        dns: &[&str],
+        uris: &[String],
+        purposes: Vec<rcgen::ExtendedKeyUsagePurpose>,
+    ) -> Issuer {
         let key = rcgen::KeyPair::generate().expect("a leaf's key");
         let mut params =
             rcgen::CertificateParams::new(dns.iter().map(|d| (*d).to_owned()).collect::<Vec<_>>())
@@ -153,6 +158,7 @@ impl Issuer {
                 rcgen::Ia5String::try_from(uri.as_str()).expect("a URI"),
             ));
         }
+        params.extended_key_usages = purposes;
         let certificate = params
             .signed_by(&key, &self.certificate, &self.key)
             .expect("the leaf's certificate");
@@ -250,14 +256,22 @@ impl Deployment {
         std::fs::write(dir.join("ca.pem"), root.certificate.pem()).expect("the root");
         // Core's client certificate for the reader link, and the transport's server certificate, each under the
         // accepted intermediate, each chain the leaf then the intermediate.
-        let core = accepted.leaf(&["core"], &[]);
+        let core = accepted.leaf(
+            &["core"],
+            &[],
+            vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth],
+        );
         std::fs::write(
             dir.join("core.pem"),
             core.certificate.pem() + &accepted.certificate.pem(),
         )
         .expect("Core's chain");
         std::fs::write(dir.join("core.key.pem"), core.key.serialize_pem()).expect("Core's key");
-        let host = accepted.leaf(&[HOST_NAME], &[]);
+        let host = accepted.leaf(
+            &[HOST_NAME],
+            &[],
+            vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth],
+        );
         std::fs::write(
             dir.join("transport.pem"),
             host.certificate.pem() + &accepted.certificate.pem(),
@@ -282,7 +296,7 @@ impl Deployment {
         .expect("the proxy's settings");
 
         let settings = json!({
-            "deployment": { "name": name },
+            "deployment": { "name": name, "kind": "development" },
             "actors": {
                 "core": { "party": "core-party", "acts": "core" },
                 "operator": { "party": "operator-party", "acts": "operator" },
@@ -409,6 +423,21 @@ impl Deployment {
     /// A certificate for `login`, issued `under` a CA, its chain the leaf then the intermediate that issued it (none
     /// under the root), written beside the deployment.
     pub fn caller(&self, login: &str, under: Under) -> Caller {
+        self.caller_for(
+            login,
+            under,
+            vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth],
+        )
+    }
+
+    /// As [`Deployment::caller`], the certificate's extended key usage being `purposes`: none is a certificate with no
+    /// such extension at all.
+    pub fn caller_for(
+        &self,
+        login: &str,
+        under: Under,
+        purposes: Vec<rcgen::ExtendedKeyUsagePurpose>,
+    ) -> Caller {
         let uri = format!("{}{login}", rutent_core_host::transport::LOGIN_PREFIX);
         let issuer = match under {
             Under::Accepted => &self.ca.accepted,
@@ -416,7 +445,7 @@ impl Deployment {
             Under::Root => &self.ca.root,
             Under::Stranger => &self.ca.stranger,
         };
-        let leaf = issuer.leaf(&[], &[uri]);
+        let leaf = issuer.leaf(&[], &[uri], purposes);
         let mut chain = leaf.certificate.pem();
         if under != Under::Root {
             chain += &issuer.certificate.pem();

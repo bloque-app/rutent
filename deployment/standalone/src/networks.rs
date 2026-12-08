@@ -277,6 +277,13 @@ impl List {
                             "an RPC pool's quorum is at least two and within its endpoints",
                         ));
                     }
+                    // Quorum is agreed per call, not per question (`A-M3`): a pool's quorum is its size, so every
+                    // endpoint must agree.
+                    if usize::try_from(*quorum).is_ok_and(|q| q != endpoints.len()) {
+                        return refuse(at(
+                            "an RPC pool's quorum is its size: every endpoint must agree",
+                        ));
+                    }
                     let mut seen = BTreeSet::new();
                     for endpoint in endpoints {
                         let tbd = template && endpoint == TBD;
@@ -443,6 +450,13 @@ mod tests {
             (
                 pool(3, r#"["https://a.example","https://b.example"]"#),
                 "a quorum past the pool",
+            ),
+            (
+                pool(
+                    2,
+                    r#"["https://a.example","https://b.example","https://c.example"]"#,
+                ),
+                "a quorum short of the pool",
             ),
             (
                 pool(2, r#"["http://a.example","https://b.example"]"#),

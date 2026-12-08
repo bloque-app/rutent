@@ -615,3 +615,22 @@ fn every_alert_routes_to_the_incident_contact() {
     .expect("the operations page");
     assert!(readme.contains("`acknowledge_within` | **15 minutes**"));
 }
+
+// verifies: REQ-OPS-2
+#[test]
+fn providers_in_no_cgroup_are_said_as_a_metric() {
+    assert!(
+        healthy()
+            .render()
+            .contains("rutent_providers_unbounded 0\n")
+    );
+    let unbounded = Snapshot {
+        providers_unbounded: true,
+        ..healthy()
+    };
+    assert!(
+        unbounded
+            .render()
+            .contains("rutent_providers_unbounded 1\n")
+    );
+}
