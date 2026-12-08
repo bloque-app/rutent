@@ -526,6 +526,23 @@
             "unreadable"
           ]
         }
+      },
+      "if": {
+        "required": [
+          "found"
+        ],
+        "properties": {
+          "found": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "refused"
+          ]
+        }
       }
     },
     "item_limit": {

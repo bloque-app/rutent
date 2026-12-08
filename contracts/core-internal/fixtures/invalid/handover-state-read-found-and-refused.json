@@ -1,0 +1,9 @@
+{
+  "kind": "state_read",
+  "provider": "bridge-pay",
+  "part": "outside",
+  "transaction": "tx-003",
+  "key": "nonce",
+  "found": true,
+  "refused": "past_size_cap"
+}

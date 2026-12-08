@@ -399,6 +399,11 @@ impl HandedOver {
                     broke("a proxy use names its operation exactly when it asked for a secret")?;
                 }
             }
+            HandedOver::StateRead {
+                found: true,
+                refused: Some(_),
+                ..
+            } => broke("a state read the store refused found nothing")?,
             _ => {}
         }
         Ok(())

@@ -25,9 +25,10 @@
 - Within 4.0.0, before it is released (`T-032-05` (d); the review agent's M1 on #489): a `state_read` hand-over item gains
   `refused`, why the provider's state store refused to answer the read: `not_a_name`, `symlink`, `not_a_regular_file`,
   `past_size_cap`, `not_text` or `unreadable` (`StateReadRefusal`). Absent where the entry was simply missing, or found;
-  a refused read found nothing, and the platform sets it only beside `found: false`. So a planted symlink, an oversize
-  file or text that is not UTF-8 is evidence of its own in the log, never a plain missing entry. One valid fixture
-  (`handover-state-read-refused-by-the-store`). Ignorable: yes. (DEC-4, REQ-MDL-8, T-032-05)
+  a refused read found nothing: the schema and `HandedOver::check` refuse `refused` beside `found: true`. So a planted
+  symlink, an oversize file or text that is not UTF-8 is evidence of its own in the log, never a plain missing entry.
+  One valid fixture (`handover-state-read-refused-by-the-store`), one invalid (`…-found-and-refused`). Ignorable: yes.
+  (DEC-4, REQ-MDL-8, T-032-05)
 
 ## 3.0.0
 - `T-030-16`, the engineer's ruling of 2026-12-04, item 12 (`DEC-4`, `DEC-20`; `REQ-QTE-1`, `REQ-ORD-32`, `REQ-AUD-2`):
