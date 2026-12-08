@@ -1528,6 +1528,7 @@ dependencies = [
  "base64",
  "ed25519-dalek",
  "getrandom 0.3.4",
+ "libc",
  "rcgen",
  "rustls",
  "rustls-webpki",

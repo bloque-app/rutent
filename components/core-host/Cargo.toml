@@ -40,6 +40,10 @@ zeroize = "1.9.1"
 rustls = { version = "0.23.37", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-webpki = { version = "0.103.16", default-features = false, features = ["std"] }
 
+# A stop asked by a signal (`CLEAN-STOP`): TERM and INT set the flag the serving loop reads, so the host drops and its
+# platform's record ends closed. Already in the lock (prov and reader-host use it).
+libc = "0.2"
+
 [dev-dependencies]
 # Test-only certificates for the reader link's settings: a CA and Core's client certificate, generated in the test.
 # ring, not aws-lc.
