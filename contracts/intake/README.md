@@ -44,8 +44,10 @@ key under the party the caller acts for: one caller's keys say nothing of anothe
 
 An order call is told a `Told` or a `NotTold`, told apart by their tag. `Told` is `refused`, with no order and its
 class, or `exists`, with the order and its status: `outcome_to_come`, `quoted` (the quote, its digest and, where
-anything bounds it, until when it is valid), `waiting` (why), `cant_proceed` (its class) or `accepted` (the
-acceptance). `NotTold` says why nothing is told, and nothing after the failing step was recorded: `conflicting`,
+anything bounds it, until when it is valid), `waiting` (why), `cant_proceed` (its class), `accepted` (the
+acceptance), `delivered` (the evidence the arrival rests on, and when the log recorded it) or `stuck` (its class
+`over_time` or `dispute`, and, once the operators have settled it, the resolution: where the value went, the
+evidence and when). An order is told `accepted` until it is delivered or stuck. `NotTold` says why nothing is told, and nothing after the failing step was recorded: `conflicting`,
 `no_such_order`, `not_the_requester`, `read_refused`, `other_actor`, `refused` (its class), `not_the_quote_shown`,
 `not_now`, `unofferable`, `hold_not_redeemed`, or `unavailable` (send the same call again).
 

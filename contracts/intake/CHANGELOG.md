@@ -1,5 +1,19 @@
 # intake changelog
 
+## 2.1.0
+- Additive (`T-030-15b`): the told stream follows an order to its end. Until now it stopped at `accepted`. Two
+  statuses are added to `Status`, and nothing else changes, so a caller that reads only the earlier statuses is
+  unmoved:
+  - `delivered`: the value reached the destination. It carries `evidence`, the id the log's record of the last
+    settlement cites, and `at`, when the log recorded it.
+  - `stuck`: the operators have the order to settle (`REQ-ORD-6`). It carries `class` (`over_time` or `dispute`,
+    intake's own copy of Core's two reasons) and, once the operators have settled it, `resolution` (`to`, `destination`
+    or `origin`, with the `evidence` it rests on and `at`). `resolution` is absent while the order is stuck.
+  - New definitions in `told.schema.json`: `stuck_class`, `settled_to` and `resolution`. Rust: `Status::Delivered`,
+    `Status::Stuck`, `StuckClass`, `SettledTo`, `Resolution`.
+  - Fixtures, counted from the files: 33 valid and 47 invalid; the three new invalid ones each break one rule.
+  (DEC-4, REQ-ORD-6, T-030-15b)
+
 ## 2.0.0
 - Breaking, forced by module-interface 7.0.0 (`T-031-11`; the contract guard's major rule): its schemas reference module-interface's URNs and its Rust module uses `crate::module_interface`, so its shapes changed with module-interface's major (the declaration's required
   `response_cap_bytes`, `sensitive_response_headers` and `state`, the outbound call record's `response` and

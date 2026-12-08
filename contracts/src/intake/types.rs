@@ -545,6 +545,58 @@ pub enum Status {
         /// The acceptance's id.
         acceptance: Id,
     },
+    /// Delivered: the value reached the destination. Added in 2.1.0.
+    Delivered {
+        /// The evidence the arrival rests on: the id the log's record of the last settlement cites.
+        evidence: Id,
+        /// When the log recorded it.
+        at: Timestamp,
+    },
+    /// Stuck: Core's operators have it to settle (`REQ-ORD-6`). Added in 2.1.0.
+    Stuck {
+        /// Why it is stuck.
+        class: StuckClass,
+        /// How the operators settled it, once they have; absent while it is stuck.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        resolution: Option<Resolution>,
+    },
+}
+
+/// Why an order is stuck: intake's own copy of Core's two reasons, in the same spelling. Schema:
+/// `urn:rutent:intake:told#/$defs/stuck_class`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StuckClass {
+    /// It took longer than its provider's time allows.
+    OverTime,
+    /// A party disputes it.
+    Dispute,
+}
+
+/// Where the operators settled a stuck order's value. Schema: `urn:rutent:intake:told#/$defs/settled_to`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettledTo {
+    /// On to the destination.
+    Destination,
+    /// Back to the origin.
+    Origin,
+}
+
+/// How a stuck order was settled. Schema: `urn:rutent:intake:told#/$defs/resolution`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Resolution {
+    /// Where the value went.
+    pub to: SettledTo,
+    /// The evidence the settlement rests on.
+    pub evidence: Id,
+    /// When the log recorded it.
+    pub at: Timestamp,
 }
 
 /// What a caller is told about its request: refused with no order, or an order that exists and where it stands

@@ -53,7 +53,7 @@ const NULL: &str = "invalid type: null";
 
 /// Every invalid fixture: the valid fixture it is made from, by one change, and the refusal the Rust types give it,
 /// which names the rule it breaks.
-const INVALID: [(&str, &str, &str); 44] = [
+const INVALID: [(&str, &str, &str); 47] = [
     (
         "open-session-request-without-its-until",
         "open-session-request-on-the-callers-own-account",
@@ -198,6 +198,21 @@ const INVALID: [(&str, &str, &str); 44] = [
         "told-exists-without-its-status",
         "told-exists-accepted",
         "missing field `status`",
+    ),
+    (
+        "told-exists-delivered-without-its-evidence",
+        "told-exists-delivered",
+        "missing field `evidence`",
+    ),
+    (
+        "told-exists-stuck-of-an-unknown-class",
+        "told-exists-stuck",
+        "unknown variant `lost`",
+    ),
+    (
+        "told-exists-stuck-with-its-resolution-written-as-null",
+        "told-exists-stuck",
+        NULL,
     ),
     (
         "told-exists-of-an-unknown-status",
@@ -527,7 +542,7 @@ fn intake_version_matches_the_changelog() {
         .find_map(|l| l.strip_prefix("## "))
         .expect("the changelog has no version heading");
     assert_eq!(heading.trim(), VERSION);
-    assert_eq!(VERSION, "2.0.0");
+    assert_eq!(VERSION, "2.1.0");
 }
 
 // verifies: DEC-4

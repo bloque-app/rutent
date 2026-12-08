@@ -60,9 +60,11 @@ mod class;
 mod hold;
 pub mod linked;
 mod record;
+mod standing;
 mod started;
 
 pub use hold::HOLD_SECONDS;
+pub use standing::standing;
 pub use started::{
     Begun, Placed, Started, accepted_authorisation, held_record, kept_bytes, start_in, started_on,
 };

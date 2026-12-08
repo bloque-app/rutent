@@ -24,8 +24,9 @@ use rutent_contracts::core_internal::calls::Sessions as _;
 use rutent_contracts::core_internal::{Actor, SessionOutcome, SessionRequest};
 use rutent_contracts::intake::{
     AcceptRequest, NotTold, OpenRequest, OpenSessionRequest, QuoteRequest, SessionRefusal,
-    SessionTold, Told as ToldAnswer, ToldRequest,
+    SessionTold, Status, Told as ToldAnswer, ToldRequest,
 };
+use rutent_contracts::router_api::Id;
 use rutent_contracts::router_api::Request;
 use rutent_core_orch::intake::{IntakeError, OrderRequest, Told};
 use rutent_core_orch::rounds::Need;
@@ -47,9 +48,23 @@ fn malformed() -> Answered {
 }
 
 /// Core's answer, as the contract shapes it: what the caller is told, or why nothing was.
-fn answered(told: Result<Told, IntakeError>) -> Answered {
+/// An order told as accepted, followed to its end where the log says it has one (`T-030-15b`): `delivered`, or `stuck`.
+fn followed(told: Option<ToldAnswer>, end: impl Fn(&Id) -> Option<Status>) -> Option<ToldAnswer> {
+    match told? {
+        ToldAnswer::Exists {
+            order,
+            status: Status::Accepted { acceptance },
+        } => {
+            let status = end(&order).unwrap_or(Status::Accepted { acceptance });
+            Some(ToldAnswer::Exists { order, status })
+        }
+        other => Some(other),
+    }
+}
+
+fn answered(told: Result<Told, IntakeError>, end: impl Fn(&Id) -> Option<Status>) -> Answered {
     let body = match told {
-        Ok(told) => told_answer(&told).map(|t| serde_json::to_vec(&t)),
+        Ok(told) => followed(told_answer(&told), end).map(|t| serde_json::to_vec(&t)),
         Err(error) => Some(serde_json::to_vec(&not_told(error))),
     };
     match body {
@@ -149,6 +164,12 @@ fn order_request(open: OpenRequest, caller: &Actor) -> Option<OrderRequest> {
 }
 
 impl CoreHost {
+    /// Where an accepted order stands at its end, from the log and the state Core follows it in (`T-030-15b`).
+    pub(crate) fn standing(&self, order: &Id) -> Option<Status> {
+        let state = self.segments.order(order)?.state;
+        rutent_core_orch::intake::standing(order, state, self.log.borrow().entries())
+    }
+
     /// Answers intake's `call` with `body`, by `caller`, a customer's actor the transport authenticated.
     pub(crate) fn intake_call(&mut self, caller: &Actor, call: &str, body: Value) -> Answered {
         match call {
@@ -165,17 +186,16 @@ impl CoreHost {
                 let Some(request) = order_request(open, caller) else {
                     return malformed();
                 };
-                answered(self.with_desk(|intake, desk| intake.open(desk, request)))
+                let told = self.with_desk(|intake, desk| intake.open(desk, request));
+                answered(told, |order| self.standing(order))
             }
             "quote" => {
                 let Ok(QuoteRequest { order }) = serde_json::from_value(body) else {
                     return malformed();
                 };
-                answered(
-                    self.with_desk(|intake, desk| {
-                        intake.quote::<RouteFinder>(desk, caller, &order)
-                    }),
-                )
+                let told = self
+                    .with_desk(|intake, desk| intake.quote::<RouteFinder>(desk, caller, &order));
+                answered(told, |order| self.standing(order))
             }
             "accept" => {
                 let Ok(AcceptRequest {
@@ -187,7 +207,7 @@ impl CoreHost {
                 else {
                     return malformed();
                 };
-                answered(self.with_desk(|intake, desk| {
+                let told = self.with_desk(|intake, desk| {
                     intake.accept_holding(
                         desk,
                         &order,
@@ -196,16 +216,17 @@ impl CoreHost {
                         owner.as_ref(),
                         hold.as_ref(),
                     )
-                }))
+                });
+                answered(told, |order| self.standing(order))
             }
             "told" => {
                 let Ok(ToldRequest { key }) = serde_json::from_value(body) else {
                     return malformed();
                 };
-                answered(
-                    self.with_desk(|intake, desk| intake.told(desk, caller, &key))
-                        .ok_or(IntakeError::NoSuchOrder),
-                )
+                let told = self
+                    .with_desk(|intake, desk| intake.told(desk, caller, &key))
+                    .ok_or(IntakeError::NoSuchOrder);
+                answered(told, |order| self.standing(order))
             }
             _ => (404, refusal("no such call")),
         }
