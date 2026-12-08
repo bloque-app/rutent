@@ -495,7 +495,11 @@ fn restarted_reader_host_answers_nothing_until_each_readers_checks_pass_again() 
         );
     }
     let peer = Peer::serve(GENESIS, true);
-    let base = rpc_reader("base", &[]);
+    // Read back from the file the binary reads, so its pool is whole: two endpoints, a quorum of two (`A-M3`).
+    let mut base = rpc_reader("base", &[]);
+    if let rutent_contracts::reader::TrustRule::RpcPool { endpoints, .. } = &mut base.trust {
+        endpoints.truncate(2);
+    }
     let kreivo = light_reader(
         "kreivo",
         &["peer-a.kreivo.example:p2p:30333"],
