@@ -29,6 +29,12 @@ pub const FILE: &str = "rutent-core-host.prom";
 /// test deployment shows. (No branch on a reason label: the contract says none decides on one.)
 pub const READER_UNREADABLE_STREAK: u32 = 3;
 
+/// The most records the providers' state journal may hold before `StateJournalLong` fires. Every write re-reads each
+/// replica's whole file, so a write's cost grows with the record count, and compaction is not built. A launch figure,
+/// not a measured one: it keeps the file a replica re-reads on each write to tens of megabytes at the records' usual
+/// size, and the figure is to be set from the write latency measured on the test deployment (`T-030-12`).
+pub const STATE_JOURNAL_RECORDS_BOUND: usize = 20_000;
+
 /// What the host reads of its signals at one moment.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
@@ -72,6 +78,8 @@ pub struct Snapshot {
     /// What Core knows of each listed network's reader: whether it started, and how many of the last questions to it
     /// in a row were unreadable. A network started and not asked yet is left out.
     pub reader_signals: std::collections::BTreeMap<String, ReaderSignal>,
+    /// How many records the providers' state journal holds, where the settings name one.
+    pub state_journal_records: Option<usize>,
     /// When the snapshot was taken, in seconds since the epoch. A monitor alerts on a file that stops advancing: a tick
     /// that hangs holds the thread that writes it.
     pub written_at: u64,
@@ -87,7 +95,7 @@ pub struct Alert {
 }
 
 /// Every alert, in the order `operations/slos.md` lists them.
-pub const ALERTS: [Alert; 9] = [
+pub const ALERTS: [Alert; 10] = [
     Alert {
         name: "TickLate",
         says: "The last tick ran longer than its bound: check what the tick is waiting on.",
@@ -124,6 +132,10 @@ pub const ALERTS: [Alert; 9] = [
         name: "ReaderUnreadable",
         says: "A network's reader never started, or its last questions in a row came back unreadable: with each RPC pool's quorum equal to its size, one endpoint down stops that network, so check every endpoint of its pool first.",
     },
+    Alert {
+        name: "StateJournalLong",
+        says: "The providers' state journal holds more records than its bound: every state write re-reads each replica's whole file, so writes slow as it grows (see the state-journal runbook).",
+    },
 ];
 
 impl Snapshot {
@@ -145,6 +157,8 @@ impl Snapshot {
             self.reader_signals
                 .values()
                 .any(|r| !r.started || r.streak >= READER_UNREADABLE_STREAK),
+            self.state_journal_records
+                .is_some_and(|records| records > STATE_JOURNAL_RECORDS_BOUND),
         ];
         ALERTS
             .iter()
@@ -253,6 +267,18 @@ impl Snapshot {
             ),
         ] {
             gauge(name, help, Some(value as f64));
+        }
+        if let Some(records) = self.state_journal_records {
+            gauge(
+                "rutent_state_journal_records",
+                "Records the providers' state journal holds.",
+                Some(records as f64),
+            );
+            gauge(
+                "rutent_state_journal_records_bound",
+                "The records the state journal may hold before StateJournalLong fires.",
+                Some(STATE_JOURNAL_RECORDS_BOUND as f64),
+            );
         }
         if !self.reader_signals.is_empty() {
             let _ = writeln!(

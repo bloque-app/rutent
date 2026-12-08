@@ -72,6 +72,13 @@ groups:
         annotations:
           summary: "A network's reader never started, or its last three questions in a row came back unreadable. With each RPC pool's quorum equal to its size, one endpoint down stops that network: check every endpoint of its pool first."
 
+      - alert: StateJournalLong
+        expr: rutent_alert_firing{alert="StateJournalLong"} == 1
+        labels:
+          route: incident
+        annotations:
+          summary: "The providers' state journal holds more records than its bound; every state write re-reads each replica's whole file. See the state-journal runbook."
+
       # Raised here, not by the host: a file that stops advancing. Three tick periods; the example settings' period is
       # 1 s, so write the operator's own period here if the setting differs.
       - alert: MetricsStale

@@ -292,6 +292,12 @@ impl<S: Store, R: Store, Seed: StateStore> StateJournal<S, R, Seed> {
         self.term
     }
 
+    /// How many records the local store holds. Each write re-reads every replica's whole file to catch it up, so write
+    /// latency grows with this number (compaction is not built); the host's alarm on it is `StateJournalLong`.
+    pub fn records(&self) -> usize {
+        self.records.len()
+    }
+
     /// Whether this host has lost the lease: it writes nothing and starts again only as a replica.
     pub fn fenced(&self) -> bool {
         self.fenced
@@ -473,6 +479,11 @@ impl StateHandle {
     /// The set's size: the journal and its replicas.
     pub fn set(&self) -> usize {
         self.journal.borrow().set()
+    }
+
+    /// How many records the journal holds (see [`StateJournal::records`]).
+    pub fn records(&self) -> usize {
+        self.journal.borrow().records()
     }
 
     /// The journal's takeover, run by `by` (see [`StateJournal::take_over`]). Whether `by` may is decided before it
