@@ -607,6 +607,7 @@ impl Rig {
                     resolver: resolver.clone(),
                     connector: connector.clone(),
                     dialer: dialer.clone(),
+                    mapped: Vec::new(),
                 },
                 records: records.clone(),
             },

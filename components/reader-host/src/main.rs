@@ -98,6 +98,7 @@ fn run() -> Result<(), String> {
         network.dialer = Arc::new(rutent_reader_host::egress::MappedDialer::new(
             config.sim_dial.clone(),
         ));
+        network.mapped = config.sim_dial.iter().map(|d| d.address).collect();
     }
     let store: KeyStoreSettings = serde_json::from_slice(&read("--key-store")?).map_err(|_| {
         "--key-store is not a key store's settings (its keys' path, and no secrets path)".to_owned()

@@ -25,6 +25,7 @@ fn start(
                 resolver: Arc::new(common::StubResolver::default()),
                 connector: Arc::new(StubConnector::default()),
                 dialer: Arc::new(common::MappedDialer::default()),
+                mapped: Vec::new(),
             },
             records: Arc::new(rutent_reader_host::records::MemoryRecords::new()),
         },

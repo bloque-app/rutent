@@ -153,6 +153,10 @@ pub struct Network {
     pub connector: Arc<dyn Connector + Send + Sync>,
     /// Opens a light client's TCP connection to a checked address.
     pub dialer: Arc<dyn Dialer + Send + Sync>,
+    /// The exact addresses a test profile's dialer maps (`HostConfig::sim_dial`, `T-030-02`), which the special-purpose
+    /// refusal lets through, since the dialer never takes them off the host: none on a production host, which refuses
+    /// `sim_dial` at start.
+    pub mapped: Vec<SocketAddr>,
 }
 
 impl core::fmt::Debug for Network {
@@ -170,6 +174,7 @@ impl Network {
             resolver: Arc::new(ThreadedResolver::new(SystemResolver)),
             connector: Arc::new(TlsConnector::new(rpc_roots_pem)?),
             dialer: Arc::new(DirectDialer),
+            mapped: Vec::new(),
         })
     }
 }

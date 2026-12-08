@@ -539,6 +539,7 @@ fn restarted_reader_host_answers_nothing_until_each_readers_checks_pass_again() 
                     resolver,
                     connector: connector.clone(),
                     dialer,
+                    mapped: Vec::new(),
                 },
                 records,
             },

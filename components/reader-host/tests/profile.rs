@@ -145,3 +145,83 @@ fn the_configuration_make_writes_for_a_sim_reader_run_reads_and_is_refused_witho
     config.profile = Profile::Production;
     assert!(config.check().is_err(), "a production host refuses it");
 }
+
+/// The light-client connections a host of `reader` opened, by outcome, its dialer mapping the simulated network's
+/// public-looking peer to `peer`, and its egress letting `let_through` past the special-purpose refusal.
+fn sim_peer_connections(
+    reader: &rutent_reader_host::config::ReaderConfig,
+    peer: &common::Peer,
+    let_through: Vec<SocketAddr>,
+) -> (bool, Vec<rutent_reader_host::records::ConnectionOutcome>) {
+    use std::sync::Arc;
+    let records = Arc::new(rutent_reader_host::records::MemoryRecords::new());
+    let host = rutent_reader_host::Host::start(
+        common::host_config(vec![reader.clone()]),
+        rutent_reader_host::Services {
+            keys: common::keys_of(std::slice::from_ref(reader)),
+            network: rutent_reader_host::egress::Network {
+                resolver: Arc::new(common::StubResolver::default()),
+                connector: Arc::new(common::StubConnector::default()),
+                dialer: Arc::new(MappedDialer::new(vec![mapped(peer.address)])),
+                mapped: let_through,
+            },
+            records: records.clone(),
+        },
+    )
+    .expect("a host");
+    let ready = host.wait_ready(&reader.name, Duration::from_secs(10));
+    let outcomes = records
+        .all()
+        .into_iter()
+        .filter_map(|r| match r {
+            rutent_reader_host::records::CallRecord::Connection(c) => Some(c.outcome),
+            rutent_reader_host::records::CallRecord::Request(_) => None,
+        })
+        .collect();
+    (ready, outcomes)
+}
+
+/// The simulated network's peer is named by a TEST-NET-3 address (RFC 5737), a special-purpose range the egress layer
+/// refuses as no public peer. The address a test profile maps exactly is let through, since the dialer never takes it
+/// off the host: the reader reaches the sim chain's stand-in and is ready. Deployment run 48182290776 showed the reader
+/// refused (`address_not_allowed`) before the dialer was asked.
+// verifies: DEC-28
+#[test]
+fn a_reader_reaches_the_address_a_test_profile_maps_through_the_egress_layer() {
+    let peer = common::Peer::serve(common::GENESIS, true);
+    let reader = common::light_reader(
+        "sim-reader",
+        &["203.0.113.7:p2p:30333"],
+        common::kreivo_rule(2),
+        &[],
+    );
+    let (ready, outcomes) =
+        sim_peer_connections(&reader, &peer, vec!["203.0.113.7:30333".parse().unwrap()]);
+    assert!(ready, "{outcomes:?}");
+    assert_eq!(
+        outcomes.first(),
+        Some(&rutent_reader_host::records::ConnectionOutcome::Connected),
+        "{outcomes:?}"
+    );
+}
+
+/// Without the address in the egress layer's mapped list (a production host's, which holds none), the same TEST-NET-3
+/// peer stays refused, whatever the dialer would do with it.
+// verifies: DEC-28
+#[test]
+fn an_unmapped_special_purpose_peer_stays_refused() {
+    let peer = common::Peer::serve(common::GENESIS, true);
+    let reader = common::light_reader(
+        "sim-reader",
+        &["203.0.113.7:p2p:30333"],
+        common::kreivo_rule(2),
+        &[],
+    );
+    let (ready, outcomes) = sim_peer_connections(&reader, &peer, Vec::new());
+    assert!(!ready);
+    assert_eq!(
+        outcomes.first(),
+        Some(&rutent_reader_host::records::ConnectionOutcome::AddressNotAllowed),
+        "{outcomes:?}"
+    );
+}
