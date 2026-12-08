@@ -74,6 +74,14 @@ pub struct Ports {
     pub key_store: u16,
 }
 
+impl Ports {
+    /// Where the harness serves the launch stub's destination on a run made with `--sim-guests` (`D-M1`): two past the
+    /// key store's, so a run's ports stay one block.
+    pub fn launch_origin(&self) -> u16 {
+        self.key_store + 2
+    }
+}
+
 /// The supervisor's record of a run, written once by `make`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -199,17 +199,29 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
         json(&joined, "settings.json")["registers"]["publisher_accounts"]
             .as_array()
             .map(Vec::len),
-        Some(2)
+        Some(3)
     );
     // The customer's and the beneficiary's accounts come with them, and the customer is a caller from the start.
     assert_eq!(
         json(&joined, "settings.json")["registers"]["accounts"],
         serde_json::json!({ "acct-1": "customer-party", "dest-acct": "beneficiary-party" })
     );
+    // The launch stub's one destination reaches the harness's server on loopback, under a test profile (`D-M1`), and
+    // the harness is told where to serve it and with which leaf; a run made without `--sim-guests` maps nothing.
+    let platform = &json(&joined, "settings.json")["platform"];
+    assert_eq!(platform["profile"], "test");
+    assert_eq!(
+        platform["egress_names"],
+        serde_json::json!({ "origin.launch-stub.example": "127.0.0.1:18444" })
+    );
     let harness = json(&joined, "harness.json");
+    let origin = &harness["sim_providers"]["launch_origin"];
+    assert_eq!(origin["address"], "127.0.0.1:18444");
+    assert!(joined.join("certs/launch-origin.pem").exists());
+    assert!(joined.join("secrets/launch-origin.key.pem").exists());
     assert!(harness["callers"]["customer"]["login"] == "customer-login");
     assert_eq!(harness["sim_providers"]["guests"], "/guests");
-    for provider in ["sim-reserve", "sim-join-exchange"] {
+    for provider in ["sim-reserve", "sim-join-exchange", "launch-stub"] {
         assert!(harness["sim_providers"]["providers"][provider]["statement_key"].is_string());
         let seeds = json(&joined, "secrets/sim-providers.json");
         assert!(
@@ -234,6 +246,11 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
         serde_json::json!({})
     );
     assert!(json(&plain, "harness.json").get("sim_providers").is_none());
+    let plain_platform = &json(&plain, "settings.json")["platform"];
+    assert!(
+        plain_platform.get("profile").is_none() && plain_platform.get("egress_names").is_none()
+    );
+    assert!(!plain.join("certs/launch-origin.pem").exists());
     assert!(!plain.join("secrets/sim-providers.json").exists());
 }
 
