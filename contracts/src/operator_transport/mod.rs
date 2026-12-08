@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 
 /// The contract's version: the first `## ` heading of `contracts/operator-transport/CHANGELOG.md`.
-pub const VERSION: &str = "1.0.0";
+pub const VERSION: &str = "1.1.0";
 
 /// The catalogue as the contract's file holds it.
 pub const CATALOGUE: &str = include_str!("../../operator-transport/catalogue.json");

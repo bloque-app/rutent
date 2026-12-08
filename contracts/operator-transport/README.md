@@ -47,6 +47,7 @@ who may do what is policy's, and the permission column below is what policy asks
 | `decline_stuck_outcome` | `settle_stuck_outcome` | DeclineOutcome | `stuck::decline_stuck_outcome` |
 | `erase_statement` | `erase_statement` | EraseStatement (and EraseOverridingCitations where a later entry cites the statement) | `erasure::erase_statement` |
 | `release_held` | `release_held` | ReleaseHeld | `restored::release_held` |
+| `takeover` | `takeover` | Takeover | `takeover::take_over` |
 | `grant_permission` | `permission_change` | GrantRead | `policy's grant_permission` |
 | `revoke_permission` | `permission_change` | RevokeRead | `policy's revoke_permission` |
 | `read_trail` | `read_trail` | the read permission named, or none | `trail::hand_trail` |

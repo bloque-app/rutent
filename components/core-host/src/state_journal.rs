@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 use rutent_contracts::module_interface::StateBounds;
 use rutent_core_audit::log::store::{FileStore, Store, StoreError};
 use rutent_prov::module::types::StateWrite;
-use rutent_prov::proxy::{NoState, StateStore};
+use rutent_prov::proxy::{FileState, StateStore};
 use serde::{Deserialize, Serialize};
 
 /// One write, as the journal keeps it.
@@ -369,6 +369,10 @@ impl<S: Store, R: Store, Seed: StateStore> StateJournal<S, R, Seed> {
 }
 
 impl<S: Store, R: Store, Seed: StateStore> StateStore for StateJournal<S, R, Seed> {
+    fn refusal(&mut self) -> Option<&'static str> {
+        self.seed.refusal()
+    }
+
     fn read(&mut self, provider: &str, key: &str) -> Option<String> {
         self.entry(provider, key).map(|(value, _)| value)
     }
@@ -439,7 +443,7 @@ impl<S: Store, R: Store, Seed: StateStore> StateStore for StateJournal<S, R, See
 }
 
 /// The journal over files, as the core host runs it.
-pub type FileJournal = StateJournal<FileStore, FileStore, NoState>;
+pub type FileJournal = StateJournal<FileStore, FileStore, Option<FileState>>;
 
 /// A handle on the host's journal, shared by the production world, which writes through it, and the takeover command.
 #[derive(Clone)]
@@ -486,7 +490,7 @@ impl StateHandle {
 /// files.
 pub enum HostState {
     /// No journal: a provider reads nothing and every write is unavailable.
-    None(NoState),
+    None(Option<FileState>),
     /// The journal, its store and replicas in files.
     Journal(StateHandle),
 }
@@ -502,6 +506,13 @@ impl HostState {
 }
 
 impl StateStore for HostState {
+    fn refusal(&mut self) -> Option<&'static str> {
+        match self {
+            HostState::None(s) => s.refusal(),
+            HostState::Journal(h) => h.journal.borrow_mut().refusal(),
+        }
+    }
+
     fn label(&self) -> Option<(String, u64)> {
         match self {
             HostState::Journal(h) if h.set() == 1 => Some((h.profile.clone(), 1)),

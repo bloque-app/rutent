@@ -98,7 +98,7 @@ fn operator_transport_version_matches_the_changelog() {
         .find_map(|l| l.strip_prefix("## "))
         .expect("the changelog has no version heading");
     assert_eq!(heading.trim(), VERSION);
-    assert_eq!(VERSION, "1.0.0");
+    assert_eq!(VERSION, "1.1.0");
     assert_eq!(catalogue().version, VERSION);
 }
 

@@ -1,5 +1,13 @@
 # operator-transport changelog
 
+## 1.1.0
+- Additive (`T-031-11` piece 3; the engineer's ruling of 2026-12-07): the call `takeover` (`{role, copy}`), the manual
+  operator action that takes the providers' state journal over on this host's copy by raising its term. Core's policy
+  decides it under the `takeover` permission, the deployment operator's login alone, one login for each takeover, no
+  other grant implying it; the answer is `{decision, effect, result, term}`. Its request def and a valid fixture
+  (`takeover.json`) join the catalogue, and the core host's drift test holds `calls.rs` to it. Ignorable: yes.
+  (DEC-4, DEC-20, REQ-AUZ-1, T-031-11)
+
 ## 1.0.0
 - The ninth contract, every operator call of the core host's transport that is not an order's (`T-030-20`, the milestone
   reviewer's addition of 2026-12-07): each call's request body, its answer, why it can be refused and the permission
