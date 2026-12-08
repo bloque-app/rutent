@@ -245,6 +245,221 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
     assert!(!plain.join("secrets/sim-providers.json").exists());
 }
 
+/// A run made with `--sim-guests DIR` writes each simulated provider's manifest beside its advertising key's file
+/// (`PROV-ADMIT` (3)), for `join-provider` to join it as it joins any provider: the key's file the owner's alone and
+/// holding the provider's seed, the manifest naming no seed, its declaration the statement key the harness is handed,
+/// its binaries in the guests' directory, and an evidence floor on each of its tuples.
+// verifies: REQ-OPS-4, REQ-MDL-8
+#[test]
+fn make_with_sim_guests_writes_each_providers_manifest_for_join_provider() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let json = |path: &Path| -> Value {
+        serde_json::from_slice(&std::fs::read(path).expect("the file")).expect("JSON")
+    };
+    let joined = made("sim-manifests", None, Some("/guests"));
+    let harness = json(&joined.join("harness.json"));
+    let seeds = json(&joined.join("secrets/sim-providers.json"));
+    for (provider, floors, sandboxed) in [
+        ("sim-reserve", 2, "/guests/sim-reserve-sandboxed.wasm"),
+        (
+            "sim-join-exchange",
+            1,
+            "/guests/sim-exchange-sandboxed.wasm",
+        ),
+        ("launch-stub", 2, "/guests/launch-stub-sandboxed.wasm"),
+    ] {
+        let named = &harness["sim_providers"]["providers"][provider];
+        let path = PathBuf::from(named["manifest"].as_str().expect("a manifest"));
+        assert_eq!(path, joined.join(format!("providers/{provider}.json")));
+        let text = std::fs::read_to_string(&path).expect("the manifest");
+        let seed = seeds[provider]["advertising"].as_str().expect("a seed");
+        assert!(!text.contains(seed), "{provider}'s manifest holds its seed");
+        let manifest = rutent_standalone::provider::Manifest::read(&path).expect("a manifest");
+        assert_eq!(manifest.provider, provider);
+        assert_eq!(manifest.version(), "1.0.0");
+        assert_eq!(
+            manifest.statement_key(),
+            named["statement_key"].as_str().unwrap()
+        );
+        assert_eq!(manifest.evidence_floors.len(), floors, "{provider}");
+        assert_eq!(manifest.terms.as_ref().unwrap()["provider"], provider);
+        let raw = json(&path);
+        assert_eq!(raw["parts"]["sandboxed"], sandboxed);
+        let key = PathBuf::from(raw["advertising_key"].as_str().expect("a key's file"));
+        assert_eq!(
+            key,
+            joined.join(format!("secrets/providers/{provider}.advertising"))
+        );
+        assert_eq!(
+            std::fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::read_to_string(&key).unwrap(), seed);
+        let key = manifest.advertising_key().expect("the key reads");
+        assert!(!format!("{key:?}").contains(seed));
+    }
+    let plain = made("no-sim-manifests", None, None);
+    assert!(!plain.join("providers").exists());
+}
+
+/// A network added after the first start (`PROV-ADMIT` (2), `add-network`): its reader's entry goes into the reader
+/// host's configuration with a statement key the run makes (the host's memory grown for it), the key's seed under the
+/// run's secrets, the owner's alone, beside any other; the listing names that key and the run's root as the reader's CA.
+/// An entry that names its own key, lacks a field, or names a reader or network the run has is refused, writing
+/// nothing.
+// verifies: REQ-CAT-22, REQ-OPS-4
+#[test]
+fn a_network_added_after_the_first_start_gets_its_reader_and_seed_and_a_listing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let json = |path: &Path| -> Value {
+        serde_json::from_slice(&std::fs::read(path).expect("the file")).expect("JSON")
+    };
+    let dir = made("add-network", None, None);
+    let run = Run::at(&dir).expect("the run");
+    let entry = dir.join("entry.json");
+    let reader = serde_json::json!({
+        "name": "added-reader",
+        "network": "added-net",
+        "version": "0.1.0",
+        "identity": { "kind": "chain_id", "id": 4242 },
+        "trust": { "rule": "rpc_pool", "quorum": 1, "endpoints": ["https://rpc.added.example"] },
+        "program": "/bin/rutent-evm-reader",
+        "args": [],
+    });
+    std::fs::write(&entry, reader.to_string()).unwrap();
+    let before = json(&dir.join("reader-host.json"));
+    let (listing, name, seed) =
+        rutent_standalone::network_add::prepare(&run, &entry).expect("prepared");
+    assert_eq!(name, "added-reader");
+    let config = json(&dir.join("reader-host.json"));
+    let readers = config["readers"].as_array().unwrap();
+    assert_eq!(
+        readers.len(),
+        before["readers"].as_array().unwrap().len() + 1
+    );
+    let added = readers.last().unwrap();
+    let statement_key = rutent_standalone::make::public_key(&seed).unwrap();
+    assert_eq!(added["statement_key"], statement_key.as_str());
+    assert_eq!(added["trust"], reader["trust"]);
+    assert_eq!(
+        config["memory"]["task_bytes"],
+        serde_json::json!(
+            rutent_standalone::make::READER_HOST_OWN
+                + readers.len() as u64 * rutent_standalone::make::READER_BOUND
+        )
+    );
+    let seeds_path = dir.join("secrets/reader-seeds.json");
+    assert_eq!(json(&seeds_path)["added-reader"], seed.as_str());
+    assert_eq!(
+        std::fs::metadata(&seeds_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(listing["network"], "added-net");
+    assert_eq!(
+        listing["listing"]["reader"]["statement_key"],
+        statement_key.as_str()
+    );
+    assert_eq!(
+        listing["listing"]["endpoint"],
+        serde_json::json!({ "host_setting": "reader-host", "reader": "added-reader" })
+    );
+    assert_eq!(listing["listing"]["identity"], reader["identity"]);
+    let digest = listing["listing"]["reader"]["ca"]["value"]
+        .as_str()
+        .unwrap();
+    // The CA the reader's leaf chains to: the SHA-256 of the run's root certificate's DER, in lower-case hex.
+    let root = {
+        use rustls::pki_types::CertificateDer;
+        use rustls::pki_types::pem::PemObject as _;
+        CertificateDer::from_pem_file(dir.join("ca/root.pem")).expect("the run's root")
+    };
+    let expected: String = ring::digest::digest(&ring::digest::SHA256, root.as_ref())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(digest, expected, "the listing's CA isn't the run's root");
+    assert!(
+        !listing.to_string().contains(&seed),
+        "the listing holds the seed"
+    );
+
+    // Refusals, each writing nothing.
+    let config_before = std::fs::read(dir.join("reader-host.json")).unwrap();
+    for (edit, reason) in [
+        (
+            serde_json::json!({ "statement_key": "a2V5" }),
+            "statement key",
+        ),
+        (
+            serde_json::json!({ "name": "other", "network": "added-net" }),
+            "already has",
+        ),
+        (serde_json::json!({ "network": "other-net" }), "already has"),
+        (
+            serde_json::json!({ "colour": "blue", "name": "x", "network": "y" }),
+            "unknown field",
+        ),
+    ] {
+        let mut changed = reader.clone();
+        for (k, v) in edit.as_object().unwrap() {
+            changed[k] = v.clone();
+        }
+        std::fs::write(&entry, changed.to_string()).unwrap();
+        let refused = rutent_standalone::network_add::prepare(&run, &entry).expect_err(reason);
+        assert!(refused.contains(reason), "{reason}: {refused}");
+    }
+    let mut lacking = reader.clone();
+    lacking.as_object_mut().unwrap().remove("trust");
+    lacking["name"] = serde_json::json!("x");
+    lacking["network"] = serde_json::json!("y");
+    std::fs::write(&entry, lacking.to_string()).unwrap();
+    let refused = rutent_standalone::network_add::prepare(&run, &entry).expect_err("no trust");
+    assert!(refused.contains("names no trust"), "{refused}");
+    assert_eq!(
+        std::fs::read(dir.join("reader-host.json")).unwrap(),
+        config_before
+    );
+}
+
+/// `add-network` on a run whose key store doesn't answer stops after the reader's entry and seed were written, and puts
+/// both files back as they were, so the same entry can be added once the cause is fixed (`PROV-ADMIT` (2), #603's
+/// review). The failure names the step it stopped at, and says what was rolled back.
+// verifies: REQ-CAT-22
+#[test]
+fn add_network_stopped_after_its_files_were_written_puts_them_back() {
+    let dir = made("add-network-back", None, None);
+    let run = Run::at(&dir).expect("the run");
+    let entry = dir.join("entry.json");
+    std::fs::write(
+        &entry,
+        serde_json::json!({
+            "name": "added-reader",
+            "network": "added-net",
+            "version": "0.1.0",
+            "identity": { "kind": "chain_id", "id": "4242" },
+            "trust": { "rule": "rpc_pool", "quorum": 1, "endpoints": ["https://rpc.added.example"] },
+            "program": "/bin/rutent-evm-reader",
+            "args": [],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let config = std::fs::read(dir.join("reader-host.json")).unwrap();
+    let seeds_path = dir.join("secrets/reader-seeds.json");
+    let seeds = std::fs::read(&seeds_path).ok();
+    // The run was made, never started: its key store doesn't answer.
+    let refused = rutent_standalone::network_add::add_network(&run, &entry)
+        .expect_err("no key store answers");
+    assert!(refused.contains("stopped at key store"), "{refused}");
+    assert!(refused.contains("rolled back"), "{refused}");
+    assert_eq!(std::fs::read(dir.join("reader-host.json")).unwrap(), config);
+    assert_eq!(std::fs::read(&seeds_path).ok(), seeds);
+    assert!(!dir.join("networks.added").exists());
+    // Nothing of it stays: the same entry is prepared again.
+    rutent_standalone::network_add::prepare(&run, &entry).expect("the same entry, again");
+}
+
 /// A run made with a network list configures exactly the readers its networks name and writes exactly its listings, one for
 /// each network (`T-030-11`, `REQ-CAT-22`); a network whose reader the run has no program for refuses the make; a run made
 /// with no list writes none.

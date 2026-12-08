@@ -1,12 +1,13 @@
 //! A launch provider's stub joins the deployment over its transport and runs through the outside-part runner (`D-M1`'s
 //! checkpoint): the operator grants it, takes its advertisement, admits its release (declared at module-interface
-//! 7.0.0) through the catalogue and accepts it, as the simulated reserve joins in `sim_join`. Then Core's check of its
+//! 7.0.0) through the catalogue and accepts it, through `rutent-standalone join-provider` as any provider joins
+//! (`PROV-ADMIT` (3)). Then Core's check of its
 //! holding account asks its module for the balance; its sandboxed part asks its outside part, built on `rutent-outside`,
 //! and the outside part makes its one outbound call through the core host's egress to the destination its declaration
 //! names. Under the run's test profile that name reaches the server this test holds on loopback, with a leaf the run's
 //! intermediate issued for it, so the call is verified over TLS as any destination's is.
 //!
-//! It runs last (`stub_launch_provider` sorts after `stores_scan`), as it leaves the stub joined. Fails without a run made
+//! It runs after `stores_scan` (`stub_launch_provider` sorts after it), as it leaves the stub joined. Fails without a run made
 //! with `--sim-guests`.
 
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -147,16 +148,48 @@ fn launch_stub_joins_over_the_transport_and_its_balance_comes_through_the_runner
         "the core host didn't start with the accounts"
     );
 
-    let (grant, advertised) = stub.join();
-    assert!(grant["done"].is_object(), "the grant: {grant}");
+    // A join that stops part-way says what is in force, and is finished from where it stopped (`--from`): here its
+    // outside part can't be read, so it stops at the admission, after the grant, the advertisement and the floors.
+    let broken =
+        std::env::temp_dir().join(format!("launch-stub-broken-{}.json", std::process::id()));
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(stub.manifest()).expect("the manifest"))
+            .expect("JSON");
+    manifest["parts"]["outside"] = json!("/nonexistent/launch-stub-outside.wasm");
+    std::fs::write(&broken, manifest.to_string()).expect("the broken manifest");
+    let out = deployment.control("join-provider", &[broken.to_str().expect("a path")]);
+    let _ = std::fs::remove_file(&broken);
     assert!(
-        advertised["done"]["listed"].is_object(),
-        "the advertisement: {advertised}"
+        !out.status.success(),
+        "a join with no outside part went through"
     );
-    let admitted = stub.admit("1.0.0");
-    assert!(admitted["done"].is_object(), "the admission: {admitted}");
-    let accepted = stub.accept("1.0.0");
-    assert!(accepted["done"].is_string(), "the acceptance: {accepted}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("stopped at admit"),
+        "the failed step isn't named: {stderr}"
+    );
+    let told = rutent_deployment_bdd::sim::steps(&String::from_utf8_lossy(&out.stdout));
+    assert!(told["grant"]["done"].is_object(), "the grant: {told}");
+    assert!(
+        told["advertise"]["done"]["listed"].is_object(),
+        "the advertisement: {told}"
+    );
+    assert_eq!(told["floors"].as_array().map(Vec::len), Some(2), "{told}");
+    assert!(told.get("admit").is_none(), "{told}");
+
+    let finished = stub.join_from("admit");
+    assert!(
+        finished.get("grant").is_none() && finished.get("floors").is_none(),
+        "--from admit sent earlier steps: {finished}"
+    );
+    assert!(
+        finished["admit"]["done"].is_object(),
+        "the admission: {finished}"
+    );
+    assert!(
+        finished["accept"]["done"].is_string(),
+        "the acceptance: {finished}"
+    );
 
     // Core checks the holding accounts every five seconds while this test waits, and hourly again after.
     let permission = deployment.grant_the_trail();
