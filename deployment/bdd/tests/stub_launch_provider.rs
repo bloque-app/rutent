@@ -7,7 +7,7 @@
 //! names. Under the run's test profile that name reaches the server this test holds on loopback, with a leaf the run's
 //! intermediate issued for it, so the call is verified over TLS as any destination's is.
 //!
-//! It runs last (`stub_launch_provider` sorts after `stores_scan`), as it leaves the stub joined. Fails without a run made
+//! It runs after `stores_scan` (`stub_launch_provider` sorts after it), as it leaves the stub joined. Fails without a run made
 //! with `--sim-guests`.
 
 use std::io::{BufRead as _, BufReader, Write as _};
