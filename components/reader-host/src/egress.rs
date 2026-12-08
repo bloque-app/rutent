@@ -639,3 +639,32 @@ mod tests {
         assert!(endpoint_of("http://rpc.example").is_none());
     }
 }
+
+/// A dialer that connects the addresses a test profile maps to the ones they stand for, and every other address
+/// directly (`HostConfig::sim_dial`): the egress layer has already held the address to the public ranges before it asks.
+#[derive(Debug, Clone, Default)]
+pub struct MappedDialer {
+    maps: Vec<crate::config::SimDial>,
+}
+
+impl MappedDialer {
+    /// The dialer for `maps`, each address exact.
+    pub fn new(maps: Vec<crate::config::SimDial>) -> Self {
+        MappedDialer { maps }
+    }
+}
+
+impl Dialer for MappedDialer {
+    fn connect(
+        &self,
+        to: std::net::SocketAddr,
+        timeout: std::time::Duration,
+    ) -> std::io::Result<std::net::TcpStream> {
+        let target = self
+            .maps
+            .iter()
+            .find(|m| m.address == to)
+            .map_or(to, |m| m.to);
+        DirectDialer.connect(target, timeout)
+    }
+}

@@ -452,9 +452,15 @@ impl Readers {
                 let served = endpoints
                     .endpoint(&host)
                     .expect("the world serves its peer");
-                let server = PeerServer::serve(endpoints.clone(), host);
-                peers.insert(served.address, server.address);
-                servers.push(server);
+                // A network whose record a process of its own keeps is read at its real peer endpoint, never from this
+                // world's record.
+                if let Some(real) = plan.peer.get(&network) {
+                    peers.insert(served.address, *real);
+                } else {
+                    let server = PeerServer::serve(endpoints.clone(), host);
+                    peers.insert(served.address, server.address);
+                    servers.push(server);
+                }
             }
             if plan.ties {
                 args.extend(["--match".to_owned(), "destination".to_owned()]);
@@ -517,6 +523,8 @@ impl Readers {
                         + configs.len().max(1) as u64 * rutent_reader_host::config::READER_BOUND,
                     host_bytes: 512 << 20,
                 },
+                profile: rutent_prov::profile::Profile::Production,
+                sim_dial: Vec::new(),
             },
             Services {
                 keys,

@@ -48,8 +48,10 @@ pub const READER_HOST: &str = "rutent-reader-host";
 /// else of it (`T-015-04`'s part 7, `DEC-28`): its egress layer (`components/prov/src/egress/`),
 /// which enforces a reader's declared destinations; the provider's jail, re-exported at
 /// `rutent_prov::confine` ([`PROV_CONFINE`]); and `T-014-01`'s key resolver, re-exported at
-/// `rutent_prov::keys` ([`PROV_KEYS`]). The rest of `module` and `proxy` stays out of its reach.
-pub const PROV_PATHS: [&str; 3] = ["egress", "confine", "keys"];
+/// `rutent_prov::keys` ([`PROV_KEYS`]); and the profile a host runs under, `rutent_prov::profile`, one setting and one
+/// start-time refusal list every host with a test-only power checks (`T-030-02`). The rest of `module` and `proxy`
+/// stays out of its reach.
+pub const PROV_PATHS: [&str; 4] = ["egress", "confine", "keys", "profile"];
 
 /// What `rutent_prov::confine` (`components/prov/src/confine.rs`) re-exports, and nothing more: the
 /// launcher and the in-process jail a provider's process runs in, and what they take, each from the

@@ -4,7 +4,7 @@
 //! rutent-standalone make RUN --bin DIR --key-store-image IMAGE [--name NAME] [--ports BASE]
 //!     [--state-machine vos --stm-serve PATH --stm-host-check PATH --vos-bin PATH --vos-agent-elf PATH
 //!      --stm-program-elf PATH | --state-machine purpose-built] [--networks FILE [--networks-overlay FILE]]
-//!     [--cgroup DIR] [--sim-guests DIR]
+//!     [--cgroup DIR] [--sim-guests DIR [--sim-reader PROGRAM --sim-chain ADDR:PORT]]
 //! rutent-standalone up RUN
 //! rutent-standalone down RUN
 //! rutent-standalone status RUN
@@ -208,6 +208,21 @@ fn plan(run: &Run, flags: &[String]) -> Result<Plan, Failed> {
     }
     let cgroup = take("--cgroup").map(absolute).transpose()?;
     let sim_guests = take("--sim-guests").map(absolute).transpose()?;
+    let sim_reader = match (take("--sim-reader"), take("--sim-chain")) {
+        (None, None) => None,
+        (Some(program), Some(peer)) => {
+            if sim_guests.is_none() {
+                return Err("--sim-reader is a test run's: it needs --sim-guests".to_owned());
+            }
+            Some(rutent_standalone::run::SimReader {
+                program: absolute(program)?,
+                chain_peer: peer
+                    .parse()
+                    .map_err(|_| format!("--sim-chain {peer} is not an address and a port"))?,
+            })
+        }
+        _ => return Err("--sim-reader and --sim-chain go together".to_owned()),
+    };
     if let Some(flag) = values.keys().next() {
         return Err(format!("unknown flag {flag}"));
     }
@@ -230,5 +245,6 @@ fn plan(run: &Run, flags: &[String]) -> Result<Plan, Failed> {
         networks_overlay,
         cgroup,
         sim_guests,
+        sim_reader,
     })
 }
