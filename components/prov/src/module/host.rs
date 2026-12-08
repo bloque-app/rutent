@@ -34,7 +34,8 @@ pub mod outside {
     });
 }
 
-/// The imports each part may name, and nothing else (`REQ-MDL-16`, `B-02`).
+/// The imports each part may name, and nothing else (`REQ-MDL-16`, `B-02`). No part may import a WASI interface: the
+/// outside part's one time is the binding's `clock` (`T-031-12`).
 pub fn allowed_imports(part: &str) -> &'static [&'static str] {
     match part {
         "sandboxed" => &[
@@ -44,6 +45,7 @@ pub fn allowed_imports(part: &str) -> &'static [&'static str] {
         _ => &[
             "rutent:binding/proxy@0.3.0",
             "rutent:binding/state@0.3.0",
+            "rutent:binding/clock@0.3.0",
             "rutent:binding/egress@0.3.0",
             "rutent:binding/modules@0.3.0",
         ],
@@ -287,7 +289,7 @@ impl sandboxed::rutent::binding::denied::Host for SandboxedState {
     }
 }
 
-use outside::rutent::binding::{egress, modules, proxy, state};
+use outside::rutent::binding::{clock, egress, modules, proxy, state};
 
 impl OutsideState {
     /// Asks the platform, and stops this part if the answer is that a bound was hit.
@@ -325,6 +327,15 @@ impl proxy::Host for OutsideState {
                 Err(proxy::SecretRefusal::StoreUnavailable)
             }
             _ => Err(proxy::SecretRefusal::UndeclaredSecret),
+        })
+    }
+}
+
+impl clock::Host for OutsideState {
+    fn now(&mut self) -> wasmtime::Result<Option<String>> {
+        Ok(match self.ask(FromProvider::Now, "the time")? {
+            Reply::Now { at } => at,
+            _ => None,
         })
     }
 }

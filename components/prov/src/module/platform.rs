@@ -1650,6 +1650,17 @@ impl<W: World> Platform<W> {
                     Err(reply) => reply,
                 }
             }
+            // The time, by Core's clock (`T-031-12`): the world's, which every record the platform writes takes its time
+            // from. A clock that gives no time a record can hold answers none, never a guess. It counts against no
+            // budget, but a part past a bound gets nothing more, this included.
+            FromProvider::Now => {
+                if let Err(reply) = self.admit_request(&[], &[]) {
+                    return reply;
+                }
+                Reply::Now {
+                    at: self.world.now().ok().map(|at| at.as_str().to_owned()),
+                }
+            }
             FromProvider::State { key } => {
                 // The key is judged where it arrived, before it is copied into an event or handed to the world.
                 if let Err(reply) = self.admit_request(

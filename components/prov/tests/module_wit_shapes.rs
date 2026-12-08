@@ -730,3 +730,55 @@ fn a_module_that_declares_no_state_writes_none() {
         [rutent_prov::module::types::StateWrite::OverBound]
     );
 }
+
+// verifies: REQ-MDL-8
+#[test]
+fn outside_part_reads_the_time_from_cores_clock_and_from_no_wasi_clock() {
+    // Only the Rust stand-in has the step.
+    let language = "rs".to_owned();
+    if !languages().contains(&language) {
+        return;
+    }
+    // The world's clock, which every record the platform writes takes its time from.
+    let provider = format!("clock-{language}");
+    let spec = spec(&provider);
+    let (_, _, handled, _) = run(&language, &provider, &spec, &[Probe::Now]);
+    assert_eq!(
+        reference(handled, &provider),
+        format!("{provider}-1.0.0-now 2026-11-07T00:00:00Z")
+    );
+    // Moved, it follows: the part has no time but Core's.
+    let provider = format!("moved-{language}");
+    let spec = self::spec(&provider);
+    let mut moved = binding("reserve");
+    moved
+        .world
+        .set_clock(rutent_prov::catalogue::Instant(1_794_009_600 + 3_661));
+    let (_, _, handled, _) = run_with(moved, &language, &provider, &spec, &[Probe::Now]);
+    assert_eq!(
+        reference(handled, &provider),
+        format!("{provider}-1.0.0-now 2026-11-07T01:01:01Z")
+    );
+}
+
+// verifies: REQ-MDL-16
+#[test]
+fn no_part_may_import_a_wasi_interface_and_only_the_outside_part_has_the_clock() {
+    for part in ["sandboxed", "outside"] {
+        let allowed = rutent_prov::module::host::allowed_imports(part);
+        assert!(
+            allowed.iter().all(|name| !name.starts_with("wasi:")),
+            "{part}: {allowed:?}"
+        );
+        assert_eq!(
+            allowed
+                .iter()
+                .any(|name| name.starts_with("rutent:binding/clock@")),
+            part == "outside",
+            "{part}: {allowed:?}"
+        );
+    }
+    // And the binding's world declares none: the outside world's one time is the platform's `clock`.
+    let wit = include_str!("../src/module/wit/binding.wit");
+    assert!(!wit.contains("wasi:"), "the binding names a WASI interface");
+}

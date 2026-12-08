@@ -321,6 +321,8 @@ pub trait Platform {
     ) -> Result<Response, NoAnswer>;
     /// `modules.call`: ask the provider `callee`'s module one operation kind.
     fn call_module(&mut self, callee: &str, kind: &str) -> CallOutcome;
+    /// `clock.now`: now, by Core's clock, as RFC 3339 UTC; none where it gives no time (`T-031-12`).
+    fn now(&mut self) -> Option<String>;
 }
 
 /// What a part reaches at its start: nothing of the platform. No outside request is in flight, and the platform answers
@@ -394,6 +396,13 @@ impl Served<'_> {
             host: host.to_owned(),
             port,
         }
+    }
+
+    /// Now, by Core's clock, as RFC 3339 UTC (`YYYY-MM-DDTHH:MM:SSZ`), or none where Core's clock gives no time: never a
+    /// guess. It decides nothing of Core's (deadlines, a part declared stuck, a session's end): a time that changes the
+    /// part's answer, such as a quote's expiry, goes in the answer, so Core records it.
+    pub fn now(&mut self) -> Option<String> {
+        self.platform.now()
     }
 
     /// Asks the provider `callee`'s module one operation kind, as the route and the release declare.
@@ -629,6 +638,10 @@ impl Platform for Wasm {
             Err(egress::Outcome::Unknown) => Err(NoAnswer::Unknown),
             Err(egress::Outcome::Refused) => Err(NoAnswer::Refused),
         }
+    }
+
+    fn now(&mut self) -> Option<String> {
+        bindings::rutent::binding::clock::now()
     }
 
     fn call_module(&mut self, callee: &str, kind: &str) -> CallOutcome {
