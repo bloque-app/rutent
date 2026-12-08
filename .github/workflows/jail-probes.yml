@@ -72,10 +72,18 @@ jobs:
         run: |
           set -o pipefail
           cargo build --locked -p rutent-reader-host --examples
+          # DEC-28, A-M2b: the real Kreivo reader, a workspace of its own with its own lock, is built too, and the
+          # probe starts that binary under the host's launcher.
+          cargo build --locked --manifest-path readers/kreivo/Cargo.toml --bin rutent-reader-kreivo
+          export RUTENT_KREIVO_READER="$GITHUB_WORKSPACE/readers/kreivo/target/debug/rutent-reader-kreivo"
+          test -x "$RUTENT_KREIVO_READER"
           cargo test --locked -p rutent-reader-host --test jail -- --test-threads=1 --show-output 2>&1 \
             | tee "$RUNNER_TEMP/reader-host-jail.txt"
           grep -qx 'test reader_process_has_no_network_route_but_the_reader_host ... ok' "$RUNNER_TEMP/reader-host-jail.txt"
           grep -qx 'test reader_that_skips_its_own_memory_limit_is_refused_by_the_hosts_check ... ok' "$RUNNER_TEMP/reader-host-jail.txt"
+          grep -qx 'test kreivo_reader_binary_is_held_to_its_light_client_jail_and_reads_only_after_it ... ok' "$RUNNER_TEMP/reader-host-jail.txt"
+          # The probe says `skipped` and still passes when the variable is lost; only a held reader prints this line.
+          grep -q 'reader-host: kreivo_reader_binary_is_held_to_its_light_client_jail_and_reads_only_after_it: held$' "$RUNNER_TEMP/reader-host-jail.txt"
       - name: The probes' results, with the run id
         if: always()
         shell: bash
