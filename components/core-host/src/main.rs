@@ -14,7 +14,8 @@
 //!
 //! It starts every port, reopens Core from its log, starts the transport (`T-030-03`), and then answers its callers on
 //! the thread that holds Core, one call at a time, between the ticks of the timer that runs Core's schedule
-//! (`T-030-04`, [`rutent_core_host::timer`]), the first as it begins.
+//! (`T-030-04`, [`rutent_core_host::timer`]), the first as it begins. `TERM` or `INT` ends it after the call or tick in
+//! flight, and the host is dropped, so the next start holds no provider (`CLEAN-STOP`, [`rutent_core_host::stop`]).
 
 use std::process::ExitCode;
 
@@ -142,7 +143,22 @@ fn main() -> ExitCode {
     // A backup that hangs, or that never completes, raises the late signal from a thread of its own (`T-030-06`).
     let _backups =
         rutent_core_host::backup::watch(host.backup_clock(), std::time::Duration::from_secs(1));
-    match serve(&mut host, &asked, &mut timer, || false) {
+    // TERM and INT end the loop after the call or tick in flight (`CLEAN-STOP`): the host is then dropped, below, so its
+    // platform's record ends closed and the next start holds nothing. Before this, the default action ends the process
+    // as a crash does.
+    if let Err(e) = rutent_core_host::stop::on_signals() {
+        eprintln!("rutent-core-host: TERM and INT can't ask a clean stop: {e}");
+        return ExitCode::FAILURE;
+    }
+    let served = serve(&mut host, &asked, &mut timer, rutent_core_host::stop::asked);
+    if rutent_core_host::stop::asked() {
+        eprintln!("rutent-core-host: a stop was asked; closing");
+    }
+    // The transport first, so no call reaches a host being closed; then the host, whose platform writes its record's
+    // end.
+    drop(transport);
+    drop(host);
+    match served {
         Served::Stopped(why) => {
             eprintln!("{why}");
             ExitCode::FAILURE
