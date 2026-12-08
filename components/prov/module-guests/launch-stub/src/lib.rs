@@ -8,7 +8,7 @@
 //!   reads that as no answer, so the question is asked again (never a guessed zero).
 //! - The **outside part** is built on `rutent-outside`: [`FETCH`] is one HTTPS GET to the declared destination
 //!   [`ORIGIN_HOST`], whose answer is read as `{"balance": "<digits>"}`. It holds no secret. It remembers the last
-//!   balance it read for each node and asset in its own state, by conditional writes only ([`remember`]): the first
+//!   balance it read for each node and asset in its own state, by conditional writes only (`remember`): the first
 //!   claims the key (it must not exist yet); a later one finds it taken, reads its version and writes over that
 //!   version. A write that doesn't land never stops the answer: what it remembers is the stub's, not the operator's.
 //!
