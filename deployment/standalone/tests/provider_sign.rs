@@ -304,21 +304,167 @@ fn an_advertising_key_others_can_read_is_refused_and_never_said() {
 
 // verifies: REQ-MDL-8
 #[test]
-fn a_manifest_whose_declaration_names_another_provider_or_statement_key_is_refused() {
+fn a_manifest_that_does_not_hold_together_is_refused_with_its_reason() {
     let dir = Scratch::new("mismatch");
-    for edit in [
-        (|m: &mut Value| m["declaration"]["provider"] = json!("another")) as fn(&mut Value),
-        |m| m["advertisement"]["provider"] = json!("another"),
-        |m| m["declaration"]["outside"]["statement_key"] = json!("bm90LXRoZS1zdGF0ZW1lbnQta2V5"),
-        |m| m["unknown"] = json!(true),
-    ] {
-        let path = manifest_in(&dir, 0o600, edit);
+    let advertising = base64url(
+        Ed25519KeyPair::from_seed_unchecked(&SEED)
+            .expect("the seed")
+            .public_key()
+            .as_ref(),
+    );
+    let cases: [(fn(&mut Value, &str), &str); 6] = [
+        (
+            |m, _| m["declaration"]["provider"] = json!("another"),
+            "the declaration is not launch-stub's",
+        ),
+        (
+            |m, _| m["advertisement"]["provider"] = json!("another"),
+            "the advertisement is not launch-stub's",
+        ),
+        (
+            |m, _| {
+                m["declaration"]["outside"]["statement_key"] = json!("bm90LXRoZS1zdGF0ZW1lbnQta2V5")
+            },
+            "the declaration's statement key is not one the advertisement names",
+        ),
+        (
+            |m, key| {
+                m["advertisement"]["keys"].as_array_mut().unwrap().push(
+                    json!({ "scheme": "ed25519", "public_key": key, "purpose": "advertising" }),
+                )
+            },
+            "the advertisement names an advertising key",
+        ),
+        (
+            |m, _| m["terms"]["provider"] = json!("another"),
+            "the terms are not launch-stub's",
+        ),
+        (|m, _| m["unknown"] = json!(true), "unknown field"),
+    ];
+    for (edit, reason) in cases {
+        let path = manifest_in(&dir, 0o600, |m| edit(m, &advertising));
+        let refused = Manifest::read(&path).expect_err(reason);
+        assert!(refused.contains(reason), "{reason}: {refused}");
+    }
+}
+
+// verifies: REQ-MDL-8
+#[test]
+fn an_advertising_key_file_must_be_exactly_0600_or_0400() {
+    let dir = Scratch::new("modes");
+    for mode in [0o600, 0o400] {
+        let manifest = Manifest::read(&manifest_in(&dir, mode, |_| {})).expect("the manifest");
+        let key = manifest.advertising_key().expect("an owner-only key reads");
+        let said = format!("{key:?}");
         assert!(
-            Manifest::read(&path).is_err(),
-            "{}",
-            std::fs::read_to_string(&path).unwrap()
+            !said.contains(&seed_text()),
+            "the key's Debug says its seed: {said}"
+        );
+        assert!(said.contains(&key.public_key()), "{said}");
+    }
+    for mode in [0o700, 0o500, 0o200, 0o644, 0o640, 0o604] {
+        let manifest = Manifest::read(&manifest_in(&dir, mode, |_| {})).expect("the manifest");
+        let refused = manifest
+            .advertising_key()
+            .expect_err("a key at another mode");
+        assert!(refused.contains("0600 or 0400"), "{mode:o}: {refused}");
+        assert!(!refused.contains(&seed_text()));
+    }
+}
+
+// verifies: REQ-MDL-8
+#[test]
+fn a_statement_made_further_ahead_than_the_catalogues_skew_is_refused() {
+    let dir = Scratch::new("ahead");
+    let (manifest, context, key) = read(&manifest_in(&dir, 0o600, |_| {}), &context_in(&dir));
+    assert!(provider::body(Body::Advertise, &manifest, &context, &key, 300).is_ok());
+    for ahead in [301, u64::MAX] {
+        let refused = provider::body(Body::Advertise, &manifest, &context, &key, ahead)
+            .expect_err("too far ahead");
+        assert!(refused.contains("300"), "{refused}");
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_rutent-provider-sign"))
+        .arg("advertise")
+        .arg(dir.path("manifest.json"))
+        .args(["--context"])
+        .arg(&context_in(&dir))
+        .args(["--ahead", "301"])
+        .output()
+        .expect("the command runs");
+    assert_eq!(out.status.code(), Some(1));
+}
+
+// verifies: REQ-MDL-8
+#[test]
+fn a_statement_names_the_deployment_by_its_name_and_operator_key_alone() {
+    let dir = Scratch::new("context");
+    let manifest = Manifest::read(&manifest_in(&dir, 0o600, |_| {})).expect("the manifest");
+    let path = dir.path("wide-context.json");
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&json!({
+            "deployment": { "name": "rutent-test", "operator_key": "a2V5", "extra": "not Core's" },
+            "protocol_version": "1.0.0",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let context = Context::read(&path).expect("the context");
+    let key = manifest.advertising_key().expect("the key");
+    let body = provider::body(Body::Advertise, &manifest, &context, &key, 0).expect("the body");
+    let ad = verified(&standard_base64_decode(
+        body["advertisement"].as_str().unwrap(),
+    ));
+    assert_eq!(
+        ad["deployment"],
+        json!({ "name": "rutent-test", "operator_key": "a2V5" })
+    );
+}
+
+// verifies: REQ-MDL-8
+#[test]
+fn a_statement_key_that_is_the_advertising_key_is_refused() {
+    let dir = Scratch::new("same-key");
+    let advertising = base64url(
+        Ed25519KeyPair::from_seed_unchecked(&SEED)
+            .expect("the seed")
+            .public_key()
+            .as_ref(),
+    );
+    let path = manifest_in(&dir, 0o600, |m| {
+        m["advertisement"]["keys"][0]["public_key"] = json!(advertising);
+        m["declaration"]["outside"]["statement_key"] = json!(advertising);
+    });
+    let (manifest, context, key) = read(&path, &context_in(&dir));
+    for which in [Body::Grant, Body::Advertise, Body::AdmitRelease] {
+        let refused =
+            provider::body(which, &manifest, &context, &key, 0).expect_err("one key for both");
+        assert!(
+            refused.contains("the statement key is the advertising key"),
+            "{refused}"
         );
     }
+}
+
+// verifies: REQ-MDL-8
+#[test]
+fn the_acceptance_reads_no_key() {
+    let dir = Scratch::new("accept-no-key");
+    let manifest = manifest_in(&dir, 0o644, |_| {});
+    let out = Command::new(env!("CARGO_BIN_EXE_rutent-provider-sign"))
+        .arg("accept")
+        .arg(&manifest)
+        .arg("--context")
+        .arg(context_in(&dir))
+        .output()
+        .expect("the command runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let body: Value = serde_json::from_slice(&out.stdout).expect("a body");
+    assert_eq!(body["change"]["accept"]["statement_key"], STATEMENT_KEY);
 }
 
 // verifies: REQ-MDL-8
