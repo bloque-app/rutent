@@ -53,7 +53,7 @@ const NULL: &str = "invalid type: null";
 
 /// Every invalid fixture: the valid fixture it is made from, by one change, and the refusal the Rust types give it,
 /// which names the rule it breaks.
-const INVALID: [(&str, &str, &str); 44] = [
+const INVALID: [(&str, &str, &str); 47] = [
     (
         "open-session-request-without-its-until",
         "open-session-request-on-the-callers-own-account",
@@ -198,6 +198,21 @@ const INVALID: [(&str, &str, &str); 44] = [
         "told-exists-without-its-status",
         "told-exists-accepted",
         "missing field `status`",
+    ),
+    (
+        "told-exists-delivered-without-its-evidence",
+        "told-exists-delivered",
+        "missing field `evidence`",
+    ),
+    (
+        "told-exists-stuck-of-an-unknown-class",
+        "told-exists-stuck",
+        "unknown variant `lost`",
+    ),
+    (
+        "told-exists-stuck-with-its-resolution-written-as-null",
+        "told-exists-stuck",
+        NULL,
     ),
     (
         "told-exists-of-an-unknown-status",

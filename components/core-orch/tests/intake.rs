@@ -1621,3 +1621,187 @@ fn order_reopened_before_its_acceptance_is_quoted_again_with_its_needs() {
     assert_eq!(env.len_but_reads(), recorded);
     assert_admitted(&env);
 }
+
+// The told stream follows an accepted order to its end (T-030-15b) ---------------------------------------------------
+
+/// An accepted order's log, with one more input about it appended, as the log would hold it after Core followed it:
+/// the order's own start entry, copied, with the input in its place.
+fn followed_in_the_log(
+    env: &mut Env,
+    order: &Id,
+    inputs: Vec<(rutent_contracts::state_machine::Observed, &str)>,
+) -> Vec<(
+    rutent_contracts::core_internal::Receipt,
+    rutent_contracts::core_internal::Entry,
+)> {
+    use rutent_contracts::state_machine::{RecordId, Timestamp as StmTimestamp};
+    let mut history = env.history();
+    let start = history
+        .iter()
+        .find_map(|(_, entry)| match entry {
+            Entry::Verified(v) => match &v.what {
+                What::Input { input }
+                    if input.subject.order.as_str() == order.as_str()
+                        && matches!(
+                            input.observed,
+                            rutent_contracts::state_machine::Observed::RouteChosen { .. }
+                        ) =>
+                {
+                    Some((v.clone(), input.clone()))
+                }
+                _ => None,
+            },
+            Entry::Stated(_) => None,
+        })
+        .expect("the order started");
+    for (n, (observed, at)) in inputs.into_iter().enumerate() {
+        let mut input = start.1.clone();
+        input.record_id = RecordId::new(format!("followed-{n}")).unwrap();
+        input.recorded_at = StmTimestamp::new(at).unwrap();
+        input.subject.part = Some(rutent_contracts::state_machine::Id::new("part-0").unwrap());
+        input.observed = observed;
+        let mut verified = start.0.clone();
+        verified.what = What::Input { input };
+        let receipt = history[0].0.clone();
+        history.push((receipt, Entry::Verified(verified)));
+    }
+    history
+}
+
+fn accepted_order(env: &mut Env, sim: &mut Sim) -> Id {
+    let request = order_request("client-req-end", customer());
+    let (order, digest) = env.quoted(sim, &request);
+    let told = env.accept(sim, &order, &customer(), &digest).unwrap();
+    assert!(matches!(status_of(&told), Status::Accepted { .. }));
+    order
+}
+
+// verifies: REQ-ORD-19
+#[test]
+fn a_completed_order_is_told_delivered_with_its_last_evidence_and_when() {
+    use rutent_contracts::intake::Status as Told;
+    use rutent_contracts::state_machine::{Id as StmId, Observed, OrderState};
+    let mut env = Env::new();
+    let mut sim = env.sim();
+    let order = accepted_order(&mut env, &mut sim);
+    let history = followed_in_the_log(
+        &mut env,
+        &order,
+        vec![
+            (
+                Observed::SegmentSettled {
+                    evidence: StmId::new("evd-first").unwrap(),
+                },
+                "2026-12-08T10:00:00Z",
+            ),
+            (
+                Observed::SegmentSettled {
+                    evidence: StmId::new("evd-last").unwrap(),
+                },
+                "2026-12-08T10:05:00Z",
+            ),
+        ],
+    );
+    let told = rutent_core_orch::intake::standing(&order, OrderState::Complete, &history);
+    let Some(Told::Delivered { evidence, at }) = told else {
+        panic!("not told delivered: {told:?}");
+    };
+    assert_eq!(evidence.as_str(), "evd-last");
+    assert_eq!(at.as_str(), "2026-12-08T10:05:00Z");
+    // Still running, or with nothing recorded to cite, it is told as it was.
+    assert_eq!(
+        rutent_core_orch::intake::standing(&order, OrderState::FirstSegmentSettled, &history),
+        None
+    );
+    assert_eq!(
+        rutent_core_orch::intake::standing(&order, OrderState::Complete, &env.history()),
+        None
+    );
+}
+
+// verifies: REQ-ORD-6
+#[test]
+fn a_stuck_order_is_told_stuck_with_its_class_and_once_settled_its_resolution() {
+    use rutent_contracts::intake::{Resolution, SettledTo, Status as Told, StuckClass};
+    use rutent_contracts::state_machine::{
+        Id as StmId, Observed, OrderState, ResolvedTo, StuckReason,
+    };
+    let mut env = Env::new();
+    let mut sim = env.sim();
+    let order = accepted_order(&mut env, &mut sim);
+    let stuck = followed_in_the_log(
+        &mut env,
+        &order,
+        vec![(
+            Observed::StuckDeclared {
+                reason: StuckReason::Dispute,
+            },
+            "2026-12-08T10:00:00Z",
+        )],
+    );
+    assert_eq!(
+        rutent_core_orch::intake::standing(&order, OrderState::Stuck, &stuck),
+        Some(Told::Stuck {
+            class: StuckClass::Dispute,
+            resolution: None
+        })
+    );
+    // The operators settle it back to its origin: the order ended, and the resolution is told.
+    let settled = followed_in_the_log(
+        &mut env,
+        &order,
+        vec![
+            (
+                Observed::StuckDeclared {
+                    reason: StuckReason::Dispute,
+                },
+                "2026-12-08T10:00:00Z",
+            ),
+            (
+                Observed::StuckResolved {
+                    to: ResolvedTo::Origin,
+                    evidence: StmId::new("evd-back").unwrap(),
+                },
+                "2026-12-08T11:00:00Z",
+            ),
+        ],
+    );
+    let told =
+        rutent_core_orch::intake::standing(&order, OrderState::EndedWithoutCompleting, &settled);
+    let Some(Told::Stuck {
+        class,
+        resolution: Some(Resolution { to, evidence, at }),
+    }) = told
+    else {
+        panic!("not told stuck and settled: {told:?}");
+    };
+    assert_eq!((class, to), (StuckClass::Dispute, SettledTo::Origin));
+    assert_eq!(
+        (evidence.as_str(), at.as_str()),
+        ("evd-back", "2026-12-08T11:00:00Z")
+    );
+    // Settled on to the destination, the order completes: it is told delivered, with the resolution's evidence.
+    let onward = followed_in_the_log(
+        &mut env,
+        &order,
+        vec![
+            (
+                Observed::StuckDeclared {
+                    reason: StuckReason::OverTime,
+                },
+                "2026-12-08T10:00:00Z",
+            ),
+            (
+                Observed::StuckResolved {
+                    to: ResolvedTo::Destination,
+                    evidence: StmId::new("evd-on").unwrap(),
+                },
+                "2026-12-08T11:30:00Z",
+            ),
+        ],
+    );
+    assert!(matches!(
+        rutent_core_orch::intake::standing(&order, OrderState::Complete, &onward),
+        Some(Told::Delivered { evidence, .. }) if evidence.as_str() == "evd-on"
+    ));
+}
