@@ -2,8 +2,7 @@
 //! bring a provider in, `grant`, `advertise`, `admit_release` and `change_release` (accept), made from the provider's
 //! manifest, its two binaries and its advertising key, in exactly the form the core host takes them. Where the
 //! harness's `sim.rs` signs for the simulated providers alone, this signs for any provider: `rutent-provider-sign`
-//! writes each body for `rutent-core-call` against any deployment, and `rutent-standalone join-provider` sends them to
-//! a run.
+//! writes each body for `rutent-core-call` against any deployment.
 //!
 //! A statement is signed as the contracts' signing rule gives: Ed25519 over the RFC 8785 canonical form of the
 //! envelope without its signature's value. [`canonical`] writes that form for what a statement here holds, and refuses
@@ -48,6 +47,9 @@ const RELEASE_ASSERTION_SHAPE: &str = "urn:rutent:module-interface:release-asser
 const OPERATOR: &str = "operator";
 /// The largest integer a double holds exactly, and so the largest RFC 8785 writes as the integer it is.
 const EXACT: u64 = 1 << 53;
+/// The furthest ahead of now a statement is made, in seconds: the catalogue's clock skew (`prov`'s
+/// `DEFAULT_CLOCK_SKEW_SECONDS`), past which Core refuses it as made in the future.
+pub const MAX_AHEAD: u64 = 300;
 
 /// A provider's manifest: what it states, what it releases, and where its key and binaries are.
 #[derive(Debug, Clone, Deserialize)]
@@ -195,10 +197,14 @@ impl Context {
         let file: Value =
             serde_json::from_slice(&std::fs::read(path).map_err(|e| failed(path.display(), e))?)
                 .map_err(|e| failed(path.display(), e))?;
-        let deployment = file["deployment"].clone();
-        if !deployment["name"].is_string() || !deployment["operator_key"].is_string() {
+        // Core's deployment identity takes its two fields and nothing else.
+        let (Some(name), Some(operator_key)) = (
+            file["deployment"]["name"].as_str(),
+            file["deployment"]["operator_key"].as_str(),
+        ) else {
             return Err(format!("{}: names no deployment", path.display()));
-        }
+        };
+        let deployment = json!({ "name": name, "operator_key": operator_key });
         let protocol_version = file["protocol_version"].clone();
         if !protocol_version.is_string() {
             return Err(format!("{}: names no protocol version", path.display()));
@@ -227,15 +233,24 @@ impl AdvertisingKey {
     /// Where the file can't be read, can be read by its group or others, or holds no 32-byte seed. No error says the
     /// file's content.
     pub fn read(path: &Path) -> Result<AdvertisingKey, Failed> {
+        use std::io::Read as _;
         use std::os::unix::fs::PermissionsExt as _;
-        let meta = std::fs::metadata(path).map_err(|e| failed(path.display(), e))?;
-        if meta.permissions().mode() & 0o077 != 0 {
+        // Opened once: the mode is checked on the handle the seed is read from, so the file can't change between.
+        let mut file = std::fs::File::open(path).map_err(|e| failed(path.display(), e))?;
+        let mode = file
+            .metadata()
+            .map_err(|e| failed(path.display(), e))?
+            .permissions()
+            .mode()
+            & 0o777;
+        if mode != 0o600 && mode != 0o400 {
             return Err(format!(
-                "{}: an advertising key must be readable by its owner alone (0600 or 0400)",
+                "{}: an advertising key's file must be its owner's alone, 0600 or 0400 (it is {mode:04o})",
                 path.display()
             ));
         }
-        let text = std::fs::read_to_string(path)
+        let mut text = String::new();
+        file.read_to_string(&mut text)
             .map_err(|_| format!("{}: not an advertising key's seed", path.display()))?;
         let seed = from_base64url(text.trim())
             .filter(|seed| seed.len() == 32)
@@ -331,7 +346,7 @@ pub fn advertisement(
         "protocol_version": context.protocol_version,
         "shape": ADVERTISEMENT_SHAPE,
         "maker": manifest.provider,
-        "made_at": rfc3339(now() + ahead),
+        "made_at": made_at(ahead)?,
         "statement": statement,
     }))?;
     serde_json::to_vec(&envelope).map_err(|e| failed("JSON", e))
@@ -356,7 +371,7 @@ pub fn assertion(
         "protocol_version": context.protocol_version,
         "shape": RELEASE_ASSERTION_SHAPE,
         "maker": manifest.provider,
-        "made_at": rfc3339(now() + ahead),
+        "made_at": made_at(ahead)?,
         "statement": {
             "declaration": manifest.declaration,
             "parts": { "sandboxed": part(&binaries.0), "outside": part(&binaries.1) },
@@ -378,6 +393,20 @@ pub fn body(
     key: &AdvertisingKey,
     ahead: u64,
 ) -> Result<Value, Failed> {
+    if which == Body::Accept {
+        return Ok(acceptance(manifest));
+    }
+    if ahead > MAX_AHEAD {
+        return Err(format!(
+            "a statement made {ahead} s ahead: at most {MAX_AHEAD} s, the catalogue's skew"
+        ));
+    }
+    if key.public_key() == manifest.statement_key() {
+        return Err(
+            "the statement key is the advertising key: a provider's two keys must differ"
+                .to_owned(),
+        );
+    }
     Ok(match which {
         Body::Grant => json!({
             "role": OPERATOR,
@@ -397,12 +426,25 @@ pub fn body(
                 "outside": base64(&binaries.1),
             })
         }
-        Body::Accept => json!({
-            "role": OPERATOR,
-            "provider": manifest.provider,
-            "change": { "accept": { "version": manifest.version(), "statement_key": manifest.statement_key() } },
-        }),
+        Body::Accept => acceptance(manifest),
     })
+}
+
+/// The body of `change_release` accepting `manifest`'s release under its statement key: no statement, so no key.
+pub fn acceptance(manifest: &Manifest) -> Value {
+    json!({
+        "role": OPERATOR,
+        "provider": manifest.provider,
+        "change": { "accept": { "version": manifest.version(), "statement_key": manifest.statement_key() } },
+    })
+}
+
+/// The time `ahead` seconds from now, as the contracts write one.
+fn made_at(ahead: u64) -> Result<String, Failed> {
+    now()
+        .checked_add(ahead)
+        .map(rfc3339)
+        .ok_or_else(|| format!("a statement made {ahead} s ahead"))
 }
 
 /// The RFC 8785 canonical form of `value`, for what a statement here holds: no whitespace, members sorted by their

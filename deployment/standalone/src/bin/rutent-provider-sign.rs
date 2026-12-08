@@ -9,7 +9,7 @@
 //! `grant`, `advertise` for `advertise`, `admit-release` for `admit_release`, `accept` for `change_release`. `FILE` holds
 //! the deployment's identity and protocol version (`deployment`, `protocol_version`), as a run's `harness.json` does.
 //! A statement is made `SECONDS` from now: by default 0 for the grant, 3 for the advertisement after it and 4 for the
-//! release assertion. Make each just before it is sent: an advertisement is accepted only made after its grant's
+//! release assertion, and at most 300 (the catalogue's skew). Make each just before it is sent: an advertisement is accepted only made after its grant's
 //! effect, and within the catalogue's skew of its receipt.
 //!
 //! It never prints or logs the advertising key. It exits 0 once it wrote the body, 1 where it could not (and says why
@@ -41,6 +41,10 @@ fn main() -> ExitCode {
     };
     let written = Manifest::read(Path::new(manifest)).and_then(|manifest| {
         let context = Context::read(Path::new(context))?;
+        // The acceptance carries no statement: no key is read for it.
+        if which == Body::Accept {
+            return Ok(provider::acceptance(&manifest));
+        }
         let key = manifest.advertising_key()?;
         provider::body(
             which,

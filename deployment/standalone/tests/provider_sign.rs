@@ -75,6 +75,8 @@ impl Drop for Scratch {
 /// A provider's manifest in `dir`: its key file at `mode`, its two parts, and `edit` applied to the manifest.
 fn manifest_in(dir: &Scratch, mode: u32, edit: impl FnOnce(&mut Value)) -> PathBuf {
     let key = dir.path("keys/advertising");
+    // A key file left read-only by an earlier case is replaced, not written through.
+    let _ = std::fs::remove_file(&key);
     std::fs::write(&key, seed_text()).expect("the key file");
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(mode)).expect("the key's mode");
     std::fs::write(dir.path("sandboxed.wasm"), b"\0asm sandboxed part").expect("a part");
@@ -312,7 +314,8 @@ fn a_manifest_that_does_not_hold_together_is_refused_with_its_reason() {
             .public_key()
             .as_ref(),
     );
-    let cases: [(fn(&mut Value, &str), &str); 6] = [
+    type Edit = fn(&mut Value, &str);
+    let cases: [(Edit, &str); 6] = [
         (
             |m, _| m["declaration"]["provider"] = json!("another"),
             "the declaration is not launch-stub's",
@@ -362,7 +365,10 @@ fn an_advertising_key_file_must_be_exactly_0600_or_0400() {
         );
         assert!(said.contains(&key.public_key()), "{said}");
     }
-    for mode in [0o700, 0o500, 0o200, 0o644, 0o640, 0o604] {
+    // A file its owner can't read is refused at its opening.
+    let manifest = Manifest::read(&manifest_in(&dir, 0o200, |_| {})).expect("the manifest");
+    assert!(manifest.advertising_key().is_err());
+    for mode in [0o700, 0o500, 0o644, 0o640, 0o604] {
         let manifest = Manifest::read(&manifest_in(&dir, mode, |_| {})).expect("the manifest");
         let refused = manifest
             .advertising_key()
@@ -387,7 +393,7 @@ fn a_statement_made_further_ahead_than_the_catalogues_skew_is_refused() {
         .arg("advertise")
         .arg(dir.path("manifest.json"))
         .args(["--context"])
-        .arg(&context_in(&dir))
+        .arg(context_in(&dir))
         .args(["--ahead", "301"])
         .output()
         .expect("the command runs");

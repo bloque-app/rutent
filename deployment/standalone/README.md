@@ -117,10 +117,10 @@ rutent-provider-sign grant|advertise|admit-release|accept MANIFEST --context FIL
 - **Signing:** each statement is signed with the advertising key over its RFC 8785 canonical form, as the contracts'
   signing rule gives. A value with no exact canonical form here is refused, never repaired: a number that is not an
   integer, or a noncharacter.
-- **The key:** its file must be readable by its owner alone (0600 or 0400). The key is never printed, logged or put in
+- **The key:** its file must be exactly 0600 or 0400, checked on the one handle the seed is read from; `accept` reads no key. The key is never printed, logged or put in
   an error.
 - **Timing:** a statement is made `SECONDS` from now. The defaults are those of the harness's `sim.rs`: 0 for the
-  grant, 3 for the advertisement and 4 for the release assertion. Make each one just before you send it: an
+  grant, 3 for the advertisement and 4 for the release assertion, and never more than 300 (the catalogue's skew). Make each one just before you send it: an
   advertisement is accepted only if it was made after its grant's effect, and within the catalogue's skew of its
   receipt.
 
