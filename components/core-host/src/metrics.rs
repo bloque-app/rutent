@@ -22,6 +22,12 @@ use crate::stores::Behind;
 /// The file the metrics are written to, in the settings' directory.
 pub const FILE: &str = "rutent-core-host.prom";
 
+/// The most records the providers' state journal may hold before `StateJournalLong` fires. Every write re-reads each
+/// replica's whole file, so a write's cost grows with the record count, and compaction is not built. A launch figure,
+/// not a measured one: it keeps the file a replica re-reads on each write to tens of megabytes at the records' usual
+/// size, and the figure is to be set from the write latency measured on the test deployment (`T-030-12`).
+pub const STATE_JOURNAL_RECORDS_BOUND: usize = 20_000;
+
 /// What the host reads of its signals at one moment.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
@@ -56,6 +62,8 @@ pub struct Snapshot {
     pub evidence_refused_erasures: usize,
     /// Erasures carried out that the log hadn't settled.
     pub evidence_unsettled_erasures: usize,
+    /// How many records the providers' state journal holds, where the settings name one.
+    pub state_journal_records: Option<usize>,
     /// When the snapshot was taken, in seconds since the epoch. A monitor alerts on a file that stops advancing: a tick
     /// that hangs holds the thread that writes it.
     pub written_at: u64,
@@ -71,7 +79,7 @@ pub struct Alert {
 }
 
 /// Every alert, in the order `operations/slos.md` lists them.
-pub const ALERTS: [Alert; 8] = [
+pub const ALERTS: [Alert; 9] = [
     Alert {
         name: "TickLate",
         says: "The last tick ran longer than its bound: check what the tick is waiting on.",
@@ -104,6 +112,10 @@ pub const ALERTS: [Alert; 8] = [
         name: "EvidenceFindings",
         says: "The evidence store reports a statement missing, an erasure it refused, or one the log hadn't settled: read the host's standard error at start for which.",
     },
+    Alert {
+        name: "StateJournalLong",
+        says: "The providers' state journal holds more records than its bound: every state write re-reads each replica's whole file, so writes slow as it grows (see the state-journal runbook).",
+    },
 ];
 
 impl Snapshot {
@@ -122,6 +134,8 @@ impl Snapshot {
                 + self.evidence_refused_erasures
                 + self.evidence_unsettled_erasures
                 > 0,
+            self.state_journal_records
+                .is_some_and(|records| records > STATE_JOURNAL_RECORDS_BOUND),
         ];
         ALERTS
             .iter()
@@ -220,6 +234,18 @@ impl Snapshot {
             ),
         ] {
             gauge(name, help, Some(value as f64));
+        }
+        if let Some(records) = self.state_journal_records {
+            gauge(
+                "rutent_state_journal_records",
+                "Records the providers' state journal holds.",
+                Some(records as f64),
+            );
+            gauge(
+                "rutent_state_journal_records_bound",
+                "The records the state journal may hold before StateJournalLong fires.",
+                Some(STATE_JOURNAL_RECORDS_BOUND as f64),
+            );
         }
         if !self.reader_recheck_attempts.is_empty() {
             let _ = writeln!(

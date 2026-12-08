@@ -39,3 +39,16 @@ lock is released and the takeover opens the files.
 Cost: before each write the journal re-reads each replica's whole file to catch it up and to see a higher term, so a long journal makes writes slower; compaction is not built.
 
 A set of one (standalone or test) is written to the platform's record when the platform opens (`state_set`); it is in that record only, not in the Core log, and the start also prints a notice.
+
+## When `StateJournalLong` fires
+
+The journal holds more records than its bound (20,000, `rutent_state_journal_records_bound`; the current count is
+`rutent_state_journal_records`). Nothing is wrong yet: writes still succeed and still reach a majority, only more slowly
+each time, because each one re-reads every replica's whole file. Compaction is not built, so the count only grows.
+
+1. Read the two figures, and the time a provider's state write takes now, to see how far over the bound the journal is.
+2. Do not delete or edit a journal file or a replica: the journal is append-only and a copy that disagrees refuses the
+   open. A shortened file is a lost acknowledged write.
+3. Tell the engineer, with the figures. The remedies are a higher bound, set from the measured write latency
+   (the bound is a launch figure), or building compaction; both are code changes, not operator actions.
+4. Until then, expect state writes to be slow, and watch `TickLate`: a slow write inside a tick can make it late.

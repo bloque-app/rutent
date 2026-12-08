@@ -65,6 +65,13 @@ groups:
         annotations:
           summary: "The evidence store reports a missing statement, a refused erasure or an unsettled one (REQ-AUD-13). Read the host's standard error at start."
 
+      - alert: StateJournalLong
+        expr: rutent_alert_firing{alert="StateJournalLong"} == 1
+        labels:
+          route: incident
+        annotations:
+          summary: "The providers' state journal holds more records than its bound; every state write re-reads each replica's whole file. See the state-journal runbook."
+
       # Raised here, not by the host: a file that stops advancing. Three tick periods; the example settings' period is
       # 1 s, so write the operator's own period here if the setting differs.
       - alert: MetricsStale

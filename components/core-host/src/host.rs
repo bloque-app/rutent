@@ -1301,6 +1301,7 @@ impl CoreHost {
             checkpoint_bound: self.checkpoints_every,
             cutover_reports_missed: self.report_watch.missed().len(),
             reader_recheck_attempts: self.reader_recheck_attempts.clone(),
+            state_journal_records: self.state.as_ref().map(|state| state.records()),
             evidence_missing: self.bound.missing().len(),
             evidence_refused_erasures: self.bound.refused_erasures().len(),
             evidence_unsettled_erasures: self.bound.unsettled_erasures().len(),
