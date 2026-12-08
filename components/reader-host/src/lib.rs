@@ -62,6 +62,7 @@ mod host;
 pub mod jail;
 pub mod keys;
 pub mod link;
+mod pki;
 pub mod records;
 mod time;
 pub mod wire;
