@@ -231,6 +231,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         seeds.insert(key.to_owned(), Value::String(base64url(&random::<32>()?)));
     }
     let operator_key = public_key(seeds["operator"].as_str().unwrap_or_default())?;
+    let checkpoints_key = public_key(seeds["checkpoints"].as_str().unwrap_or_default())?;
     write_secret(
         &run.path("secrets/seeds.json"),
         Value::Object(seeds).to_string().as_bytes(),
@@ -467,6 +468,8 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         }
         StateMachine::PurposeBuilt => json!({ "purpose_built": { "dir": at("stm") } }),
     };
+    // The checkpoint schedule's start, which the settings and the appointed checker's arguments both name.
+    let checkpoints_first = rfc3339(now());
     let mut settings = json!({
         // The deployments this one is held apart from (`REQ-PRT-1`, `T-030-09`): none until `hold-apart` names one.
         "deployment": { "name": plan.name, "apart_from": [] },
@@ -494,7 +497,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             "publication": at("publication"),
             // The run's start: a schedule begun far before it would be caught up 64 checkpoints a tick, each tick
             // long (`F-030`'s notes, `T-030-04`).
-            "first": rfc3339(now()),
+            "first": checkpoints_first,
             "every_seconds": CHECKPOINT_EVERY_SECONDS,
         },
         "tick": { "period_ms": 1000, "late_after_periods": 10, "failures_in_a_row": 3 },
@@ -641,6 +644,16 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             "processes": crate::run::PROCESSES,
         },
         "publication": at("publication"),
+        // What the appointed checker is handed to run `audit-check` (`T-033-06`): the log's copy off the core host, the
+        // log's public key and name, and the checkpoint schedule: public, and nothing of the run's secrets.
+        "checker": {
+            "program": plan.bin.join("audit-check"),
+            "history": at("copies/log.jsonl"),
+            "key": checkpoints_key,
+            "log": format!("{}-log", plan.name),
+            "first": checkpoints_first,
+            "every_seconds": CHECKPOINT_EVERY_SECONDS,
+        },
         // The deployment every statement made for it names, and the protocol version in force (`REQ-PRT-1`): public.
         "deployment": { "name": plan.name, "operator_key": operator_key },
         "protocol_version": PROTOCOL_VERSION,
