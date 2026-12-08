@@ -187,6 +187,11 @@ impl ClientCertVerifier for ThroughListed {
         if login_of(end_entity.as_ref()).is_none() {
             return Err(refused(CertificateError::NotValidForName));
         }
+        // The web PKI checks the purpose only where the certificate names one: a caller's leaf names clientAuth
+        // (`B-M-PKI-1`).
+        if !rutent_prov::pki::names_client_auth(end_entity.as_ref()) {
+            return Err(refused(CertificateError::InvalidPurpose));
+        }
         Ok(ClientCertVerified::assertion())
     }
 

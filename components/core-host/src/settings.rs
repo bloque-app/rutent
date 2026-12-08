@@ -130,6 +130,7 @@ impl Settings {
         if let Some(state) = &self.platform.state {
             state.check().map_err(SettingsError::Invalid)?;
         }
+        self.check_fails_closed()?;
         crate::policy::Registers::from_settings(
             &self.registers,
             &self.actors.operator.party,
@@ -138,6 +139,36 @@ impl Settings {
         .map(|_| ())
         .map_err(|e| SettingsError::Invalid(format!("the registers are refused: {e:?}")))?;
         self.platform.check_profile()
+    }
+}
+
+impl Settings {
+    /// The settings that would fail open, refused (`P-M1`, `C-M5`; the security review's pass 1): a safeguard a
+    /// deployment's settings can switch off is one a production file switches off by leaving a line out.
+    ///
+    /// - A production deployment's providers each run in a cgroup of their own: `cgroup` is `"none"` only in a
+    ///   development or a test deployment's settings.
+    /// - Outside a development deployment, the settings name the deployments this one is held apart from
+    ///   (`REQ-PRT-1`): an empty list skips the check that its name and keys differ from theirs.
+    pub(crate) fn check_fails_closed(&self) -> Result<(), SettingsError> {
+        let refused = |why: &str| Err(SettingsError::Invalid(why.to_owned()));
+        let kind = self.deployment.kind;
+        if kind.is_production() && self.platform.cgroup == Cgroup::None {
+            return refused(
+                "a production deployment's providers each run in a cgroup of their own: cgroup is a delegated subtree, not \"none\"",
+            );
+        }
+        if kind.is_production() && self.platform.profile == rutent_prov::profile::Profile::Test {
+            return refused(
+                "a production deployment runs under the production profile: platform.profile is not the test profile, which turns the test powers on",
+            );
+        }
+        if kind != Kind::Development && self.deployment.apart_from.is_empty() {
+            return refused(
+                "outside a development deployment the settings name the deployments this one is held apart from (deployment.apart_from)",
+            );
+        }
+        Ok(())
     }
 }
 
@@ -152,6 +183,32 @@ pub struct Identity {
     /// them names. Empty for a development run.
     #[serde(default)]
     pub apart_from: Vec<Apart>,
+    /// What kind of deployment this is: `development`, `test` or `production`. Left out, it is production, so a file that
+    /// forgets it is held to the strictest rules, never the loosest (`P-M1`, `C-M5`): only a file that says it is a
+    /// development or a test deployment may run its providers with no cgroup, and only a development one may name no
+    /// deployment to keep apart from.
+    #[serde(default)]
+    pub kind: Kind,
+}
+
+/// What a deployment is for. The default is the strictest: a settings file that doesn't say is production's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// A developer's own run, on a laptop or in CI: no subtree is delegated, no other deployment is near.
+    Development,
+    /// The test deployment, held apart from production.
+    Test,
+    /// A production deployment.
+    #[default]
+    Production,
+}
+
+impl Kind {
+    /// Whether this is production.
+    pub fn is_production(self) -> bool {
+        self == Kind::Production
+    }
 }
 
 /// Another deployment, as this one's settings name it to stay apart from it (`T-030-09`): its name, and the public

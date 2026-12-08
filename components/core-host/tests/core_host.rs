@@ -542,3 +542,77 @@ fn only_the_revocation_list(host: &CoreHost) -> bool {
             What::Revocations { added, removed, .. } if added.is_empty() && removed.is_empty())
     )
 }
+
+/// The core host refuses to start on settings that would fail open, as `check` refuses them (`P-M1`, `C-M5`): nothing
+/// is touched first, so no key is read and no store opened.
+// verifies: REQ-PRT-1
+#[test]
+fn core_host_refuses_to_start_on_settings_that_fail_open() {
+    let mut deployment = Deployment::new("fails-open");
+    deployment.settings["deployment"]["kind"] = json!("production");
+    deployment.settings["deployment"]["apart_from"] =
+        json!([{ "name": "rutent-other", "keys": [] }]);
+    // Production, with its providers in no cgroup.
+    match CoreHost::start(&deployment.settings()) {
+        Err(StartRefused::FailsOpen(why)) => assert!(why.contains("cgroup"), "{why}"),
+        other => panic!(
+            "started a production host with no cgroup: {:?}",
+            other.err()
+        ),
+    }
+    // A test deployment that names none to keep apart from.
+    deployment.settings["deployment"]["kind"] = json!("test");
+    deployment.settings["deployment"]["apart_from"] = json!([]);
+    match CoreHost::start(&deployment.settings()) {
+        Err(StartRefused::FailsOpen(why)) => assert!(why.contains("apart_from"), "{why}"),
+        other => panic!("started a test host apart from none: {:?}", other.err()),
+    }
+}
+
+/// A production deployment's proxy settings name no state directory (`T-032-05` (d)): it seeds the simulated providers'
+/// state under the journal, and files on a production host could seed a real provider's. Any other deployment may.
+// verifies: REQ-PRT-1
+#[test]
+fn production_refuses_a_proxy_state_directory() {
+    use rutent_contracts::provider_role::{Deployment as Named, PublicKey, VERSION};
+    use rutent_core_host::{platform, settings::Kind};
+    use rutent_prov::module::types::Envelope;
+
+    let deployment = Deployment::new("proxy-state");
+    let settings = deployment.settings();
+    let name = deployment.settings["deployment"]["name"].clone();
+    let operator_key = support::public_of_seed(&deployment.seeds["operator"]);
+    std::fs::create_dir_all(deployment.dir.join("seed")).expect("the seed directory");
+    let proxy = deployment.dir.join("proxy.json");
+    std::fs::write(
+        &proxy,
+        json!({
+            "deployment": { "name": name, "operator_key": operator_key },
+            "roles": {},
+            "providers": {},
+            "state": { "dir": deployment.dir.join("seed") },
+        })
+        .to_string(),
+    )
+    .expect("the proxy's settings");
+    let envelope = Envelope {
+        deployment: Named {
+            name: name.as_str().unwrap().to_owned(),
+            operator_key: PublicKey::new(operator_key).expect("a key"),
+        },
+        protocol_version: VERSION.to_owned(),
+    };
+    match platform::world(&settings.platform, Kind::Production, &envelope) {
+        Err(why) => assert!(why.0.contains("name no state directory"), "{why:?}"),
+        Ok(_) => panic!("a production deployment took a proxy state directory"),
+    }
+    // A test or development deployment's proxy may seed the simulated providers.
+    for kind in [Kind::Test, Kind::Development] {
+        if let Err(why) = platform::world(&settings.platform, kind, &envelope) {
+            assert!(
+                !why.0.contains("name no state directory"),
+                "{kind:?}: {why:?}"
+            );
+        }
+    }
+}

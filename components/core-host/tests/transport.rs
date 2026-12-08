@@ -186,6 +186,49 @@ fn caller_without_a_certificate_from_the_operators_ca_reaches_no_entry_point() {
     assert_eq!(effects(&host), 0);
 }
 
+/// A caller's certificate names the clientAuth purpose (`B-M-PKI-1`): the web PKI alone checks it only where the
+/// certificate has one, so a leaf with no purpose, or one made for a server, is answered nothing, though the accepted
+/// intermediate issued it and it names a login.
+// verifies: REQ-AUZ-1
+#[test]
+fn caller_whose_certificate_is_not_for_a_client_reaches_no_entry_point() {
+    use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, ServerAuth};
+    let deployment = Deployment::new("transport-purpose");
+    let settings = deployment.settings();
+    let for_nothing = deployment.caller_for("operator-login", Under::Accepted, vec![]);
+    let for_a_server = deployment.caller_for("operator-login", Under::Accepted, vec![ServerAuth]);
+    let for_a_client = deployment.caller_for("operator-login", Under::Accepted, vec![ClientAuth]);
+    let root = deployment.root();
+    let (host, answers, before) = answered(&settings, move |at| {
+        let body = operator_fee("operator");
+        [
+            https(at, &root, Some(&for_nothing), "set_setting", &body),
+            https(at, &root, Some(&for_a_server), "set_setting", &body),
+            https(
+                at,
+                &root,
+                Some(&for_a_client),
+                "read_trail",
+                &json!({ "role": "operator", "permission": null }),
+            ),
+        ]
+    });
+    assert_eq!(answers[0], None, "a certificate for no purpose is no login");
+    assert_eq!(answers[1], None, "a server's certificate is no login");
+    assert!(
+        answers[2]
+            .as_ref()
+            .is_some_and(|(status, _)| *status == 200),
+        "a client's is answered"
+    );
+    // Only the client's read is recorded: the other two reached nothing.
+    assert_eq!(
+        host.log().entries().len(),
+        before + 1,
+        "the log took the one read"
+    );
+}
+
 /// A caller whose certificate the accepted intermediate issued is authenticated as the login it names: Core is
 /// reached, and policy's record of the read names that login.
 // verifies: AC-25

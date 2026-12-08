@@ -46,8 +46,14 @@ pub fn authority(name: &str, under: Option<&Issued>) -> Result<Issued, Failed> {
     Ok(Issued { certificate, key })
 }
 
-/// A leaf `issuer` signs, naming the DNS names `dns` and the URIs `uris`.
-pub fn leaf(issuer: &Issued, dns: &[&str], uris: &[String]) -> Result<Issued, Failed> {
+/// A leaf `issuer` signs, naming the DNS names `dns` and the URIs `uris`, for the one purpose `purpose`: the extended key
+/// usage the hosts' verifiers hold it to (`B-M-PKI-1`).
+pub fn leaf(
+    issuer: &Issued,
+    dns: &[&str],
+    uris: &[String],
+    purpose: rcgen::ExtendedKeyUsagePurpose,
+) -> Result<Issued, Failed> {
     let key = rcgen::KeyPair::generate().map_err(|e| failed("a leaf's key", e))?;
     let mut params =
         rcgen::CertificateParams::new(dns.iter().map(|d| (*d).to_owned()).collect::<Vec<_>>())
@@ -56,6 +62,7 @@ pub fn leaf(issuer: &Issued, dns: &[&str], uris: &[String]) -> Result<Issued, Fa
         let uri = rcgen::Ia5String::try_from(uri.as_str()).map_err(|e| failed(uri, e))?;
         params.subject_alt_names.push(rcgen::SanType::URI(uri));
     }
+    params.extended_key_usages = vec![purpose];
     let certificate = params
         .signed_by(&key, &issuer.certificate, &issuer.key)
         .map_err(|e| failed("a leaf", e))?;
@@ -69,5 +76,10 @@ pub fn chain(leaf: &Issued, intermediate: &Issued) -> String {
 
 /// A caller's certificate under `intermediate`, naming `login`.
 pub fn caller(intermediate: &Issued, login: &str) -> Result<Issued, Failed> {
-    leaf(intermediate, &[], &[format!("{LOGIN_PREFIX}{login}")])
+    leaf(
+        intermediate,
+        &[],
+        &[format!("{LOGIN_PREFIX}{login}")],
+        rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+    )
 }

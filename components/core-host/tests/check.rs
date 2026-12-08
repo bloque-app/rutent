@@ -90,3 +90,96 @@ fn check_refuses_settings_missing_a_required_section_and_writes_nothing() {
     assert!(said.contains("revoke_everything"), "{said}");
     assert_eq!(before, after, "check wrote nothing");
 }
+
+/// Settings that fail open are refused (`P-M1`, `C-M5`): a production deployment's providers each run in a cgroup of
+/// their own, and outside a development deployment the settings name the deployments this one is held apart from. A
+/// file that says nothing of its kind is held as production's.
+// verifies: REQ-PRT-1
+#[test]
+fn check_refuses_settings_that_would_fail_open() {
+    let deployment = Deployment::new("fails-open");
+    let delegated = serde_json::json!({ "root": "/sys/fs/cgroup/rutent" });
+    let apart = serde_json::json!([{ "name": "rutent-other", "keys": [] }]);
+    let said = |settings: &Value| {
+        let (out, ..) = checked(&deployment, settings);
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let with = |kind: Option<&str>, cgroup: &Value, apart_from: &Value| {
+        let mut settings = deployment.settings.clone();
+        match kind {
+            Some(kind) => settings["deployment"]["kind"] = serde_json::json!(kind),
+            None => {
+                settings["deployment"]
+                    .as_object_mut()
+                    .expect("an object")
+                    .remove("kind");
+            }
+        }
+        settings["platform"]["cgroup"] = cgroup.clone();
+        settings["deployment"]["apart_from"] = apart_from.clone();
+        settings
+    };
+    let none = serde_json::json!("none");
+    let nothing = serde_json::json!([]);
+
+    // The development run the test deployment's settings are: no cgroup, nothing to keep apart from.
+    assert_eq!(said(&with(Some("development"), &none, &nothing)).0, Some(0));
+    // A test deployment: no cgroup is its own choice, but it names production.
+    assert_eq!(said(&with(Some("test"), &none, &apart)).0, Some(0));
+    let (code, why) = said(&with(Some("test"), &delegated, &nothing));
+    assert_eq!(code, Some(1), "{why}");
+    assert!(why.contains("deployment.apart_from"), "{why}");
+    // Production: a delegated subtree, and the test deployment named.
+    assert_eq!(
+        said(&with(Some("production"), &delegated, &apart)).0,
+        Some(0)
+    );
+    let (code, why) = said(&with(Some("production"), &none, &apart));
+    assert_eq!(code, Some(1), "{why}");
+    assert!(why.contains("cgroup"), "{why}");
+    let (code, why) = said(&with(Some("production"), &delegated, &nothing));
+    assert_eq!(code, Some(1), "{why}");
+    assert!(why.contains("deployment.apart_from"), "{why}");
+    // A file that omits its kind is held as production's, never as the loosest.
+    let (code, why) = said(&with(None, &none, &apart));
+    assert_eq!(code, Some(1), "{why}");
+    assert!(why.contains("cgroup"), "{why}");
+    let (code, why) = said(&with(None, &delegated, &nothing));
+    assert_eq!(code, Some(1), "{why}");
+    assert!(why.contains("deployment.apart_from"), "{why}");
+    // A kind the host doesn't know is refused, not read as a default.
+    let (code, why) = said(&with(Some("staging"), &delegated, &apart));
+    assert_eq!(code, Some(1), "{why}");
+    assert!(why.contains("staging"), "{why}");
+}
+
+/// A production deployment refuses the test profile (`B-M-PROF-1`): `platform.profile: "test"` gives the egress layer a
+/// name map and an extra CA, so one setting in a production file would turn the test powers on. The profile is the file's
+/// own word, so it is held to the deployment's kind: a test profile is for a development or test deployment alone.
+// verifies: REQ-PRT-1
+#[test]
+fn check_refuses_the_test_profile_in_a_production_deployment() {
+    let deployment = Deployment::new("profile-in-production");
+    let delegated = serde_json::json!({ "root": "/sys/fs/cgroup/rutent" });
+    let apart = serde_json::json!([{ "name": "rutent-other", "keys": [] }]);
+    let mut settings = deployment.settings.clone();
+    settings["platform"]["cgroup"] = delegated;
+    settings["deployment"]["apart_from"] = apart;
+    settings["platform"]["profile"] = serde_json::json!("test");
+    for (kind, ok) in [("development", true), ("test", true), ("production", false)] {
+        settings["deployment"]["kind"] = serde_json::json!(kind);
+        let (out, ..) = checked(&deployment, &settings);
+        let why = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.success(), ok, "{kind}: {why}");
+        if !ok {
+            assert!(why.contains("test profile"), "{why}");
+        }
+    }
+    // The production profile in a production deployment is the one that starts.
+    settings["platform"]["profile"] = serde_json::json!("production");
+    let (out, ..) = checked(&deployment, &settings);
+    assert!(out.status.success());
+}

@@ -73,15 +73,29 @@ impl Authority {
 
     /// A leaf under intermediate 0, presented with it.
     fn issue(&self, name: &str, purpose: ExtendedKeyUsagePurpose) -> Leaf {
-        self.issue_under(0, name, purpose)
+        self.issue_for(name, vec![purpose])
+    }
+
+    /// A leaf with the purposes given: none is a certificate with no extended key usage at all.
+    fn issue_for(&self, name: &str, purposes: Vec<ExtendedKeyUsagePurpose>) -> Leaf {
+        self.issue_under_for(0, name, purposes)
     }
 
     /// A leaf under intermediate `which`, presented with it.
     fn issue_under(&self, which: usize, name: &str, purpose: ExtendedKeyUsagePurpose) -> Leaf {
+        self.issue_under_for(which, name, vec![purpose])
+    }
+
+    fn issue_under_for(
+        &self,
+        which: usize,
+        name: &str,
+        purposes: Vec<ExtendedKeyUsagePurpose>,
+    ) -> Leaf {
         let (intermediate, intermediate_key) = &self.intermediates[which];
         let key = KeyPair::generate().unwrap();
         let mut params = CertificateParams::new(vec![name.to_owned()]).unwrap();
-        params.extended_key_usages = vec![purpose];
+        params.extended_key_usages = purposes;
         let leaf = params
             .signed_by(&key, intermediate, intermediate_key)
             .unwrap();
@@ -379,6 +393,13 @@ fn hosts_own_server_certificate_presented_as_a_client_is_refused() {
     assert!(
         ask_as(&core_named_server).is_err(),
         "a server certificate is no client, even under Core's name"
+    );
+    // A certificate with no purpose at all under Core's name, which the web PKI alone would let through as a client's
+    // (`B-M-PKI-1`): refused, so a leaf a PKI role issued for any purpose is never Core.
+    let core_named_for_nothing = operator.issue_for(CORE_NAME, vec![]);
+    assert!(
+        ask_as(&core_named_for_nothing).is_err(),
+        "a certificate with no clientAuth purpose is no client, even under Core's name"
     );
     // Core's client certificate is answered beside them.
     let core = operator.issue(CORE_NAME, ExtendedKeyUsagePurpose::ClientAuth);

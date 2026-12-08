@@ -20,5 +20,6 @@ pub mod egress;
 pub mod holding;
 pub mod keys;
 pub mod module;
+pub mod pki;
 pub mod profile;
 pub mod proxy;
