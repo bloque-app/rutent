@@ -46,6 +46,9 @@ pub const READER_KEYS: &str = "rutent/readers/keys";
 pub const SIM_NETWORK: &str = "sim-reserve-a-bank";
 /// The simulated reader's name.
 pub const SIM_READER: &str = "sim-reader";
+/// Where a `--sim-reader` run writes the simulated reader's entry, for `add-network RUN RUN/sim-reader.json` after `up`
+/// (`PROV-ADMIT` (3)).
+pub const SIM_READER_ENTRY: &str = "sim-reader.json";
 /// The public-looking address (TEST-NET-3, RFC 5737, which routes nowhere) the simulated network's peer is named by: the
 /// egress layer holds a light client's peer to a public address, and the reader host's test-profile dialer maps this one
 /// to the sim chain's own.
@@ -437,47 +440,32 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         }));
     }
     // The simulated network's reader (`T-030-02`, a test run's alone): the simulated reader in light-client mode, reading
-    // the network at the public-looking address the reader host's test-profile dialer maps to the sim chain's peer.
-    let mut sim_reader_listing = None;
+    // the network at the public-looking address the reader host's test-profile dialer maps to the sim chain's peer. It is
+    // added after `up` through `add-network` (`PROV-ADMIT` (3)), as any network added after the first start is: the run
+    // writes its entry, without a statement key, at `RUN/sim-reader.json`, and configures, seeds and lists nothing of it
+    // here.
     let mut host_profile = json!({});
     if let Some(sim) = &plan.sim_reader {
-        let seed = base64url(&random::<32>()?);
-        let statement_key = public_key(&seed)?;
-        reader_seeds.insert(SIM_READER.to_owned(), json!(seed));
         let genesis = format!(
             "0x{}",
             crate::util::sha256(format!("rutent-sim-genesis/{SIM_NETWORK}").as_bytes())
         );
-        let identity = json!({ "kind": "genesis_hash", "hash": genesis });
-        let trust = json!({ "rule": "light_client" });
-        readers.push(json!({
-            "name": SIM_READER,
-            "network": SIM_NETWORK,
-            "version": "0.1.0",
-            "identity": identity,
-            "trust": trust,
-            "program": sim.program,
-            "args": ["light-client", "--peer", format!("{SIM_PEER_PUBLIC}:p2p:{SIM_PEER_PORT}")],
-            "statement_key": statement_key,
-            "light_client": {
-                "ports": [{ "protocol": "p2p", "port": SIM_PEER_PORT }],
-                "max_connections": 2,
-            },
-        }));
-        sim_reader_listing = Some(json!({
-            "network": SIM_NETWORK,
-            "listing": {
-                "identity": identity,
-                "endpoint": { "host_setting": READER_HOST_SETTING, "reader": SIM_READER },
-                "reader": {
-                    "ca": { "algorithm": "sha-256", "value": crate::util::sha256(root.certificate.der()) },
-                    "subject_name": READER_SUBJECT,
-                    "statement_key": statement_key,
-                },
+        write(
+            &run.path(SIM_READER_ENTRY),
+            pretty(&json!({
+                "name": SIM_READER,
+                "network": SIM_NETWORK,
                 "version": "0.1.0",
-                "trust": trust,
-            },
-        }));
+                "identity": { "kind": "genesis_hash", "hash": genesis },
+                "trust": { "rule": "light_client" },
+                "program": sim.program,
+                "args": ["light-client", "--peer", format!("{SIM_PEER_PUBLIC}:p2p:{SIM_PEER_PORT}")],
+                "light_client": {
+                    "ports": [{ "protocol": "p2p", "port": SIM_PEER_PORT }],
+                    "max_connections": 2,
+                },
+            }))?,
+        )?;
         // The one setting every host with a test-only power checks, and the one address it maps, exactly.
         host_profile = json!({
             "profile": "test",
@@ -732,10 +720,6 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     });
     // The listing Core is asked for over the transport, on a CI run alone (`T-030-07`).
     let mut harness = harness;
-    // The simulated network's listing, on a run made with `--sim-reader` alone (`T-030-02`).
-    if let Some(listing) = sim_reader_listing {
-        harness["sim_reader_listing"] = listing;
-    }
     // The simulated providers' binaries and their seeds' file, and each one's statement key's public half, which its
     // declaration names (`T-030-02`): on a run made with `--sim-guests` alone.
     if let Some(guests) = &plan.sim_guests {
