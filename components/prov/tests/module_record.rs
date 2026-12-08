@@ -1441,3 +1441,30 @@ fn recorded_answer_is_read_back_after_a_restart_with_no_module_run() {
         "never carried out twice"
     );
 }
+
+// verifies: INV-8, REQ-MDL-11
+#[test]
+fn a_state_set_of_one_is_labelled_in_the_record_when_the_platform_opens() {
+    let record = MemoryRecord::new();
+    let mut world = TestWorld::default();
+    world.state_label = Some(("Standalone".to_owned(), 1));
+    let s = opened(Box::new(record.clone()), world, &[]);
+    drop(s);
+    assert!(
+        record
+            .lines()
+            .iter()
+            .any(|l| l.contains("\"entry\":\"state_set\"")
+                && l.contains("\"profile\":\"Standalone\"")
+                && l.contains("\"set\":1")),
+        "{:?}",
+        record.lines()
+    );
+    // A record that holds the label opens again: it reads back as nothing.
+    let again = opened(Box::new(record.clone()), TestWorld::default(), &[]);
+    drop(again);
+    // A world with no set of one writes none.
+    let plain = MemoryRecord::new();
+    drop(opened(Box::new(plain.clone()), TestWorld::default(), &[]));
+    assert!(!plain.lines().iter().any(|l| l.contains("state_set")));
+}

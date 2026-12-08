@@ -28,6 +28,7 @@
 //! | `grant_permission`, `revoke_permission` | `permission`, `grantee`, `scope` | policy's `grant_permission`, `revoke_permission` (`T-021-14`) |
 //! | `read_trail` | `permission`, where the read rests on one | `trail::hand_trail` (`T-020-55`) |
 //! | `list_public_network`, `delist_public_network` | `network`, a `PublicNetwork`: with its listing to list, without to delist | `closing::readers::listing::change_public_network` (`T-020-60`, `T-030-07`) |
+//! | `takeover` | `copy` | `takeover::take_over` (`T-031-11`): the providers' state journal taken over on this host's copy, under the operator's own `takeover` permission, recorded before the term's frame is appended |
 //! | `release_held` | `order` | `restored::release_held` (`T-030-06`): an order held since the state machine's restore, fed and carried on once released |
 //! | `read_advertised_versions` | nothing | policy's `check_read` of `advertised_versions`, then the catalogue (`T-030-08`) |
 
@@ -55,6 +56,7 @@ use rutent_core_orch::stuck::{
     ConfirmedReport, Moved, Resolved, confirm_stuck_outcome, decide_stuck, decline_stuck_outcome,
     move_stuck, report_stuck_outcome,
 };
+use rutent_core_orch::takeover::{Takeover, take_over};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -281,6 +283,12 @@ struct ReleaseHeld {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct TakeOver {
+    copy: Id,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EraseStatement {
     commitment: Digest,
     reason: Token,
@@ -374,6 +382,7 @@ impl CoreHost {
             "decline_stuck_outcome" => self.settle_stuck_outcome(&caller, body, false),
             "erase_statement" => self.erase_statement(&caller, body),
             "release_held" => self.release_held(&caller, body),
+            "takeover" => self.takeover(&caller, body),
             "grant_permission" => self.permission(&caller, body, true),
             "revoke_permission" => self.permission(&caller, body, false),
             "read_trail" => self.read_trail(&caller, body),
@@ -769,6 +778,49 @@ impl CoreHost {
                     "result": released.result,
                 }))
             }
+            Err(why) => not_done(&why),
+        })
+    }
+
+    /// Takes the providers' state journal over on this host's copy (`T-031-11`): decided by policy as the caller's own
+    /// act, the deployment operator's `takeover` permission alone; the effect is in the log before the journal's term
+    /// frame is appended, and the frame names the caller. A refusal, by policy or by the journal, is recorded too.
+    fn takeover(&mut self, caller: &Actor, body: Value) -> Result<Answered, Answered> {
+        let TakeOver { copy } = fields(body)?;
+        // Policy decides first, so no one without the permission learns whether a journal exists or what its copy is
+        // called, and what a permitted caller is refused for is recorded: the effect's `failed` result.
+        let state = self.state.clone();
+        let (old_term, mine) = state
+            .as_ref()
+            .map_or((1, None), |s| (s.term(), Some(s.copy.clone())));
+        let mut decisions = self.policy.clone();
+        let mut take = |by: &str| match (&state, &mine) {
+            (None, _) => Err("the settings name no state journal".to_owned()),
+            (Some(_), Some(mine)) if mine != copy.as_str() => {
+                Err("the copy is not this host's".to_owned())
+            }
+            (Some(state), _) => state.take_over(by).map_err(|e| format!("{e:?}")),
+        };
+        let took = take_over(
+            &mut self.general,
+            &mut decisions,
+            &self.clock,
+            &mut self.fresh,
+            &Takeover {
+                copy: &copy,
+                old_term,
+                caller,
+                core: &self.core,
+            },
+            &mut take,
+        );
+        Ok(match took {
+            Ok(took) => done(&json!({
+                "decision": took.decision,
+                "effect": took.effect,
+                "result": took.result,
+                "term": took.term,
+            })),
             Err(why) => not_done(&why),
         })
     }

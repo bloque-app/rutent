@@ -29,6 +29,7 @@ use rutent_contracts::module_interface::{Identifier, PlatformRefusal};
 use rutent_contracts::provider_role::{JudgementOutcome, JudgementResult, ResultBody};
 use rutent_contracts::provider_role::{Operation, Statement};
 use rutent_contracts::router_api::{DecisionRecord, Id};
+use rutent_core_audit::log::store::FileStore;
 use rutent_core_orch::rounds::Providers;
 use rutent_core_orch::segments::{Answered, Modules, Uses};
 use rutent_prov::catalogue::Instant;
@@ -46,13 +47,14 @@ use rutent_prov::proxy::{
 };
 
 use crate::settings;
+use crate::state_journal::{HostState, JournalRefused, StateHandle, StateJournal};
 
 /// The platform's world in production (`T-014-05`).
 pub type ProductionWorld = rutent_prov::proxy::ProductionWorld<
     KvResolver<HttpsTransport>,
     ThreadedResolver<MappedNames<SystemResolver>>,
     TlsConnector<MappedDialer>,
-    Option<FileState>,
+    HostState,
 >;
 
 /// The module platform the core host runs.
@@ -153,12 +155,52 @@ pub fn world(
     let connector = TlsConnector::with_dialer(&roots, names.dialer())
         .map_err(|e| PlatformRefused(format!("the egress roots: {e:?}")))?;
     // The simulated providers' scripts, where the proxy's settings name a directory of state files (`T-032-05` (d)).
-    let state = proxy_settings
+    let seed = proxy_settings
         .state
         .as_ref()
         .map(FileState::open)
         .transpose()
         .map_err(|e| PlatformRefused(e.to_string()))?;
+    let state = match &settings.state {
+        None => HostState::None(seed),
+        Some(state) => {
+            let file = |path: &Path| {
+                FileStore::open(path)
+                    .map_err(|e| PlatformRefused(format!("{}: {e:?}", path.display())))
+            };
+            let replicas = state
+                .replicas
+                .iter()
+                .map(|path| file(path))
+                .collect::<Result<Vec<_>, _>>()?;
+            state.check().map_err(PlatformRefused)?;
+            if state.profile == settings::StateProfile::Production {
+                crate::state_journal::on_separate_devices(
+                    std::iter::once(&state.journal).chain(&state.replicas),
+                )
+                .map_err(PlatformRefused)?;
+            }
+            let journal = StateJournal::open(file(&state.journal)?, replicas, seed).map_err(
+                |e: JournalRefused| PlatformRefused(format!("the providers' state journal: {e:?}")),
+            )?;
+            if journal.fenced() {
+                return Err(PlatformRefused(
+                    "the providers' state journal: a replica holds a higher term: this host starts as a replica".to_owned(),
+                ));
+            }
+            if journal.set() == 1 {
+                eprintln!(
+                    "rutent-core-host: the providers' state is a set of one ({:?}): a write is acknowledged by its own disk alone",
+                    state.profile
+                );
+            }
+            HostState::Journal(StateHandle::new(
+                state.copy.clone(),
+                format!("{:?}", state.profile),
+                journal,
+            ))
+        }
+    };
     Ok(rutent_prov::proxy::ProductionWorld::with_state(
         proxy,
         ThreadedResolver::new(names.resolver(SystemResolver)),

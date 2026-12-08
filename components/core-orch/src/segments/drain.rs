@@ -57,6 +57,7 @@ impl Raw {
                 e.records.is_empty()
                     && e.lookups.is_empty()
                     && e.state_reads.is_empty()
+                    && e.state_writes.is_empty()
                     && e.calls.is_empty()
                     && e.limits.is_empty()
                     && e.unknown.is_empty()
@@ -75,6 +76,10 @@ pub(super) fn of_events(events: &Events) -> Result<Vec<HandedOver>, Uncarried> {
         records,
         lookups,
         state_reads,
+        // A state write reaches the log only inside the outbound call record that follows it
+        // (`OutboundCallRecord::state_writes`); the platform's own list of writes (`T-031-11`) has no item of its own in
+        // the core-internal contract yet.
+        state_writes: _,
         calls,
         limits,
         unknown,

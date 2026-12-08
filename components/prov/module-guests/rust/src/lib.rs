@@ -128,6 +128,18 @@ enum Step {
         operation: String,
         name: String,
     },
+    /// The outside part reads `key` with its version and tells it as `entry <version> <value>`, or nothing if the
+    /// key has no entry.
+    GetState {
+        key: String,
+    },
+    /// The outside part writes `value` to `key` if the entry's version is `expected` (`-`: the key must not exist)
+    /// and tells the version made as `wrote <version>`, or why not as `refused <reason>`.
+    WriteState {
+        key: String,
+        value: String,
+        expected: Option<u64>,
+    },
     Spin,
     Grow(u32),
     Touch(u32),
@@ -152,6 +164,8 @@ impl Step {
             | Self::Forge { .. }
             | Self::Burn(_)
             | Self::Fetch { .. }
+            | Self::GetState { .. }
+            | Self::WriteState { .. }
             | Self::Reason { .. } => true,
             Self::Spin | Self::Grow(_) | Self::Touch(_) | Self::Trap => false,
         }
@@ -229,6 +243,14 @@ fn program() -> Option<Program> {
             ["reason", o, n] => program.steps.push(Step::Reason {
                 operation: (*o).to_owned(),
                 name: (*n).to_owned(),
+            }),
+            ["get", k] => program.steps.push(Step::GetState {
+                key: (*k).to_owned(),
+            }),
+            ["write", k, v, e] => program.steps.push(Step::WriteState {
+                key: (*k).to_owned(),
+                value: (*v).to_owned(),
+                expected: if *e == "-" { None } else { e.parse().ok() },
             }),
             ["module", c, k] => program.steps.push(Step::Module {
                 callee: (*c).to_owned(),
@@ -339,6 +361,8 @@ mod sandboxed {
                 | Step::Forge { .. }
                 | Step::Burn(_)
                 | Step::Fetch { .. }
+                | Step::GetState { .. }
+                | Step::WriteState { .. }
                 | Step::Reason { .. } => {}
             }
         }
@@ -634,6 +658,29 @@ mod outside {
                             String::from_utf8_lossy(&response.body)
                         ));
                     }
+                }
+                Some(Step::GetState { key }) => {
+                    if let Some(entry) = state::get(&key) {
+                        obtained.push(format!("entry {} {}", entry.version, entry.value));
+                    }
+                }
+                Some(Step::WriteState {
+                    key,
+                    value,
+                    expected,
+                }) => {
+                    obtained.push(match state::write(&key, &value, expected) {
+                        Ok(version) => format!("wrote {version}"),
+                        Err(error) => format!(
+                            "refused {}",
+                            match error {
+                                state::WriteError::Conflict => "conflict",
+                                state::WriteError::OverBound => "over-bound",
+                                state::WriteError::Unavailable => "unavailable",
+                                state::WriteError::Unknown => "unknown",
+                            }
+                        ),
+                    });
                 }
                 Some(Step::Reason { name, .. }) => {
                     if let Err(refusal) = proxy::look_up(transaction, operation, &name) {

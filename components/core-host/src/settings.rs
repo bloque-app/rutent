@@ -127,6 +127,9 @@ impl Settings {
     ///
     /// Where the registers are refused.
     pub fn check(&self) -> Result<(), SettingsError> {
+        if let Some(state) = &self.platform.state {
+            state.check().map_err(SettingsError::Invalid)?;
+        }
         crate::policy::Registers::from_settings(
             &self.registers,
             &self.actors.operator.party,
@@ -280,6 +283,10 @@ pub struct Platform {
     pub tokens: BTreeMap<String, PathBuf>,
     /// The PEM file of the certificate authorities a provider's outbound peer must chain to (`B-18`).
     pub egress_roots: PathBuf,
+    /// The providers' own state (`T-031-11`): its profile, its journal and its replicas. Left out, a provider's state
+    /// writes are refused as unavailable.
+    #[serde(default)]
+    pub state: Option<ProviderState>,
     /// The cgroup v2 subtree each provider's process gets a cgroup of its own under (`T-030-10`), or `"none"`.
     /// Required, so a host never runs its providers unbounded by omission: `"none"` is for a development run where no
     /// subtree is delegated (macOS among them), and in a test or production deployment's settings it is a finding.
@@ -337,6 +344,63 @@ impl Platform {
         rutent_prov::egress::NameMap::new(self.egress_names.clone())
             .map(|_| ())
             .map_err(|e| SettingsError::Invalid(e.to_string()))
+    }
+}
+
+/// The providers' state journal (`T-031-11`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderState {
+    /// What the deployment is: a production one needs a set of three, each on a device of its own.
+    pub profile: StateProfile,
+    /// The name of this host's copy of the journal, which a takeover names and the log records (an identifier).
+    pub copy: String,
+    /// The journal's file: a write is durable in it before it is answered.
+    pub journal: PathBuf,
+    /// The replicas' files, off the core host's host: a write is acknowledged once a majority of the set (the journal
+    /// and these) holds it. No term is set here: it is the highest in the journal, and only a takeover raises it.
+    #[serde(default)]
+    pub replicas: Vec<PathBuf>,
+}
+
+/// What a deployment's state journal is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StateProfile {
+    /// A production deployment: the set holds at least three, so a write is acknowledged by two, and no two of them
+    /// are on one device (a majority on one disk isn't durable).
+    Production,
+    /// A standalone deployment: a set of one is allowed, and the host says so when it starts.
+    Standalone,
+    /// A test: as standalone.
+    Test,
+}
+
+impl ProviderState {
+    /// Whether the set is one its profile allows: a production one holds at least three (journal and replicas).
+    ///
+    /// # Errors
+    ///
+    /// Where a production profile's set is smaller than three, or a path is named twice.
+    pub fn check(&self) -> Result<(), String> {
+        if rutent_contracts::router_api::Id::new(self.copy.as_str()).is_none() {
+            return Err("the state journal's copy name is not an identifier".to_owned());
+        }
+        let mut paths: Vec<_> = std::iter::once(&self.journal)
+            .chain(&self.replicas)
+            .collect();
+        let named = paths.len();
+        paths.sort();
+        paths.dedup();
+        if paths.len() != named {
+            return Err("the state journal and its replicas are named twice".to_owned());
+        }
+        if self.profile == StateProfile::Production && named < 3 {
+            return Err(format!(
+                "a production deployment's state set holds at least three (the journal and two replicas), not {named}: a majority of one is no majority"
+            ));
+        }
+        Ok(())
     }
 }
 

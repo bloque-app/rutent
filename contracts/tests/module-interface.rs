@@ -567,6 +567,14 @@ fn rust_rule_fixtures() -> Vec<(&'static str, String)> {
             one(RuleViolation::RefusedThoughSent),
         ),
         (
+            "outbound-call-record-with-a-landed-state-write-of-version-0",
+            one(RuleViolation::StateWriteVersion { write: 0 }),
+        ),
+        (
+            "outbound-call-record-with-a-refused-state-write-of-a-version",
+            one(RuleViolation::StateWriteVersion { write: 0 }),
+        ),
+        (
             "outbound-call-record-refused-after-delivery-with-nothing-sent",
             one(RuleViolation::RefusedAfterDeliveryOfNothing),
         ),

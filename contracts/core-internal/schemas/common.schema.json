@@ -233,7 +233,8 @@
             "read_recorded_answer",
             "end_order",
             "dispute_fault",
-            "release_held"
+            "release_held",
+            "takeover"
           ]
         }
       },
@@ -476,6 +477,21 @@
           },
           "then": {
             "$ref": "#/$defs/action_release_held"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "takeover"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/action_takeover"
           }
         }
       ]
@@ -1529,6 +1545,36 @@
         "hold": {
           "description": "The receipt of the order_held entry it releases.",
           "$ref": "urn:rutent:core-internal:receipt"
+        }
+      }
+    },
+    "action_takeover": {
+      "description": "Taking over the providers' state journal on this host's copy (T-031-11): a manual operator action that raises the journal's term, so this host becomes the primary and the old one is fenced. Only the deployment operator's login holding takeover is permitted, one login for each takeover.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "copy",
+        "old_term",
+        "new_term"
+      ],
+      "properties": {
+        "kind": {
+          "const": "takeover"
+        },
+        "copy": {
+          "description": "The copy taken over: the name the deployment's settings give this host's copy of the journal.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "old_term": {
+          "description": "The term the journal held.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "new_term": {
+          "description": "The term the takeover raises it to: old_term and one.",
+          "type": "integer",
+          "minimum": 2
         }
       }
     }

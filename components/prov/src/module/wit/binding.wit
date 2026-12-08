@@ -34,9 +34,37 @@ interface proxy {
     look-up: func(transaction: string, operation: string, name: string) -> result<string, secret-refusal>;
 }
 
-/// The provider's own state, for the outside part.
+/// The provider's own state, for the outside part. Only the outside part has a route to it: the sandboxed part keeps
+/// none, and what it attempts is `denied`'s (`T-031-11`).
 interface state {
+    /// An entry as it stands: its value and its version. A key nobody has written has the version `0` if a seed
+    /// layer holds it, and no entry otherwise; each write makes the next version.
+    record entry {
+        value: string,
+        version: u64,
+    }
+    /// Why a write wasn't made.
+    enum write-error {
+        /// `expected` is not the entry's version: the key exists and `expected` was `none`, or it holds another
+        /// version, or it doesn't exist and `expected` named one. Nothing was written; `get` gives the version.
+        conflict,
+        /// The write would take the provider past the key count or the bytes its declaration bounds. Recorded.
+        over-bound,
+        /// The store couldn't be written or asked, so nothing is known to have been written.
+        unavailable,
+        /// The write may or may not have been made: `get` gives the version, and the module then retries. Finding
+        /// the version there does **not** mean the write is durable: it may be held by fewer than a majority, and a
+        /// takeover may not keep it.
+        unknown,
+    }
     read: func(key: string) -> option<string>;
+    get: func(key: string) -> option<entry>;
+    /// A conditional write, never a blind put: `expected` is the version the entry must hold now, `none` meaning
+    /// the key must not exist yet. Durable before it returns: committed to the store, not buffered. Returns the
+    /// version the write made. The outside part's own provider only (`DEC-9`). Each write, refused ones too, is in
+    /// the operation's outbound call records: the next one, or the last one for a write after the last call; an
+    /// operation that makes no outbound call records none of its writes.
+    write: func(key: string, value: string, expected: option<u64>) -> result<u64, write-error>;
 }
 
 /// The egress layer (item `exp2-outside-egress`): one outbound call for the outside operation being served. The call
