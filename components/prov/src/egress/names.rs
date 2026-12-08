@@ -62,6 +62,13 @@ impl NameMap {
         let mut entries: Vec<(String, IpAddr, SocketAddr)> = Vec::new();
         for (name, to) in names {
             check_name(&name)?;
+            // A mapped name leads only to this machine: a test profile's power is a stand-in on loopback, never a way to
+            // reach another host by a name a declaration calls public.
+            if !to.ip().is_loopback() {
+                return Err(NameMapRefused(format!(
+                    "{name} is mapped to {to}, which is not a loopback address"
+                )));
+            }
             if entries.iter().any(|(n, _, _)| *n == name) {
                 return Err(NameMapRefused(format!("{name} is mapped twice")));
             }
@@ -244,6 +251,20 @@ mod tests {
             "another name goes through the real resolver"
         );
         assert_eq!(names.mapped(), vec!["a.chain.example -> 127.0.0.1:9001"]);
+    }
+
+    // verifies: DEC-28, NFR-6
+    #[test]
+    fn a_name_is_mapped_only_to_loopback() {
+        for to in ["10.0.0.5:9001", "93.184.216.34:443", "203.0.113.9:9001"] {
+            let refused = map(&[("a.chain.example", to)]).unwrap_err().to_string();
+            assert!(
+                refused.contains("loopback") && refused.contains(to),
+                "{to}: {refused}"
+            );
+        }
+        assert!(map(&[("a.chain.example", "127.0.0.1:9001")]).is_ok());
+        assert!(map(&[("a.chain.example", "[::1]:9001")]).is_ok());
     }
 
     // verifies: DEC-28, NFR-6

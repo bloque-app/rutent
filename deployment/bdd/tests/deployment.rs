@@ -218,7 +218,8 @@ fn harness_reaches_the_deployment_only_through_its_transport() {
     // What the run hands the harness: the transport, its callers, process control and the publication point; and the
     // deployment's identity and protocol version (`T-030-09`), which the harness only names in the statements it brings
     // to the transport, and which reach nothing; and the protocol cutover runner (`T-030-08`), which reaches Core only through
-    // `rutent-core-call` over the transport; (the networks' listings are `up`'s, from the run's list, and not the harness's).
+    // `rutent-core-call` over the transport; and the outside checker's arguments (`T-033-06`), which the harness only passes
+    // to the checker binary; (the networks' listings are `up`'s, from the run's list, and not the harness's).
     let file = &deployment.file;
     let keys =
         |v: &Value| -> Vec<String> { v.as_object().expect("an object").keys().cloned().collect() };
@@ -226,6 +227,7 @@ fn harness_reaches_the_deployment_only_through_its_transport() {
         keys(file),
         [
             "callers",
+            "checker",
             "control",
             "cutover",
             "deployment",

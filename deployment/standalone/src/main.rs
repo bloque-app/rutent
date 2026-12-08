@@ -214,11 +214,16 @@ fn plan(run: &Run, flags: &[String]) -> Result<Plan, Failed> {
             if sim_guests.is_none() {
                 return Err("--sim-reader is a test run's: it needs --sim-guests".to_owned());
             }
+            let chain_peer: std::net::SocketAddr = peer
+                .parse()
+                .map_err(|_| format!("--sim-chain {peer} is not an address and a port"))?;
+            // The reader host maps a public-looking address to the chain only if it is on this machine (`sim_dial`).
+            if !chain_peer.ip().is_loopback() {
+                return Err(format!("--sim-chain {peer} is not a loopback address"));
+            }
             Some(rutent_standalone::run::SimReader {
                 program: absolute(program)?,
-                chain_peer: peer
-                    .parse()
-                    .map_err(|_| format!("--sim-chain {peer} is not an address and a port"))?,
+                chain_peer,
             })
         }
         _ => return Err("--sim-reader and --sim-chain go together".to_owned()),

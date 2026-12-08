@@ -320,7 +320,7 @@ fn make_with_a_network_list_configures_and_lists_exactly_its_networks() {
 // verifies: REQ-AUD-10
 #[test]
 fn the_harness_hands_the_checker_the_log_copy_the_public_key_and_the_schedule() {
-    let dir = made("checker", false, None, None);
+    let dir = made("checker", None, None);
     let json = |file: &str| -> serde_json::Value {
         serde_json::from_slice(&std::fs::read(dir.join(file)).expect("the file")).expect("JSON")
     };
