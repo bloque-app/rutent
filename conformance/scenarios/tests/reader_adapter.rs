@@ -167,6 +167,15 @@ fn reader_that_comes_up_after_core_checked_it_is_listed_on_a_tick_without_a_rest
         Standing::NotStarted(NotStarted::Unread(Unreadable::Unreachable))
     );
     assert!(!core.catalogue().nodes().is_started_network(&bank));
+    // LAUNCH-ALARMS (b): a reader that never passed its start-up check is in the signals as not started, so the
+    // alert fires for it without a question being asked.
+    assert_eq!(
+        core.readers()
+            .reader_signals()
+            .get(&bank)
+            .map(|s| s.started),
+        Some(false)
+    );
     assert_eq!(core.reader_raises().len(), 1, "told once");
     // The reader host is up at the address the setting names now; nothing moved, no listing decided.
     core.reader_host_comes_up_at(host);
@@ -174,6 +183,14 @@ fn reader_that_comes_up_after_core_checked_it_is_listed_on_a_tick_without_a_rest
     assert_eq!(core.readers().standing(&bank), Standing::Started);
     assert!(core.catalogue().nodes().is_started_network(&bank));
     assert!(!core.catalogue().nodes().is_withheld_network(&bank));
+    assert_ne!(
+        core.readers()
+            .reader_signals()
+            .get(&bank)
+            .map(|s| s.started),
+        Some(false),
+        "once it started it is no longer held back"
+    );
     assert_eq!(core.reader_raises().len(), 1, "no second failure is raised");
     // The log says it started, citing the listing the reader passed under (`T-030-17b`).
     let started = core.reader_started_raises();
@@ -804,6 +821,15 @@ fn reader_that_hangs_is_unreadable_once_its_host_gives_it_up_and_its_segment_wai
     assert!(
         matches!(&read, Err(Unreadable::Reader(why)) if why.as_str() == "reader_hung"),
         "the host answers for the reader it gave up: {read:?}"
+    );
+    // LAUNCH-ALARMS (b): Core remembers the last question's outcome for the network, for the host's metrics.
+    assert_eq!(
+        core.readers().reader_signals().get(bank.as_str()),
+        Some(&rutent_core_orch::closing::readers::ReaderSignal {
+            started: true,
+            streak: 1
+        }),
+        "the last question to a reader that hung was unreadable: a streak of one"
     );
     assert!(
         waited < rutent_core_orch::closing::readers::ANSWER_WINDOW,
