@@ -379,6 +379,18 @@ impl List {
                     over.network
                 ));
             }
+            // The overlay fills what the template holds as TBD. Where the template pins a value (a chain id, a genesis
+            // hash), the overlay's must equal it: an overlay is no way to change which chain a network reads.
+            let pinned = match &base.identity {
+                Identity::ChainId { id } => id != TBD,
+                Identity::GenesisHash { hash } => hash != TBD,
+            };
+            if pinned && base.identity != over.identity {
+                return refuse(format!(
+                    "the overlay changes {}'s identity, which the template pins",
+                    over.network
+                ));
+            }
             base.identity = over.identity.clone();
             base.trust = over.trust.clone();
             base.confirmations = over.confirmations;
@@ -548,6 +560,39 @@ mod tests {
         let mut reader = overlay.clone();
         reader.networks[0].reader.name = "another-reader".to_owned();
         assert!(production.overlaid(&reader).is_err());
+        // A value the template pins is no overlay's to change: evm-a is pinned to Base (8453), and an overlay that gives it
+        // Polygon's 137 is refused, naming the network (night review of #569, Medium). Equal to the pin is fine.
+        let template_a = production
+            .networks
+            .iter()
+            .find(|n| n.network == "evm-a")
+            .unwrap();
+        assert!(
+            matches!(&template_a.identity, Identity::ChainId { id } if id == "8453"),
+            "the production template must pin evm-a to Base"
+        );
+        let mut moved = overlay.clone();
+        let a = moved
+            .networks
+            .iter_mut()
+            .find(|n| n.network == "evm-a")
+            .unwrap();
+        a.identity = Identity::ChainId {
+            id: "137".to_owned(),
+        };
+        let b = moved
+            .networks
+            .iter_mut()
+            .find(|n| n.network == "evm-b")
+            .unwrap();
+        b.identity = Identity::ChainId {
+            id: "138".to_owned(),
+        };
+        let refused = production.overlaid(&moved).unwrap_err().0;
+        assert!(
+            refused.contains("evm-a") && refused.contains("pins"),
+            "{refused}"
+        );
         // Two networks given one chain id by the overlay are refused as any list is.
         let mut twice = overlay;
         twice.networks[1].identity = twice.networks[0].identity.clone();
