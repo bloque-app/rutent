@@ -25,7 +25,7 @@ fn files(dir: &Path) -> Vec<(PathBuf, String)> {
 }
 
 /// A run made in a fresh directory, listing T-031-03's EVM reader or not.
-fn made(name: &str, listed_evm_reader: bool, cgroup: Option<&str>, sim: Option<&str>) -> PathBuf {
+fn made(name: &str, cgroup: Option<&str>, sim: Option<&str>) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "rutent-standalone-make-{name}-{}",
         std::process::id()
@@ -45,7 +45,6 @@ fn made(name: &str, listed_evm_reader: bool, cgroup: Option<&str>, sim: Option<&
             },
             key_store_image: "key-store:0@sha256:00".to_owned(),
             key_store_container: "rutent-standalone-key-store-test".to_owned(),
-            listed_evm_reader,
             networks: None,
             networks_overlay: None,
             cgroup: cgroup.map(PathBuf::from),
@@ -77,7 +76,6 @@ fn made_with_networks(name: &str, networks: Option<PathBuf>) -> PathBuf {
             },
             key_store_image: "key-store:0@sha256:00".to_owned(),
             key_store_container: "rutent-standalone-key-store-test".to_owned(),
-            listed_evm_reader: false,
             networks,
             networks_overlay: None,
             cgroup: None,
@@ -88,14 +86,14 @@ fn made_with_networks(name: &str, networks: Option<PathBuf>) -> PathBuf {
     dir
 }
 
-/// A run made without `--listed-reader invalid-evm-pool` lists no reader, and writes no `.invalid` endpoint anywhere:
-/// the EVM reader at a pool that never resolves is a CI run's alone (`T-030-07`, the engineer's condition of
-/// 2026-12-04). One made with it writes the reader in the reader host's configuration and the listing in the harness's
-/// file, and its statement key's seed only under the run's secrets.
+/// A run made without a network list lists no reader, and writes no `.invalid` endpoint anywhere: the EVM reader at a
+/// pool that never resolves is the test list's alone (`T-030-07`, the engineer's condition of 2026-12-04; `T-030-11`).
+/// One made with the checked-in test list writes the reader in the reader host's configuration and the listing in the
+/// run's `networks.json`, and its statement key's seed only under the run's secrets.
 // verifies: DEC-28
 #[test]
-fn make_without_the_ci_switch_writes_no_invalid_endpoint() {
-    let plain = made("plain", false, None, None);
+fn make_without_the_test_list_writes_no_invalid_endpoint() {
+    let plain = made("plain", None, None);
     for (path, text) in files(&plain) {
         assert!(
             !text.contains(".invalid"),
@@ -108,7 +106,8 @@ fn make_without_the_ci_switch_writes_no_invalid_endpoint() {
         serde_json::from_slice(&std::fs::read(plain.join("reader-host.json")).unwrap()).unwrap();
     assert_eq!(reader_host["readers"], serde_json::json!([]));
 
-    let listed = made("listed", true, None, None);
+    let test_list = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../networks/test.json");
+    let listed = made_with_networks("listed", Some(test_list));
     let holding: Vec<PathBuf> = files(&listed)
         .into_iter()
         .filter(|(_, text)| text.contains(".invalid"))
@@ -116,10 +115,7 @@ fn make_without_the_ci_switch_writes_no_invalid_endpoint() {
         .collect();
     let mut holding: Vec<String> = holding.iter().map(|p| p.display().to_string()).collect();
     holding.sort();
-    assert_eq!(
-        holding,
-        ["harness.json", "networks.json", "reader-host.json"]
-    );
+    assert_eq!(holding, ["networks.json", "reader-host.json"]);
     assert!(listed.join("secrets/reader-seeds.json").exists());
     let _ = std::fs::remove_dir_all(plain);
     let _ = std::fs::remove_dir_all(listed);
@@ -134,17 +130,12 @@ fn make_names_the_delegated_cgroup_in_the_core_hosts_settings() {
         serde_json::from_slice(&std::fs::read(dir.join("settings.json")).expect("the settings"))
             .expect("JSON")
     };
-    let bounded = made(
-        "cgroup",
-        false,
-        Some("/sys/fs/cgroup/rutent-test-run"),
-        None,
-    );
+    let bounded = made("cgroup", Some("/sys/fs/cgroup/rutent-test-run"), None);
     assert_eq!(
         settings(&bounded)["platform"]["cgroup"],
         serde_json::json!({ "root": "/sys/fs/cgroup/rutent-test-run" })
     );
-    let unbounded = made("no-cgroup", false, None, None);
+    let unbounded = made("no-cgroup", None, None);
     assert_eq!(
         settings(&unbounded)["platform"]["cgroup"],
         serde_json::json!("none")
@@ -162,7 +153,7 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
     let json = |dir: &PathBuf, file: &str| -> serde_json::Value {
         serde_json::from_slice(&std::fs::read(dir.join(file)).expect(file)).expect("JSON")
     };
-    let joined = made("sim", false, None, Some("/guests"));
+    let joined = made("sim", None, Some("/guests"));
     let proxy = json(&joined, "proxy.json");
     assert_eq!(proxy["roles"]["providers"]["keys"], "rutent/providers/keys");
     assert_eq!(proxy["providers"]["sim-reserve"], "providers");
@@ -214,7 +205,7 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
         }
     }
 
-    let plain = made("no-sim", false, None, None);
+    let plain = made("no-sim", None, None);
     assert_eq!(json(&plain, "proxy.json")["roles"], serde_json::json!({}));
     assert_eq!(
         json(&plain, "settings.json")["platform"]["tokens"],

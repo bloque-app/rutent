@@ -1970,3 +1970,22 @@ test file of `deployment/bdd/tests/`. The ids the rows asked for:
   credential among the secrets it seeks (#504); `core_host_runs_in_a_cgroup_under_the_delegated_subtree`
   (`deployment.rs`); the jail's AppArmor profiles run in `jail-probes`' `under-profile` job on `m4`.
 - **`T-030-02`'s order tests**: `sim_join`, `sim_order`, `sim_reopen`, `sim_retry` in the same run.
+
+## T-030-11: the network list on the deployment, and `--listed-reader` retired
+
+`deployment/networks/` holds the lists (`test.json`, and `production.json`, a template: `TBD` where a value is
+`rutent-internal`'s, which `--networks-overlay` fills and `up` insists on). `make --networks FILE` configures the reader
+host's readers and writes one listing per network (`networks.json`); `up` lists each once at a run's first start by the
+operator's `list_public_network` and records what Core told (`networks.listed`). The one-off `--listed-reader
+invalid-evm-pool` is retired: the EVM reader at a pool that never resolves is the test list's `evm-test` entry, and the
+three reader-host tests that listed it by hand (`reader_host.rs`) run on the **listed run** (`RUTENT_STANDALONE_LISTED`, a
+third deployment beside the test one and production's, ports 18480, the purpose-built state machine). The test
+deployment is made with no list on purpose: a listed network whose reader never starts writes `reader-not-started` to
+the log at each start, and the restart test holds the log and its copies byte for byte.
+
+**Listing happens only at a run's first start.** The deployment gives an operator no way to list or delist a network on a
+running deployment: `up` lists the file's networks once, and a restart lists nothing. The tests do not claim otherwise; a
+listing on a running deployment is the operator's own `list_public_network` through Core's operator interface, which Core's
+tests cover (`T-020-49`). The reader host's own-address check and its port probe are one test (`reader_host.rs`), so no
+order among the file's tests matters: the check reads the log's first link, Core's own, made at the run's first start; a test
+that probes the host with Core's certificate (rotation, the port test) logs a later link Core never opened.
