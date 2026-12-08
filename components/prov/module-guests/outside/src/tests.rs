@@ -21,8 +21,12 @@ struct Sent {
 struct Scripted {
     secrets: BTreeMap<String, String>,
     state: BTreeMap<String, String>,
+    versions: BTreeMap<String, u64>,
+    writes: Vec<(String, String, Option<u64>)>,
     answer: Option<Result<Response, NoAnswer>>,
     looked_up: Vec<(String, String, String)>,
+    /// Every state read, versioned read and write the platform was asked, by key.
+    state_asked: Vec<String>,
     sent: Vec<Sent>,
 }
 
@@ -45,7 +49,30 @@ impl Platform for Scripted {
     }
 
     fn read(&mut self, key: &str) -> Option<String> {
+        self.state_asked.push(key.to_owned());
         self.state.get(key).cloned()
+    }
+
+    fn get(&mut self, key: &str) -> Option<Entry> {
+        self.state_asked.push(key.to_owned());
+        let value = self.state.get(key)?.clone();
+        Some(Entry {
+            value,
+            version: self.versions.get(key).copied().unwrap_or(0),
+        })
+    }
+
+    fn write(&mut self, key: &str, value: &str, expected: Option<u64>) -> Result<u64, WriteError> {
+        self.writes
+            .push((key.to_owned(), value.to_owned(), expected));
+        let now = self.get(key).map(|e| e.version);
+        if now != expected {
+            return Err(WriteError::Conflict);
+        }
+        let version = expected.map_or(1, |v| v + 1);
+        self.state.insert(key.to_owned(), value.to_owned());
+        self.versions.insert(key.to_owned(), version);
+        Ok(version)
     }
 
     fn call(
@@ -74,12 +101,12 @@ impl Platform for Scripted {
 /// A part with one operation of each kind the tests need.
 #[derive(Default)]
 struct Probe {
-    started_with: Option<String>,
+    started: bool,
 }
 
 impl Part for Probe {
-    fn start(&mut self, setup: &mut Setup<'_>) -> Result<(), String> {
-        self.started_with = setup.state("origin");
+    fn start(&mut self, _: &mut Setup<'_>) -> Result<(), String> {
+        self.started = true;
         Ok(())
     }
 
@@ -112,6 +139,17 @@ impl Part for Probe {
                 }
             }
             "count" => Outcome::completed(json!(3)),
+            "claim" => {
+                let key = arguments.get("key").and_then(Value::as_str).unwrap_or("k");
+                match served.write(key, "claimed", None) {
+                    Ok(version) => Outcome::completed(json!({ "version": version })),
+                    Err(WriteError::Conflict) => {
+                        let held = served.entry(key).map(|e| e.version);
+                        Outcome::failed(json!({ "held": held }))
+                    }
+                    Err(_) => Outcome::Unknown,
+                }
+            }
             _ => Outcome::Refused(Reason::UndeclaredOperation),
         }
     }
@@ -321,13 +359,50 @@ fn every_outcome_is_written_as_the_contract_writes_it() {
 
 // verifies: REQ-MDL-8
 #[test]
-fn a_part_starts_with_its_state_and_no_request_in_flight() {
+fn a_part_starts_with_nothing_of_the_platform() {
+    // The real platform answers a state read only while an outside request is in flight; the runner gives a part none
+    // at start, so a part can't load records there that would read as empty after every restart.
     let mut platform = Scripted {
         state: BTreeMap::from([("origin".to_owned(), "seeded".to_owned())]),
         ..Scripted::default()
     };
     let mut part = Probe::default();
     start(&mut platform, &mut part).expect("started");
-    assert_eq!(part.started_with.as_deref(), Some("seeded"));
-    assert!(platform.looked_up.is_empty() && platform.sent.is_empty());
+    assert!(part.started);
+    assert!(
+        platform.state_asked.is_empty()
+            && platform.looked_up.is_empty()
+            && platform.sent.is_empty()
+            && platform.writes.is_empty()
+    );
+}
+
+// verifies: REQ-MDL-8
+#[test]
+fn a_conditional_write_claims_a_key_once_and_a_second_claim_reads_the_version() {
+    let mut platform = Scripted::default();
+    let first = run(
+        &mut platform,
+        &request("tx-7", "claim", json!({ "key": "claim/x" })),
+    );
+    assert_eq!(
+        first["outcome"],
+        json!({ "status": "completed", "body": { "version": 1 } })
+    );
+    let second = run(
+        &mut platform,
+        &request("tx-8", "claim", json!({ "key": "claim/x" })),
+    );
+    assert_eq!(
+        second["outcome"],
+        json!({ "status": "failed", "body": { "held": 1 } })
+    );
+    // Both asked for a key that must not exist yet: never a blind put.
+    assert_eq!(
+        platform.writes,
+        vec![
+            ("claim/x".to_owned(), "claimed".to_owned(), None),
+            ("claim/x".to_owned(), "claimed".to_owned(), None)
+        ]
+    );
 }

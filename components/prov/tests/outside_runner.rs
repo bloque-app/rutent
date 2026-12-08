@@ -11,7 +11,7 @@ use rutent_conformance::boundary::{Admitted, BoundaryHarness, Endpoint, Handled,
 use rutent_conformance::role::stand_in::Reserve;
 use rutent_conformance::role::{RoleProvider, SuiteContext, placeholder_signature};
 use rutent_conformance::signing::{Signing, real};
-use rutent_contracts::module_interface::{Declaration, Parts, Scheme};
+use rutent_contracts::module_interface::{Declaration, Parts, Scheme, StateWriteOutcome};
 use rutent_contracts::provider_role::{
     Advertisement, HoldingBalanceOutcome, KeyPurpose, Operation, ResultBody, Statement,
 };
@@ -40,7 +40,7 @@ fn origin() -> Endpoint {
 }
 
 /// The stub's declaration at the module interface m4 serves: one operation, one destination with a response cap, no
-/// secret, no state, no sensitive response header but the platform's own.
+/// secret, a few state entries (the balances it remembers), no sensitive response header but the platform's own.
 fn declaration(provider: &str, statement_key: &str) -> Declaration {
     serde_json::from_value(json!({
         "provider": provider,
@@ -56,7 +56,7 @@ fn declaration(provider: &str, statement_key: &str) -> Declaration {
             "secrets": [],
             "calls": [],
             "sensitive_response_headers": [],
-            "state": { "max_keys": 0, "max_bytes": 0 },
+            "state": { "max_keys": 4, "max_bytes": 256 },
             "statement_key": statement_key,
         },
     }))
@@ -75,9 +75,20 @@ fn key_of(advertisement: &Advertisement, purpose: KeyPurpose) -> String {
         .to_owned()
 }
 
-/// The stub admitted and accepted: its advertisement listed in the catalogue, its release signed with the advertising
-/// key that advertisement lists, the platform holding the statement key its declaration names. The provider's name.
+/// The stub admitted and accepted, its destination served at a public address, which the declaration allows.
 fn admitted() -> (WasmBinding, String) {
+    let (mut binding, provider) = admitted_unserved();
+    binding.serve(
+        &origin(),
+        "93.184.215.14".parse().expect("an address"),
+        None,
+    );
+    (binding, provider)
+}
+
+/// The stub admitted and accepted, with nothing serving its destination: its advertisement listed in the catalogue, its release signed with the advertising
+/// key that advertisement lists, the platform holding the statement key its declaration names. The provider's name.
+fn admitted_unserved() -> (WasmBinding, String) {
     let context = SuiteContext::default();
     let placeholders = Reserve::new(&context)
         .advertisement()
@@ -116,12 +127,6 @@ fn admitted() -> (WasmBinding, String) {
         "the stub's release wasn't admitted to wait for its acceptance: {admitted:?}"
     );
     binding.accept(&provider, "1.0.0", "test-reviewer");
-    // The destination resolves to a public address, which the declaration allows.
-    binding.serve(
-        &origin(),
-        "93.184.215.14".parse().expect("an address"),
-        None,
-    );
     (binding, provider)
 }
 
@@ -180,6 +185,21 @@ fn a_destinations_answer_reaches_the_sandboxed_part_through_the_runner() {
         Some("12345"),
         "the balance didn't come back: {handled:?}"
     );
+    // The platform's record of the call: the operation, and the answer's status and size, never its body.
+    let events = binding.take_events();
+    assert_eq!(events.records.len(), 1, "{:?}", events.records);
+    let record = &events.records[0];
+    assert_eq!(record.operation.as_str(), FETCH);
+    assert_eq!(
+        record.response.as_ref().map(|r| (r.status, r.size)),
+        Some((200, 19))
+    );
+    rutent_contracts::module_interface::validate_record(record).expect("a valid record");
+    assert!(
+        !serde_json::to_string(record)
+            .expect("JSON")
+            .contains("12345")
+    );
     // One GET, to the declared destination, for the question's node and asset.
     let requests = binding.world.requests_received(&origin());
     assert_eq!(requests.len(), 1, "{requests:?}");
@@ -210,6 +230,66 @@ fn an_answer_that_is_not_a_balance_leaves_the_question_unanswered() {
             String::from_utf8_lossy(body)
         );
     }
+}
+
+// verifies: REQ-ORD-1, REQ-AUD-15
+#[test]
+fn a_destination_that_answers_nothing_leaves_the_question_unanswered_never_a_zero() {
+    let (mut binding, provider) = admitted_unserved();
+    let handled = binding.handle(
+        &provider,
+        &holding_balance(&provider, "tx-balance-3", "stub-ledger"),
+    );
+    assert_eq!(balance(&handled), None, "answered {handled:?}");
+}
+
+// verifies: REQ-MDL-8, REQ-MDL-10
+#[test]
+fn the_runner_writes_conditionally_through_the_binding_a_claim_then_a_version() {
+    let (mut binding, provider) = admitted();
+    binding
+        .world
+        .answer_with(&origin(), 200, &[], br#"{"balance":"12345"}"#);
+    binding.take_events();
+    // Two questions: the first claims the balance's key; the second finds it taken (a conflict), reads its version and
+    // writes over that version.
+    for transaction in ["tx-balance-4", "tx-balance-5"] {
+        let handled = binding.handle(
+            &provider,
+            &holding_balance(&provider, transaction, "stub-ledger"),
+        );
+        assert_eq!(balance(&handled).as_deref(), Some("12345"), "{handled:?}");
+    }
+    let events = binding.take_events();
+    let writes: Vec<Vec<(StateWriteOutcome, u64)>> = events
+        .records
+        .iter()
+        .map(|r| {
+            r.state_writes
+                .iter()
+                .map(|w| (w.outcome, w.version))
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        writes,
+        [
+            vec![(StateWriteOutcome::Written, 1)],
+            vec![
+                (StateWriteOutcome::Conflict, 0),
+                (StateWriteOutcome::Written, 2)
+            ],
+        ],
+        "the writes, call by call"
+    );
+    let key = rutent_prov::module::wire::sha256(b"balance/stub-ledger/COP");
+    assert!(
+        events
+            .records
+            .iter()
+            .flat_map(|r| &r.state_writes)
+            .all(|w| w.key_digest.value.as_str() == key)
+    );
 }
 
 // verifies: REQ-MDL-8

@@ -99,21 +99,35 @@ fn checked(deployment: &Deployment, permission: &str) -> bool {
     })
 }
 
-/// The operator sets how often Core checks the holding accounts, in seconds.
+/// The operator sets how often Core checks the holding accounts, in seconds: the status and the answer, if the transport
+/// answered.
+fn set_holding_check(deployment: &Deployment, seconds: u64) -> Option<(u16, serde_json::Value)> {
+    deployment.https(
+        Some("operator"),
+        "set_setting",
+        &json!({ "role": "operator", "setting": {
+            "setting": "cadence", "job": "holding_check", "seconds": seconds,
+        } }),
+    )
+}
+
+/// [`set_holding_check`], which must be done.
 fn holding_check_every(deployment: &Deployment, seconds: u64) {
-    let (status, answer) = deployment
-        .https(
-            Some("operator"),
-            "set_setting",
-            &json!({ "role": "operator", "setting": {
-                "setting": "cadence", "job": "holding_check", "seconds": seconds,
-            } }),
-        )
-        .expect("the transport answered");
+    let (status, answer) = set_holding_check(deployment, seconds).expect("the transport answered");
     assert!(
         status == 200 && answer["done"].is_object(),
         "the cadence: {status} {answer}"
     );
+}
+
+/// Sets the holding check back to hourly when dropped, so a test that fails while it waits leaves the run as the next
+/// test expects it. Best effort: a drop during a failure never fails again.
+struct HourlyAgain<'a>(&'a Deployment);
+
+impl Drop for HourlyAgain<'_> {
+    fn drop(&mut self) {
+        let _ = set_holding_check(self.0, 3600);
+    }
 }
 
 // verifies: REQ-MDL-8, REQ-AUD-15
@@ -147,6 +161,7 @@ fn launch_stub_joins_over_the_transport_and_its_balance_comes_through_the_runner
     // Core checks the holding accounts every five seconds while this test waits, and hourly again after.
     let permission = deployment.grant_the_trail();
     holding_check_every(&deployment, 5);
+    let hourly_again = HourlyAgain(&deployment);
     let until = Instant::now() + Duration::from_secs(90);
     let mut seen = false;
     while Instant::now() < until {
@@ -156,7 +171,7 @@ fn launch_stub_joins_over_the_transport_and_its_balance_comes_through_the_runner
         }
         std::thread::sleep(Duration::from_secs(3));
     }
-    holding_check_every(&deployment, 3600);
+    drop(hourly_again);
     let requests = received.lock().expect("the requests").clone();
     assert!(
         seen,

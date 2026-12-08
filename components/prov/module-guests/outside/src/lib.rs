@@ -137,6 +137,31 @@ pub enum SecretRefusal {
     StoreUnavailable,
 }
 
+/// A state entry as it stands: its value and its version. A key nobody wrote has version `0` where a seed layer holds
+/// it; each write makes the next version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// The value.
+    pub value: String,
+    /// The version.
+    pub version: u64,
+}
+
+/// Why a state write wasn't made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteError {
+    /// The entry doesn't hold the version expected (or exists where none was expected): nothing was written; read the
+    /// entry again for its version.
+    Conflict,
+    /// The write would take the provider past its declared bounds. Recorded.
+    OverBound,
+    /// The store couldn't be written: nothing is known to have been written.
+    Unavailable,
+    /// It may or may not have been written: read the entry again, then retry. Finding the version there does not mean
+    /// the write is durable.
+    Unknown,
+}
+
 /// How a cross-module call ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallOutcome {
@@ -234,8 +259,10 @@ fn object(body: Value) -> Map<String, Value> {
     }
 }
 
-/// A secret's value, as the credential proxy answered it for the request in flight. It is never printed, and its bytes
-/// are overwritten when it is dropped. Use it for that request and drop it: keep no copy.
+/// A secret's value, as the credential proxy answered it for the request in flight. It is never printed, and its own
+/// bytes are overwritten when it is dropped. A request that carries it holds a copy: [`Endpoint::post_json`] overwrites
+/// the header it built once the call returns, but the copy the binding passes to the platform is the binding's, and is
+/// only freed. Use it for that request and drop it: keep no copy of your own.
 pub struct Secret(String);
 
 impl Secret {
@@ -253,12 +280,17 @@ impl fmt::Debug for Secret {
 
 impl Drop for Secret {
     fn drop(&mut self) {
-        // SAFETY: zeroes are valid UTF-8, and the string is not read again.
-        let bytes = unsafe { self.0.as_mut_vec() };
-        for byte in bytes.iter_mut() {
-            // SAFETY: a valid, aligned pointer into the string's own buffer.
-            unsafe { std::ptr::write_volatile(byte, 0) };
-        }
+        overwrite(&mut self.0);
+    }
+}
+
+/// Overwrites `text`'s bytes with zeroes, in a way the compiler doesn't drop as a dead store.
+fn overwrite(text: &mut String) {
+    // SAFETY: zeroes are valid UTF-8, and the string is not read again for what it held.
+    let bytes = unsafe { text.as_mut_vec() };
+    for byte in bytes.iter_mut() {
+        // SAFETY: a valid, aligned pointer into the string's own buffer.
+        unsafe { std::ptr::write_volatile(byte, 0) };
     }
 }
 
@@ -273,6 +305,11 @@ pub trait Platform {
     ) -> Result<String, SecretRefusal>;
     /// `state.read`: the provider's own state entry `key`.
     fn read(&mut self, key: &str) -> Option<String>;
+    /// `state.get`: the provider's own state entry `key` with its version.
+    fn get(&mut self, key: &str) -> Option<Entry>;
+    /// `state.write`: `value` to the provider's entry `key` if it holds version `expected` (`None`: the key must not
+    /// exist yet), durable before it returns; the version it made.
+    fn write(&mut self, key: &str, value: &str, expected: Option<u64>) -> Result<u64, WriteError>;
     /// `egress.call`: one outbound call for `operation` to the destination `scheme://host:port`.
     fn call(
         &mut self,
@@ -286,17 +323,12 @@ pub trait Platform {
     fn call_module(&mut self, callee: &str, kind: &str) -> CallOutcome;
 }
 
-/// What a part reaches at its start: its state, read only. No outside request is in flight, so no secret or
-/// destination is answered.
+/// What a part reaches at its start: nothing of the platform. No outside request is in flight, and the platform answers
+/// a secret, a destination or a state read only for one, so a part keeps no records loaded at start: it reads what it
+/// needs on its first request ([`Served::entry`]), where the read is checked and recorded. A part may still refuse to
+/// start, for its own reasons.
 pub struct Setup<'a> {
-    platform: &'a mut dyn Platform,
-}
-
-impl Setup<'_> {
-    /// The provider's state entry `key`, if any.
-    pub fn state(&mut self, key: &str) -> Option<String> {
-        self.platform.read(key)
-    }
+    _start: std::marker::PhantomData<&'a mut ()>,
 }
 
 /// The platform, for the one outside request being served: its transaction and operation, the secrets the operation
@@ -329,6 +361,23 @@ impl Served<'_> {
     /// The provider's state entry `key`, if any.
     pub fn state(&mut self, key: &str) -> Option<String> {
         self.platform.read(key)
+    }
+
+    /// The provider's state entry `key` with its version, if any.
+    pub fn entry(&mut self, key: &str) -> Option<Entry> {
+        self.platform.get(key)
+    }
+
+    /// A conditional write: `value` to `key` if the entry holds version `expected` now (`None`: the key must not exist
+    /// yet), durable before it returns; the version it made. Never a blind put: on [`WriteError::Conflict`] or
+    /// [`WriteError::Unknown`], read [`Served::entry`] again before deciding.
+    pub fn write(
+        &mut self,
+        key: &str,
+        value: &str,
+        expected: Option<u64>,
+    ) -> Result<u64, WriteError> {
+        self.platform.write(key, value, expected)
     }
 
     /// The destination `https://host:port`, which the operation must declare.
@@ -404,12 +453,18 @@ impl Endpoint<'_> {
                 sensitive: true,
             });
         }
-        self.text(&Request {
+        let mut request = Request {
             method: Method::Post,
             path: path.to_owned(),
             headers,
             body: body.to_owned(),
-        })
+        };
+        let answer = self.text(&request);
+        // The credential header this built is overwritten, as the secret itself is when it is dropped.
+        for header in request.headers.iter_mut().filter(|h| h.sensitive) {
+            overwrite(&mut header.value);
+        }
+        answer
     }
 
     fn text(&mut self, request: &Request) -> Result<(u16, String), String> {
@@ -450,7 +505,11 @@ pub trait Part {
 
 /// The runner's start: the part's own.
 pub fn start(platform: &mut dyn Platform, part: &mut dyn Part) -> Result<(), String> {
-    part.start(&mut Setup { platform })
+    // The platform is not handed to the part at start: nothing of it answers there (see [`Setup`]).
+    let _ = platform;
+    part.start(&mut Setup {
+        _start: std::marker::PhantomData,
+    })
 }
 
 /// The runner: one outside request, as JSON, carried out by `part` over `platform`; its outside response, as JSON.
@@ -505,6 +564,23 @@ impl Platform for Wasm {
 
     fn read(&mut self, key: &str) -> Option<String> {
         bindings::rutent::binding::state::read(key)
+    }
+
+    fn get(&mut self, key: &str) -> Option<Entry> {
+        bindings::rutent::binding::state::get(key).map(|entry| Entry {
+            value: entry.value,
+            version: entry.version,
+        })
+    }
+
+    fn write(&mut self, key: &str, value: &str, expected: Option<u64>) -> Result<u64, WriteError> {
+        use bindings::rutent::binding::state;
+        state::write(key, value, expected).map_err(|error| match error {
+            state::WriteError::Conflict => WriteError::Conflict,
+            state::WriteError::OverBound => WriteError::OverBound,
+            state::WriteError::Unavailable => WriteError::Unavailable,
+            state::WriteError::Unknown => WriteError::Unknown,
+        })
     }
 
     fn call(
