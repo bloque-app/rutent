@@ -753,3 +753,22 @@ fn a_checkpoints_copy_whose_write_fails_is_in_the_hosts_own_file_until_a_restart
     run_started(host, &deployment, 1, CoreHost::tick);
     assert!(!fires(&dir, "LogCopyBehind"));
 }
+
+// verifies: REQ-OPS-2
+#[test]
+fn providers_in_no_cgroup_are_said_as_a_metric() {
+    assert!(
+        healthy()
+            .render()
+            .contains("rutent_providers_unbounded 0\n")
+    );
+    let unbounded = Snapshot {
+        providers_unbounded: true,
+        ..healthy()
+    };
+    assert!(
+        unbounded
+            .render()
+            .contains("rutent_providers_unbounded 1\n")
+    );
+}

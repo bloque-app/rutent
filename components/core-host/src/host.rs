@@ -150,6 +150,9 @@ pub enum StartRefused {
     /// The deployment's name, or one of its keys, is another deployment's that the settings hold it apart from
     /// (`REQ-PRT-1`, `T-030-09`): which, and what they share.
     AnotherDeployment(String),
+    /// A setting that would fail open for this kind of deployment: its settings are refused as `check` refuses them
+    /// (`P-M1`, `C-M5`).
+    FailsOpen(String),
     /// The `price_refresh` cadence Core reopened with is shorter than a price's validity window (`T-030-16`).
     PriceRefresh {
         /// The cadence, in seconds.
@@ -287,6 +290,9 @@ pub struct CoreHost {
     /// in [`crate::grants::ADVERTISE_WINDOW`] (`C-M2`).
     pub(crate) advertised:
         std::collections::BTreeMap<String, std::collections::VecDeque<std::time::Instant>>,
+    /// The providers' processes run in no cgroup of their own (`"cgroup": "none"`, a development or test deployment's
+    /// own choice): bounded by their address space alone. Said as a metric, so a deployment that runs so shows it.
+    pub(crate) providers_unbounded: bool,
     /// The timer's settings: a live cadence shorter than its period is refused (`T-030-04`).
     pub(crate) tick: crate::settings::Tick,
     /// The state machine's backups, where the settings name them (`T-030-06`).
@@ -373,7 +379,11 @@ impl CoreHost {
         sync: Syncer,
         copies: stores::CopyWriters,
     ) -> Result<Self, StartRefused> {
-        // 0. The profile admits the test-only powers the settings ask for, before anything opens (`T-030-02`): a
+        // 0. Settings that would fail open, refused before anything is touched, as `check` refuses them.
+        settings
+            .check_fails_closed()
+            .map_err(|e| StartRefused::FailsOpen(e.to_string()))?;
+        //    The profile admits the test-only powers the settings ask for, before anything opens (`T-030-02`): a
         //    production host that is given one refuses to start.
         settings
             .platform
@@ -485,8 +495,8 @@ impl CoreHost {
             deployment: deployment.clone(),
             protocol_version: VERSION.to_owned(),
         };
-        let world =
-            platform::world(&settings.platform, &envelope).map_err(StartRefused::Platform)?;
+        let world = platform::world(&settings.platform, settings.deployment.kind, &envelope)
+            .map_err(StartRefused::Platform)?;
         let (platform, opened) =
             platform::open(&settings.platform, world, envelope).map_err(StartRefused::Platform)?;
         let mut holdings = Holdings::default();
@@ -632,6 +642,7 @@ impl CoreHost {
             checkpoints_pending: 0,
             checkpoints_unpublished_since: None,
             advertised: std::collections::BTreeMap::new(),
+            providers_unbounded: settings.platform.cgroup == crate::settings::Cgroup::None,
             checkpoints_every: std::time::Duration::from_secs(
                 settings.checkpoints.every_seconds.max(1),
             ),
@@ -1324,6 +1335,7 @@ impl CoreHost {
                     })
             }),
             checkpoint_bound: self.checkpoints_every,
+            providers_unbounded: self.providers_unbounded,
             cutover_reports_missed: self.report_watch.missed().len(),
             reader_recheck_attempts: self.reader_recheck_attempts.clone(),
             evidence_missing: self.bound.missing().len(),

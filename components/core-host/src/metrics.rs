@@ -47,6 +47,9 @@ pub struct Snapshot {
     pub checkpoint_bound: Duration,
     /// Cutover reports the host waits for and hasn't had.
     pub cutover_reports_missed: usize,
+    /// The providers' processes run in no cgroup of their own (`P-M1`): only a development or a test deployment's
+    /// settings may say so.
+    pub providers_unbounded: bool,
     /// How many times the readers' re-check asked each network's reader again since the host started (`T-030-17`).
     pub reader_recheck_attempts: std::collections::BTreeMap<String, u64>,
     /// The evidence store's own findings, taken when it was bound to the log, which the outside checker can't read
@@ -176,6 +179,11 @@ impl Snapshot {
             "rutent_metrics_written_unix_seconds",
             "When this file was written; a monitor alerts when it stops advancing.",
             Some(self.written_at as f64),
+        );
+        gauge(
+            "rutent_providers_unbounded",
+            "1 where the providers' processes run in no cgroup of their own, which only a development or test deployment may.",
+            Some(f64::from(u8::from(self.providers_unbounded))),
         );
         for (name, help, value) in [
             (
