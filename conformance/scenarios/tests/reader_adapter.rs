@@ -170,7 +170,10 @@ fn reader_that_comes_up_after_core_checked_it_is_listed_on_a_tick_without_a_rest
     // LAUNCH-ALARMS (b): a reader that never passed its start-up check is in the signals as not started, so the
     // alert fires for it without a question being asked.
     assert_eq!(
-        core.readers().reader_signals().get(&bank).map(|s| s.started),
+        core.readers()
+            .reader_signals()
+            .get(&bank)
+            .map(|s| s.started),
         Some(false)
     );
     assert_eq!(core.reader_raises().len(), 1, "told once");
@@ -181,7 +184,10 @@ fn reader_that_comes_up_after_core_checked_it_is_listed_on_a_tick_without_a_rest
     assert!(core.catalogue().nodes().is_started_network(&bank));
     assert!(!core.catalogue().nodes().is_withheld_network(&bank));
     assert_ne!(
-        core.readers().reader_signals().get(&bank).map(|s| s.started),
+        core.readers()
+            .reader_signals()
+            .get(&bank)
+            .map(|s| s.started),
         Some(false),
         "once it started it is no longer held back"
     );
