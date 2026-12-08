@@ -86,6 +86,9 @@ fn owed_at(first: i64, every: i64, now: i64) -> Option<u64> {
     u64::try_from((now - first).div_euclid(every) - 1).ok()
 }
 
+/// The drills' own clock arithmetic (the schedule's start read, the time written, the tick owed) is the checker's, so a
+/// drill's `--now` owes the tick the drill thinks it owes. Needs no deployment.
+// verifies: REQ-AUD-10
 #[test]
 fn the_clock_and_the_calendar_are_counted_as_the_checker_counts_them() {
     assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
