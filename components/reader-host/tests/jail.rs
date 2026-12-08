@@ -198,6 +198,41 @@ mod linux {
         );
     }
 
+    /// What the kernel says of the reader `launched` started, for a probe that fails: each thread's seccomp and
+    /// no-new-privileges state, what it waits on, its children and its mounts.
+    fn describe(launched: u32) -> String {
+        let Some(reader) = reader_of(launched) else {
+            return format!("no single reader process under {launched}");
+        };
+        let read = |name: &str| {
+            std::fs::read_to_string(format!("/proc/{reader}/{name}"))
+                .unwrap_or_else(|e| format!("<{e}>"))
+        };
+        let mut out = format!(
+            "reader pid {reader}\ncomm: {}wchan: {}\ncmdline: {:?}\nmountinfo:\n{}",
+            read("comm"),
+            read("wchan"),
+            read("cmdline"),
+            read("mountinfo")
+        );
+        if let Ok(tasks) = std::fs::read_dir(format!("/proc/{reader}/task")) {
+            for task in tasks.flatten() {
+                let status =
+                    std::fs::read_to_string(task.path().join("status")).unwrap_or_default();
+                let keep: Vec<&str> = status
+                    .lines()
+                    .filter(|l| {
+                        ["Name:", "Seccomp", "NoNewPrivs", "CapEff", "CapBnd"]
+                            .iter()
+                            .any(|k| l.starts_with(k))
+                    })
+                    .collect();
+                out.push_str(&format!("thread {:?}: {keep:?}\n", task.file_name()));
+            }
+        }
+        out
+    }
+
     /// The real Kreivo reader binary (`readers/kreivo`, `RUTENT_KREIVO_READER` names it), started by the host's own
     /// launcher as a light client: the reader's first act is `confine_light_client`, so it must end up held to the
     /// light-client jail (the host's check, `check_confined_as(.., true)`) and still be alive, waiting on its input
@@ -240,6 +275,12 @@ mod linux {
             std::thread::sleep(Duration::from_millis(50));
         };
         eprintln!("jail-probe run {run}: reader-host: real kreivo reader: {held:?}");
+        let diagnosis = if held.is_some() {
+            describe(child.id())
+        } else {
+            String::new()
+        };
+        eprintln!("{diagnosis}");
         // And it is still there, reading its input: it did not exit 5 ('not confined') after the check.
         std::thread::sleep(Duration::from_secs(1));
         let alive = child.try_wait().expect("its status").is_none();
@@ -247,7 +288,7 @@ mod linux {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
             held, None,
-            "the host holds the real Kreivo reader to its jail"
+            "the host holds the real Kreivo reader to its jail: {diagnosis}"
         );
         assert!(alive, "and it is still reading its input after it was held");
         eprintln!(
