@@ -53,6 +53,25 @@ fn a_production_host_refuses_a_mapped_address_and_a_test_host_admits_it() {
     );
 }
 
+// verifies: DEC-28, NFR-6
+#[test]
+fn a_test_host_maps_an_address_only_to_loopback() {
+    let mut config = common::host_config(Vec::new());
+    config.profile = Profile::Test;
+    for to in ["10.0.0.5:41000", "203.0.113.9:41000", "93.184.216.34:443"] {
+        config.sim_dial = vec![mapped(to.parse().unwrap())];
+        let refused = config.check().unwrap_err().to_string();
+        assert!(
+            refused.contains("loopback") && refused.contains(to),
+            "{to} is not loopback: {refused}"
+        );
+    }
+    for to in ["127.0.0.1:41000", "[::1]:41000"] {
+        config.sim_dial = vec![mapped(to.parse().unwrap())];
+        assert!(config.check().is_ok(), "{to} is loopback");
+    }
+}
+
 // verifies: DEC-28
 #[test]
 fn a_host_with_no_profile_in_its_file_reads_as_production() {

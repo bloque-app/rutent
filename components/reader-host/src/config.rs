@@ -320,6 +320,14 @@ impl HostConfig {
         self.profile
             .admit(&self.powers())
             .map_err(|e| ConfigError(e.to_string()))?;
+        // A mapped address leads only to this machine: a test profile's power is a sim chain on loopback, never a way to
+        // reach another host by a name a reader's rule calls public.
+        if let Some(d) = self.sim_dial.iter().find(|d| !d.to.ip().is_loopback()) {
+            return Err(ConfigError(format!(
+                "sim_dial maps {} to {}, which is not a loopback address",
+                d.address, d.to
+            )));
+        }
         let mut mapped: Vec<_> = self.sim_dial.iter().map(|d| d.address).collect();
         mapped.sort();
         if mapped.windows(2).any(|w| w[0] == w[1]) {
