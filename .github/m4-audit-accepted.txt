@@ -1,0 +1,2 @@
+# Commits of m4 the audit (.github/scripts/m4-audit.sh) looked at and accepted: `<full sha> <reason>`, one per line.
+# This file is an owner path (.github/): accepting a finding is the owner's change, never the audited merger's.
