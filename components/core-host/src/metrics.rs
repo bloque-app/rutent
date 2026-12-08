@@ -50,6 +50,9 @@ pub struct Snapshot {
     /// The providers' processes run in no cgroup of their own (`P-M1`): only a development or a test deployment's
     /// settings may say so.
     pub providers_unbounded: bool,
+    /// The host runs under the test profile (`B-M-PROF-1`): its test-only powers are on. Only a development or a test
+    /// deployment may; a monitor alarms on it for any deployment that is meant to be production.
+    pub test_profile: bool,
     /// How many times the readers' re-check asked each network's reader again since the host started (`T-030-17`).
     pub reader_recheck_attempts: std::collections::BTreeMap<String, u64>,
     /// The evidence store's own findings, taken when it was bound to the log, which the outside checker can't read
@@ -184,6 +187,11 @@ impl Snapshot {
             "rutent_providers_unbounded",
             "1 where the providers' processes run in no cgroup of their own, which only a development or test deployment may.",
             Some(f64::from(u8::from(self.providers_unbounded))),
+        );
+        gauge(
+            "rutent_test_profile",
+            "1 where the host runs under the test profile, whose test-only powers are on: alarm on it in any production deployment.",
+            Some(f64::from(u8::from(self.test_profile))),
         );
         for (name, help, value) in [
             (

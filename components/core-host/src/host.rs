@@ -295,6 +295,8 @@ pub struct CoreHost {
     /// The providers' processes run in no cgroup of their own (`"cgroup": "none"`, a development or test deployment's
     /// own choice): bounded by their address space alone. Said as a metric, so a deployment that runs so shows it.
     pub(crate) providers_unbounded: bool,
+    /// The host runs under the test profile, said as a metric (`B-M-PROF-1`).
+    pub(crate) test_profile: bool,
     /// The timer's settings: a live cadence shorter than its period is refused (`T-030-04`).
     pub(crate) tick: crate::settings::Tick,
     /// The state machine's backups, where the settings name them (`T-030-06`).
@@ -647,6 +649,7 @@ impl CoreHost {
             checkpoints_unpublished_since: None,
             advertised: std::collections::BTreeMap::new(),
             providers_unbounded: settings.platform.cgroup == crate::settings::Cgroup::None,
+            test_profile: settings.platform.profile == rutent_prov::profile::Profile::Test,
             checkpoints_every: std::time::Duration::from_secs(
                 settings.checkpoints.every_seconds.max(1),
             ),
@@ -1340,6 +1343,7 @@ impl CoreHost {
             }),
             checkpoint_bound: self.checkpoints_every,
             providers_unbounded: self.providers_unbounded,
+            test_profile: self.test_profile,
             cutover_reports_missed: self.report_watch.missed().len(),
             reader_recheck_attempts: self.reader_recheck_attempts.clone(),
             evidence_missing: self.bound.missing().len(),

@@ -113,3 +113,48 @@ fn read_client_auth(der: &[u8]) -> Option<bool> {
     }
     Some(false)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::names_client_auth;
+    use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair};
+
+    fn leaf(purposes: Vec<ExtendedKeyUsagePurpose>) -> Vec<u8> {
+        let ca_key = KeyPair::generate().expect("a key");
+        let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("params");
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca = ca_params.self_signed(&ca_key).expect("a CA");
+        let key = KeyPair::generate().expect("a key");
+        let mut params = CertificateParams::new(vec!["core.example".to_owned()]).expect("params");
+        params.extended_key_usages = purposes;
+        params
+            .signed_by(&key, &ca, &ca_key)
+            .expect("a leaf")
+            .der()
+            .to_vec()
+    }
+
+    /// The reader host's copy reads what `rutent_prov::pki` reads: `clientAuth` named, and nothing less; and no cut of a
+    /// good certificate is a client's (kept in step with `components/prov/tests/pki.rs`).
+    // verifies: REQ-AUZ-1
+    #[test]
+    fn the_copy_names_a_client_only_where_the_certificate_does() {
+        let good = leaf(vec![ExtendedKeyUsagePurpose::ClientAuth]);
+        assert!(names_client_auth(&good));
+        assert!(names_client_auth(&leaf(vec![
+            ExtendedKeyUsagePurpose::ServerAuth,
+            ExtendedKeyUsagePurpose::ClientAuth,
+        ])));
+        assert!(!names_client_auth(&leaf(vec![])));
+        assert!(!names_client_auth(&leaf(vec![
+            ExtendedKeyUsagePurpose::ServerAuth
+        ])));
+        assert!(!names_client_auth(&leaf(vec![
+            ExtendedKeyUsagePurpose::Any
+        ])));
+        assert!(!names_client_auth(b"not a certificate"));
+        for end in 0..good.len() {
+            assert!(!names_client_auth(&good[..end]), "cut at {end}");
+        }
+    }
+}
