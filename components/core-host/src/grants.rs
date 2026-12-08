@@ -36,6 +36,13 @@ use serde_json::{Value, json};
 
 use crate::CoreHost;
 use crate::calls::Answered;
+
+/// The most `advertise` calls one login may make in [`ADVERTISE_WINDOW`] (`C-M2`): each keeps up to a mebibyte in the
+/// evidence store and costs an fsync on Core's one thread.
+pub const ADVERTISE_PER_WINDOW: usize = 10;
+
+/// The window [`ADVERTISE_PER_WINDOW`] is counted in.
+pub const ADVERTISE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 use crate::transport::refusal;
 
 /// The body of `grant`, beside its `role`: the provider's signed advertisement, in standard base64 of the bytes it was
@@ -308,7 +315,53 @@ impl CoreHost {
     }
 
     /// Receives the advertisement `body` carries, as the module's documentation gives.
-    pub(crate) fn advertise_provider(&mut self, body: Value) -> Answered {
+    ///
+    /// Held, before a byte of the body is read or anything kept (`C-M2`, the security review's pass 1): to the operator's
+    /// role, to the permission to grant (`Change(Grant)`), which the register must list for the caller's login, and to
+    /// [`ADVERTISE_PER_WINDOW`] calls in [`ADVERTISE_WINDOW`] for each login. Each call keeps up to a mebibyte in the
+    /// evidence store and appends a permanent entry before the advertisement is checked, so no registered login, a
+    /// customer's included, may drive it, and none without bound.
+    pub(crate) fn advertise_provider(&mut self, caller: &Actor, body: Value) -> Answered {
+        if caller.role != rutent_contracts::core_internal::Role::Operator {
+            return (403, refusal("advertising is the operator's"));
+        }
+        let holds_it =
+            self.deployed
+                .registers
+                .borrow()
+                .permissions
+                .iter()
+                .any(|(acts, permission)| {
+                    acts == caller.acts.as_str()
+                        && *permission
+                            == rutent_core_authz::roles::Permission::Change(
+                                rutent_contracts::core_internal::CatalogueChange::Grant,
+                            )
+                });
+        if !holds_it {
+            return (
+                403,
+                refusal("the login holds no permission to advertise (change:grant)"),
+            );
+        }
+        let now = std::time::Instant::now();
+        let recent = self
+            .advertised
+            .entry(caller.acts.as_str().to_owned())
+            .or_default();
+        while recent
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) >= ADVERTISE_WINDOW)
+        {
+            recent.pop_front();
+        }
+        if recent.len() >= ADVERTISE_PER_WINDOW {
+            return (
+                429,
+                refusal("too many advertisements: wait and send it again"),
+            );
+        }
+        recent.push_back(now);
         let Ok(AdvertiseCall { advertisement }) = serde_json::from_value(body) else {
             return (400, refusal("the body is not the call's"));
         };

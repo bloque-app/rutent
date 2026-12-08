@@ -33,11 +33,11 @@ The `M3` originals each start from an accepted order; on the deployment they sta
 
 ### `M3`'s scenarios not run yet, by file
 
-638 scenarios in 60 files: the three above, run here partly, and 635 that don't run through the transport alone
-today. Of those 635, 25 need an order run end to end, 414 need simulated providers, readers, faults or a clock set up
+639 scenarios in 60 files: the three above, run here partly, and 636 that don't run through the transport alone
+today. Of those 636, 25 need an order run end to end, 415 need simulated providers, readers, faults or a clock set up
 from outside, and 196 read or tamper with Core's internals (`assembly_policy.rs`'s other 15 among them). The table
 gives each file's scenarios by what they need, one row per need, so `assembly_policy.rs`'s 18 include the three run
-here, and its "Needs" totals come to 638. The suite's named test holds the table to the files: every file listed, its
+here, and its "Needs" totals come to 639. The suite's named test holds the table to the files: every file listed, its
 rows together holding as many scenarios as it does, and each internal one of a file that also has another row named
 below. `T-032-05` makes the simulated ones runnable from outside; the order ones run once `T-030-16`'s later parts and
 `T-030-02`'s end-to-end order land; the internal ones stay in-process, where `M3` runs them.
@@ -95,7 +95,7 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `publishers_record.rs` | 2 | internal | the 2 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `publishers_record_retry.rs` | 1 | internal | injects its own grading into the segments' kit and reads the kit's log: no transport equivalent; covered in-process |
 | `quoting.rs` | 2 | order | an order quoted and run end to end (`T-030-16`'s later parts, then `T-030-02`'s end-to-end order) |
-| `reader_adapter.rs` | 20 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`); the reader host runs no reader |
+| `reader_adapter.rs` | 21 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`); the reader host runs no reader |
 | `reader_adapter.rs` | 4 | internal | the 4 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `recalc.rs` | 25 | internal | drives `core_orch::recalc` with hand-built ports, and forges entries for the log's admission: no transport equivalent; covered in-process |
 | `recorded_ends.rs` | 5 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |

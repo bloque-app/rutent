@@ -390,7 +390,7 @@ impl CoreHost {
             ),
             crate::transport::ADMIT_RELEASE => Ok(self.admit_release(&caller, body)),
             "grant" => Ok(self.grant_provider(&caller, body)),
-            "advertise" => Ok(self.advertise_provider(body)),
+            "advertise" => Ok(self.advertise_provider(&caller, body)),
             _ => Err((404, refusal("no such call"))),
         };
         self.fed();

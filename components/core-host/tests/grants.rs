@@ -430,3 +430,60 @@ fn granted_tuple_whose_module_answers_nothing_is_quoted_from_nothing() {
         round.prices
     );
 }
+
+/// `advertise` is the operator's, behind the permission to grant, and bounded for each login (`C-M2`, the security
+/// review's pass 1): each call keeps up to a mebibyte and appends a permanent entry before the advertisement is checked,
+/// so a customer's login, or an operator's without the permission, is refused before anything is read or kept, and a
+/// login that calls past its bound in a window is told to wait.
+// verifies: REQ-AUZ-1
+#[test]
+fn advertise_is_the_operators_behind_the_permission_to_grant_and_bounded_for_each_login() {
+    use rutent_core_host::grants::ADVERTISE_PER_WINDOW;
+    let mut deployment = Deployment::new("advertise-held");
+    deployment.settings["registers"]["actors"]
+        .as_array_mut()
+        .expect("the actors")
+        .push(json!({
+            "acts": "customer-login", "party": "customer-party", "kind": "person", "roles": ["customer"],
+        }));
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    let settings = deployment.settings();
+    let root = deployment.root();
+    let customer = deployment.caller("customer-login", Under::Accepted);
+    let staff = deployment.caller("staff-login", Under::Accepted);
+    let operator = deployment.caller("operator-login", Under::Accepted);
+    let before = host.log().entries().len();
+    let answers = serve_calls(&mut host, &settings, move |at| {
+        // Not a real advertisement: a call past the gate is told its body isn't one (400), a call at it is refused.
+        let body = |role: &str| json!({ "role": role, "advertisement": "!" });
+        let mut answers = vec![
+            https(at, &root, &customer, "advertise", &body("customer")),
+            https(at, &root, &staff, "advertise", &body("operator")),
+        ];
+        for _ in 0..=ADVERTISE_PER_WINDOW {
+            answers.push(https(at, &root, &operator, "advertise", &body("operator")));
+        }
+        answers
+    });
+    let statuses: Vec<u16> = answers
+        .iter()
+        .map(|a| a.as_ref().expect("answered").0)
+        .collect();
+    assert_eq!(statuses[0], 403, "a customer's login: {answers:?}");
+    assert_eq!(
+        statuses[1], 403,
+        "an operator's login without the permission"
+    );
+    assert!(
+        statuses[2..2 + ADVERTISE_PER_WINDOW]
+            .iter()
+            .all(|s| *s == 400),
+        "the operator's calls reach the body: {statuses:?}"
+    );
+    assert_eq!(statuses[2 + ADVERTISE_PER_WINDOW], 429, "and are bounded");
+    assert_eq!(
+        host.log().entries().len(),
+        before,
+        "nothing was kept or recorded"
+    );
+}

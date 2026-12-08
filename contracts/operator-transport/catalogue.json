@@ -12,19 +12,35 @@
   "common_errors": [
     {
       "status": 400,
-      "when": "the body is not a JSON object, names no role the caller acts in, or is not the call's (an unknown or missing field)"
+      "when": "the body is not a JSON object, names no role the caller acts in, or is not the call's (an unknown or missing field); or the request's head is malformed (the transport answers these before any call is read)"
     },
     {
       "status": 403,
-      "when": "the login is revoked, or the register of actors does not list it in the role the body names"
+      "when": "the login is revoked, or the register of actors does not list it in the role the body names; `admit_release` and `advertise` add their own (see their notes)"
     },
     {
       "status": 404,
       "when": "no such call"
     },
     {
+      "status": 405,
+      "when": "the request is not a POST: every call is a POST"
+    },
+    {
+      "status": 411,
+      "when": "the request has no content length"
+    },
+    {
+      "status": 413,
+      "when": "the body is larger than the transport reads: 1 MiB for every call but `admit_release`, which has a larger cap of its own"
+    },
+    {
+      "status": 431,
+      "when": "the request's head is larger than the transport reads"
+    },
+    {
       "status": 503,
-      "when": "the host stopped, the revocation list can't be read or recorded, or a refusal can't be recorded"
+      "when": "the host stopped, the revocation list can't be read or recorded, a refusal can't be recorded, or a read can't be recorded (`read_trail` and `read_advertised_versions`); `admit_release` adds its own (see its note)"
     }
   ],
   "calls": [
@@ -163,7 +179,7 @@
         "asked": "An operator's login granting a regulator or a checker a read permission."
       },
       "entry_point": "policy's grant_permission",
-      "response": "the permission change's entry"
+      "response": "the policy decision's answer: {\"request\": ..., \"decision\": ..., \"outcome\": ..., \"receipt\": ...} (core-internal's `Decision`), not the permission change's entry"
     },
     {
       "call": "revoke_permission",
@@ -174,7 +190,7 @@
         "asked": "A permission of its own, apart from granting."
       },
       "entry_point": "policy's revoke_permission",
-      "response": "the permission change's entry"
+      "response": "the policy decision's answer: {\"request\": ..., \"decision\": ..., \"outcome\": ..., \"receipt\": ...} (core-internal's `Decision`), not the permission change's entry"
     },
     {
       "call": "read_trail",
@@ -229,7 +245,8 @@
         "asked": "Admission takes effect only on a permitted decision; admitting starts nothing that needs the operator's acceptance."
       },
       "entry_point": "the core host's release admission",
-      "response": "the admission's outcome"
+      "response": "the admission's outcome",
+      "notes": "Held by the transport itself, before a byte of the body is read: 403 where the login is not on the logins the register lists for `change:admit_release`, and 503 where another admission is in flight (one at a time). Policy decides after."
     },
     {
       "call": "grant",
@@ -246,9 +263,9 @@
       "call": "advertise",
       "request": "advertise",
       "permission": {
-        "kind": "none",
-        "name": "none of its own",
-        "asked": "Received only where Core holds a grant for the advertisement's provider and its signature verifies; the caller must be listed in the role the body names."
+        "kind": "catalogue_change",
+        "name": "Change(Grant)",
+        "asked": "The operator's role only, and the register must list the caller's login for `change:grant`: a customer's login, or an operator's without the permission, is refused (403) before a byte of the body is read or anything kept. The call is also bounded for each login, at 10 in a minute (429, send it again after the window). Then received only where Core holds a grant for the advertisement's provider and its signature verifies."
       },
       "entry_point": "settings::listing::advertise",
       "response": "{\"listed\": receipt} or {\"listed\": receipt, \"platform_refused\": why}"
