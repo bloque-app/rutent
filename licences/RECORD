@@ -764,6 +764,8 @@ zeroize 1.9.2 Apache-2.0 OR MIT permitted licence-permissive-standing
 @artifact components/prov/module-guests/Cargo.lock rutent-wasm-standin MIT
 @artifact components/prov/module-guests/Cargo.lock rutent-wasm-role-standin MIT
 @artifact components/prov/module-guests/Cargo.lock rutent-sim-provider MIT
+@artifact components/prov/module-guests/Cargo.lock rutent-outside MIT
+@artifact components/prov/module-guests/Cargo.lock rutent-launch-stub MIT
 @artifact components/stm/vos-program/Cargo.lock rutent-stm-vos-program AGPL-3.0-or-later
 @artifact components/stm/vos-program/Cargo.lock rutent-probe-nostd MIT
 @artifact components/stm/vos-program/client/Cargo.lock rutent-stm-vos AGPL-3.0-or-later
