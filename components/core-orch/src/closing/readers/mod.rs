@@ -229,9 +229,20 @@ pub struct Readers {
     /// The local address each recent link to a reader host left from, for the deployment to record (`T-030-07` (2)),
     /// at most [`LINK_SOURCES`].
     sources: RefCell<VecDeque<SocketAddr>>,
-    /// Whether the last question Core put to each network's reader was answered readable, for the host's metrics
-    /// (`LAUNCH-ALARMS` (b)). A network whose reader was never asked has no entry.
-    last: RefCell<BTreeMap<String, bool>>,
+    /// How many questions in a row Core's last ones to each network's reader came back unreadable, reset to 0 by any
+    /// readable one, for the host's metrics (`LAUNCH-ALARMS` (b)). A network never asked has no entry.
+    streaks: RefCell<BTreeMap<String, u32>>,
+}
+
+/// What Core knows of one listed network's reader for the host's metrics (`LAUNCH-ALARMS` (b)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReaderSignal {
+    /// Whether the reader passed Core's start-up check. One that did not (it never started, or a re-check has not
+    /// started it yet) is held off every route, whatever the questions say.
+    pub started: bool,
+    /// How many of the last questions put to it in a row were unreadable: 0 once one was readable. Always 0 for a
+    /// reader that has not started, which is asked nothing.
+    pub streak: u32,
 }
 
 /// How long the re-check waits after a network's first failed attempt, in seconds; each failure after doubles the wait
@@ -290,7 +301,7 @@ impl Readers {
             clock,
             put: RefCell::new(VecDeque::new()),
             sources: RefCell::new(VecDeque::new()),
-            last: RefCell::new(BTreeMap::new()),
+            streaks: RefCell::new(BTreeMap::new()),
             raised: Raised::default(),
             retry: BTreeMap::new(),
             pending_started: BTreeSet::new(),
@@ -362,6 +373,7 @@ impl Readers {
         let name = network.network.as_str().to_owned();
         match &network.listing {
             Some(listing) => {
+                self.streaks.borrow_mut().remove(&name);
                 self.listed.insert(name.clone(), listing.clone());
                 let holds = check_pairing(&listing.identity, &listing.trust).is_ok()
                     && listing.trust.check().is_ok();
@@ -377,6 +389,7 @@ impl Readers {
             None => {
                 self.listed.remove(&name);
                 self.standing.remove(&name);
+                self.streaks.borrow_mut().remove(&name);
             }
         }
     }
@@ -559,6 +572,7 @@ impl Readers {
         for network in gone {
             self.listed.remove(&network);
             self.standing.remove(&network);
+            self.streaks.borrow_mut().remove(&network);
             self.pending_started.remove(&network);
             catalogue.drop_public_network(&network);
         }
@@ -817,17 +831,39 @@ impl Readers {
             return Err(Unreadable::NotStarted);
         }
         let result = self.ask_listed(network, listing, asked, clock);
-        self.last
-            .borrow_mut()
-            .insert(network.to_owned(), result.is_ok());
+        let mut streaks = self.streaks.borrow_mut();
+        let streak = streaks.entry(network.to_owned()).or_insert(0);
+        *streak = if result.is_ok() {
+            0
+        } else {
+            streak.saturating_add(1)
+        };
         result
     }
 
-    /// Whether the last question put to each network's reader was answered readable. A reader that is down, or an
-    /// RPC pool that lacks its quorum (every endpoint of the pool must agree since the quorum equals its size), reads
-    /// as `false` until a question is answered again. A network not asked yet is absent.
-    pub fn last_answers(&self) -> BTreeMap<String, bool> {
-        self.last.borrow().clone()
+    /// What Core knows of each listed network's reader for the metrics: a reader that has not started is `started:
+    /// false` (held off every route, so it is asked nothing); one that has is there once it has been asked, with the
+    /// run of unreadable answers it ended on. A network no listing names has no entry. Each RPC pool's quorum equals
+    /// its size, so one endpoint down turns its network's answers unreadable.
+    pub fn reader_signals(&self) -> BTreeMap<String, ReaderSignal> {
+        let streaks = self.streaks.borrow();
+        self.listed
+            .keys()
+            .filter_map(|network| {
+                let signal = if self.standing.contains_key(network) {
+                    ReaderSignal {
+                        started: false,
+                        streak: 0,
+                    }
+                } else {
+                    ReaderSignal {
+                        started: true,
+                        streak: *streaks.get(network)?,
+                    }
+                };
+                Some((network.clone(), signal))
+            })
+            .collect()
     }
 
     fn ask_listed(

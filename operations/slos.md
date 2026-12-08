@@ -34,7 +34,7 @@ Each is `rutent_alert_firing{alert="<name>"}`, 1 while it fires and 0 when it do
 | `CutoverReportMissed` | A protocol cutover's report did not arrive when due. | Ask the cutover's runner why. |
 | `CheckpointPublicationLate` | A checkpoint the store holds has waited longer than one period of the checkpoint schedule to be published (`OBL-8`). Clears when a tick publishes every one. | Look at the publication point (a file in a tick's place, a volume that is full or unwritable) and the host's standard error; the host hands the checkpoint out again every tick until it is published. |
 | `EvidenceFindings` | The evidence store reports a statement missing, an erasure it refused, or one the log had not settled (`REQ-AUD-13`). The outside checker cannot read these. | Read the host's standard error at start: it names each receipt and, for an erasure, why. The findings are taken when the host starts, so the alert clears only on a restart after the cause is fixed. |
-| `ReaderUnreadable` | The last question Core put to some network's reader was unreadable (the reader down, hung, or an RPC pool without its quorum). Each RPC pool's quorum equals its size, so **one endpoint down makes that network unreadable**. Clears when a question to that reader is answered again. It is Core's view of the answers it received, not the reader host's own count of its pool. | Check each endpoint of that network's pool first (the host's own egress log and the endpoint's status), then the reader host. A network that is not asked any question keeps its last state. |
+| `ReaderUnreadable` | A listed network's reader never started (it failed Core's start-up check, so every route over it is held off), or its last three questions in a row came back unreadable (the reader down or hung, or an RPC pool short of its quorum; three is a launch figure). Each RPC pool's quorum equals its size, so **one endpoint down makes that network unreadable**. Clears when the reader starts, or a question is answered readable. It is Core's view of the answers it received, not the reader host's own count of its pool; no reason label is read. A delisted network leaves the metrics. | Check each endpoint of that network's pool first (the host's own egress log and the endpoint's status), then the reader host and its link. |
 
 The lag of `CheckpointPublicationLate` counts from when this process first saw a checkpoint left unpublished, not from the checkpoint's own age, so a restart resets it; and "oldest" means the oldest of the backlog as the host last held it, so a backlog that empties and fills again starts counting afresh.
 
@@ -43,7 +43,7 @@ The figures behind them: `rutent_tick_length_seconds`, `rutent_tick_bound_second
 `rutent_evidence_copy_behind_records`, `rutent_checkpoints_copy_behind_records`, `rutent_cutover_reports_missed`,
 `rutent_evidence_missing_statements`, `rutent_evidence_refused_erasures`, `rutent_evidence_unsettled_erasures`,
 `rutent_checkpoints_unpublished`, `rutent_checkpoint_publication_lag_seconds`, `rutent_checkpoint_publication_bound_seconds`,
-`rutent_reader_last_answer_readable{network}` (a gauge, 1 or 0; a network not asked yet has none),
+`rutent_reader_last_answer_readable{network}` and `rutent_reader_unreadable_streak{network}` (gauges; a started network not asked yet has none),
 and `rutent_reader_recheck_attempts_total{network}`, a counter of the times the core host asked a network's reader the
 start-up check again (`T-030-17`); it fires no alert.
 
@@ -81,7 +81,7 @@ the host writes the signal today.
 | The evidence store has no finding | 0 statements missing, erasures refused or unsettled | `EvidenceFindings` | `REQ-AUD-13` |
 | The host's file advances | Within 3 tick periods | `MetricsStale` (the operator's monitoring) | See above |
 | Each replica is healthy; the journal stays within its size; the cold store stays within its volume | Owed | Not yet reported | Needs the VOS and deployment pieces (`T-030-06`) |
-| Each reader answers the questions put to it | The last question to each reader readable | `ReaderUnreadable`, `rutent_reader_last_answer_readable{network}` | `LAUNCH-ALARMS` (b); the reader host's own per-pool quorum gauge is post-launch |
+| Each reader has started and answers the questions put to it | Started, and fewer than three unreadable answers in a row | `ReaderUnreadable`, `rutent_reader_last_answer_readable{network}`, `rutent_reader_unreadable_streak{network}` | `LAUNCH-ALARMS` (b); the reader host's own per-pool quorum gauge is post-launch |
 | Each reader starts | Owed | Not yet reported | Needs the reader host's own signals |
 | Orders move through their states within a time; no stuck order past a value and age; value in flight within each ceiling | Owed | Not yet reported | Needs the order path (`T-030-16`, `T-030-02`) and `OBL-5` |
 | Throughput and latency under load | Owed, none claimed | Not yet measured | `G-42`: needs three replicas on separate hosts; `NFR-1` is unset |

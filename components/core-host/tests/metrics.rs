@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use rutent_core_host::CoreHost;
 use rutent_core_host::metrics::{self, ALERTS, Snapshot};
-use rutent_core_orch::closing::readers::ReaderSignal;
 use rutent_core_host::stores::Behind;
 use rutent_core_host::timer::{self, Timer};
 use rutent_core_host::transport::{Asked, Served};
+use rutent_core_orch::closing::readers::ReaderSignal;
 use serde_json::json;
 use support::Deployment;
 
@@ -123,8 +123,14 @@ fn each_signal_the_host_keeps_crosses_its_own_alert() {
         (
             "ReaderUnreadable",
             Snapshot {
-                reader_last_readable: [("base".to_owned(), true), ("polygon".to_owned(), false)]
-                    .into(),
+                reader_signals: [(
+                    "polygon".to_owned(),
+                    ReaderSignal {
+                        started: true,
+                        streak: metrics::READER_UNREADABLE_STREAK,
+                    },
+                )]
+                .into(),
                 ..healthy()
             },
         ),
@@ -813,7 +819,10 @@ fn a_readers_alert_needs_a_streak_of_unreadable_answers_or_a_reader_that_never_s
     }
     // The streak's length fires; a readable answer in between resets it, which the streak says as 0.
     assert_eq!(
-        names(&with(&[("base", signal(true, metrics::READER_UNREADABLE_STREAK))])),
+        names(&with(&[(
+            "base",
+            signal(true, metrics::READER_UNREADABLE_STREAK)
+        )])),
         ["ReaderUnreadable"]
     );
     assert!(names(&with(&[("base", signal(true, 0))])).is_empty());

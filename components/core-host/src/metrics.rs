@@ -17,10 +17,17 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+use rutent_core_orch::closing::readers::ReaderSignal;
+
 use crate::stores::Behind;
 
 /// The file the metrics are written to, in the settings' directory.
 pub const FILE: &str = "rutent-core-host.prom";
+
+/// How many unreadable answers in a row from a started reader fire `ReaderUnreadable`. One is a question the reader
+/// could not answer; three in a row is the reader, or its pool, being down. A launch figure, to be set from what the
+/// test deployment shows. (No branch on a reason label: the contract says none decides on one.)
+pub const READER_UNREADABLE_STREAK: u32 = 3;
 
 /// What the host reads of its signals at one moment.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -62,9 +69,9 @@ pub struct Snapshot {
     pub evidence_refused_erasures: usize,
     /// Erasures carried out that the log hadn't settled.
     pub evidence_unsettled_erasures: usize,
-    /// Whether the last question Core put to each network's reader was answered readable. A network not asked yet is
-    /// left out.
-    pub reader_last_readable: std::collections::BTreeMap<String, bool>,
+    /// What Core knows of each listed network's reader: whether it started, and how many of the last questions to it
+    /// in a row were unreadable. A network started and not asked yet is left out.
+    pub reader_signals: std::collections::BTreeMap<String, ReaderSignal>,
     /// When the snapshot was taken, in seconds since the epoch. A monitor alerts on a file that stops advancing: a tick
     /// that hangs holds the thread that writes it.
     pub written_at: u64,
@@ -115,7 +122,7 @@ pub const ALERTS: [Alert; 9] = [
     },
     Alert {
         name: "ReaderUnreadable",
-        says: "The last question to a network's reader was unreadable: with each RPC pool's quorum equal to its size, one endpoint down stops that network, so check every endpoint of its pool first.",
+        says: "A network's reader never started, or its last questions in a row came back unreadable: with each RPC pool's quorum equal to its size, one endpoint down stops that network, so check every endpoint of its pool first.",
     },
 ];
 
@@ -135,7 +142,9 @@ impl Snapshot {
                 + self.evidence_refused_erasures
                 + self.evidence_unsettled_erasures
                 > 0,
-            self.reader_last_readable.values().any(|readable| !readable),
+            self.reader_signals
+                .values()
+                .any(|r| !r.started || r.streak >= READER_UNREADABLE_STREAK),
         ];
         ALERTS
             .iter()
@@ -245,17 +254,29 @@ impl Snapshot {
         ] {
             gauge(name, help, Some(value as f64));
         }
-        if !self.reader_last_readable.is_empty() {
+        if !self.reader_signals.is_empty() {
             let _ = writeln!(
                 out,
-                "# HELP rutent_reader_last_answer_readable 1 where the last question to the network's reader was answered readable, 0 where it was unreadable."
+                "# HELP rutent_reader_last_answer_readable 1 where the network's reader started and its last question was answered readable, 0 where it was unreadable or the reader never started."
             );
             let _ = writeln!(out, "# TYPE rutent_reader_last_answer_readable gauge");
-            for (network, readable) in &self.reader_last_readable {
+            for (network, reader) in &self.reader_signals {
                 let _ = writeln!(
                     out,
                     "rutent_reader_last_answer_readable{{network=\"{network}\"}} {}",
-                    u8::from(*readable)
+                    u8::from(reader.started && reader.streak == 0)
+                );
+            }
+            let _ = writeln!(
+                out,
+                "# HELP rutent_reader_unreadable_streak How many of the last questions to the network's reader in a row were unreadable."
+            );
+            let _ = writeln!(out, "# TYPE rutent_reader_unreadable_streak gauge");
+            for (network, reader) in &self.reader_signals {
+                let _ = writeln!(
+                    out,
+                    "rutent_reader_unreadable_streak{{network=\"{network}\"}} {}",
+                    reader.streak
                 );
             }
         }
