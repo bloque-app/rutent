@@ -297,7 +297,7 @@ impl ClientCertVerifier for CoreOnly {
             .map_err(|_| rustls::Error::InvalidCertificate(CertificateError::NotValidForName))?;
         // The web PKI checks the purpose only where the certificate names one: Core's leaf names clientAuth
         // (`B-M-PKI-1`).
-        if !rutent_prov::pki::names_client_auth(end_entity.as_ref()) {
+        if !crate::pki::names_client_auth(end_entity.as_ref()) {
             return Err(rustls::Error::InvalidCertificate(
                 CertificateError::InvalidPurpose,
             ));
