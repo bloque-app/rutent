@@ -7,7 +7,10 @@
 //!   else that comes back, or nothing, leaves the question unanswered: the part returns no result, and the platform
 //!   reads that as no answer, so the question is asked again (never a guessed zero).
 //! - The **outside part** is built on `rutent-outside`: [`FETCH`] is one HTTPS GET to the declared destination
-//!   [`ORIGIN_HOST`], whose answer is read as `{"balance": "<digits>"}`. It holds no secret and no state.
+//!   [`ORIGIN_HOST`], whose answer is read as `{"balance": "<digits>"}`. It holds no secret. It remembers the last
+//!   balance it read for each node and asset in its own state, by conditional writes only ([`remember`]): the first
+//!   claims the key (it must not exist yet); a later one finds it taken, reads its version and writes over that
+//!   version. A write that doesn't land never stops the answer: what it remembers is the stub's, not the operator's.
 //!
 //! The stub names no real service: [`ORIGIN_HOST`] is under `.example`, and a deployment that runs it maps that name to
 //! a server of its own (a test profile's egress names).
@@ -107,7 +110,7 @@ mod sandboxed {
 #[cfg(feature = "outside")]
 mod outside {
     use rutent_outside::serde_json::{Map, Value, json};
-    use rutent_outside::{Outcome, Part, Reason, Served};
+    use rutent_outside::{Outcome, Part, Reason, Served, WriteError};
 
     use super::{FETCH, ORIGIN_HOST, is_balance};
 
@@ -145,7 +148,10 @@ mod outside {
                 Ok((200, body)) => {
                     let balance = serde_json_balance(&body);
                     match balance {
-                        Some(balance) => Outcome::completed(json!({ "balance": balance })),
+                        Some(balance) => {
+                            remember(served, &format!("balance/{node}/{asset}"), &balance);
+                            Outcome::completed(json!({ "balance": balance }))
+                        }
                         None => {
                             Outcome::failed(json!({ "status": 200, "reason": "not a balance" }))
                         }
@@ -155,6 +161,19 @@ mod outside {
                 // No answer: the read is unknown, never a zero.
                 Err(_) => Outcome::Unknown,
             }
+        }
+    }
+
+    /// Keeps `value` under `key`, by conditional writes alone: a claim of a key that must not exist yet; where it
+    /// exists, its version read and written over. One retry: a second conflict, or anything else, leaves it as it is.
+    fn remember(served: &mut Served<'_>, key: &str, value: &str) {
+        match served.write(key, value, None) {
+            Err(WriteError::Conflict | WriteError::Unknown) => {
+                if let Some(entry) = served.entry(key) {
+                    let _ = served.write(key, value, Some(entry.version));
+                }
+            }
+            Ok(_) | Err(WriteError::OverBound | WriteError::Unavailable) => {}
         }
     }
 

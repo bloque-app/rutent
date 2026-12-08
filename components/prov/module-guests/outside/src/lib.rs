@@ -323,22 +323,12 @@ pub trait Platform {
     fn call_module(&mut self, callee: &str, kind: &str) -> CallOutcome;
 }
 
-/// What a part reaches at its start: its state, read only. No outside request is in flight, so no secret or
-/// destination is answered.
+/// What a part reaches at its start: nothing of the platform. No outside request is in flight, and the platform answers
+/// a secret, a destination or a state read only for one, so a part keeps no records loaded at start: it reads what it
+/// needs on its first request ([`Served::entry`]), where the read is checked and recorded. A part may still refuse to
+/// start, for its own reasons.
 pub struct Setup<'a> {
-    platform: &'a mut dyn Platform,
-}
-
-impl Setup<'_> {
-    /// The provider's state entry `key`, if any.
-    pub fn state(&mut self, key: &str) -> Option<String> {
-        self.platform.read(key)
-    }
-
-    /// The provider's state entry `key` with its version, if any.
-    pub fn entry(&mut self, key: &str) -> Option<Entry> {
-        self.platform.get(key)
-    }
+    _start: std::marker::PhantomData<&'a mut ()>,
 }
 
 /// The platform, for the one outside request being served: its transaction and operation, the secrets the operation
@@ -515,7 +505,11 @@ pub trait Part {
 
 /// The runner's start: the part's own.
 pub fn start(platform: &mut dyn Platform, part: &mut dyn Part) -> Result<(), String> {
-    part.start(&mut Setup { platform })
+    // The platform is not handed to the part at start: nothing of it answers there (see [`Setup`]).
+    let _ = platform;
+    part.start(&mut Setup {
+        _start: std::marker::PhantomData,
+    })
 }
 
 /// The runner: one outside request, as JSON, carried out by `part` over `platform`; its outside response, as JSON.

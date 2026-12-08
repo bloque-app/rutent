@@ -11,7 +11,7 @@ use rutent_conformance::boundary::{Admitted, BoundaryHarness, Endpoint, Handled,
 use rutent_conformance::role::stand_in::Reserve;
 use rutent_conformance::role::{RoleProvider, SuiteContext, placeholder_signature};
 use rutent_conformance::signing::{Signing, real};
-use rutent_contracts::module_interface::{Declaration, Parts, Scheme};
+use rutent_contracts::module_interface::{Declaration, Parts, Scheme, StateWriteOutcome};
 use rutent_contracts::provider_role::{
     Advertisement, HoldingBalanceOutcome, KeyPurpose, Operation, ResultBody, Statement,
 };
@@ -40,7 +40,7 @@ fn origin() -> Endpoint {
 }
 
 /// The stub's declaration at the module interface m4 serves: one operation, one destination with a response cap, no
-/// secret, no state, no sensitive response header but the platform's own.
+/// secret, a few state entries (the balances it remembers), no sensitive response header but the platform's own.
 fn declaration(provider: &str, statement_key: &str) -> Declaration {
     serde_json::from_value(json!({
         "provider": provider,
@@ -56,7 +56,7 @@ fn declaration(provider: &str, statement_key: &str) -> Declaration {
             "secrets": [],
             "calls": [],
             "sensitive_response_headers": [],
-            "state": { "max_keys": 0, "max_bytes": 0 },
+            "state": { "max_keys": 4, "max_bytes": 256 },
             "statement_key": statement_key,
         },
     }))
@@ -241,6 +241,55 @@ fn a_destination_that_answers_nothing_leaves_the_question_unanswered_never_a_zer
         &holding_balance(&provider, "tx-balance-3", "stub-ledger"),
     );
     assert_eq!(balance(&handled), None, "answered {handled:?}");
+}
+
+// verifies: REQ-MDL-8, REQ-MDL-10
+#[test]
+fn the_runner_writes_conditionally_through_the_binding_a_claim_then_a_version() {
+    let (mut binding, provider) = admitted();
+    binding
+        .world
+        .answer_with(&origin(), 200, &[], br#"{"balance":"12345"}"#);
+    binding.take_events();
+    // Two questions: the first claims the balance's key; the second finds it taken (a conflict), reads its version and
+    // writes over that version.
+    for transaction in ["tx-balance-4", "tx-balance-5"] {
+        let handled = binding.handle(
+            &provider,
+            &holding_balance(&provider, transaction, "stub-ledger"),
+        );
+        assert_eq!(balance(&handled).as_deref(), Some("12345"), "{handled:?}");
+    }
+    let events = binding.take_events();
+    let writes: Vec<Vec<(StateWriteOutcome, u64)>> = events
+        .records
+        .iter()
+        .map(|r| {
+            r.state_writes
+                .iter()
+                .map(|w| (w.outcome, w.version))
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        writes,
+        [
+            vec![(StateWriteOutcome::Written, 1)],
+            vec![
+                (StateWriteOutcome::Conflict, 0),
+                (StateWriteOutcome::Written, 2)
+            ],
+        ],
+        "the writes, call by call"
+    );
+    let key = rutent_prov::module::wire::sha256(b"balance/stub-ledger/COP");
+    assert!(
+        events
+            .records
+            .iter()
+            .flat_map(|r| &r.state_writes)
+            .all(|w| w.key_digest.value.as_str() == key)
+    );
 }
 
 // verifies: REQ-MDL-8

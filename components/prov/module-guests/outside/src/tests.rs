@@ -25,6 +25,8 @@ struct Scripted {
     writes: Vec<(String, String, Option<u64>)>,
     answer: Option<Result<Response, NoAnswer>>,
     looked_up: Vec<(String, String, String)>,
+    /// Every state read, versioned read and write the platform was asked, by key.
+    state_asked: Vec<String>,
     sent: Vec<Sent>,
 }
 
@@ -47,10 +49,12 @@ impl Platform for Scripted {
     }
 
     fn read(&mut self, key: &str) -> Option<String> {
+        self.state_asked.push(key.to_owned());
         self.state.get(key).cloned()
     }
 
     fn get(&mut self, key: &str) -> Option<Entry> {
+        self.state_asked.push(key.to_owned());
         let value = self.state.get(key)?.clone();
         Some(Entry {
             value,
@@ -97,12 +101,12 @@ impl Platform for Scripted {
 /// A part with one operation of each kind the tests need.
 #[derive(Default)]
 struct Probe {
-    started_with: Option<String>,
+    started: bool,
 }
 
 impl Part for Probe {
-    fn start(&mut self, setup: &mut Setup<'_>) -> Result<(), String> {
-        self.started_with = setup.state("origin");
+    fn start(&mut self, _: &mut Setup<'_>) -> Result<(), String> {
+        self.started = true;
         Ok(())
     }
 
@@ -355,15 +359,22 @@ fn every_outcome_is_written_as_the_contract_writes_it() {
 
 // verifies: REQ-MDL-8
 #[test]
-fn a_part_starts_with_its_state_and_no_request_in_flight() {
+fn a_part_starts_with_nothing_of_the_platform() {
+    // The real platform answers a state read only while an outside request is in flight; the runner gives a part none
+    // at start, so a part can't load records there that would read as empty after every restart.
     let mut platform = Scripted {
         state: BTreeMap::from([("origin".to_owned(), "seeded".to_owned())]),
         ..Scripted::default()
     };
     let mut part = Probe::default();
     start(&mut platform, &mut part).expect("started");
-    assert_eq!(part.started_with.as_deref(), Some("seeded"));
-    assert!(platform.looked_up.is_empty() && platform.sent.is_empty());
+    assert!(part.started);
+    assert!(
+        platform.state_asked.is_empty()
+            && platform.looked_up.is_empty()
+            && platform.sent.is_empty()
+            && platform.writes.is_empty()
+    );
 }
 
 // verifies: REQ-MDL-8
