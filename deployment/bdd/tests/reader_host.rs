@@ -104,25 +104,63 @@ fn handshake(deployment: &Deployment, who: &str) -> String {
         .to_owned()
 }
 
+/// The reader host sees Core's own address through the deployment's path (`T-030-07` (2), L8; the row review of #426,
+/// L1): the first link from Core it accepted, made at the run's first start, names the address and port it came from, and
+/// is the very socket Core's core host recorded opening, address and port both. Every process of the standalone deployment is on one host, so
+/// the address alone would prove nothing; the port names Core's own socket, which nothing in between rewrote.
+fn first_link_from_core_is_a_socket_core_opened(deployment: &Deployment) {
+    // Every link the reader host accepted from Core since the run's first start, which listed its networks. Only the first
+    // is Core's own: a test that probes the host with Core's certificate logs another that Core never opened, so the check
+    // reads the first and holds in any order of the file's tests.
+    let links = deployment.links_from_core();
+    assert!(!links.is_empty(), "Core's link reached the reader host");
+    let opened: Vec<String> = deployment
+        .core_host_log()
+        .lines()
+        .filter_map(|line| line.split_once("rutent-core-host: reader link from "))
+        .map(|(_, at)| at.trim().to_owned())
+        .collect();
+    for link in &links {
+        assert!(
+            link.rsplit_once(':')
+                .is_some_and(|(_, port)| port.parse::<u16>().is_ok()),
+            "an address and its port: {link}"
+        );
+    }
+    // The log is append-only and chronological: Core's link, made at the run's first start, is the first one, whatever
+    // tests ran since. Later ones may be a test's own probe with Core's certificate (rotation, the port test), which
+    // Core never opened.
+    assert!(
+        opened.contains(&links[0]),
+        "{} is a socket Core opened: {opened:?}",
+        links[0]
+    );
+}
+
 /// The reader host's port answers Core's network and refuses any other (`T-030-07` (2), R-SLOT): Core's link, opened
-/// when the operator lists the run's EVM reader, reaches it, and so does a handshake with Core's own link certificate,
+/// when its networks were listed at the run's first start, reaches it, and so does a handshake with Core's own link certificate,
 /// the probe's control. A handshake with no certificate, with a caller's under another root, or with the operator's
 /// own caller certificate under the run's CA is refused: the host answers Core's link alone. The network rule in front
 /// of the port is the infrastructure's (`T-030-12`).
 // verifies: DEC-28
 #[test]
 fn reader_hosts_port_answers_cores_network_and_refuses_any_other() {
-    let deployment = Deployment::from_env();
+    let deployment = Deployment::listed_from_env();
     deployment.up();
-    let before = deployment.links_from_core().len();
-    let (listed, _unlist) = deployment.listing_the_reader();
+    // First, the reader host sees Core's own address (its first link).
+    first_link_from_core_is_a_socket_core_opened(&deployment);
+    let told = deployment.networks_told();
+    let evm = told
+        .iter()
+        .find(|t| t["network"] == "evm-test")
+        .expect("the EVM network is listed");
     assert_eq!(
-        listed["standing"], "not_started",
-        "its pool never resolves: {listed}"
+        evm["done"]["standing"], "not_started",
+        "its pool never resolves: {evm}"
     );
     assert!(
-        deployment.links_from_core().len() > before,
-        "Core's link reached the reader host"
+        !deployment.links_from_core().is_empty(),
+        "Core's link reached the reader host when its networks were listed at the first start"
     );
     assert_eq!(
         handshake(&deployment, "core"),
@@ -140,40 +178,6 @@ fn reader_hosts_port_answers_cores_network_and_refuses_any_other() {
     );
 }
 
-/// The reader host sees Core's own address through the deployment's path (`T-030-07` (2), L8; the row review of #426,
-/// L1): each link from Core it accepted names the address and port it came from, and each is the very socket Core's
-/// core host recorded opening, address and port both. Every process of the standalone deployment is on one host, so
-/// the address alone would prove nothing; the port names Core's own socket, which nothing in between rewrote.
-// verifies: DEC-28
-#[test]
-fn reader_host_sees_cores_own_address_through_the_deployments_path() {
-    let deployment = Deployment::from_env();
-    deployment.up();
-    // Only the links this test's listing made: another test's probe with Core's own certificate is logged as a link
-    // from Core that Core never opened (the row review of #426's remark).
-    let before = deployment.links_from_core().len();
-    let _unlist = deployment.listing_the_reader();
-    let links = deployment.links_from_core().split_off(before);
-    assert!(!links.is_empty(), "Core's link reached the reader host");
-    let opened: Vec<String> = deployment
-        .core_host_log()
-        .lines()
-        .filter_map(|line| line.split_once("rutent-core-host: reader link from "))
-        .map(|(_, at)| at.trim().to_owned())
-        .collect();
-    for link in &links {
-        assert!(
-            link.rsplit_once(':')
-                .is_some_and(|(_, port)| port.parse::<u16>().is_ok()),
-            "an address and its port: {link}"
-        );
-        assert!(
-            opened.contains(link),
-            "{link} is a socket Core opened: {opened:?}"
-        );
-    }
-}
-
 /// The reader host's certificate rotates with no listing change (`T-030-07` (4)): with another leaf for the same names
 /// under the operator's CA, the reader host started again and Core started again, Core's start-up check links to it,
 /// the listing as it was. A leaf under another root is refused by Core: no link is accepted. The first leaf is put
@@ -181,9 +185,8 @@ fn reader_host_sees_cores_own_address_through_the_deployments_path() {
 // verifies: DEC-28
 #[test]
 fn reader_hosts_certificate_rotates_with_no_listing_change() {
-    let deployment = Deployment::from_env();
+    let deployment = Deployment::listed_from_env();
     deployment.up();
-    let _unlist = deployment.listing_the_reader();
     let restart = |leaf: &str| {
         deployment.controlled("reader-host-cert", &[leaf]);
         deployment.controlled("restart", &["reader-host"]);
@@ -213,7 +216,7 @@ fn reader_hosts_certificate_rotates_with_no_listing_change() {
 #[test]
 fn every_listed_reader_at_its_memory_bound_fits_the_task_and_the_kernel_stops_a_reader_before_the_host()
  {
-    let deployment = Deployment::from_env();
+    let deployment = Deployment::listed_from_env();
     deployment.up();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let log = loop {

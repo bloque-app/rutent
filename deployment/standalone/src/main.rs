@@ -3,7 +3,7 @@
 //! ```text
 //! rutent-standalone make RUN --bin DIR --key-store-image IMAGE [--name NAME] [--ports BASE]
 //!     [--state-machine vos --stm-serve PATH --stm-host-check PATH --vos-bin PATH --vos-agent-elf PATH
-//!      --stm-program-elf PATH | --state-machine purpose-built] [--listed-reader invalid-evm-pool | --networks FILE [--networks-overlay FILE]]
+//!      --stm-program-elf PATH | --state-machine purpose-built] [--networks FILE [--networks-overlay FILE]]
 //!     [--cgroup DIR] [--sim-guests DIR]
 //! rutent-standalone up RUN
 //! rutent-standalone down RUN
@@ -201,11 +201,6 @@ fn plan(run: &Run, flags: &[String]) -> Result<Plan, Failed> {
         Some("purpose-built") => StateMachine::PurposeBuilt,
         Some(other) => return Err(format!("no state machine {other}: vos or purpose-built")),
     };
-    let listed_evm_reader = match take("--listed-reader").as_deref() {
-        None => false,
-        Some("invalid-evm-pool") => true,
-        Some(other) => return Err(format!("no listed reader {other}: invalid-evm-pool")),
-    };
     let networks = take("--networks").map(absolute).transpose()?;
     let networks_overlay = take("--networks-overlay").map(absolute).transpose()?;
     if networks_overlay.is_some() && networks.is_none() {
@@ -231,7 +226,6 @@ fn plan(run: &Run, flags: &[String]) -> Result<Plan, Failed> {
         },
         key_store_image: image,
         key_store_container: container,
-        listed_evm_reader,
         networks,
         networks_overlay,
         cgroup,

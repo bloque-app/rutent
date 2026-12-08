@@ -90,10 +90,6 @@ pub struct Plan {
     pub key_store_image: String,
     /// The key store's container's name.
     pub key_store_container: String,
-    /// Whether the run lists T-031-03's EVM reader at a pool that never resolves (`T-030-07`): a CI run's alone, which
-    /// exercises Core's link to the reader host. A run made without it lists no reader.
-    #[serde(default)]
-    pub listed_evm_reader: bool,
     /// The network list the run lists at its first start (`T-030-11`, `--networks FILE`): the readers each network names are
     /// configured in the reader host, and each network is listed by the operator's `list_public_network`.
     #[serde(default)]
