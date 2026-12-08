@@ -93,7 +93,8 @@ fn stand_ins(deployment: &Deployment) -> BTreeMap<(String, PathBuf), String> {
 
 /// Every process the deployment runs is a release binary: each live process of each process group the supervisor
 /// started, the core host's state machine and its nodes included, runs an executable that the release manifest lists,
-/// with the digest written when it was built. The core host and the reader host each lead their own group. The key
+/// with the digest written when it was built (the host's `unshare`, the reader host's jail launcher, with them). The core
+/// host and the reader host each lead their own group. The key
 /// store is a development container that stands for the deployment's, and is no process of the supervisor's. On a
 /// test-profile run, a stand-in its manifest lists under that process, at that path and with those bytes, is the one
 /// other thing it may run (the sim chain, and the simulated reader under the reader host); the production deployment

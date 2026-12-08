@@ -261,7 +261,9 @@ jobs:
           cargo build --release --locked -p rutent-scenarios --example sim_reader --example sim_chain
 
       # The manifest the test `deployments_processes_start_from_the_release_binaries_alone` holds every running
-      # process to: each release binary the deployment may run, by its absolute path, and its SHA-256.
+      # process to: each release binary the deployment may run, by its absolute path, and its SHA-256. With them, the
+      # host's util-linux `unshare`, the reader host's jail launcher, which every reader runs under on a production host
+      # too (`components/reader-host/src/jail.rs`): the test deployment runs a reader since PROV-ADMIT (3).
       - name: The release manifest
         run: |
           sha256sum \
@@ -275,6 +277,7 @@ jobs:
             "$(realpath "$BUILD/client-target/release/rutent-stm-vos-serve")" \
             "$(realpath "$BUILD/client-target/release/rutent-stm-vos-host-check")" \
             "$(realpath "$BUILD/bin/vos")" \
+            "$(realpath "$(command -v unshare)")" \
             | tee "$MANIFEST"
 
       - name: Format and lint, the deployment's workspace
