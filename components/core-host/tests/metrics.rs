@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use rutent_core_host::CoreHost;
 use rutent_core_host::metrics::{self, ALERTS, Snapshot};
+use rutent_core_orch::closing::readers::ReaderSignal;
 use rutent_core_host::stores::Behind;
 use rutent_core_host::timer::{self, Timer};
 use rutent_core_host::transport::{Asked, Served};
@@ -794,30 +795,47 @@ fn the_test_profile_is_said_as_a_metric() {
 
 // verifies: REQ-OPS-2
 #[test]
-fn each_readers_last_answer_is_a_gauge_per_network_and_only_an_unreadable_one_fires() {
-    let mixed = Snapshot {
-        reader_last_readable: [("base".to_owned(), true), ("polygon".to_owned(), false)].into(),
+fn a_readers_alert_needs_a_streak_of_unreadable_answers_or_a_reader_that_never_started() {
+    let signal = |started: bool, streak: u32| ReaderSignal { started, streak };
+    let with = |entries: &[(&str, ReaderSignal)]| Snapshot {
+        reader_signals: entries
+            .iter()
+            .map(|(network, signal)| ((*network).to_owned(), *signal))
+            .collect(),
         ..healthy()
     };
-    let text = mixed.render();
+    // Readable, one unreadable answer, and two: none fires.
+    for streak in 0..metrics::READER_UNREADABLE_STREAK {
+        assert!(
+            names(&with(&[("base", signal(true, streak))])).is_empty(),
+            "a streak of {streak} does not fire"
+        );
+    }
+    // The streak's length fires; a readable answer in between resets it, which the streak says as 0.
+    assert_eq!(
+        names(&with(&[("base", signal(true, metrics::READER_UNREADABLE_STREAK))])),
+        ["ReaderUnreadable"]
+    );
+    assert!(names(&with(&[("base", signal(true, 0))])).is_empty());
+    // A network whose reader never started fires at once, whatever the streak.
+    assert_eq!(
+        names(&with(&[("base", signal(false, 0))])),
+        ["ReaderUnreadable"]
+    );
+    // The gauges: readable is 1 only for a started network whose last answer was readable.
+    let text = with(&[
+        ("base", signal(true, 0)),
+        ("polygon", signal(true, 2)),
+        ("kreivo", signal(false, 0)),
+    ])
+    .render();
     assert!(text.contains("rutent_reader_last_answer_readable{network=\"base\"} 1"));
     assert!(text.contains("rutent_reader_last_answer_readable{network=\"polygon\"} 0"));
-    assert_eq!(names(&mixed), ["ReaderUnreadable"]);
-    // Every reader readable: the gauges say 1 and nothing fires.
-    let whole = Snapshot {
-        reader_last_readable: [("base".to_owned(), true)].into(),
-        ..healthy()
-    };
-    assert!(names(&whole).is_empty());
-    assert!(
-        whole
-            .render()
-            .contains("rutent_reader_last_answer_readable{network=\"base\"} 1")
-    );
-    // A reader not asked yet says nothing, never a zero that would read as down.
-    assert!(
-        !healthy()
-            .render()
-            .contains("rutent_reader_last_answer_readable")
-    );
+    assert!(text.contains("rutent_reader_last_answer_readable{network=\"kreivo\"} 0"));
+    assert!(text.contains("rutent_reader_unreadable_streak{network=\"polygon\"} 2"));
+    assert!(text.contains("rutent_reader_unreadable_streak{network=\"base\"} 0"));
+    // A reader not asked yet, and not held back, says nothing, never a zero that would read as down.
+    let none = healthy().render();
+    assert!(!none.contains("rutent_reader_last_answer_readable"));
+    assert!(!none.contains("rutent_reader_unreadable_streak"));
 }

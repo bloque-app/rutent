@@ -680,6 +680,8 @@ fn delisted_simulated_network_is_no_longer_listed() {
                     if decision.request().as_str() == format!("delist-{evm}")))),
         "asked as delist-{evm}"
     );
+    // The reader's metrics go with it: no signal for a network no listing names (LAUNCH-ALARMS (b)).
+    assert!(!core.readers().reader_signals().contains_key(evm.as_str()));
     // Off Core's adapter and the catalogue's public list.
     assert_eq!(
         core.readers().standing(evm.as_str()),
