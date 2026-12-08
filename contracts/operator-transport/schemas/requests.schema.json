@@ -375,6 +375,25 @@
         }
       }
     },
+    "takeover": {
+      "description": "Taking over the providers' state journal on this host's copy (T-031-11): a manual operator action that raises the journal's term; the old primary is fenced.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "copy"
+      ],
+      "properties": {
+        "role": {
+          "description": "The role the caller acts in. The register of actors must list the caller's login in it; the body never names the caller.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/role"
+        },
+        "copy": {
+          "description": "The name the deployment's settings give this host's copy of the journal.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
     "release_held": {
       "description": "The release of an order held since the state machine's restore.",
       "type": "object",

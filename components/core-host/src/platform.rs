@@ -41,7 +41,6 @@ use rutent_prov::module::lifecycle::{LifecycleRefusal, SegmentRecord, Staging};
 use rutent_prov::module::platform::Platform;
 use rutent_prov::module::record::FileRecord;
 use rutent_prov::module::types::{Envelope, Events, Handled};
-use rutent_prov::proxy::NoState;
 use rutent_prov::proxy::{
     CredentialProxy, FileState, HttpsTransport, InvalidSettings, KvResolver, ProxySettings,
     RouteNotNamed, Token, Use, kv_bucket,
@@ -155,8 +154,15 @@ pub fn world(
     let roots = egress_roots(settings)?;
     let connector = TlsConnector::with_dialer(&roots, names.dialer())
         .map_err(|e| PlatformRefused(format!("the egress roots: {e:?}")))?;
+    // The simulated providers' scripts, where the proxy's settings name a directory of state files (`T-032-05` (d)).
+    let seed = proxy_settings
+        .state
+        .as_ref()
+        .map(FileState::open)
+        .transpose()
+        .map_err(|e| PlatformRefused(e.to_string()))?;
     let state = match &settings.state {
-        None => HostState::None(NoState),
+        None => HostState::None(seed),
         Some(state) => {
             let file = |path: &Path| {
                 FileStore::open(path)
@@ -174,7 +180,7 @@ pub fn world(
                 )
                 .map_err(PlatformRefused)?;
             }
-            let journal = StateJournal::open(file(&state.journal)?, replicas, NoState).map_err(
+            let journal = StateJournal::open(file(&state.journal)?, replicas, seed).map_err(
                 |e: JournalRefused| PlatformRefused(format!("the providers' state journal: {e:?}")),
             )?;
             if journal.fenced() {

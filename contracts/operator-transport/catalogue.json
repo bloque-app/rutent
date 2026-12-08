@@ -1,6 +1,6 @@
 {
   "transport": "POST /v1/<call>, JSON body, over the core host's authenticated transport",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "intake": [
     "open_session",
     "open",
@@ -169,6 +169,17 @@
       },
       "entry_point": "restored::release_held",
       "response": "{\"decision\": ..., \"effect\": receipt, \"result\": receipt}"
+    },
+    {
+      "call": "takeover",
+      "request": "takeover",
+      "permission": {
+        "kind": "takeover",
+        "name": "Takeover",
+        "asked": "The deployment operator's login alone, one login for each takeover; no other grant implies it, and Core's own actors never hold it."
+      },
+      "entry_point": "takeover::take_over",
+      "response": "{\"decision\": ..., \"effect\": receipt, \"result\": receipt, \"term\": the journal's new term}"
     },
     {
       "call": "grant_permission",

@@ -1691,10 +1691,12 @@ impl<W: World> Platform<W> {
                     context.serving.is_some(),
                 );
                 let readable = lifecycle::state_readable(&key, &context.transaction);
-                let entry = if serving && readable {
-                    self.world.state_entry(&provider, &key)
+                let (entry, refused) = if serving && readable {
+                    let entry = self.world.state_entry(&provider, &key);
+                    let refused = self.world.state_refusal();
+                    (entry, refused)
                 } else {
-                    None
+                    (None, None)
                 };
                 if let Some((value, _)) = &entry
                     && let Err(reply) =
@@ -1708,6 +1710,7 @@ impl<W: World> Platform<W> {
                     transaction,
                     key,
                     found: entry.is_some(),
+                    refused,
                 });
                 Reply::StateEntry { entry }
             }
