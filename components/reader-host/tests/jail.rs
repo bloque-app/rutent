@@ -31,6 +31,19 @@ fn reader_process_has_no_network_route_but_the_reader_host() {
     panic!("Linux only: an ignored test run by hand off Linux must not pass");
 }
 
+// verifies: DEC-28
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "the reader's jail is Linux's: the jail-probe job runs this"
+)]
+fn kreivo_reader_binary_is_held_to_its_light_client_jail_and_reads_only_after_it() {
+    #[cfg(target_os = "linux")]
+    linux::real_kreivo_reader_is_confined();
+    #[cfg(not(target_os = "linux"))]
+    panic!("Linux only: an ignored test run by hand off Linux must not pass");
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use std::io::ErrorKind;
@@ -182,6 +195,63 @@ mod linux {
         assert!(failed.is_empty(), "{failed:#?}");
         eprintln!(
             "jail-probe run {run}: reader-host: reader_that_skips_its_own_memory_limit_is_refused_by_the_hosts_check: held"
+        );
+    }
+
+    /// The real Kreivo reader binary (`readers/kreivo`, `RUTENT_KREIVO_READER` names it), started by the host's own
+    /// launcher as a light client: the reader's first act is `confine_light_client`, so it must end up held to the
+    /// light-client jail (the host's check, `check_confined_as(.., true)`) and still be alive, waiting on its input
+    /// for the host's `Start` frame. A reader that skipped the call, or failed it (it exits 5), would not be.
+    pub fn real_kreivo_reader_is_confined() {
+        let run = std::env::var("GITHUB_RUN_ID").unwrap_or_else(|_| "local".to_owned());
+        // The real binary is a workspace of its own, built where this probe is meant to run
+        // (`.github/workflows/jail-probes.yml` builds it and checks the variable before it runs this test, and greps
+        // for this test's `ok`). Anywhere else the probe says so and does nothing.
+        let Some(program) = std::env::var_os("RUTENT_KREIVO_READER") else {
+            eprintln!(
+                "jail-probe run {run}: reader-host: real kreivo reader: skipped, RUTENT_KREIVO_READER is not set"
+            );
+            return;
+        };
+        let mut reader = light_reader(
+            "kreivo",
+            &["peer-a.kreivo.example:p2p:30333"],
+            kreivo_rule(2),
+            &[],
+        );
+        reader.program = program.into();
+        reader.args = Vec::new();
+        rutent_reader_host::jail::harden_host().expect("the host made undumpable");
+        let dir = workdir(&std::env::temp_dir(), "kreivo-real", 1).expect("a working directory");
+        let mut child = command(&reader, &dir)
+            .expect("the host's launcher")
+            .spawn()
+            .expect("started");
+        // Held once the reader has applied its half: until then the host's check says it is not confined.
+        let until = Instant::now() + Duration::from_secs(60);
+        let held = loop {
+            let verdict = rutent_reader_host::jail::check_confined_as(child.id(), true);
+            if verdict.is_none() || Instant::now() >= until {
+                break verdict;
+            }
+            if let Ok(Some(status)) = child.try_wait() {
+                panic!("the reader exited before it was held to its jail: {status:?}");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        eprintln!("jail-probe run {run}: reader-host: real kreivo reader: {held:?}");
+        // And it is still there, reading its input: it did not exit 5 ('not confined') after the check.
+        std::thread::sleep(Duration::from_secs(1));
+        let alive = child.try_wait().expect("its status").is_none();
+        stop(child);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            held, None,
+            "the host holds the real Kreivo reader to its jail"
+        );
+        assert!(alive, "and it is still reading its input after it was held");
+        eprintln!(
+            "jail-probe run {run}: reader-host: kreivo_reader_binary_is_held_to_its_light_client_jail_and_reads_only_after_it: held"
         );
     }
 
