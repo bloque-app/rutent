@@ -905,11 +905,13 @@ pub(crate) fn holds(
 
 #[cfg(test)]
 mod tests {
-    use super::{Event, Gauge, PAST_DEADLINE, Phase, Shared, Worker, forward_frames};
-    use crate::config::{MAX_PENDING, READ_FRAMES, ReaderConfig, ReaderLimits};
+    use super::{Event, Gauge, PAST_DEADLINE, Phase, Running, Shared, Worker, forward_frames};
+    use crate::config::{
+        MAX_PENDING, READ_FRAMES, ReaderConfig, ReaderLimits, WRITE_BYTES, WRITE_FRAMES,
+    };
     use crate::egress::{Network, ReaderEgress};
     use crate::records::MemoryRecords;
-    use crate::wire::{FromReader, write_frame};
+    use crate::wire::{FromReader, ToReader, write_frame};
 
     use std::net::{IpAddr, SocketAddr, TcpStream};
     use std::num::NonZeroU16;
@@ -975,6 +977,108 @@ mod tests {
                 movement: Id::new("0xmove").unwrap(),
             },
         }
+    }
+
+    /// A worker with a process that never reads: a `sleep` child, and a write queue nobody drains.
+    fn worker_with_a_reader_that_never_reads() -> (Worker, std::sync::mpsc::Receiver<Vec<u8>>) {
+        let config = Arc::new(ReaderConfig {
+            name: Id::new("base").unwrap(),
+            network: Id::new("base").unwrap(),
+            version: Version::new("0.1.0").unwrap(),
+            identity: NetworkIdentity::ChainId {
+                id: ChainId::new("8453").unwrap(),
+            },
+            trust: TrustRule::RpcPool {
+                endpoints: vec![RpcEndpoint::new("https://rpc-a.base.example").unwrap()],
+                quorum: 1,
+            },
+            program: "/nonexistent".into(),
+            args: Vec::new(),
+            statement_key: rutent_conformance::signing::public_key(&SigningKey::from_bytes(
+                &[3u8; 32],
+            )),
+            state_seal_key: None,
+            state_dir: None,
+            light_client: None,
+            limits: ReaderLimits::default(),
+        });
+        let network = Network {
+            resolver: Arc::new(Nowhere),
+            connector: Arc::new(Nowhere),
+            dialer: Arc::new(Nowhere),
+        };
+        let egress =
+            ReaderEgress::new(config.clone(), network, Arc::new(MemoryRecords::new())).unwrap();
+        let (events, receiver) = std::sync::mpsc::channel();
+        let keys: Arc<dyn rutent_prov::keys::Resolver + Send + Sync> = Arc::new(NoKeys);
+        let mut worker = Worker::new(
+            config,
+            keys,
+            egress,
+            Arc::new(Shared::new()),
+            receiver,
+            events,
+        );
+        let child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("a child that never reads");
+        let pid = child.id();
+        let (writer, queued) = std::sync::mpsc::sync_channel(WRITE_FRAMES);
+        worker.running = Some(Running {
+            child,
+            pid,
+            writer,
+            unwritten: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            gauge: Arc::new(Gauge::default()),
+            workdir: std::env::temp_dir(),
+            own_workdir: false,
+            confined: true,
+            calls: 0,
+            background: 0,
+            window_from: Instant::now(),
+        });
+        worker.phase = Phase::Ready;
+        (worker, queued)
+    }
+
+    fn why_down(worker: &Worker) -> Option<&'static str> {
+        match &worker.phase {
+            Phase::Down { why, .. } => Some(why),
+            _ => None,
+        }
+    }
+
+    // verifies: REQ-MDL-11
+    #[test]
+    fn a_reader_whose_queue_of_frames_is_full_is_stopped_for_not_reading() {
+        // The write side's own bound, with no timing in it: the queue holds `WRITE_FRAMES` frames and nobody takes
+        // them, so the next frame finds it full.
+        let (mut worker, _queued) = worker_with_a_reader_that_never_reads();
+        for _ in 0..WRITE_FRAMES {
+            worker.send(&ToReader::Stop);
+            assert_eq!(
+                why_down(&worker),
+                None,
+                "within its bound it is not stopped"
+            );
+        }
+        worker.send(&ToReader::Stop);
+        assert_eq!(why_down(&worker), Some("reader_stopped_reading"));
+    }
+
+    // verifies: REQ-MDL-11
+    #[test]
+    fn a_reader_with_more_bytes_waiting_than_its_bound_is_stopped_for_not_reading() {
+        // The same bound in bytes: one answer past `WRITE_BYTES` while the reader has read nothing.
+        let (mut worker, _queued) = worker_with_a_reader_that_never_reads();
+        worker.send(&ToReader::Rpc {
+            call: 1,
+            result: crate::wire::RpcResult::Agreed {
+                body: "x".repeat(WRITE_BYTES),
+            },
+        });
+        assert_eq!(why_down(&worker), Some("reader_stopped_reading"));
     }
 
     // verifies: REQ-MDL-11
