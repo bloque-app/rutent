@@ -22,15 +22,31 @@ Rust: `contracts/src/operator_transport/` (`rutent_contracts::operator_transport
 A body names the `role` its caller acts in and the call's own fields, and never names the caller: the transport takes
 the caller from its certificate. Every body refuses an unknown field. Before any entry point, in order:
 
-- **400**: the body is not a JSON object, names no role the caller acts in, or is not the call's (an unknown or missing field).
-- **403**: the login is revoked, or the register of actors does not list it in the role the body names.
+- **400**: the body is not a JSON object, names no role the caller acts in, or is not the call's (an unknown or missing
+  field); or the request's head is malformed.
+- **403**: the login is revoked, or the register of actors does not list it in the role the body names. `admit_release`
+  and `advertise` add their own, below.
 - **404**: no such call.
-- **503**: the host stopped, the revocation list can't be read or recorded, or a refusal can't be recorded.
+- **405**: the request is not a POST: every call is a POST.
+- **411**: the request has no content length.
+- **413**: the body is larger than the transport reads: 1 MiB, and for `admit_release` a larger cap of its own.
+- **431**: the request's head is larger than the transport reads.
+- **503**: the host stopped, the revocation list can't be read or recorded, a refusal can't be recorded, or a read
+  (`read_trail`, `read_advertised_versions`) can't be recorded. `admit_release` adds its own.
+
+Two calls have a gate of their own, held before a byte of the body is read:
+
+- **`admit_release`**: **403** where the login is not one the register lists for `change:admit_release`, and **503**
+  where another admission is in flight (one at a time).
+- **`advertise`**: **403** unless the caller acts in the operator's role and the register lists its login for
+  `change:grant`; **429** past ten calls in a minute from one login. Each call keeps up to a mebibyte in the evidence
+  store and appends a permanent entry before the advertisement is checked, so it is neither open to any registered login
+  nor unbounded (`C-M2`).
 
 Then Core's own entry point asks policy for every action. A call is answered **200** with `{"done": ...}` where the
 entry point carried it out and `{"not_done": why}` where it did not, policy's refusal among the reasons; a read not
-handed to its reader is `{"withheld": {}}`, the same whatever the reason. The transport itself checks no permission:
-who may do what is policy's, and the permission column below is what policy asks.
+handed to its reader is `{"withheld": {}}`, the same whatever the reason. Beside those two gates, the transport itself
+checks no permission: who may do what is policy's, and the permission column below is what policy asks.
 
 ## The calls
 
@@ -55,7 +71,7 @@ who may do what is policy's, and the permission column below is what policy asks
 | `delist_public_network` | `change_network` | Change(DelistPublicNetwork) | `closing::readers::listing::change_public_network` |
 | `admit_release` | `admit_release` | Change(AdmitRelease) | `the core host's release admission` |
 | `grant` | `grant` | Change(Grant) | `settings::grant::grant` |
-| `advertise` | `advertise` | none of its own | `settings::listing::advertise` |
+| `advertise` | `advertise` | Change(Grant), and the operator's role | `settings::listing::advertise` |
 
 `catalogue.json` holds the rest: what each asks beside its permission, what its `done` answer holds, and notes. Two
 `done` answers are debug text of the entry point's result, not a shape (`change_release`, `move_stuck`); the three

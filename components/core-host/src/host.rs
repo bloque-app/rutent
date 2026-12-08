@@ -283,6 +283,10 @@ pub struct CoreHost {
     pub(crate) checkpoints_unpublished_since: Option<std::time::Instant>,
     /// The checkpoint schedule's period: a checkpoint unpublished for longer is late (`OBL-8`).
     pub(crate) checkpoints_every: std::time::Duration,
+    /// When each login's recent `advertise` calls were taken, to hold it to [`crate::grants::ADVERTISE_PER_WINDOW`]
+    /// in [`crate::grants::ADVERTISE_WINDOW`] (`C-M2`).
+    pub(crate) advertised:
+        std::collections::BTreeMap<String, std::collections::VecDeque<std::time::Instant>>,
     /// The timer's settings: a live cadence shorter than its period is refused (`T-030-04`).
     pub(crate) tick: crate::settings::Tick,
     /// The state machine's backups, where the settings name them (`T-030-06`).
@@ -621,6 +625,7 @@ impl CoreHost {
             feed_stalled: None,
             checkpoints_pending: 0,
             checkpoints_unpublished_since: None,
+            advertised: std::collections::BTreeMap::new(),
             checkpoints_every: std::time::Duration::from_secs(
                 settings.checkpoints.every_seconds.max(1),
             ),
