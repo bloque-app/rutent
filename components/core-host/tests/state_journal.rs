@@ -78,6 +78,33 @@ fn a_write_is_conditional_on_the_version_it_names() {
     assert_eq!(journal.entry("q", "k"), None);
 }
 
+// verifies: REQ-OPS-2
+#[test]
+fn the_journal_says_how_many_records_it_holds_for_the_alarm_on_its_length() {
+    // Each write re-reads every replica's whole file, so the record count is what write latency grows with.
+    let local = Shared::default();
+    let mut journal = open(&local, &[]).unwrap();
+    let opened = journal.records();
+    assert_eq!(
+        journal.write("p", "k", "a", None, BOUNDS),
+        StateWrite::Written(1)
+    );
+    assert_eq!(
+        journal.write("p", "k", "b", Some(1), BOUNDS),
+        StateWrite::Written(2)
+    );
+    assert_eq!(journal.records(), opened + 2, "one record for each write");
+    // A refused write adds none.
+    assert_eq!(
+        journal.write("p", "k", "c", Some(1), BOUNDS),
+        StateWrite::Conflict
+    );
+    assert_eq!(journal.records(), opened + 2);
+    // And a reopen counts what the store holds.
+    drop(journal);
+    assert_eq!(open(&local, &[]).unwrap().records(), opened + 2);
+}
+
 // verifies: REQ-MDL-11
 #[test]
 fn what_was_written_is_read_back_after_a_reopen() {

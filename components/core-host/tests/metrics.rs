@@ -50,7 +50,7 @@ fn a_healthy_host_fires_no_alert_and_says_so_for_each() {
 // verifies: REQ-OPS-2
 #[test]
 fn each_signal_the_host_keeps_crosses_its_own_alert() {
-    let drills: [(&str, Snapshot); 9] = [
+    let drills: [(&str, Snapshot); 10] = [
         (
             "TickLate",
             Snapshot {
@@ -119,6 +119,13 @@ fn each_signal_the_host_keeps_crosses_its_own_alert() {
                 ..healthy()
             },
         ),
+        (
+            "StateJournalLong",
+            Snapshot {
+                state_journal_records: Some(metrics::STATE_JOURNAL_RECORDS_BOUND + 1),
+                ..healthy()
+            },
+        ),
     ];
     let within = Snapshot {
         checkpoints_unpublished: 2,
@@ -129,6 +136,14 @@ fn each_signal_the_host_keeps_crosses_its_own_alert() {
     assert!(
         names(&within).is_empty(),
         "a checkpoint waiting no longer than its period is not late"
+    );
+    let at_its_bound = Snapshot {
+        state_journal_records: Some(metrics::STATE_JOURNAL_RECORDS_BOUND),
+        ..healthy()
+    };
+    assert!(
+        names(&at_its_bound).is_empty(),
+        "a journal at its bound is not over it"
     );
     for (alert, snapshot) in drills {
         assert_eq!(names(&snapshot), [alert], "only {alert} fires");
@@ -614,4 +629,22 @@ fn every_alert_routes_to_the_incident_contact() {
     ))
     .expect("the operations page");
     assert!(readme.contains("`acknowledge_within` | **15 minutes**"));
+}
+
+// verifies: REQ-OPS-2
+#[test]
+fn the_journals_length_and_its_bound_are_written_when_known_and_left_out_when_not() {
+    let known = Snapshot {
+        state_journal_records: Some(1234),
+        ..healthy()
+    };
+    let text = known.render();
+    assert!(text.contains("rutent_state_journal_records 1234"));
+    assert!(text.contains(&format!(
+        "rutent_state_journal_records_bound {}",
+        metrics::STATE_JOURNAL_RECORDS_BOUND
+    )));
+    // A host with no journal says nothing of one: a zero would read as healthy.
+    let none = healthy().render();
+    assert!(!none.contains("rutent_state_journal_records"));
 }
