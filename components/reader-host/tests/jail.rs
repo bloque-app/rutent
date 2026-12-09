@@ -44,6 +44,22 @@ fn kreivo_reader_binary_is_held_to_its_light_client_jail_and_reads_only_after_it
     panic!("Linux only: an ignored test run by hand off Linux must not pass");
 }
 
+// verifies: REQ-MDL-11
+// The host's own confinement check, under the host's AppArmor profile (`deployment/apparmor/rutent`): the job
+// `under-profile` of `.github/workflows/jail-probes.yml` runs it under `aa-exec -p rutent-reader-host`, and the job
+// `jail-probes` skips it, for it needs that profile.
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "the reader's jail is Linux's: the jail-probe job runs this"
+)]
+fn reader_host_check_passes_under_its_profile() {
+    #[cfg(target_os = "linux")]
+    linux::check_passes_under_the_hosts_profile();
+    #[cfg(not(target_os = "linux"))]
+    panic!("Linux only: an ignored test run by hand off Linux must not pass");
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use std::io::ErrorKind;
@@ -293,6 +309,45 @@ mod linux {
         assert!(alive, "and it is still reading its input after it was held");
         eprintln!(
             "jail-probe run {run}: reader-host: kreivo_reader_binary_is_held_to_its_light_client_jail_and_reads_only_after_it: held"
+        );
+    }
+
+    /// The host's check of a reader it launched, run under the host's own profile: it reads the reader's
+    /// `/proc/<pid>/ns/net`, which the kernel guards with `CAP_SYS_PTRACE` in the reader's user namespace, and the
+    /// profile must allow that capability (`capability sys_ptrace`) for the check to pass. The same capability must
+    /// not reach the host's own namespace: `/proc/1/ns/net` stays unreadable.
+    pub fn check_passes_under_the_hosts_profile() {
+        let run = std::env::var("GITHUB_RUN_ID").unwrap_or_else(|_| "local".to_owned());
+        let profile = std::fs::read_to_string("/proc/self/attr/current").unwrap_or_default();
+        assert!(
+            profile.starts_with("rutent-reader-host"),
+            "this test runs under the reader host's profile (`aa-exec -p rutent-reader-host`): {profile:?}"
+        );
+
+        let reader = rpc_reader("hosted", &[]);
+        rutent_reader_host::jail::harden_host().expect("the host made undumpable");
+        let dir = workdir(&std::env::temp_dir(), "hosted", 1).expect("a working directory");
+        let hosted = command(&reader, &dir)
+            .expect("the host's launcher")
+            .spawn()
+            .expect("started");
+        let refused = verdict(&hosted);
+        eprintln!("jail-probe run {run}: reader-host: check under {profile:?}: {refused:?}");
+        stop(hosted);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            refused, None,
+            "the host's check of its own reader passes under its profile"
+        );
+
+        let init = std::fs::read_link("/proc/1/ns/net");
+        eprintln!("jail-probe run {run}: reader-host: readlink /proc/1/ns/net: {init:?}");
+        assert!(
+            matches!(&init, Err(e) if e.kind() == ErrorKind::PermissionDenied),
+            "pid 1's network namespace stays unreadable (Permission denied): {init:?}"
+        );
+        eprintln!(
+            "jail-probe run {run}: reader-host: reader_host_check_passes_under_its_profile: held"
         );
     }
 
