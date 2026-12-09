@@ -337,7 +337,7 @@ fn a_network_added_after_the_first_start_gets_its_reader_and_seed_and_a_listing(
         "version": "0.1.0",
         "identity": { "kind": "chain_id", "id": 4242 },
         "trust": { "rule": "rpc_pool", "quorum": 1, "endpoints": ["https://rpc.added.example"] },
-        "program": "/bin/rutent-evm-reader",
+        "program": dir.join("bin/rutent-evm-reader"),
         "args": [],
     });
     std::fs::write(&entry, reader.to_string()).unwrap();
@@ -453,7 +453,7 @@ fn add_network_stopped_after_its_files_were_written_puts_them_back() {
             "version": "0.1.0",
             "identity": { "kind": "chain_id", "id": "4242" },
             "trust": { "rule": "rpc_pool", "quorum": 1, "endpoints": ["https://rpc.added.example"] },
-            "program": "/bin/rutent-evm-reader",
+            "program": dir.join("bin/rutent-evm-reader"),
             "args": [],
         })
         .to_string(),
@@ -491,7 +491,7 @@ fn prepare_that_cannot_write_the_configuration_puts_the_seeds_back() {
             "version": "0.1.0",
             "identity": { "kind": "chain_id", "id": "4242" },
             "trust": { "rule": "rpc_pool", "quorum": 1, "endpoints": ["https://rpc.added.example"] },
-            "program": "/bin/rutent-evm-reader",
+            "program": dir.join("bin/rutent-evm-reader"),
             "args": [],
         })
         .to_string(),
@@ -866,4 +866,119 @@ fn the_reader_host_lists_the_intermediates_the_core_host_accepts() {
     let listed = settings["operator_ca"]["intermediates"].clone();
     assert!(listed.as_array().is_some_and(|l| !l.is_empty()), "{listed}");
     assert_eq!(reader["operator_ca_intermediates"], listed);
+}
+
+/// On a production-profile run, `add-network` runs release binaries alone (the engineer's review of #607): a reader
+/// whose program isn't in the run's release directory, by its path or by where a link in it leads, is refused before
+/// anything is written, and so is any entry while a stand-ins manifest is in the run. A test run's simulated reader,
+/// outside the release directory, is the stand-in its manifest lists (`a_sim_reader_run_is_a_test_profile_run_…`).
+// verifies: NFR-6, REQ-OPS-4
+#[test]
+fn add_network_on_a_production_run_refuses_a_program_outside_the_release() {
+    let dir = made("add-network-release-only", None, None);
+    let run = Run::at(&dir).expect("the run");
+    let programs = stand_in_programs("add-network-release-only");
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    std::os::unix::fs::symlink(programs.join("sim_reader"), dir.join("bin/linked-reader")).unwrap();
+    let entry = dir.join("entry.json");
+    let with = |program: PathBuf| {
+        std::fs::write(
+            &entry,
+            serde_json::json!({
+                "name": "added-reader",
+                "network": "added-net",
+                "version": "0.1.0",
+                "identity": { "kind": "chain_id", "id": "4242" },
+                "trust": { "rule": "rpc_pool", "quorum": 1, "endpoints": ["https://rpc.added.example"] },
+                "program": program,
+                "args": [],
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    let config = std::fs::read(dir.join("reader-host.json")).unwrap();
+    for (program, why) in [
+        (
+            programs.join("sim_reader"),
+            "a stand-in, outside the release",
+        ),
+        (
+            dir.join("bin/../elsewhere/rutent-evm-reader"),
+            "a path that leaves the release",
+        ),
+        (
+            dir.join("bin/linked-reader"),
+            "a link in the release that leads out of it",
+        ),
+        (PathBuf::from("rutent-evm-reader"), "a relative path"),
+    ] {
+        with(program);
+        let refused = rutent_standalone::network_add::prepare(&run, &entry).expect_err(why);
+        assert!(refused.contains("release"), "{why}: {refused}");
+        assert_eq!(
+            std::fs::read(dir.join("reader-host.json")).unwrap(),
+            config,
+            "{why}"
+        );
+    }
+    // A stand-ins manifest in a production-profile run refuses every entry, the release's own included.
+    with(dir.join("bin/rutent-evm-reader"));
+    std::fs::write(
+        dir.join("stand-ins.json"),
+        r#"{"profile":"test","stand_ins":[]}"#,
+    )
+    .unwrap();
+    let refused = rutent_standalone::network_add::prepare(&run, &entry).expect_err("a manifest");
+    assert!(refused.contains("stand-ins manifest"), "{refused}");
+    std::fs::remove_file(dir.join("stand-ins.json")).unwrap();
+    // The release's own reader is taken.
+    assert!(rutent_standalone::network_add::prepare(&run, &entry).is_ok());
+}
+
+/// The sim chain's ingest leaf verifies against the run's root, through the run's intermediate, for the name a
+/// provider's egress dials it by, and for no other (the engineer's review of #607).
+// verifies: DEC-28
+#[test]
+fn the_sim_chains_leaf_verifies_against_the_runs_root_for_its_name_alone() {
+    use rustls::client::danger::ServerCertVerifier as _;
+    use rustls::pki_types::pem::PemObject as _;
+    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+    let programs = stand_in_programs("sim-chain-leaf");
+    let dir = made_with(
+        "sim-chain-leaf",
+        None,
+        Some("/sim"),
+        Some(rutent_standalone::run::SimReader {
+            program: programs.join("sim_reader"),
+            chain_peer: "127.0.0.1:41000".parse().unwrap(),
+        }),
+    );
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from_pem_file(dir.join("ca/root.pem")).expect("the run's root"))
+        .unwrap();
+    let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+        std::sync::Arc::new(roots),
+        std::sync::Arc::new(rustls::crypto::ring::default_provider()),
+    )
+    .build()
+    .unwrap();
+    let chain: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_file_iter(dir.join("certs/sim-chain.pem"))
+            .expect("the leaf's chain")
+            .collect::<Result<_, _>>()
+            .expect("certificates");
+    let (leaf, intermediates) = chain.split_first().expect("a leaf");
+    let verify = |name: &str| {
+        verifier.verify_server_cert(
+            leaf,
+            intermediates,
+            &ServerName::try_from(name.to_owned()).unwrap(),
+            &[],
+            UnixTime::now(),
+        )
+    };
+    assert!(verify(rutent_standalone::make::SIM_CHAIN_HOST).is_ok());
+    assert!(verify("origin.launch-stub.example").is_err());
 }
