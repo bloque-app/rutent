@@ -438,6 +438,8 @@ impl Worker {
         let mut child = match started {
             Ok(child) => child,
             Err(e) => {
+                // To the host's log as it happens, not only to the reader's own buffer.
+                eprintln!("{}", crate::config::did_not_start_line(&self.config, &e));
                 self.log(format!("host: the reader didn't start: {e}"));
                 if own_workdir {
                     let _ = std::fs::remove_dir_all(&workdir);

@@ -1061,3 +1061,49 @@ fn the_configuration_file_refuses_a_pool_whose_quorum_is_not_its_size() {
     assert!(read.0.contains("quorum is its size"), "{read}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// verifies: T-015-04
+#[test]
+fn a_host_configured_with_no_reader_says_so_at_start() {
+    let notes = host_config(Vec::new()).start_notes();
+    assert_eq!(
+        notes,
+        vec!["rutent-reader-host: the configuration names no reader: nothing to start".to_owned()]
+    );
+}
+
+// verifies: T-015-04
+#[test]
+fn a_host_says_each_reader_it_starts_and_warns_of_a_program_that_is_not_there() {
+    let present = rpc_reader("present", &[]);
+    let mut missing = rpc_reader("missing", &[]);
+    missing.program = "/nonexistent/rutent-reader".into();
+    let notes = host_config(vec![present.clone(), missing]).start_notes();
+    let program = present.program.display();
+    assert!(
+        notes.contains(&format!(
+            "rutent-reader-host: reader present will run {program}"
+        )),
+        "{notes:?}"
+    );
+    let warning = notes
+        .iter()
+        .find(|n| n.contains("missing") && n.contains("warning"))
+        .unwrap_or_else(|| panic!("a warning names the reader: {notes:?}"));
+    assert!(warning.contains("/nonexistent/rutent-reader"), "{warning}");
+    assert!(warning.contains("No such file"), "{warning}");
+}
+
+// verifies: T-015-04
+#[test]
+fn a_reader_that_could_not_start_is_logged_with_its_name_program_and_os_error() {
+    let mut reader = rpc_reader("gone", &[]);
+    reader.program = "/nonexistent/rutent-reader".into();
+    let error = std::process::Command::new(&reader.program)
+        .spawn()
+        .unwrap_err();
+    let line = rutent_reader_host::config::did_not_start_line(&reader, &error);
+    assert!(line.contains("reader gone"), "{line}");
+    assert!(line.contains("/nonexistent/rutent-reader"), "{line}");
+    assert!(line.contains("No such file or directory"), "{line}");
+}

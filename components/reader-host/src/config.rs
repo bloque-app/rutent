@@ -339,6 +339,34 @@ impl HostConfig {
         (fit, refused)
     }
 
+    /// The lines the host says at start-up, for the operator's log: one for each reader, naming it and the program it
+    /// will run, a warning for each program that isn't there or can't be run, and one line where the configuration
+    /// names no reader. Names and paths only.
+    pub fn start_notes(&self) -> Vec<String> {
+        if self.readers.is_empty() {
+            return vec![
+                "rutent-reader-host: the configuration names no reader: nothing to start"
+                    .to_owned(),
+            ];
+        }
+        let mut notes = Vec::new();
+        for reader in &self.readers {
+            notes.push(format!(
+                "rutent-reader-host: reader {} will run {}",
+                reader.name,
+                reader.program.display()
+            ));
+            if let Err(e) = runnable(&reader.program) {
+                notes.push(format!(
+                    "rutent-reader-host: warning: reader {}: its program {} can't be run: {e}",
+                    reader.name,
+                    reader.program.display()
+                ));
+            }
+        }
+        notes
+    }
+
     /// Checks what JSON can't: each reader named once, its identity paired with its trust rule, a light-client rule
     /// exactly for a light client, and bounds above zero.
     pub fn check(&self) -> Result<(), ConfigError> {
@@ -431,4 +459,27 @@ impl HostConfig {
         }
         Ok(())
     }
+}
+
+/// Whether `program` is a file the host could execute.
+fn runnable(program: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::metadata(program)?;
+    if !meta.is_file() {
+        return Err(std::io::Error::other("not a file"));
+    }
+    if meta.permissions().mode() & 0o111 == 0 {
+        return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    }
+    Ok(())
+}
+
+/// The line the host logs, when it happens, for a reader whose process didn't start: the reader, its program and the
+/// OS error.
+pub fn did_not_start_line(reader: &ReaderConfig, error: &std::io::Error) -> String {
+    format!(
+        "rutent-reader-host: reader {} didn't start: its program {}: {error}",
+        reader.name,
+        reader.program.display()
+    )
 }
