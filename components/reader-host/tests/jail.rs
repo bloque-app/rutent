@@ -44,15 +44,12 @@ fn kreivo_reader_binary_is_held_to_its_light_client_jail_and_reads_only_after_it
     panic!("Linux only: an ignored test run by hand off Linux must not pass");
 }
 
+// The host's own confinement check, under the host's AppArmor profile (`deployment/apparmor/rutent`). It needs that
+// profile, so it is ignored in a plain run: the job `under-profile` of `.github/workflows/jail-probes.yml` runs it
+// with `--ignored` under `aa-exec -p rutent-reader-host`.
 // verifies: REQ-MDL-11
-// The host's own confinement check, under the host's AppArmor profile (`deployment/apparmor/rutent`): the job
-// `under-profile` of `.github/workflows/jail-probes.yml` runs it under `aa-exec -p rutent-reader-host`, and the job
-// `jail-probes` skips it, for it needs that profile.
 #[test]
-#[cfg_attr(
-    not(target_os = "linux"),
-    ignore = "the reader's jail is Linux's: the jail-probe job runs this"
-)]
+#[ignore = "needs the reader host's AppArmor profile: the under-profile job runs it, with --ignored"]
 fn reader_host_check_passes_under_its_profile() {
     #[cfg(target_os = "linux")]
     linux::check_passes_under_the_hosts_profile();

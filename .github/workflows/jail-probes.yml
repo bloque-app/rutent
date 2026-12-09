@@ -77,8 +77,8 @@ jobs:
           cargo build --locked --manifest-path readers/kreivo/Cargo.toml --bin rutent-reader-kreivo
           export RUTENT_KREIVO_READER="$GITHUB_WORKSPACE/readers/kreivo/target/debug/rutent-reader-kreivo"
           test -x "$RUTENT_KREIVO_READER"
-          cargo test --locked -p rutent-reader-host --test jail -- --test-threads=1 --show-output \
-            --skip under_its_profile 2>&1 | tee "$RUNNER_TEMP/reader-host-jail.txt"
+          cargo test --locked -p rutent-reader-host --test jail -- --test-threads=1 --show-output 2>&1 \
+            | tee "$RUNNER_TEMP/reader-host-jail.txt"
           grep -qx 'test reader_process_has_no_network_route_but_the_reader_host ... ok' "$RUNNER_TEMP/reader-host-jail.txt"
           grep -qx 'test reader_that_skips_its_own_memory_limit_is_refused_by_the_hosts_check ... ok' "$RUNNER_TEMP/reader-host-jail.txt"
           grep -qx 'test kreivo_reader_binary_is_held_to_its_light_client_jail_and_reads_only_after_it ... ok' "$RUNNER_TEMP/reader-host-jail.txt"
@@ -196,7 +196,7 @@ jobs:
           # not only the test's verdict, is what the check needs gone).
           denied() { sudo dmesg | grep -c 'apparmor="DENIED"' || true; }
           before=$(denied)
-          aa-exec -p rutent-reader-host -- "$(cat "$RUNNER_TEMP/reader-host-jail-exe")" --test-threads=1 --nocapture \
+          aa-exec -p rutent-reader-host -- "$(cat "$RUNNER_TEMP/reader-host-jail-exe")" --test-threads=1 --nocapture --ignored \
             reader_host_check_passes_under_its_profile 2>&1 | tee "$RUNNER_TEMP/reader-host-check.txt"
           after=$(denied)
           echo "apparmor DENIED lines in the kernel log: before $before, after $after"
