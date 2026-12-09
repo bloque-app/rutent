@@ -150,6 +150,13 @@ fn make_without_the_test_list_writes_no_invalid_endpoint() {
     holding.sort();
     assert_eq!(holding, ["networks.json", "reader-host.json"]);
     assert!(listed.join("secrets/reader-seeds.json").exists());
+    // A run made from the test list is a test run, so its reader host is told: a production host refuses a chain with no
+    // confirmation floor, and the test list's chain has none. A production list's run names no profile (the default).
+    let host_of = |dir: &PathBuf| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(dir.join("reader-host.json")).unwrap()).unwrap()
+    };
+    assert_eq!(host_of(&listed)["profile"], "test");
+    assert!(host_of(&plain).get("profile").is_none());
     let _ = std::fs::remove_dir_all(plain);
     let _ = std::fs::remove_dir_all(listed);
 }
@@ -1040,6 +1047,10 @@ fn make_refuses_a_production_evm_network_without_confirmations() {
     let host: Value =
         serde_json::from_slice(&std::fs::read(dir.join("reader-host.json")).expect("the file"))
             .expect("JSON");
+    assert!(
+        host.get("profile").is_none(),
+        "a production list's host runs as production"
+    );
     let args = |name: &str| {
         host["readers"]
             .as_array()
