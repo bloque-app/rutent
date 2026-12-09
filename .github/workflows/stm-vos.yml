@@ -165,6 +165,13 @@ jobs:
           set -o pipefail
           $PROGRAM/test.sh "$BUILD" --test retry 2>&1 | tee "$OUT/retry-tests.txt"
 
+      # STM-APPARMOR: the platform facts serve and the host check assert, read with no subprocess (the release's
+      # AppArmor profile lets them exec only the release's own binaries), and the library's own tests.
+      - name: The platform facts, read with no program to run
+        run: |
+          set -o pipefail
+          $PROGRAM/test.sh "$BUILD" --lib --test platform 2>&1 | tee "$OUT/platform-tests.txt"
+
       - name: The suite on one node and on three, and the leader killed mid-submit
         run: |
           set -o pipefail

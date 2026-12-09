@@ -20,7 +20,8 @@ fn main() {
     match facts.assert_jit() {
         Ok(()) => println!(
             "node {node}: the host passes: {}, kernel {}",
-            facts.os, facts.kernel
+            rutent_stm_vos::platform::shown(&facts.os),
+            rutent_stm_vos::platform::shown(&facts.kernel)
         ),
         Err(why) => {
             eprintln!("node {node}: the host fails: {why}");
