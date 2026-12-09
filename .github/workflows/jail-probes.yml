@@ -192,8 +192,18 @@ jobs:
           test -x "$(cat "$RUNNER_TEMP/reader-host-jail-exe")"
           test -x "$GITHUB_WORKSPACE/target/debug/examples/standin_reader"
           export RUTENT_STANDIN_READER="$GITHUB_WORKSPACE/target/debug/examples/standin_reader"
+          # AppArmor's refusals reach the kernel log: the run adds none (the profile's own `capable sys_ptrace` denial,
+          # not only the test's verdict, is what the check needs gone).
+          denied() { sudo dmesg | grep -c 'apparmor="DENIED"' || true; }
+          before=$(denied)
           aa-exec -p rutent-reader-host -- "$(cat "$RUNNER_TEMP/reader-host-jail-exe")" --test-threads=1 --nocapture \
             reader_host_check_passes_under_its_profile 2>&1 | tee "$RUNNER_TEMP/reader-host-check.txt"
+          after=$(denied)
+          echo "apparmor DENIED lines in the kernel log: before $before, after $after"
+          if [ "$after" != "$before" ]; then
+            sudo dmesg | grep 'apparmor="DENIED"' | tail -n "$((after - before))"
+            exit 1
+          fi
           grep -q '^test reader_host_check_passes_under_its_profile \.\.\.' "$RUNNER_TEMP/reader-host-check.txt"
           grep -q 'reader-host: check under .*: None$' "$RUNNER_TEMP/reader-host-check.txt"
           grep -q 'reader-host: readlink /proc/1/ns/net: Err(.*Permission denied' "$RUNNER_TEMP/reader-host-check.txt"
