@@ -75,6 +75,22 @@ impl Host {
     /// Starts every reader `config` names, each refusing until its start-up checks pass.
     pub fn start(config: HostConfig, services: Services) -> Result<Self, ConfigError> {
         config.check()?;
+        // The addresses the egress lets past its special-purpose refusal are exactly those the test profile maps, and
+        // none under production, whoever built the network (the engineer's review of #607): the guarantee lives here,
+        // beside the egress, and not only in `main`.
+        let mapped: std::collections::BTreeSet<_> =
+            services.network.mapped.iter().copied().collect();
+        let maps: std::collections::BTreeSet<_> =
+            if config.profile == rutent_prov::profile::Profile::Test {
+                config.sim_dial.iter().map(|d| d.address).collect()
+            } else {
+                Default::default()
+            };
+        if mapped != maps {
+            return Err(ConfigError(format!(
+                "the network's mapped addresses {mapped:?} aren't exactly those the host's profile maps {maps:?}"
+            )));
+        }
         let mut readers = BTreeMap::new();
         let mut workers = Vec::new();
         let (fit, refused) = config.fitting();

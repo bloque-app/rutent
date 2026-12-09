@@ -315,6 +315,7 @@ jobs:
       # the other apart (REQ-PRT-1).
       - name: The deployments, made and up
         run: |
+          set -o pipefail
           echo $$ | sudo tee "$CGROUP_ROOT/ci/cgroup.procs" > /dev/null
           standalone=deployment/target/release/rutent-standalone
           make() {
