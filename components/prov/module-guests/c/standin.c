@@ -155,6 +155,9 @@ static bool load(program *p) {
                 *s = mk(SECRET, eq(W[1], "sandboxed"), W[2], W[3], 0, 0, 0);
             } else if (count == 3 && eq(W[0], "state")) {
                 *s = mk(STATE, eq(W[1], "sandboxed"), W[2], 0, 0, 0, 0);
+            } else if (count == 2 && eq(W[0], "state")) {
+                /* A `state` line with no key reads the empty key, which the platform refuses. */
+                *s = mk(STATE, eq(W[1], "sandboxed"), "", 0, 0, 0, 0);
             } else if (count == 5 && eq(W[0], "call")) {
                 *s = mk(CALL, false, W[1], W[2], W[3], W[4], to_long(W[4]));
             } else if (count == 5 && eq(W[0], "tell")) {

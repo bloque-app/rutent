@@ -218,6 +218,11 @@ fn program() -> Option<Program> {
                 sandboxed: part(p),
                 key: (*k).to_owned(),
             }),
+            // A `state` line with no key reads the empty key, which the platform refuses.
+            ["state", p] => program.steps.push(Step::State {
+                sandboxed: part(p),
+                key: String::new(),
+            }),
             ["call", o, s, h, port] => program.steps.push(Step::Call {
                 operation: (*o).to_owned(),
                 scheme: (*s).to_owned(),
