@@ -22,9 +22,21 @@ fn the_platform_facts_read_with_no_program_to_run() {
         assert!(facts.kernel_version().is_some(), "the kernel read {kernel}");
     } else if cfg!(target_os = "macos") {
         assert!(os.contains("\"Darwin "), "the OS read {os}");
-        assert!(kernel.chars().any(|c| c.is_ascii_digit()), "the kernel read {kernel}");
+        assert!(
+            kernel.chars().any(|c| c.is_ascii_digit()),
+            "the kernel read {kernel}"
+        );
     }
-    let (cpu, memory) = (format!("{:?}", facts.cpu), format!("{:?}", facts.memory_mib));
-    assert!(cpu != "\"\"" && !cpu.contains("Err(\"\")"), "the CPU read {cpu}");
-    assert!(memory != "0" && !memory.starts_with("Ok(0)"), "the memory read {memory}");
+    let (cpu, memory) = (
+        format!("{:?}", facts.cpu),
+        format!("{:?}", facts.memory_mib),
+    );
+    assert!(
+        cpu != "\"\"" && !cpu.contains("Err(\"\")"),
+        "the CPU read {cpu}"
+    );
+    assert!(
+        memory != "0" && !memory.starts_with("Ok(0)"),
+        "the memory read {memory}"
+    );
 }
