@@ -5,7 +5,9 @@
 #
 # - Each host's own profile is enforcing and has no `userns` rule, so the host itself can't make a user namespace.
 #   It may read and write files, use the network and signal its children, and execute only the release's binaries,
-#   with `unshare` executed under the child profile `jail` alone (`Cx`).
+#   with `unshare` executed under the child profile `jail` alone (`Cx`). The reader host also has `capability
+#   sys_ptrace` and may read its own jail's processes (`ptrace (read) peer=rutent-reader-host//jail`): its check of a
+#   reader reads the reader's `/proc/<pid>/ns/net`.
 # - `jail` has `userns`, and what the jail does inside its own namespaces before its program runs: the
 #   capabilities it holds there, its private mounts and its pivot to an empty root. It executes the jailed
 #   programs alone (`@{rutent_jailed}`, `@{rutent_readers}`), under itself (`ix`); anything else is refused.
@@ -66,7 +68,13 @@ profile rutent-reader-host @{rutent_bin}/rutent-reader-host {
   network,
   signal,
   unix,
-  ptrace (read),
+  # The host's confinement check reads each reader's /proc/<pid>/ns/net, which the kernel guards with CAP_SYS_PTRACE
+  # (`ptrace_may_access`, PTRACE_MODE_READ_FSCREDS). An AppArmor rule creates no capability: it only lets the host
+  # use one it has. The reader host's unit has an empty capability bounding set and holds none, so the kernel grants
+  # CAP_SYS_PTRACE only in user namespaces the host's own uid owns, i.e. its readers' jails. This rule grants nothing
+  # in the host's own namespace. It depends on the unit's empty bounding set.
+  capability sys_ptrace,
+  ptrace (read) peer=rutent-reader-host//jail,
 
   /** rwlkm,
 
@@ -83,6 +91,9 @@ profile rutent-reader-host @{rutent_bin}/rutent-reader-host {
     network,
     signal,
     unix,
+
+    # The host's check reads the reader's namespaces (see `capability sys_ptrace` above).
+    ptrace (readby) peer=rutent-reader-host,
 
     /** rwlkm,
     /usr/bin/unshare mr,
