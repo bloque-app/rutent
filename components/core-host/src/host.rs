@@ -247,6 +247,8 @@ pub struct CoreHost {
     pub(crate) opened: Opened,
     pub(crate) catalogue: Catalogue,
     pub(crate) intake: Intake,
+    /// The told stream's index from an order to its inputs in the log (`INTAKE-INDEX`): `told` is polled, so it never walks the log.
+    pub(crate) told_inputs: RefCell<rutent_core_orch::intake::ToldInputs>,
     /// The providers' state journal, where the settings name one (`T-031-11`): the takeover command's.
     pub(crate) state: Option<crate::state_journal::StateHandle>,
     pub(crate) arrivals: Arrivals,
@@ -598,6 +600,7 @@ impl CoreHost {
             opened,
             catalogue,
             intake: Intake::new(),
+            told_inputs: RefCell::default(),
             state,
             arrivals: Arrivals::new(),
             segments: Segments::new(),

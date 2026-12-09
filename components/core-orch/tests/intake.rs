@@ -1849,7 +1849,11 @@ fn the_told_standing_reads_an_orders_own_inputs_through_an_index_not_the_whole_l
     }
     let before = index.visited();
     index.catch_up(&history);
-    assert_eq!(index.visited(), before + 500, "each new entry is looked at once");
+    assert_eq!(
+        index.visited(),
+        before + 500,
+        "each new entry is looked at once"
+    );
     let before = index.visited();
     for _ in 0..50 {
         let told = rutent_core_orch::intake::standing_indexed(
@@ -1861,7 +1865,20 @@ fn the_told_standing_reads_an_orders_own_inputs_through_an_index_not_the_whole_l
         assert!(told.is_some());
         index.catch_up(&history);
     }
-    assert_eq!(index.visited(), before, "50 polls of `told` looked at no entry of the log");
-    assert_eq!(index.of(&order, &history).count(), 2, "the order's start and its settlement");
-    assert_eq!(index.of(&Id::new("another-order").unwrap(), &history).count(), 500);
+    assert_eq!(
+        index.visited(),
+        before,
+        "50 polls of `told` looked at no entry of the log"
+    );
+    assert_eq!(
+        index.of(&order, &history).count(),
+        2,
+        "the order's start and its settlement"
+    );
+    assert_eq!(
+        index
+            .of(&Id::new("another-order").unwrap(), &history)
+            .count(),
+        500
+    );
 }

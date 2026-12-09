@@ -64,7 +64,7 @@ mod standing;
 mod started;
 
 pub use hold::HOLD_SECONDS;
-pub use standing::standing;
+pub use standing::{ToldInputs, standing, standing_indexed};
 pub use started::{
     Begun, Placed, Started, accepted_authorisation, held_record, kept_bytes, start_in, started_on,
 };

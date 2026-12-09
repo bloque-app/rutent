@@ -167,7 +167,11 @@ impl CoreHost {
     /// Where an accepted order stands at its end, from the log and the state Core follows it in (`T-030-15b`).
     pub(crate) fn standing(&self, order: &Id) -> Option<Status> {
         let state = self.segments.order(order)?.state;
-        rutent_core_orch::intake::standing(order, state, self.log.borrow().entries())
+        let log = self.log.borrow();
+        let history = log.entries();
+        let mut index = self.told_inputs.borrow_mut();
+        index.catch_up(history);
+        rutent_core_orch::intake::standing_indexed(order, state, &index, history)
     }
 
     /// Answers intake's `call` with `body`, by `caller`, a customer's actor the transport authenticated.
