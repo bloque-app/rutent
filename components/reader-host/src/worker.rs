@@ -1006,6 +1006,7 @@ mod tests {
             resolver: Arc::new(Nowhere),
             connector: Arc::new(Nowhere),
             dialer: Arc::new(Nowhere),
+            mapped: Vec::new(),
         };
         let egress =
             ReaderEgress::new(config.clone(), network, Arc::new(MemoryRecords::new())).unwrap();
@@ -1113,6 +1114,7 @@ mod tests {
             resolver: Arc::new(Nowhere),
             connector: Arc::new(Nowhere),
             dialer: Arc::new(Nowhere),
+            mapped: Vec::new(),
         };
         let egress =
             ReaderEgress::new(config.clone(), network, Arc::new(MemoryRecords::new())).unwrap();

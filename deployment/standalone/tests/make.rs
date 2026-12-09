@@ -25,6 +25,20 @@ fn files(dir: &Path) -> Vec<(PathBuf, String)> {
     found
 }
 
+/// A directory holding stand-ins for `rutent-scenarios`' two examples, `sim_reader` and `sim_chain`, side by side, as a
+/// build of both leaves them: what `make --sim-reader` hashes.
+fn stand_in_programs(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "rutent-standalone-stand-ins-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the directory");
+    std::fs::write(dir.join("sim_reader"), b"the simulated reader").expect("sim_reader");
+    std::fs::write(dir.join("sim_chain"), b"the sim chain").expect("sim_chain");
+    dir
+}
+
 /// A run made in a fresh directory, listing T-031-03's EVM reader or not.
 fn made(name: &str, cgroup: Option<&str>, sim: Option<&str>) -> PathBuf {
     made_with(name, cgroup, sim, None)
@@ -642,15 +656,16 @@ fn the_harness_hands_the_checker_the_log_copy_the_public_key_and_the_schedule() 
 }
 
 /// A run made with `--sim-reader` and `--sim-chain` is a test run: the reader host's configuration says `test` and maps
-/// the one TEST-NET-3 address the simulated network's peer is named by to the sim chain's, exactly, the reader is the
-/// simulated reader in light-client mode under a rule that names that port, and the harness's file holds the listing
-/// Core is asked for. A run made without them is a production-profile run: no profile, no mapped address, no
+/// the one TEST-NET-3 address the simulated network's peer is named by to the sim chain's, exactly; the simulated
+/// reader, in light-client mode under a rule that names that port, is written as an entry `add-network` adds after
+/// `up` (`PROV-ADMIT` (3)), not configured at make. A run made without them is a production-profile run: no profile, no mapped address, no
 /// TEST-NET-3 address and no simulated reader anywhere in it (`T-030-02`, the engineer's ruling of 2026-12-07).
 // verifies: DEC-28, NFR-6
 #[test]
 fn a_sim_reader_run_is_a_test_profile_run_and_a_plain_run_maps_nothing() {
+    let programs = stand_in_programs("with-sim-reader");
     let sim = rutent_standalone::run::SimReader {
-        program: PathBuf::from("/bin/sim_reader"),
+        program: programs.join("sim_reader"),
         chain_peer: "127.0.0.1:41000".parse().unwrap(),
     };
     let test = made_with("with-sim-reader", None, Some("/sim"), Some(sim));
@@ -661,22 +676,48 @@ fn a_sim_reader_run_is_a_test_profile_run_and_a_plain_run_maps_nothing() {
         host["sim_dial"],
         serde_json::json!([{ "address": "203.0.113.7:30333", "to": "127.0.0.1:41000" }])
     );
-    let reader = &host["readers"][0];
-    assert_eq!(reader["name"], "sim-reader");
-    assert_eq!(reader["network"], "sim-reserve-a-bank");
+    // The simulated reader isn't configured at make: the run writes its entry for `add-network` after `up` (`PROV-ADMIT`
+    // (3)), as any network added after the first start is, and holds no seed or listing for it yet.
+    assert_eq!(host["readers"], serde_json::json!([]), "no reader at make");
+    let entry: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(test.join("sim-reader.json")).expect("the sim reader's entry"),
+    )
+    .unwrap();
+    assert_eq!(entry["name"], "sim-reader");
+    assert_eq!(entry["network"], "sim-reserve-a-bank");
     assert_eq!(
-        reader["args"],
+        entry["args"],
         serde_json::json!(["light-client", "--peer", "203.0.113.7:p2p:30333"])
     );
     assert_eq!(
-        reader["light_client"]["ports"],
+        entry["light_client"]["ports"],
         serde_json::json!([{ "protocol": "p2p", "port": 30333 }])
+    );
+    assert!(
+        entry.get("statement_key").is_none(),
+        "add-network makes the key"
+    );
+    assert!(
+        !std::fs::read_to_string(test.join("secrets/reader-seeds.json"))
+            .unwrap_or_default()
+            .contains("sim-reader"),
+        "no seed for it before add-network"
     );
     let harness: serde_json::Value =
         serde_json::from_slice(&std::fs::read(test.join("harness.json")).unwrap()).unwrap();
+    assert!(harness.get("sim_reader_listing").is_none());
+    // add-network's files step takes the entry as it is, and lists the simulated network under its genesis hash, read
+    // by a light client.
+    let run = Run::at(&test).expect("the run");
+    let (listing, name, _seed) =
+        rutent_standalone::network_add::prepare(&run, &test.join("sim-reader.json"))
+            .expect("prepared");
+    assert_eq!(name, "sim-reader");
+    assert_eq!(listing["network"], "sim-reserve-a-bank");
+    assert_eq!(listing["listing"]["identity"]["kind"], "genesis_hash");
     assert_eq!(
-        harness["sim_reader_listing"]["network"],
-        "sim-reserve-a-bank"
+        listing["listing"]["trust"],
+        serde_json::json!({ "rule": "light_client" })
     );
     // The sim chain is a process of the run, started after the key store; the reader's own program has it beside it,
     // and its ingest is the next port up from its peer.
@@ -690,11 +731,35 @@ fn a_sim_reader_run_is_a_test_profile_run_and_a_plain_run_maps_nothing() {
     };
     assert_eq!(sim.chain_program(), PathBuf::from("/bin/sim_chain"));
     assert_eq!(sim.chain_ingest(), "127.0.0.1:41001".parse().unwrap());
+    // The two stand-ins the run runs that aren't release binaries, by the process each runs under, at the path it was
+    // found at and with the SHA-256 of the bytes make read (the engineer's ruling of 2026-12-08): the sim chain, and the
+    // simulated reader, a child of the reader host. Nothing else.
+    let stand_ins: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(test.join("stand-ins.json")).expect("stand-ins.json"),
+    )
+    .unwrap();
+    let at = |file: &str| std::fs::canonicalize(programs.join(file)).unwrap();
+    assert_eq!(
+        stand_ins,
+        serde_json::json!({
+            "profile": "test",
+            "stand_ins": [
+                { "process": "sim-chain", "path": at("sim_chain"),
+                  "sha256": rutent_standalone::util::sha256(b"the sim chain") },
+                { "process": "reader-host", "path": at("sim_reader"),
+                  "sha256": rutent_standalone::util::sha256(b"the simulated reader") },
+            ],
+        })
+    );
+    // The sim chain's ingest speaks TLS on a leaf of the run's own, as a provider's egress calls it.
+    for file in ["certs/sim-chain.pem", "secrets/sim-chain.key.pem"] {
+        assert!(test.join(file).is_file(), "{file}");
+    }
     assert!(
         std::fs::read_to_string(test.join("secrets/reader-seeds.json"))
             .unwrap()
             .contains("sim-reader"),
-        "its statement key's seed is under the run's secrets"
+        "after add-network's files step, its statement key's seed is under the run's secrets"
     );
 
     let plain = made("plain-test-run", None, Some("/sim"));
@@ -717,6 +782,73 @@ fn a_sim_reader_run_is_a_test_profile_run_and_a_plain_run_maps_nothing() {
         serde_json::json!(["key-store", "core-host", "reader-host"]),
         "a run made without --sim-reader has no sim chain"
     );
+    assert!(
+        !plain.join("stand-ins.json").exists(),
+        "a production-profile run has no stand-ins manifest"
+    );
+}
+
+/// `make --sim-reader` writes the stand-ins manifest from the files it hashes, so a stand-in that isn't built stops it:
+/// it names the program, and no manifest is written by hand in its place.
+// verifies: NFR-6
+#[test]
+fn a_sim_reader_run_whose_sim_chain_is_not_built_is_not_made() {
+    let programs = stand_in_programs("chain-not-built");
+    std::fs::remove_file(programs.join("sim_chain")).unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "rutent-standalone-make-chain-not-built-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let run = Run::at(&dir).expect("the run");
+    let err = make(
+        &run,
+        &Plan {
+            name: "rutent-standalone".to_owned(),
+            bin: dir.join("bin"),
+            state_machine: StateMachine::PurposeBuilt,
+            ports: Ports {
+                transport: 18_440,
+                reader: 18_441,
+                key_store: 18_442,
+            },
+            key_store_image: "key-store:0@sha256:00".to_owned(),
+            key_store_container: "rutent-standalone-key-store-test".to_owned(),
+            networks: None,
+            networks_overlay: None,
+            cgroup: None,
+            sim_guests: Some(PathBuf::from("/sim")),
+            sim_reader: Some(rutent_standalone::run::SimReader {
+                program: programs.join("sim_reader"),
+                chain_peer: "127.0.0.1:41000".parse().unwrap(),
+            }),
+        },
+    )
+    .expect_err("a stand-in that isn't built");
+    assert!(err.contains("sim_chain"), "{err}");
+    assert!(!dir.join("stand-ins.json").exists());
+}
+
+/// A production-profile run refuses any stand-ins manifest (the engineer's ruling of 2026-12-08): with one planted in
+/// it, `up` and `start` start nothing and say why, before they reach any process.
+// verifies: NFR-6
+#[test]
+fn a_production_profile_run_refuses_any_stand_ins_manifest() {
+    let plain = made("production-with-stand-ins", None, None);
+    std::fs::write(
+        plain.join("stand-ins.json"),
+        r#"{"profile":"test","stand_ins":[]}"#,
+    )
+    .unwrap();
+    let run = Run::at(&plain).expect("the run");
+    for refused in [
+        rutent_standalone::up(&run),
+        rutent_standalone::start(&run, "core-host"),
+        rutent_standalone::start(&run, "key-store"),
+    ] {
+        let err = refused.expect_err("refused");
+        assert!(err.contains("stand-ins manifest"), "{err}");
+    }
 }
 
 /// The reader host lists the same intermediates as the core host (`T-030-23`, `m4-operator-ca`): its configuration names

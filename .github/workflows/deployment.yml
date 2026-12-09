@@ -256,9 +256,14 @@ jobs:
         run: |
           cargo build --release --locked -p rutent-core-host -p rutent-reader-host -p rutent-prov --bins
           cargo build --release --locked -p rutent-core-audit --bin audit-check
+          # PROV-ADMIT (3): the test deployment's two stand-ins, built side by side, which `make --sim-reader` hashes into
+          # the run's stand-ins manifest: the sim chain, and the simulated reader the reader host starts.
+          cargo build --release --locked -p rutent-scenarios --example sim_reader --example sim_chain
 
       # The manifest the test `deployments_processes_start_from_the_release_binaries_alone` holds every running
-      # process to: each release binary the deployment may run, by its absolute path, and its SHA-256.
+      # process to: each release binary the deployment may run, by its absolute path, and its SHA-256. With them, the
+      # host's util-linux `unshare`, the reader host's jail launcher, which every reader runs under on a production host
+      # too (`components/reader-host/src/jail.rs`): the test deployment runs a reader since PROV-ADMIT (3).
       - name: The release manifest
         run: |
           sha256sum \
@@ -272,6 +277,7 @@ jobs:
             "$(realpath "$BUILD/client-target/release/rutent-stm-vos-serve")" \
             "$(realpath "$BUILD/client-target/release/rutent-stm-vos-host-check")" \
             "$(realpath "$BUILD/bin/vos")" \
+            "$(realpath "$(command -v unshare)")" \
             | tee "$MANIFEST"
 
       - name: Format and lint, the deployment's workspace
@@ -323,7 +329,8 @@ jobs:
               "${@:4}"
           }
           make "$RUN" rutent-test 18440 --cgroup "$CGROUP_ROOT/test" \
-            --sim-guests "$SIM_GUESTS"
+            --sim-guests "$SIM_GUESTS" \
+            --sim-reader "$GITHUB_WORKSPACE/target/release/examples/sim_reader" --sim-chain 127.0.0.1:18470
           make "$RUN_PRODUCTION" rutent-production 18540 --cgroup "$CGROUP_ROOT/production"
           "$standalone" identity "$RUN" > "$RUNNER_TEMP/identity-test.json"
           "$standalone" identity "$RUN_PRODUCTION" > "$RUNNER_TEMP/identity-production.json"
@@ -331,6 +338,9 @@ jobs:
           "$standalone" hold-apart "$RUN_PRODUCTION" "$RUNNER_TEMP/identity-test.json"
           "$standalone" up "$RUN"
           "$standalone" up "$RUN_PRODUCTION"
+          # PROV-ADMIT (3): the simulated network's reader, added to the running test deployment as any network added
+          # after the first start is, from the entry its make wrote.
+          "$standalone" add-network "$RUN" "$RUN/sim-reader.json" | tee "$OUT/sim-reader-added.json"
           # T-030-11: a third deployment, made from the network list (`--networks`), which lists its networks at its first
           # start by a decided `list_public_network`. The purpose-built state machine, since the list is what it shows, and
           # ports of its own. No other test lists by hand on it.

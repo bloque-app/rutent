@@ -574,6 +574,7 @@ impl Readers {
                     resolver: Arc::new(SimResolver(endpoints.clone())),
                     connector: connector.clone(),
                     dialer: dialer.clone(),
+                    mapped: Vec::new(),
                 },
                 records: records.clone(),
             },

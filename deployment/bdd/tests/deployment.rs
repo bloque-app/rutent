@@ -60,15 +60,56 @@ fn executable(pid: u32) -> Option<(PathBuf, Vec<u8>)> {
     }
 }
 
+/// The stand-ins a run may run besides the release binaries, each one's SHA-256 by the process it runs under and its
+/// path, from the manifest `make --sim-reader` wrote from the files it hashed (`RUN/stand-ins.json`; the engineer's
+/// ruling of 2026-12-08); none on a run without one. A run that holds one must be a test-profile run.
+fn stand_ins(deployment: &Deployment) -> BTreeMap<(String, PathBuf), String> {
+    let Ok(bytes) = std::fs::read(deployment.run().join("stand-ins.json")) else {
+        return BTreeMap::new();
+    };
+    let profile: Value = serde_json::from_slice(
+        &std::fs::read(deployment.run().join("reader-host.json")).expect("reader-host.json"),
+    )
+    .expect("JSON");
+    assert_eq!(
+        profile["profile"], "test",
+        "a production-profile run holds a stand-ins manifest"
+    );
+    let manifest: Value = serde_json::from_slice(&bytes).expect("stand-ins.json is JSON");
+    assert_eq!(manifest["profile"], "test", "{manifest}");
+    manifest["stand_ins"]
+        .as_array()
+        .expect("its stand-ins")
+        .iter()
+        .map(|s| {
+            let text = |key: &str| s[key].as_str().expect("a field").to_owned();
+            (
+                (text("process"), PathBuf::from(text("path"))),
+                text("sha256"),
+            )
+        })
+        .collect()
+}
+
 /// Every process the deployment runs is a release binary: each live process of each process group the supervisor
 /// started, the core host's state machine and its nodes included, runs an executable that the release manifest lists,
-/// with the digest written when it was built. The core host and the reader host each lead their own group. The key
-/// store is a development container that stands for the deployment's, and is no process of the supervisor's.
+/// with the digest written when it was built (the host's `unshare`, the reader host's jail launcher, with them). The core
+/// host and the reader host each lead their own group. The key
+/// store is a development container that stands for the deployment's, and is no process of the supervisor's. On a
+/// test-profile run, a stand-in its manifest lists under that process, at that path and with those bytes, is the one
+/// other thing it may run (the sim chain, and the simulated reader under the reader host); the production deployment
+/// beside it holds no stand-ins manifest.
 // verifies: REQ-OPS-4
 #[test]
 fn deployments_processes_start_from_the_release_binaries_alone() {
     let deployment = Deployment::from_env();
     deployment.up();
+    let stand_ins = stand_ins(&deployment);
+    let production = Deployment::other_from_env();
+    assert!(
+        !production.run().join("stand-ins.json").exists(),
+        "the production deployment holds a stand-ins manifest"
+    );
     assert!(
         std::path::Path::new("/proc/self/exe").exists(),
         "this test reads each process's executable through /proc, which only Linux gives"
@@ -92,12 +133,15 @@ fn deployments_processes_start_from_the_release_binaries_alone() {
             .trim_end_matches(" (deleted)")
             .to_owned();
         let path = PathBuf::from(path);
-        let built = release.get(&path).unwrap_or_else(|| {
-            panic!(
-                "{name}'s process {pid} runs {}, which the release manifest doesn't list",
-                path.display()
-            )
-        });
+        let built = release
+            .get(&path)
+            .or_else(|| stand_ins.get(&(name.clone(), path.clone())))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{name}'s process {pid} runs {}, which neither the release manifest nor the run's stand-ins list",
+                    path.display()
+                )
+            });
         assert_eq!(
             &sha256(&bytes),
             built,
