@@ -299,6 +299,14 @@ impl List {
                     if network.confirmations == Some(0) {
                         return refuse(at("an RPC pool's confirmations are at least one"));
                     }
+                    // The EVM reader exits 2 without `--confirmations`, which `make` builds from this value: a production
+                    // list names one for each pool, so no production reader starts and restarts for ever. A test list may
+                    // leave it to the reader's own default.
+                    if self.deployment == "production" && network.confirmations.is_none() {
+                        return refuse(at(
+                            "a production RPC pool names its confirmations: its reader exits without them",
+                        ));
+                    }
                 }
             }
         }
@@ -682,8 +690,57 @@ mod tests {
     #[test]
     fn template_values_are_accepted_in_a_production_list_alone() {
         let pool = r#"{"rule":"rpc_pool","quorum":2,"endpoints":["TBD","TBD"]}"#;
-        let text = evm(pool, "").replace("\"137\"", "\"TBD\"");
+        let text = evm(pool, r#","confirmations":20"#).replace("\"137\"", "\"TBD\"");
         assert!(List::parse(&text).is_err(), "a test list holds no TBD");
         assert!(List::parse(&text.replace("\"test\"", "\"production\"")).is_ok());
+    }
+
+    // verifies: REQ-PRT-1
+    #[test]
+    fn a_production_pool_names_its_confirmations_and_the_shipped_list_names_each_chains_depth() {
+        let pool = r#"{"rule":"rpc_pool","quorum":2,"endpoints":["TBD","TBD"]}"#;
+        let production = |extra: &str| evm(pool, extra).replace("\"test\"", "\"production\"");
+        // The reader exits 2 without a depth, so a production RPC pool names one, naming the network when it doesn't.
+        let missing = List::parse(&production("")).unwrap_err().0;
+        assert!(
+            missing.contains("network n") && missing.contains("confirmations"),
+            "{missing}"
+        );
+        let zero = List::parse(&production(r#","confirmations":0"#))
+            .unwrap_err()
+            .0;
+        assert!(zero.contains("network n"), "{zero}");
+        assert!(List::parse(&production(r#","confirmations":1"#)).is_ok());
+        // A test list keeps today's behaviour: the reader's own default applies and the list need not name one.
+        let ok = r#"{"rule":"rpc_pool","quorum":2,"endpoints":["https://a.example","https://b.example"]}"#;
+        assert!(List::parse(&evm(ok, "")).is_ok());
+
+        // The shipped production list: Base at 200 blocks and Polygon at 20 (each about 40 s), and Kreivo deferred.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../networks");
+        let shipped =
+            List::parse(&std::fs::read_to_string(dir.join("production.json")).unwrap()).unwrap();
+        let depth = |name: &str| {
+            shipped
+                .networks
+                .iter()
+                .find(|n| n.network == name)
+                .and_then(|n| n.confirmations)
+        };
+        assert_eq!(depth("evm-a"), Some(200));
+        assert_eq!(depth("evm-b"), Some(20));
+        assert!(shipped.networks.iter().all(|n| n.network != "kreivo"));
+        assert!(
+            shipped
+                .deferred
+                .iter()
+                .any(|d| d.network == "kreivo" && d.reason.contains("deferred"))
+        );
+        // An overlay that leaves a depth out is refused, as any list is.
+        let overlay = r#"{"deployment":"production","networks":[
+            {"network":"evm-a","identity":{"kind":"chain_id","id":"8453"},"reader":{"name":"evm-reader-a","program":"evm-reader","version":"0.1.0"},
+             "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://a.example","https://b.example"]}},
+            {"network":"evm-b","identity":{"kind":"chain_id","id":"137"},"reader":{"name":"evm-reader-b","program":"evm-reader","version":"0.1.0"},
+             "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://c.example","https://d.example"]},"confirmations":20}]}"#;
+        assert!(List::parse(overlay).is_err(), "evm-a names no depth");
     }
 }

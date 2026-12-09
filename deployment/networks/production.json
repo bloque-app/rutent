@@ -2,21 +2,6 @@
   "deployment": "production",
   "networks": [
     {
-      "network": "kreivo",
-      "identity": {
-        "kind": "genesis_hash",
-        "hash": "0xc710a5f16adc17bcd212cff0aedcbf1c1212a043cdc0fb2dcba861efe5305b01"
-      },
-      "reader": {
-        "name": "kreivo-reader",
-        "program": "kreivo-reader",
-        "version": "0.1.0"
-      },
-      "trust": {
-        "rule": "light_client"
-      }
-    },
-    {
       "network": "evm-a",
       "identity": {
         "kind": "chain_id",
@@ -34,7 +19,8 @@
           "TBD",
           "TBD"
         ]
-      }
+      },
+      "confirmations": 200
     },
     {
       "network": "evm-b",
@@ -54,8 +40,14 @@
           "TBD",
           "TBD"
         ]
-      }
+      },
+      "confirmations": 20
     }
   ],
-  "deferred": []
+  "deferred": [
+    {
+      "network": "kreivo",
+      "reason": "Kreivo's reader is deferred past the first release"
+    }
+  ]
 }
