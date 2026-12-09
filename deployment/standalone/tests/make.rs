@@ -150,6 +150,13 @@ fn make_without_the_test_list_writes_no_invalid_endpoint() {
     holding.sort();
     assert_eq!(holding, ["networks.json", "reader-host.json"]);
     assert!(listed.join("secrets/reader-seeds.json").exists());
+    // A run made from the test list is a test run, so its reader host is told: a production host refuses a chain with no
+    // confirmation floor, and the test list's chain has none. A production list's run names no profile (the default).
+    let host_of = |dir: &PathBuf| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(dir.join("reader-host.json")).unwrap()).unwrap()
+    };
+    assert_eq!(host_of(&listed)["profile"], "test");
+    assert!(host_of(&plain).get("profile").is_none());
     let _ = std::fs::remove_dir_all(plain);
     let _ = std::fs::remove_dir_all(listed);
 }
@@ -1006,6 +1013,16 @@ fn make_refuses_a_production_evm_network_without_confirmations() {
         std::fs::write(&path, text).expect("the list");
         path
     };
+    // A list giving Base 5 is refused at `make`, not only when the reader host starts.
+    let shallow = shipped.replace("\"confirmations\": 200", "\"confirmations\": 5");
+    assert_ne!(shallow, shipped);
+    let (dir, made) = make_with_networks("shallow", Some(list("shallow", &shallow)));
+    let refused = made.expect_err("a list giving Base 5");
+    assert!(
+        refused.contains("network evm-a") && refused.contains("floor"),
+        "{refused}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
     let without = shipped.replace(",\n      \"confirmations\": 200", "");
     assert_ne!(without, shipped, "evm-a's depth was removed");
     for (name, text, network) in [
@@ -1030,6 +1047,10 @@ fn make_refuses_a_production_evm_network_without_confirmations() {
     let host: Value =
         serde_json::from_slice(&std::fs::read(dir.join("reader-host.json")).expect("the file"))
             .expect("JSON");
+    assert!(
+        host.get("profile").is_none(),
+        "a production list's host runs as production"
+    );
     let args = |name: &str| {
         host["readers"]
             .as_array()

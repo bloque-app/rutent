@@ -534,6 +534,15 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         // The intermediates the reader host takes Core's certificate through: the core host's own list (`T-030-23`).
         "operator_ca_intermediates": [intermediate.fingerprint()],
     });
+    // A run made from the test list is a test run: its reader host is told, as a sim run's is below, since a production
+    // host refuses a chain with no confirmation floor and the test list's chain has none. A production list's run, and
+    // one made with no list, names no profile (the default is production).
+    if list.as_ref().is_some_and(|l| l.deployment == "test")
+        && host_profile.get("profile").is_none()
+        && let Some(extra) = host_profile.as_object_mut()
+    {
+        extra.insert("profile".to_owned(), json!("test"));
+    }
     // A test run's profile and its one mapped address (`T-030-02`); a production-profile run has neither.
     if let (Some(config), Some(extra)) = (reader_host.as_object_mut(), host_profile.as_object()) {
         config.extend(extra.clone());

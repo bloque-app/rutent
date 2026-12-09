@@ -12,10 +12,7 @@ use rutent_contracts::router_api::{Id, ProtocolVersion, Version};
 use rutent_prov::confine::PROVIDER_ADDRESS_SPACE;
 use serde::{Deserialize, Serialize};
 
-/// The chains whose confirmation depth the host pins a floor for: a chain id, and the fewest blocks an EVM reader
-/// on it may be given. Base (8453) makes a block about every 0.2 s and Polygon (137) about every 2 s, so each floor is
-/// about 40 s. The test deployment's chain is none of these.
-pub const CONFIRMATION_FLOORS: [(&str, u32); 2] = [("8453", 200), ("137", 20)];
+pub use crate::confirmations::CONFIRMATION_FLOORS;
 
 /// What the host runs, and for whom.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -302,7 +299,7 @@ impl HostConfig {
     }
 
     /// Refuses a reader on a chain the host pins a floor for ([`CONFIRMATION_FLOORS`]) whose `--confirmations`
-    /// is missing or below it: a shallow depth would take a reorganisable movement as final. Every reader on
+    /// is missing or below it, and, under the production profile, a reader on a chain with no floor: a shallow depth would take a reorganisable movement as final. Every reader on
     /// such a chain is held to it, whatever its program is called. It runs on the
     /// configuration file the binary reads, as [`HostConfig::check_quorums_are_whole`] does; the tests' rigs run
     /// stand-in programs at these chain ids and hand `Host::start` a configuration of their own.
@@ -311,11 +308,18 @@ impl HostConfig {
             let NetworkIdentity::ChainId { id } = &reader.identity else {
                 continue;
             };
-            let Some(&(_, floor)) = CONFIRMATION_FLOORS.iter().find(|(c, _)| *c == id.as_str())
-            else {
+            let Some(floor) = crate::confirmations::floor_of(id.as_str()) else {
+                // A chain with no floor is refused under the production profile, as `make` refuses it: a configuration
+                // written without `make` can't run an unpinned chain at any depth. A test run keeps today's behaviour.
+                if self.profile == rutent_prov::profile::Profile::Production {
+                    return Err(ConfigError(format!(
+                        "reader {}: chain {id} has no floor (a confirmation depth pinned for it), which the production profile needs before it reads a chain",
+                        reader.name
+                    )));
+                }
                 continue;
             };
-            let depth = confirmations_of(&reader.args);
+            let depth = crate::confirmations::depth_in(&reader.args);
             if depth.is_none_or(|n| n < floor) {
                 return Err(ConfigError(format!(
                     "reader {}: chain {id} is read at {floor} confirmations or more (the floor), not {}",
@@ -491,14 +495,6 @@ impl HostConfig {
         }
         Ok(())
     }
-}
-
-/// The depth an EVM reader's arguments give, read as the reader reads it: the number after the first `--confirmations`
-/// (the `=N` spelling is none, and the reader refuses it). `None` if there is none or it isn't a whole number. The floor
-/// holds the number the reader will use, never another.
-fn confirmations_of(args: &[String]) -> Option<u32> {
-    let at = args.iter().position(|a| a == "--confirmations")?;
-    args.get(at + 1)?.parse().ok()
 }
 
 /// Whether `program` is a file the host could execute.

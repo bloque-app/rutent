@@ -57,6 +57,7 @@
 
 mod agreement;
 pub mod config;
+pub mod confirmations;
 pub mod egress;
 mod host;
 pub mod jail;

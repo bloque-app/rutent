@@ -1208,10 +1208,56 @@ fn the_configuration_file_refuses_an_evm_reader_below_its_chains_confirmation_fl
     ] {
         assert!(at(chain, n).is_ok(), "{chain} at {n}");
     }
-    // A chain the host pins no floor for keeps today's behaviour; a reader on a pinned chain is held to the floor
-    // whatever its program is called.
-    assert!(at("424242", "2").is_ok());
+    // A reader on a pinned chain is held to the floor whatever its program is called. (A chain with no floor is the
+    // next test's: refused under the production profile, which this file's configuration has, and not under test.)
     let refused = read("8453", "/opt/rutent/bin/other-reader", &[]).unwrap_err();
     assert!(refused.0.contains("floor"), "{refused}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A reader on a chain the deployment pins no floor for is refused by the host under the production profile, whoever
+/// wrote its configuration (not only `make`'s list check), and runs as before under the test profile.
+// verifies: REQ-ORD-39, DEC-13
+#[test]
+fn the_configuration_file_refuses_an_evm_reader_on_a_chain_with_no_floor_under_production_only() {
+    let dir = std::env::temp_dir().join(format!("reader-host-nofloor-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a directory");
+    let path = dir.join("config.json");
+    let read = |chain: &str, profile: rutent_prov::profile::Profile| {
+        let mut reader = rpc_reader("evm", &[]);
+        reader.identity = NetworkIdentity::ChainId {
+            id: rutent_contracts::reader::ChainId::new(chain).expect("a chain id"),
+        };
+        reader.program = std::path::PathBuf::from("/opt/rutent/bin/rutent-evm-reader");
+        reader.args = vec!["--confirmations".to_owned(), "1".to_owned()];
+        if let rutent_contracts::reader::TrustRule::RpcPool { endpoints, quorum } =
+            &mut reader.trust
+        {
+            endpoints.truncate(2);
+            *quorum = 2;
+        }
+        let mut config = host_config(vec![reader]);
+        config.profile = profile;
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&config).expect("the configuration"),
+        )
+        .expect("the file");
+        HostConfig::read(&path)
+    };
+    use rutent_prov::profile::Profile;
+    // Production: chain 10 has no floor, so the host refuses it, naming the reader.
+    let refused = read("10", Profile::Production).unwrap_err();
+    assert!(
+        refused.0.contains("reader evm") && refused.0.contains("no floor"),
+        "{refused}"
+    );
+    // Test: today's behaviour, any depth of at least one on a chain with no floor.
+    assert!(read("10", Profile::Test).is_ok());
+    assert!(read("424242", Profile::Test).is_ok());
+    // A chain with a floor is held to it under either profile.
+    for profile in [Profile::Production, Profile::Test] {
+        assert!(read("8453", profile).unwrap_err().0.contains("floor"));
+    }
     std::fs::remove_dir_all(&dir).ok();
 }

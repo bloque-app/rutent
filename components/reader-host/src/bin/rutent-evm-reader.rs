@@ -151,12 +151,11 @@ fn main() -> ExitCode {
 
 /// The depth, from `--confirmations <n>`: at least one block.
 fn depth_of(args: &[String]) -> Result<Depth, &'static str> {
-    let at = args
-        .iter()
-        .position(|a| a == "--confirmations")
-        .ok_or("no --confirmations: the network's depth is the operator's to give")?;
-    args.get(at + 1)
-        .and_then(|n| n.parse::<u32>().ok())
+    // The reading the host's floor and `make`'s list check share (`confirmations.rs`): no other spelling is a depth.
+    if !args.iter().any(|a| a == "--confirmations") {
+        return Err("no --confirmations: the network's depth is the operator's to give");
+    }
+    rutent_reader_host::confirmations::depth_in(args)
         .and_then(Depth::new)
         .ok_or("--confirmations is a whole number of blocks, at least one")
 }
