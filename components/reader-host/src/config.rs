@@ -17,9 +17,6 @@ use serde::{Deserialize, Serialize};
 /// about 40 s. The test deployment's chain is none of these.
 pub const CONFIRMATION_FLOORS: [(&str, u32); 2] = [("8453", 200), ("137", 20)];
 
-/// The EVM reader's program, by its file name.
-const EVM_READER_PROGRAM: &str = "rutent-evm-reader";
-
 /// What the host runs, and for whom.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -304,9 +301,9 @@ impl HostConfig {
         Ok(config)
     }
 
-    /// Refuses an EVM reader on a chain the host pins a floor for ([`CONFIRMATION_FLOORS`]) whose `--confirmations`
-    /// is missing or below it (`RD-M1`): a shallow depth would take a reorganisable movement as final. The reader is the
-    /// EVM program by its file name, so another spelling of its path is held to the floor too. It runs on the
+    /// Refuses a reader on a chain the host pins a floor for ([`CONFIRMATION_FLOORS`]) whose `--confirmations`
+    /// is missing or below it (`RD-M1`): a shallow depth would take a reorganisable movement as final. Every reader on
+    /// such a chain is held to it, whatever its program is called. It runs on the
     /// configuration file the binary reads, as [`HostConfig::check_quorums_are_whole`] does; the tests' rigs run
     /// stand-in programs at these chain ids and hand `Host::start` a configuration of their own.
     pub fn check_confirmation_floors(&self) -> Result<(), ConfigError> {
@@ -318,9 +315,6 @@ impl HostConfig {
             else {
                 continue;
             };
-            if reader.program.file_name().and_then(|n| n.to_str()) != Some(EVM_READER_PROGRAM) {
-                continue;
-            }
             let depth = confirmations_of(&reader.args);
             if depth.is_none_or(|n| n < floor) {
                 return Err(ConfigError(format!(

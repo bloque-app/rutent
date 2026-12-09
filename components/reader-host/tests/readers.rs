@@ -506,6 +506,9 @@ fn restarted_reader_host_answers_nothing_until_each_readers_checks_pass_again() 
     if let rutent_contracts::reader::TrustRule::RpcPool { endpoints, .. } = &mut base.trust {
         endpoints.truncate(2);
     }
+    // Base is read at its floor (`RD-M1`) in the file the binary reads.
+    base.args
+        .extend(["--confirmations".to_owned(), "200".to_owned()]);
     let kreivo = light_reader(
         "kreivo",
         &["peer-a.kreivo.example:p2p:30333"],
@@ -1205,8 +1208,10 @@ fn the_configuration_file_refuses_an_evm_reader_below_its_chains_confirmation_fl
     ] {
         assert!(at(chain, n).is_ok(), "{chain} at {n}");
     }
-    // A chain the host pins no floor for, and a program that is no EVM reader, keep today's behaviour.
+    // A chain the host pins no floor for keeps today's behaviour; a reader on a pinned chain is held to the floor
+    // whatever its program is called.
     assert!(at("424242", "2").is_ok());
-    assert!(read("8453", "/opt/rutent/bin/other-reader", &[]).is_ok());
+    let refused = read("8453", "/opt/rutent/bin/other-reader", &[]).unwrap_err();
+    assert!(refused.0.contains("floor"), "{refused}");
     std::fs::remove_dir_all(&dir).ok();
 }
