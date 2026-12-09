@@ -1127,3 +1127,86 @@ fn a_reader_that_exits_at_once_is_logged_as_down_with_its_reason_and_status() {
     assert!(log.contains("exit status: 1"), "{log}");
     assert!(log.contains("it starts again in"), "{log}");
 }
+
+/// The configuration file's refusal of an EVM reader below its chain's confirmation floor (`RD-M1`): Base (8453) is
+/// read at 200 blocks or more and Polygon (137) at 20 or more, and an EVM reader on either with no depth is refused too.
+// verifies: RD-M1
+#[test]
+fn the_configuration_file_refuses_an_evm_reader_below_its_chains_confirmation_floor() {
+    let dir = std::env::temp_dir().join(format!("reader-host-floor-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a directory");
+    let path = dir.join("config.json");
+    // A reader of the EVM program on `chain`, as `args` give its depth, over a two-endpoint pool (a whole quorum).
+    let read = |chain: &str, program: &str, args: &[&str]| {
+        let mut reader = rpc_reader("evm", &[]);
+        reader.identity = NetworkIdentity::ChainId {
+            id: rutent_contracts::reader::ChainId::new(chain).expect("a chain id"),
+        };
+        reader.program = std::path::PathBuf::from(program);
+        reader.args = args.iter().map(|a| (*a).to_owned()).collect();
+        if let rutent_contracts::reader::TrustRule::RpcPool { endpoints, .. } = &mut reader.trust {
+            endpoints.truncate(2);
+        }
+        if let rutent_contracts::reader::TrustRule::RpcPool { quorum, .. } = &mut reader.trust {
+            *quorum = 2;
+        }
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&host_config(vec![reader])).expect("the configuration"),
+        )
+        .expect("the file");
+        HostConfig::read(&path)
+    };
+    let evm = "/opt/rutent/bin/rutent-evm-reader";
+    let depth = |n: &str| ["--confirmations".to_owned(), n.to_owned()];
+    let at = |chain, n: &str| {
+        let d = depth(n);
+        read(chain, evm, &[d[0].as_str(), d[1].as_str()])
+    };
+    // Below the floor, or no depth at all, is refused, naming the reader and the floor.
+    for (chain, n) in [("8453", "199"), ("137", "19"), ("8453", "2"), ("137", "1")] {
+        let refused = at(chain, n).unwrap_err();
+        assert!(
+            refused.0.contains("reader evm") && refused.0.contains("floor"),
+            "{chain} at {n}: {refused}"
+        );
+    }
+    for chain in ["8453", "137"] {
+        let refused = read(chain, evm, &[]).unwrap_err();
+        assert!(
+            refused.0.contains("floor"),
+            "{chain} with no depth: {refused}"
+        );
+        // The depth is the one the reader reads (the first `--confirmations`, never the `=N` spelling, which it refuses),
+        // and a spelling of the program's path does not skip the floor.
+        let spelled = "/opt/rutent/../rutent/bin/rutent-evm-reader";
+        let refused = read(chain, spelled, &["--confirmations=1000"]).unwrap_err();
+        assert!(
+            refused.0.contains("floor"),
+            "{chain} as --confirmations=1000: {refused}"
+        );
+        let refused = read(
+            chain,
+            spelled,
+            &["--confirmations", "1", "--confirmations", "1000"],
+        )
+        .unwrap_err();
+        assert!(
+            refused.0.contains("floor"),
+            "{chain} given twice: {refused}"
+        );
+    }
+    // At the floor, or above, the file reads.
+    for (chain, n) in [
+        ("8453", "200"),
+        ("8453", "250"),
+        ("137", "20"),
+        ("137", "21"),
+    ] {
+        assert!(at(chain, n).is_ok(), "{chain} at {n}");
+    }
+    // A chain the host pins no floor for, and a program that is no EVM reader, keep today's behaviour.
+    assert!(at("424242", "2").is_ok());
+    assert!(read("8453", "/opt/rutent/bin/other-reader", &[]).is_ok());
+    std::fs::remove_dir_all(&dir).ok();
+}

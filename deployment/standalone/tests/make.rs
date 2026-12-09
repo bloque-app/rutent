@@ -81,15 +81,15 @@ fn made_with(
     dir
 }
 
-/// A run made with the network list `networks` (`--networks`), or none.
-fn made_with_networks(name: &str, networks: Option<PathBuf>) -> PathBuf {
+/// A run made with the network list `networks` (`--networks`), or none: what `make` answers.
+fn make_with_networks(name: &str, networks: Option<PathBuf>) -> (PathBuf, Result<(), String>) {
     let dir = std::env::temp_dir().join(format!(
         "rutent-standalone-make-{name}-{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&dir);
     let run = Run::at(&dir).expect("the run");
-    make(
+    let made = make(
         &run,
         &Plan {
             name: "rutent-standalone".to_owned(),
@@ -108,8 +108,14 @@ fn made_with_networks(name: &str, networks: Option<PathBuf>) -> PathBuf {
             sim_guests: None,
             sim_reader: None,
         },
-    )
-    .expect("made");
+    );
+    (dir, made.map(|_| ()).map_err(|e| e.to_string()))
+}
+
+/// A run made with the network list `networks` (`--networks`), or none.
+fn made_with_networks(name: &str, networks: Option<PathBuf>) -> PathBuf {
+    let (dir, made) = make_with_networks(name, networks);
+    made.expect("made");
     dir
 }
 
@@ -981,4 +987,65 @@ fn the_sim_chains_leaf_verifies_against_the_runs_root_for_its_name_alone() {
     };
     assert!(verify(rutent_standalone::make::SIM_CHAIN_HOST).is_ok());
     assert!(verify("origin.launch-stub.example").is_err());
+}
+
+/// A production run's EVM reader is never made without its depth (it exits 2 without one and would restart for ever):
+/// `make` refuses a production list's EVM network with no confirmations or zero, naming the network; the shipped
+/// production list makes, and each reader's arguments carry Base's 200 and Polygon's 20. A test list keeps today's
+/// behaviour.
+// verifies: REQ-PRT-1
+#[test]
+fn make_refuses_a_production_evm_network_without_confirmations() {
+    let lists = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../networks");
+    let shipped = std::fs::read_to_string(lists.join("production.json")).expect("the list");
+    let scratch = std::env::temp_dir().join(format!("rutent-make-lists-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).expect("a directory");
+    let list = |name: &str, text: &str| {
+        let path = scratch.join(name);
+        std::fs::write(&path, text).expect("the list");
+        path
+    };
+    let without = shipped.replace(",\n      \"confirmations\": 200", "");
+    assert_ne!(without, shipped, "evm-a's depth was removed");
+    for (name, text, network) in [
+        ("missing", without.clone(), "evm-a"),
+        (
+            "zero",
+            shipped.replace("\"confirmations\": 20\n", "\"confirmations\": 0\n"),
+            "evm-b",
+        ),
+    ] {
+        let (dir, made) = make_with_networks(name, Some(list(name, &text)));
+        let refused = made.expect_err(name);
+        assert!(
+            refused.contains(&format!("network {network}")) && refused.contains("confirmations"),
+            "{name}: {refused}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    let (dir, made) = make_with_networks("production", Some(list("production.json", &shipped)));
+    made.expect("the shipped production list makes");
+    let host: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("reader-host.json")).expect("the file"))
+            .expect("JSON");
+    let args = |name: &str| {
+        host["readers"]
+            .as_array()
+            .expect("readers")
+            .iter()
+            .find(|r| r["name"] == name)
+            .map(|r| r["args"].clone())
+    };
+    assert_eq!(
+        args("evm-reader-a"),
+        Some(serde_json::json!(["--confirmations", "200"]))
+    );
+    assert_eq!(
+        args("evm-reader-b"),
+        Some(serde_json::json!(["--confirmations", "20"]))
+    );
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(scratch);
 }

@@ -12,6 +12,14 @@ use rutent_contracts::router_api::{Id, ProtocolVersion, Version};
 use rutent_prov::confine::PROVIDER_ADDRESS_SPACE;
 use serde::{Deserialize, Serialize};
 
+/// The chains whose confirmation depth the host pins a floor for (`RD-M1`): a chain id, and the fewest blocks an EVM reader
+/// on it may be given. Base (8453) makes a block about every 0.2 s and Polygon (137) about every 2 s, so each floor is
+/// about 40 s. The test deployment's chain is none of these.
+pub const CONFIRMATION_FLOORS: [(&str, u32); 2] = [("8453", 200), ("137", 20)];
+
+/// The EVM reader's program, by its file name.
+const EVM_READER_PROGRAM: &str = "rutent-evm-reader";
+
 /// What the host runs, and for whom.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -292,7 +300,37 @@ impl HostConfig {
             .map_err(|e| ConfigError(format!("{}: {e}", path.display())))?;
         config.check()?;
         config.check_quorums_are_whole()?;
+        config.check_confirmation_floors()?;
         Ok(config)
+    }
+
+    /// Refuses an EVM reader on a chain the host pins a floor for ([`CONFIRMATION_FLOORS`]) whose `--confirmations`
+    /// is missing or below it (`RD-M1`): a shallow depth would take a reorganisable movement as final. The reader is the
+    /// EVM program by its file name, so another spelling of its path is held to the floor too. It runs on the
+    /// configuration file the binary reads, as [`HostConfig::check_quorums_are_whole`] does; the tests' rigs run
+    /// stand-in programs at these chain ids and hand `Host::start` a configuration of their own.
+    pub fn check_confirmation_floors(&self) -> Result<(), ConfigError> {
+        for reader in &self.readers {
+            let NetworkIdentity::ChainId { id } = &reader.identity else {
+                continue;
+            };
+            let Some(&(_, floor)) = CONFIRMATION_FLOORS.iter().find(|(c, _)| *c == id.as_str())
+            else {
+                continue;
+            };
+            if reader.program.file_name().and_then(|n| n.to_str()) != Some(EVM_READER_PROGRAM) {
+                continue;
+            }
+            let depth = confirmations_of(&reader.args);
+            if depth.is_none_or(|n| n < floor) {
+                return Err(ConfigError(format!(
+                    "reader {}: chain {id} is read at {floor} confirmations or more (the floor), not {}",
+                    reader.name,
+                    depth.map_or_else(|| "none".to_owned(), |n| n.to_string())
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Refuses a pool whose quorum isn't its size (`A-M3`). Quorum is agreed per call, not per question, so in a pool
@@ -459,6 +497,14 @@ impl HostConfig {
         }
         Ok(())
     }
+}
+
+/// The depth an EVM reader's arguments give, read as the reader reads it: the number after the first `--confirmations`
+/// (the `=N` spelling is none, and the reader refuses it). `None` if there is none or it isn't a whole number. The floor
+/// holds the number the reader will use, never another.
+fn confirmations_of(args: &[String]) -> Option<u32> {
+    let at = args.iter().position(|a| a == "--confirmations")?;
+    args.get(at + 1)?.parse().ok()
 }
 
 /// Whether `program` is a file the host could execute.
