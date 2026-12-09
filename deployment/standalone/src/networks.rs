@@ -307,6 +307,26 @@ impl List {
                             "a production RPC pool names its confirmations: its reader exits without them",
                         ));
                     }
+                    // And the reader host's floor for its chain, which it holds the reader to at start: a list giving Base 5
+                    // is refused here, and a chain with no floor is refused until one is chosen. The same constants.
+                    if self.deployment == "production"
+                        && let Identity::ChainId { id } = &network.identity
+                        && id != TBD
+                    {
+                        match (crate::confirmations::floor_of(id), network.confirmations) {
+                            (None, _) => {
+                                return refuse(at(&format!(
+                                    "a production EVM chain needs a confirmation floor and chain {id} has no floor yet"
+                                )));
+                            }
+                            (Some(floor), Some(depth)) if depth < floor => {
+                                return refuse(at(&format!(
+                                    "chain {id} is read at {floor} confirmations or more (the floor), not {depth}"
+                                )));
+                            }
+                            _ => {}
+                        }
+                    }
                 }
             }
         }
@@ -550,9 +570,9 @@ mod tests {
         let overlay = List::parse(
             r#"{"deployment":"production","networks":[
             {"network":"evm-a","identity":{"kind":"chain_id","id":"8453"},"reader":{"name":"evm-reader-a","program":"evm-reader","version":"0.1.0"},
-             "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://a.example","https://b.example"]},"confirmations":5},
+             "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://a.example","https://b.example"]},"confirmations":200},
             {"network":"evm-b","identity":{"kind":"chain_id","id":"137"},"reader":{"name":"evm-reader-b","program":"evm-reader","version":"0.1.0"},
-             "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://c.example","https://d.example"]},"confirmations":5}]}"#,
+             "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://c.example","https://d.example"]},"confirmations":20}]}"#,
         )
         .unwrap();
         let filled = production.overlaid(&overlay).unwrap();
@@ -710,7 +730,7 @@ mod tests {
             .unwrap_err()
             .0;
         assert!(zero.contains("network n"), "{zero}");
-        assert!(List::parse(&production(r#","confirmations":1"#)).is_ok());
+        assert!(List::parse(&production(r#","confirmations":20"#)).is_ok());
         // A test list keeps today's behaviour: the reader's own default applies and the list need not name one.
         let ok = r#"{"rule":"rpc_pool","quorum":2,"endpoints":["https://a.example","https://b.example"]}"#;
         assert!(List::parse(&evm(ok, "")).is_ok());
@@ -742,5 +762,40 @@ mod tests {
             {"network":"evm-b","identity":{"kind":"chain_id","id":"137"},"reader":{"name":"evm-reader-b","program":"evm-reader","version":"0.1.0"},
              "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://c.example","https://d.example"]},"confirmations":20}]}"#;
         assert!(List::parse(overlay).is_err(), "evm-a names no depth");
+    }
+
+    // verifies: REQ-PRT-1
+    #[test]
+    fn a_production_pool_is_held_to_its_chains_floor_and_a_chain_with_none_is_refused() {
+        let pool = r#"{"rule":"rpc_pool","quorum":2,"endpoints":["https://a.example","https://b.example"]}"#;
+        let production = |chain: &str, depth: u32| {
+            evm(pool, &format!(r#","confirmations":{depth}"#))
+                .replace("\"test\"", "\"production\"")
+                .replace("\"137\"", &format!("\"{chain}\""))
+        };
+        // Base below 200 and Polygon below 20 are refused, naming the network, as the reader host refuses them at start.
+        for (chain, below, at) in [("8453", 199, 200), ("137", 19, 20)] {
+            let refused = List::parse(&production(chain, below)).unwrap_err().0;
+            assert!(
+                refused.contains("network n") && refused.contains("floor"),
+                "{chain}: {refused}"
+            );
+            assert!(List::parse(&production(chain, at)).is_ok(), "{chain}");
+            assert!(List::parse(&production(chain, at + 1)).is_ok(), "{chain}");
+        }
+        assert!(List::parse(&production("8453", 5)).is_err());
+        // A production EVM chain with no floor is refused until one is chosen.
+        let none = List::parse(&production("10", 500)).unwrap_err().0;
+        assert!(
+            none.contains("network n") && none.contains("no floor"),
+            "{none}"
+        );
+        // A test list keeps today's behaviour: any chain, any depth of at least one.
+        assert!(
+            List::parse(&evm(pool, r#","confirmations":2"#).replace("\"137\"", "\"8453\"")).is_ok()
+        );
+        assert!(
+            List::parse(&evm(pool, r#","confirmations":2"#).replace("\"137\"", "\"10\"")).is_ok()
+        );
     }
 }

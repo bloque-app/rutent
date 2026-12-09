@@ -1006,6 +1006,16 @@ fn make_refuses_a_production_evm_network_without_confirmations() {
         std::fs::write(&path, text).expect("the list");
         path
     };
+    // A list giving Base 5 is refused at `make`, not only when the reader host starts.
+    let shallow = shipped.replace("\"confirmations\": 200", "\"confirmations\": 5");
+    assert_ne!(shallow, shipped);
+    let (dir, made) = make_with_networks("shallow", Some(list("shallow", &shallow)));
+    let refused = made.expect_err("a list giving Base 5");
+    assert!(
+        refused.contains("network evm-a") && refused.contains("floor"),
+        "{refused}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
     let without = shipped.replace(",\n      \"confirmations\": 200", "");
     assert_ne!(without, shipped, "evm-a's depth was removed");
     for (name, text, network) in [

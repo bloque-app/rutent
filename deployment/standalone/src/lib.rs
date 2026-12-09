@@ -11,6 +11,10 @@
 //! served state machine to the cluster there (the milestone reviewer's ruling of 2026-12-03).
 
 pub mod ca;
+/// The confirmation floors and the one reading of a depth, the reader host's own file (it has one copy): this crate links
+/// no crate of rutent's, so it includes the file.
+#[path = "../../../components/reader-host/src/confirmations.rs"]
+pub mod confirmations;
 pub mod keystore;
 pub mod make;
 pub mod network_add;
