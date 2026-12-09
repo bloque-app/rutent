@@ -76,7 +76,7 @@ pub enum LimitKind {
     Metered(Metered),
     /// A chain of cross-module calls too deep.
     CallDepth,
-    /// A state key too long.
+    /// A state key empty, or too long.
     KeyLength,
     /// A name or a host too long.
     NameLength,
@@ -263,9 +263,12 @@ pub fn charge(
     Ok(())
 }
 
-/// Whether something of `length` bytes is within `max`, else the bound it breaks.
+/// Whether something of `length` bytes is within `max`, else the bound it breaks. A state key is at least one byte: an
+/// empty key makes its operation's records unloggable and would stall the segment that carries them, so it is
+/// refused where it arrives, as a key too long is.
 pub fn within(kind: LimitKind, length: usize, max: usize) -> Result<(), LimitHit> {
-    if length <= max {
+    let empty_key = kind == LimitKind::KeyLength && length == 0;
+    if length <= max && !empty_key {
         Ok(())
     } else {
         Err(LimitHit { kind, scope: None })
@@ -451,7 +454,7 @@ mod tests {
         for length in [0, 1, MAX_KEY - 1, MAX_KEY, MAX_KEY + 1, usize::MAX] {
             assert_eq!(
                 within(LimitKind::KeyLength, length, MAX_KEY).is_ok(),
-                length <= MAX_KEY
+                (1..=MAX_KEY).contains(&length)
             );
         }
         let bounds = Bounds::DEFAULT;
