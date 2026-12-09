@@ -146,17 +146,18 @@ fn the_configuration_make_writes_for_a_sim_reader_run_reads_and_is_refused_witho
     assert!(config.check().is_err(), "a production host refuses it");
 }
 
-/// The light-client connections a host of `reader` opened, by outcome, its dialer mapping the simulated network's
-/// public-looking peer to `peer`, and its egress letting `let_through` past the special-purpose refusal.
-fn sim_peer_connections(
+/// A host of `reader` under `config`'s profile, its dialer mapping the simulated network's public-looking peer to
+/// `peer`, and its egress letting `let_through` past the special-purpose refusal.
+fn host_of(
+    config: rutent_reader_host::HostConfig,
     reader: &rutent_reader_host::config::ReaderConfig,
     peer: &common::Peer,
     let_through: Vec<SocketAddr>,
-) -> (bool, Vec<rutent_reader_host::records::ConnectionOutcome>) {
+    records: std::sync::Arc<rutent_reader_host::records::MemoryRecords>,
+) -> Result<rutent_reader_host::Host, rutent_reader_host::config::ConfigError> {
     use std::sync::Arc;
-    let records = Arc::new(rutent_reader_host::records::MemoryRecords::new());
-    let host = rutent_reader_host::Host::start(
-        common::host_config(vec![reader.clone()]),
+    rutent_reader_host::Host::start(
+        config,
         rutent_reader_host::Services {
             keys: common::keys_of(std::slice::from_ref(reader)),
             network: rutent_reader_host::egress::Network {
@@ -165,8 +166,46 @@ fn sim_peer_connections(
                 dialer: Arc::new(MappedDialer::new(vec![mapped(peer.address)])),
                 mapped: let_through,
             },
-            records: records.clone(),
+            records,
         },
+    )
+}
+
+/// `reader`'s host's configuration: under the test profile, mapping the simulated network's peer to `peer` exactly,
+/// or under production, mapping nothing.
+fn config_of(
+    reader: &rutent_reader_host::config::ReaderConfig,
+    peer: &common::Peer,
+    test: bool,
+) -> rutent_reader_host::HostConfig {
+    let mut config = common::host_config(vec![reader.clone()]);
+    if test {
+        config.profile = Profile::Test;
+        config.sim_dial = vec![mapped(peer.address)];
+    }
+    config
+}
+
+/// The light-client connections a host of `reader` opened, by outcome, and whether it was ready: under the test
+/// profile mapping the simulated network's peer (`test`) with its egress letting that address through, or under
+/// production with nothing let through.
+fn sim_peer_connections(
+    reader: &rutent_reader_host::config::ReaderConfig,
+    peer: &common::Peer,
+    test: bool,
+) -> (bool, Vec<rutent_reader_host::records::ConnectionOutcome>) {
+    let records = std::sync::Arc::new(rutent_reader_host::records::MemoryRecords::new());
+    let let_through = if test {
+        vec![SIM_PEER.parse().unwrap()]
+    } else {
+        Vec::new()
+    };
+    let host = host_of(
+        config_of(reader, peer, test),
+        reader,
+        peer,
+        let_through,
+        records.clone(),
     )
     .expect("a host");
     let ready = host.wait_ready(&reader.name, Duration::from_secs(10));
@@ -180,6 +219,9 @@ fn sim_peer_connections(
         .collect();
     (ready, outcomes)
 }
+
+/// The simulated network's peer, as `make --sim-reader` names it.
+const SIM_PEER: &str = "203.0.113.7:30333";
 
 /// The simulated network's peer is named by a TEST-NET-3 address (RFC 5737), a special-purpose range the egress layer
 /// refuses as no public peer. The address a test profile maps exactly is let through, since the dialer never takes it
@@ -195,8 +237,7 @@ fn a_reader_reaches_the_address_a_test_profile_maps_through_the_egress_layer() {
         common::kreivo_rule(2),
         &[],
     );
-    let (ready, outcomes) =
-        sim_peer_connections(&reader, &peer, vec!["203.0.113.7:30333".parse().unwrap()]);
+    let (ready, outcomes) = sim_peer_connections(&reader, &peer, true);
     assert!(ready, "{outcomes:?}");
     assert_eq!(
         outcomes.first(),
@@ -217,11 +258,99 @@ fn an_unmapped_special_purpose_peer_stays_refused() {
         common::kreivo_rule(2),
         &[],
     );
-    let (ready, outcomes) = sim_peer_connections(&reader, &peer, Vec::new());
+    let (ready, outcomes) = sim_peer_connections(&reader, &peer, false);
     assert!(!ready);
     assert_eq!(
         outcomes.first(),
         Some(&rutent_reader_host::records::ConnectionOutcome::AddressNotAllowed),
         "{outcomes:?}"
+    );
+}
+
+/// The exception is the exact address and port mapped: the same TEST-NET-3 address on another port the reader's rule
+/// declares stays refused (the engineer's review of #607).
+// verifies: DEC-28
+#[test]
+fn the_mapped_address_on_another_declared_port_stays_refused() {
+    let peer = common::Peer::serve(common::GENESIS, true);
+    let reader = common::light_reader(
+        "sim-reader",
+        &["203.0.113.7:p2p:30333", "203.0.113.7:wss:443"],
+        common::kreivo_rule(2),
+        &[],
+    );
+    let (_, outcomes) = sim_peer_connections(&reader, &peer, true);
+    use rutent_reader_host::records::ConnectionOutcome::{AddressNotAllowed, Connected};
+    assert_eq!(outcomes, vec![Connected, AddressNotAllowed], "{outcomes:?}");
+}
+
+/// The guarantee lives where the egress does (the engineer's review of #607): `Host::start` refuses a network whose
+/// mapped addresses aren't exactly its configuration's `sim_dial` under the test profile, so a production host lets
+/// nothing through, whoever builds its network, and a test host lets through exactly what it maps.
+// verifies: DEC-28
+#[test]
+fn a_host_refuses_mapped_addresses_its_test_profile_does_not_map() {
+    let peer = common::Peer::serve(common::GENESIS, true);
+    let reader = common::light_reader(
+        "sim-reader",
+        &["203.0.113.7:p2p:30333"],
+        common::kreivo_rule(2),
+        &[],
+    );
+    let records = || std::sync::Arc::new(rutent_reader_host::records::MemoryRecords::new());
+    let sim: SocketAddr = SIM_PEER.parse().unwrap();
+    let other: SocketAddr = "203.0.113.8:30333".parse().unwrap();
+    for (test, let_through, why) in [
+        (
+            false,
+            vec![sim],
+            "a production host with an address let through",
+        ),
+        (
+            true,
+            vec![other],
+            "a test host letting through an address it doesn't map",
+        ),
+        (
+            true,
+            vec![sim, other],
+            "a test host letting through more than it maps",
+        ),
+        (
+            true,
+            Vec::new(),
+            "a test host letting through less than it maps",
+        ),
+    ] {
+        let refused = host_of(
+            config_of(&reader, &peer, test),
+            &reader,
+            &peer,
+            let_through,
+            records(),
+        )
+        .expect_err(why);
+        assert!(refused.to_string().contains("mapped"), "{why}: {refused}");
+    }
+    // Exactly what it maps, and, under production, nothing: both start.
+    assert!(
+        host_of(
+            config_of(&reader, &peer, true),
+            &reader,
+            &peer,
+            vec![sim],
+            records()
+        )
+        .is_ok()
+    );
+    assert!(
+        host_of(
+            config_of(&reader, &peer, false),
+            &reader,
+            &peer,
+            Vec::new(),
+            records()
+        )
+        .is_ok()
     );
 }

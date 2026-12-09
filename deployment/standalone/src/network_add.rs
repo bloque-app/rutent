@@ -38,6 +38,36 @@ const ALLOWED: [&str; 8] = [
     "light_client",
 ];
 
+/// Whether `program` is a binary of the release in `bin`: an absolute path straight under it, with no `.` or `..`, and,
+/// where it exists, still under it once every link is followed.
+fn in_the_release(bin: &Path, program: &str) -> Result<(), Failed> {
+    let path = Path::new(program);
+    let plain = path.is_absolute()
+        && path.components().all(|c| {
+            matches!(
+                c,
+                std::path::Component::RootDir | std::path::Component::Normal(_)
+            )
+        });
+    let outside = || {
+        format!(
+            "{program} isn't a binary of the run's release ({}): a production-profile run runs release binaries alone",
+            bin.display()
+        )
+    };
+    if !plain || path.parent() != Some(bin) {
+        return Err(outside());
+    }
+    if path.exists() {
+        let followed = std::fs::canonicalize(path).map_err(|e| failed(program, e))?;
+        let release = std::fs::canonicalize(bin).map_err(|e| failed(bin.display(), e))?;
+        if followed.parent() != Some(release.as_path()) {
+            return Err(outside());
+        }
+    }
+    Ok(())
+}
+
 /// The reader `entry` names, written into the run: its entry, with a statement key the run makes, in the reader host's
 /// configuration (and the host's memory grown for one more reader), and its seed under the run's secrets. The network's
 /// listing for `list_public_network`, and the reader's name and seed.
@@ -64,6 +94,18 @@ pub fn prepare(run: &Run, entry: &Path) -> Result<(Value, String, String), Faile
     }
     if let Some(unknown) = fields.keys().find(|f| !ALLOWED.contains(&f.as_str())) {
         return Err(format!("{}: unknown field {unknown}", entry.display()));
+    }
+    // A production-profile run runs release binaries alone (the engineer's review of #607): no stand-ins manifest, and
+    // a program in the run's release directory.
+    let plan = run.plan()?;
+    if plan.sim_reader.is_none() {
+        crate::no_stand_ins(run, &plan)?;
+        in_the_release(
+            &plan.bin,
+            reader["program"]
+                .as_str()
+                .ok_or("a program that is not text")?,
+        )?;
     }
     let name = reader["name"]
         .as_str()
