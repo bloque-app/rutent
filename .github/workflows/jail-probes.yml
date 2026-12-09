@@ -134,7 +134,7 @@ jobs:
           loaded="$RUNNER_TEMP/rutent"
           sed -e "s|^@{rutent_bin} = .*\$|@{rutent_bin} = $bin|" \
               -e "s|^\(@{rutent_jailed} = .*\)\$|\1 @{rutent_bin}/rutent-jail-probe|" \
-              -e "s|^\(@{rutent_readers} = .*\)\$|\1 @{rutent_bin}/rutent-jail-probe|" \
+              -e "s|^\(@{rutent_readers} = .*\)\$|\1 @{rutent_bin}/rutent-jail-probe @{rutent_bin}/examples/standin_reader|" \
               "$shipped" > "$loaded"
           # Exactly those three lines differ, each once.
           changed=$(diff "$shipped" "$loaded" | grep -E '^[<>] ' || true)
@@ -174,6 +174,40 @@ jobs:
           grep -q '^test jail_probes_pass_on_the_production_host_image_under_its_profile \.\.\.' "$RUNNER_TEMP/under-reader-profile.txt"
           grep -q '^test core_host_itself_cannot_create_a_user_namespace_under_its_profile \.\.\.' "$RUNNER_TEMP/under-reader-profile.txt"
           grep -q '^test result: ok\. 2 passed; 0 failed' "$RUNNER_TEMP/under-reader-profile.txt"
+      # The reader host's own confinement check under its profile (`components/reader-host/src/jail.rs`, `check`): it
+      # reads its reader's `/proc/<pid>/ns/net`, which needs `CAP_SYS_PTRACE` in the reader's user namespace, so the
+      # profile must allow it; without, the check fails closed (`reader_namespace_unreadable`) and the host restarts
+      # every reader. The reader launched is the stand-in example, which the loaded copy adds to `@{rutent_readers}`.
+      # The same test asserts that pid 1's network namespace stays unreadable.
+      - name: The reader host's confinement check under its profile
+        shell: bash
+        env:
+          RUTENT_APPARMOR_PROFILE: rutent-reader-host
+        run: |
+          set -o pipefail
+          cargo build --locked -p rutent-reader-host --examples
+          cargo test --locked -p rutent-reader-host --test jail --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.name == "jail" and .executable != null)
+                     | .executable' > "$RUNNER_TEMP/reader-host-jail-exe"
+          test -x "$(cat "$RUNNER_TEMP/reader-host-jail-exe")"
+          test -x "$GITHUB_WORKSPACE/target/debug/examples/standin_reader"
+          export RUTENT_STANDIN_READER="$GITHUB_WORKSPACE/target/debug/examples/standin_reader"
+          # AppArmor's refusals reach the kernel log: the run adds none (the profile's own `capable sys_ptrace` denial,
+          # not only the test's verdict, is what the check needs gone).
+          denied() { sudo dmesg | grep -c 'apparmor="DENIED"' || true; }
+          before=$(denied)
+          aa-exec -p rutent-reader-host -- "$(cat "$RUNNER_TEMP/reader-host-jail-exe")" --test-threads=1 --nocapture --ignored \
+            reader_host_check_passes_under_its_profile 2>&1 | tee "$RUNNER_TEMP/reader-host-check.txt"
+          after=$(denied)
+          echo "apparmor DENIED lines in the kernel log: before $before, after $after"
+          if [ "$after" != "$before" ]; then
+            sudo dmesg | grep 'apparmor="DENIED"' | tail -n "$((after - before))"
+            exit 1
+          fi
+          grep -q '^test reader_host_check_passes_under_its_profile \.\.\.' "$RUNNER_TEMP/reader-host-check.txt"
+          grep -q 'reader-host: check under .*: None$' "$RUNNER_TEMP/reader-host-check.txt"
+          grep -q 'reader-host: readlink /proc/1/ns/net: Err(.*Permission denied' "$RUNNER_TEMP/reader-host-check.txt"
+          grep -q '^test result: ok\. 1 passed; 0 failed' "$RUNNER_TEMP/reader-host-check.txt"
       - name: The results, with the run id
         if: always()
         shell: bash
@@ -184,5 +218,7 @@ jobs:
             grep -E '^jail-probe run|^test ' "$RUNNER_TEMP/under-profile.txt" || true
             echo '--- reader host'
             grep -E '^jail-probe run|^test ' "$RUNNER_TEMP/under-reader-profile.txt" || true
+            echo '--- reader host, its own check'
+            grep -E '^jail-probe run|^test ' "$RUNNER_TEMP/reader-host-check.txt" || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
