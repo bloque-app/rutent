@@ -252,6 +252,13 @@ fn program() -> Option<Program> {
             ["get", k] => program.steps.push(Step::GetState {
                 key: (*k).to_owned(),
             }),
+            // A `get` or a `write` line with no key reads or writes the empty key, which the platform refuses.
+            ["get"] => program.steps.push(Step::GetState { key: String::new() }),
+            ["write", v, e] => program.steps.push(Step::WriteState {
+                key: String::new(),
+                value: (*v).to_owned(),
+                expected: if *e == "-" { None } else { e.parse().ok() },
+            }),
             ["write", k, v, e] => program.steps.push(Step::WriteState {
                 key: (*k).to_owned(),
                 value: (*v).to_owned(),

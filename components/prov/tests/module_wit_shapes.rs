@@ -8,12 +8,13 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use common::{Probe, binding, install, languages, withdrawal};
 use rutent_conformance::boundary::{
-    BoundaryHarness, Endpoint, Handled, ModuleBinding, ModuleSpec, Output,
+    BoundaryHarness, Endpoint, Handled, ModuleBinding, ModuleSpec, Output, PlatformRefusal,
 };
 use rutent_conformance::signing::{public_key, statements_key};
 use rutent_contracts::module_interface::{
     CallOutcome, Declaration, RefusalReason, Refused, StateWriteOutcome, validate_record,
 };
+use rutent_prov::module::limits::LimitKind;
 use serde_json::json;
 
 /// A provider with one outside operation, `api.call`, reaching `api` and `other` and holding the secrets `down.key`
@@ -540,6 +541,46 @@ fn write(key: &str, value: &str, expected: Option<u64>) -> Probe {
         key: key.to_owned(),
         value: value.to_owned(),
         expected,
+    }
+}
+
+// An empty state key is refused by a write and by a get as it is by a read: the operation is refused as a limit hit,
+// nothing is written or asked of the world, and no record holds the key.
+// verifies: REQ-MDL-10, REQ-MDL-11
+#[test]
+fn outside_part_writing_or_getting_an_empty_state_key_is_refused_before_anything_is_stored() {
+    // Only the Rust stand-in has the write and get steps.
+    let language = "rs".to_owned();
+    if !languages().contains(&language) {
+        return;
+    }
+    for (name, probes) in [
+        ("write", vec![write("", "x", None)]),
+        ("get", vec![Probe::GetState { key: String::new() }]),
+    ] {
+        let provider = format!("emptykey-{name}-{language}");
+        let spec = spec_with_state(&provider, 2, 64);
+        let (mut binding, _, handled, events) = run(&language, &provider, &spec, &probes);
+        assert_eq!(
+            handled,
+            Handled::Refused(PlatformRefusal::LimitReached),
+            "{name}: an empty key was taken"
+        );
+        let limits = binding.take_limits();
+        assert_eq!(limits.len(), 1, "{name}: {limits:?}");
+        assert_eq!(limits[0].hit.kind, LimitKind::KeyLength);
+        assert!(
+            binding.take_state_writes().is_empty(),
+            "{name}: a write was recorded or made"
+        );
+        assert!(
+            binding.world.state_asked.iter().all(|k| !k.is_empty()),
+            "{name}: the platform handed the empty key to the world"
+        );
+        assert!(
+            events.state_reads.iter().all(|e| !e.key.is_empty()),
+            "{name}: an event holds the empty key"
+        );
     }
 }
 
