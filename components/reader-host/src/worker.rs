@@ -661,6 +661,8 @@ impl Worker {
     /// recursion: however many dead questions wait, the worker's stack holds one frame (`T-015-05`'s review, L2).
     fn next(&mut self) {
         self.phase = Phase::Ready;
+        // A reader that is up again starts its crash count over: its next down is news.
+        self.down_notes = DownNotes::default();
         self.set_state(ReaderState::Ready);
         while let Some((question, reply)) = self.queue.pop_front() {
             if self.ask(question, reply) {
@@ -987,6 +989,13 @@ mod tests {
             "still running, killed by the host",
         );
         assert!(changed.is_some_and(|l| l.contains("checks_timed_out")));
+        // Reaching Ready resets the notes (`Worker::next` replaces them with a default): the same reason is news again.
+        notes = super::DownNotes::default();
+        assert!(
+            notes
+                .note("base", "checks_timed_out", 5.0, "exit status: 1")
+                .is_some()
+        );
     }
 
     use super::{Event, Gauge, PAST_DEADLINE, Phase, Running, Shared, Worker, forward_frames};
