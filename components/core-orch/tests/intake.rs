@@ -1805,3 +1805,63 @@ fn a_stuck_order_is_told_stuck_with_its_class_and_once_settled_its_resolution() 
         Some(Told::Delivered { evidence, .. }) if evidence.as_str() == "evd-on"
     ));
 }
+
+// verifies: REQ-ORD-19
+#[test]
+fn the_told_standing_reads_an_orders_own_inputs_through_an_index_not_the_whole_log() {
+    use rutent_contracts::state_machine::{Id as StmId, Observed, OrderState};
+    use rutent_core_orch::intake::ToldInputs;
+    let mut env = Env::new();
+    let mut sim = env.sim();
+    let order = accepted_order(&mut env, &mut sim);
+    let mut history = followed_in_the_log(
+        &mut env,
+        &order,
+        vec![(
+            Observed::SegmentSettled {
+                evidence: StmId::new("evd-last").unwrap(),
+            },
+            "2026-12-08T10:05:00Z",
+        )],
+    );
+    // The same answer as the scan, for the order the inputs are about.
+    let mut index = ToldInputs::default();
+    index.catch_up(&history);
+    assert_eq!(
+        rutent_core_orch::intake::standing_indexed(&order, OrderState::Complete, &index, &history),
+        rutent_core_orch::intake::standing(&order, OrderState::Complete, &history),
+    );
+    // The index took each entry once, and a second call, with nothing appended, takes none.
+    assert_eq!(index.visited(), history.len() as u64);
+    index.catch_up(&history);
+    assert_eq!(index.visited(), history.len() as u64);
+    // Many entries about other orders (a busy log) cost this order's answer nothing more: one more entry, one more look.
+    let (receipt, entry) = history.last().cloned().unwrap();
+    let Entry::Verified(mut other) = entry else {
+        panic!("an input is verified");
+    };
+    let What::Input { input } = &mut other.what else {
+        panic!("an input");
+    };
+    input.subject.order = StmId::new("another-order").unwrap();
+    for _ in 0..500 {
+        history.push((receipt.clone(), Entry::Verified(other.clone())));
+    }
+    let before = index.visited();
+    index.catch_up(&history);
+    assert_eq!(index.visited(), before + 500, "each new entry is looked at once");
+    let before = index.visited();
+    for _ in 0..50 {
+        let told = rutent_core_orch::intake::standing_indexed(
+            &order,
+            OrderState::Complete,
+            &index,
+            &history,
+        );
+        assert!(told.is_some());
+        index.catch_up(&history);
+    }
+    assert_eq!(index.visited(), before, "50 polls of `told` looked at no entry of the log");
+    assert_eq!(index.of(&order, &history).count(), 2, "the order's start and its settlement");
+    assert_eq!(index.of(&Id::new("another-order").unwrap(), &history).count(), 500);
+}
