@@ -12,7 +12,7 @@ use rutent_contracts::router_api::{Id, ProtocolVersion, Version};
 use rutent_prov::confine::PROVIDER_ADDRESS_SPACE;
 use serde::{Deserialize, Serialize};
 
-/// The chains whose confirmation depth the host pins a floor for (`RD-M1`): a chain id, and the fewest blocks an EVM reader
+/// The chains whose confirmation depth the host pins a floor for: a chain id, and the fewest blocks an EVM reader
 /// on it may be given. Base (8453) makes a block about every 0.2 s and Polygon (137) about every 2 s, so each floor is
 /// about 40 s. The test deployment's chain is none of these.
 pub const CONFIRMATION_FLOORS: [(&str, u32); 2] = [("8453", 200), ("137", 20)];
@@ -302,7 +302,7 @@ impl HostConfig {
     }
 
     /// Refuses a reader on a chain the host pins a floor for ([`CONFIRMATION_FLOORS`]) whose `--confirmations`
-    /// is missing or below it (`RD-M1`): a shallow depth would take a reorganisable movement as final. Every reader on
+    /// is missing or below it: a shallow depth would take a reorganisable movement as final. Every reader on
     /// such a chain is held to it, whatever its program is called. It runs on the
     /// configuration file the binary reads, as [`HostConfig::check_quorums_are_whole`] does; the tests' rigs run
     /// stand-in programs at these chain ids and hand `Host::start` a configuration of their own.

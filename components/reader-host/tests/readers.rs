@@ -506,7 +506,7 @@ fn restarted_reader_host_answers_nothing_until_each_readers_checks_pass_again() 
     if let rutent_contracts::reader::TrustRule::RpcPool { endpoints, .. } = &mut base.trust {
         endpoints.truncate(2);
     }
-    // Base is read at its floor (`RD-M1`) in the file the binary reads.
+    // Base is read at its floor in the file the binary reads.
     base.args
         .extend(["--confirmations".to_owned(), "200".to_owned()]);
     let kreivo = light_reader(
@@ -1131,9 +1131,9 @@ fn a_reader_that_exits_at_once_is_logged_as_down_with_its_reason_and_status() {
     assert!(log.contains("it starts again in"), "{log}");
 }
 
-/// The configuration file's refusal of an EVM reader below its chain's confirmation floor (`RD-M1`): Base (8453) is
+/// The configuration file's refusal of an EVM reader below its chain's confirmation floor: Base (8453) is
 /// read at 200 blocks or more and Polygon (137) at 20 or more, and an EVM reader on either with no depth is refused too.
-// verifies: RD-M1
+// verifies: REQ-ORD-39, DEC-13
 #[test]
 fn the_configuration_file_refuses_an_evm_reader_below_its_chains_confirmation_floor() {
     let dir = std::env::temp_dir().join(format!("reader-host-floor-{}", std::process::id()));
