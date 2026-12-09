@@ -17,7 +17,7 @@ use std::process::Child;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rutent_contracts::module_interface::Identifier;
 use rutent_contracts::reader::{
@@ -207,11 +207,16 @@ struct Running {
 }
 
 impl Running {
-    /// Stops the process; how it ended, if it had ended already (its exit code or the signal that killed it).
-    fn stop(mut self) -> String {
-        let status = match self.child.try_wait() {
-            Ok(Some(status)) => status.to_string(),
-            _ => "still running, killed by the host".to_owned(),
+    /// Stops the process; how it ended, if it had ended (its exit code or the signal that killed it). `grace` is how
+    /// long to wait for a process whose output has just closed to be reaped, which is a moment after.
+    fn stop(mut self, grace: Duration) -> String {
+        let until = Instant::now() + grace;
+        let status = loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => break status.to_string(),
+                Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+                _ => break "still running, killed by the host".to_owned(),
+            }
         };
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -580,7 +585,12 @@ impl Worker {
     /// Stops the process, answers the question it was on and every one waiting as unreadable for `why`, and waits to
     /// start it again.
     fn down(&mut self, why: &'static str) {
-        let status = self.running.take().map(Running::stop);
+        // A reader whose output ended is dying: give it a moment to be reaped, to name how it ended.
+        let grace = match why {
+            "reader_crashed" | "reader_sent_malformed_frame" => Duration::from_millis(500),
+            _ => Duration::ZERO,
+        };
+        let status = self.running.take().map(|running| running.stop(grace));
         // A host that is stopping is not a reader that failed.
         if why != "host_stopping" {
             let restart = self.config.limits.restart_after().as_secs_f64();
@@ -966,6 +976,7 @@ pub(crate) fn holds(
 
 #[cfg(test)]
 mod tests {
+    // verifies: T-015-04
     #[test]
     fn a_crash_loop_is_logged_first_on_each_change_and_every_tenth_repeat() {
         let mut notes = super::DownNotes::default();
