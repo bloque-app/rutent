@@ -1107,3 +1107,23 @@ fn a_reader_that_could_not_start_is_logged_with_its_name_program_and_os_error() 
     assert!(line.contains("/nonexistent/rutent-reader"), "{line}");
     assert!(line.contains("No such file or directory"), "{line}");
 }
+
+// verifies: T-015-04
+#[test]
+fn a_reader_that_exits_at_once_is_logged_as_down_with_its_reason_and_status() {
+    let mut reader = rpc_reader("exits", &[]);
+    reader.program = "/usr/bin/false".into();
+    reader.limits.restart_after_ms = 50;
+    let rig = Rig::start(vec![reader.clone()], honest_pool(), &[]);
+    let until = Instant::now() + READY;
+    while rig.host.starts(&reader.name) < 2 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let log = rig.host.log(&reader.name).join("\n");
+    assert!(
+        log.contains("reader exits is down: reader_crashed"),
+        "{log}"
+    );
+    assert!(log.contains("exit status: 1"), "{log}");
+    assert!(log.contains("it starts again in"), "{log}");
+}

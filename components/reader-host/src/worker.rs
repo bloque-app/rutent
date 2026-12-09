@@ -207,16 +207,62 @@ struct Running {
 }
 
 impl Running {
-    fn stop(mut self) {
+    /// Stops the process; how it ended, if it had ended already (its exit code or the signal that killed it).
+    fn stop(mut self) -> String {
+        let status = match self.child.try_wait() {
+            Ok(Some(status)) => status.to_string(),
+            _ => "still running, killed by the host".to_owned(),
+        };
         let _ = self.child.kill();
         let _ = self.child.wait();
         if self.own_workdir {
             let _ = std::fs::remove_dir_all(&self.workdir);
         }
+        status
+    }
+}
+
+/// What keeps a crash loop from flooding the host's log: the first time a reader is down, each change of reason, and
+/// then every [`DOWN_LOG_EVERY`]th repeat, with the count.
+#[derive(Default)]
+struct DownNotes {
+    why: Option<&'static str>,
+    repeats: u64,
+}
+
+const DOWN_LOG_EVERY: u64 = 10;
+
+impl DownNotes {
+    /// The line to log for this down, if any. Name, reason and exit status only: never the reader's own output.
+    fn note(
+        &mut self,
+        name: &str,
+        why: &'static str,
+        restart_secs: f64,
+        status: &str,
+    ) -> Option<String> {
+        if self.why == Some(why) {
+            self.repeats += 1;
+        } else {
+            self.why = Some(why);
+            self.repeats = 1;
+        }
+        if self.repeats != 1 && !self.repeats.is_multiple_of(DOWN_LOG_EVERY) {
+            return None;
+        }
+        let times = if self.repeats > 1 {
+            format!(" ({} times in a row)", self.repeats)
+        } else {
+            String::new()
+        };
+        Some(format!(
+            "rutent-reader-host: reader {name} is down: {why}{times}; its process: {status}; it starts again in {restart_secs} s"
+        ))
     }
 }
 
 pub(crate) struct Worker {
+    down_notes: DownNotes,
     config: Arc<ReaderConfig>,
     keys: Arc<dyn Resolver + Send + Sync>,
     egress: ReaderEgress,
@@ -239,6 +285,7 @@ impl Worker {
         sender: Sender<Event>,
     ) -> Self {
         Worker {
+            down_notes: DownNotes::default(),
             config,
             keys,
             egress,
@@ -533,8 +580,18 @@ impl Worker {
     /// Stops the process, answers the question it was on and every one waiting as unreadable for `why`, and waits to
     /// start it again.
     fn down(&mut self, why: &'static str) {
-        if let Some(running) = self.running.take() {
-            running.stop();
+        let status = self.running.take().map(Running::stop);
+        // A host that is stopping is not a reader that failed.
+        if why != "host_stopping" {
+            let restart = self.config.limits.restart_after().as_secs_f64();
+            let status = status.as_deref().unwrap_or("never ran");
+            if let Some(line) =
+                self.down_notes
+                    .note(self.config.name.as_str(), why, restart, status)
+            {
+                eprintln!("{line}");
+                self.log(line);
+            }
         }
         self.egress.reset();
         let phase = std::mem::replace(
@@ -907,6 +964,31 @@ pub(crate) fn holds(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_crash_loop_is_logged_first_on_each_change_and_every_tenth_repeat() {
+        let mut notes = super::DownNotes::default();
+        let mut said = Vec::new();
+        for n in 1..=21 {
+            if let Some(line) = notes.note("base", "reader_crashed", 5.0, "exit status: 1") {
+                said.push((n, line));
+            }
+        }
+        assert_eq!(
+            said.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+            [1, 10, 20]
+        );
+        assert!(said[0].1.contains("reader base is down: reader_crashed;"));
+        assert!(said[0].1.contains("exit status: 1"));
+        assert!(said[1].1.contains("(10 times in a row)"));
+        let changed = notes.note(
+            "base",
+            "checks_timed_out",
+            5.0,
+            "still running, killed by the host",
+        );
+        assert!(changed.is_some_and(|l| l.contains("checks_timed_out")));
+    }
+
     use super::{Event, Gauge, PAST_DEADLINE, Phase, Running, Shared, Worker, forward_frames};
     use crate::config::{
         MAX_PENDING, READ_FRAMES, ReaderConfig, ReaderLimits, WRITE_BYTES, WRITE_FRAMES,
