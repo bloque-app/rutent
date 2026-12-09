@@ -17,7 +17,7 @@ use std::process::Child;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rutent_contracts::module_interface::Identifier;
 use rutent_contracts::reader::{
@@ -207,16 +207,67 @@ struct Running {
 }
 
 impl Running {
-    fn stop(mut self) {
+    /// Stops the process; how it ended, if it had ended (its exit code or the signal that killed it). `grace` is how
+    /// long to wait for a process whose output has just closed to be reaped, which is a moment after.
+    fn stop(mut self, grace: Duration) -> String {
+        let until = Instant::now() + grace;
+        let status = loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => break status.to_string(),
+                Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+                _ => break "still running, killed by the host".to_owned(),
+            }
+        };
         let _ = self.child.kill();
         let _ = self.child.wait();
         if self.own_workdir {
             let _ = std::fs::remove_dir_all(&self.workdir);
         }
+        status
+    }
+}
+
+/// What keeps a crash loop from flooding the host's log: the first time a reader is down, each change of reason, and
+/// then every [`DOWN_LOG_EVERY`]th repeat, with the count.
+#[derive(Default)]
+struct DownNotes {
+    why: Option<&'static str>,
+    repeats: u64,
+}
+
+const DOWN_LOG_EVERY: u64 = 10;
+
+impl DownNotes {
+    /// The line to log for this down, if any. Name, reason and exit status only: never the reader's own output.
+    fn note(
+        &mut self,
+        name: &str,
+        why: &'static str,
+        restart_secs: f64,
+        status: &str,
+    ) -> Option<String> {
+        if self.why == Some(why) {
+            self.repeats += 1;
+        } else {
+            self.why = Some(why);
+            self.repeats = 1;
+        }
+        if self.repeats != 1 && !self.repeats.is_multiple_of(DOWN_LOG_EVERY) {
+            return None;
+        }
+        let times = if self.repeats > 1 {
+            format!(" ({} times in a row)", self.repeats)
+        } else {
+            String::new()
+        };
+        Some(format!(
+            "rutent-reader-host: reader {name} is down: {why}{times}; its process: {status}; it starts again in {restart_secs} s"
+        ))
     }
 }
 
 pub(crate) struct Worker {
+    down_notes: DownNotes,
     config: Arc<ReaderConfig>,
     keys: Arc<dyn Resolver + Send + Sync>,
     egress: ReaderEgress,
@@ -239,6 +290,7 @@ impl Worker {
         sender: Sender<Event>,
     ) -> Self {
         Worker {
+            down_notes: DownNotes::default(),
             config,
             keys,
             egress,
@@ -438,6 +490,8 @@ impl Worker {
         let mut child = match started {
             Ok(child) => child,
             Err(e) => {
+                // To the host's log as it happens, not only to the reader's own buffer.
+                eprintln!("{}", crate::config::did_not_start_line(&self.config, &e));
                 self.log(format!("host: the reader didn't start: {e}"));
                 if own_workdir {
                     let _ = std::fs::remove_dir_all(&workdir);
@@ -531,8 +585,23 @@ impl Worker {
     /// Stops the process, answers the question it was on and every one waiting as unreadable for `why`, and waits to
     /// start it again.
     fn down(&mut self, why: &'static str) {
-        if let Some(running) = self.running.take() {
-            running.stop();
+        // A reader whose output ended is dying: give it a moment to be reaped, to name how it ended.
+        let grace = match why {
+            "reader_crashed" | "reader_sent_malformed_frame" => Duration::from_millis(500),
+            _ => Duration::ZERO,
+        };
+        let status = self.running.take().map(|running| running.stop(grace));
+        // A host that is stopping is not a reader that failed.
+        if why != "host_stopping" {
+            let restart = self.config.limits.restart_after().as_secs_f64();
+            let status = status.as_deref().unwrap_or("never ran");
+            if let Some(line) =
+                self.down_notes
+                    .note(self.config.name.as_str(), why, restart, status)
+            {
+                eprintln!("{line}");
+                self.log(line);
+            }
         }
         self.egress.reset();
         let phase = std::mem::replace(
@@ -602,6 +671,8 @@ impl Worker {
     /// recursion: however many dead questions wait, the worker's stack holds one frame (`T-015-05`'s review, L2).
     fn next(&mut self) {
         self.phase = Phase::Ready;
+        // A reader that is up again starts its crash count over: its next down is news.
+        self.down_notes = DownNotes::default();
         self.set_state(ReaderState::Ready);
         while let Some((question, reply)) = self.queue.pop_front() {
             if self.ask(question, reply) {
@@ -905,6 +976,39 @@ pub(crate) fn holds(
 
 #[cfg(test)]
 mod tests {
+    // verifies: T-015-04
+    #[test]
+    fn a_crash_loop_is_logged_first_on_each_change_and_every_tenth_repeat() {
+        let mut notes = super::DownNotes::default();
+        let mut said = Vec::new();
+        for n in 1..=21 {
+            if let Some(line) = notes.note("base", "reader_crashed", 5.0, "exit status: 1") {
+                said.push((n, line));
+            }
+        }
+        assert_eq!(
+            said.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+            [1, 10, 20]
+        );
+        assert!(said[0].1.contains("reader base is down: reader_crashed;"));
+        assert!(said[0].1.contains("exit status: 1"));
+        assert!(said[1].1.contains("(10 times in a row)"));
+        let changed = notes.note(
+            "base",
+            "checks_timed_out",
+            5.0,
+            "still running, killed by the host",
+        );
+        assert!(changed.is_some_and(|l| l.contains("checks_timed_out")));
+        // Reaching Ready resets the notes (`Worker::next` replaces them with a default): the same reason is news again.
+        notes = super::DownNotes::default();
+        assert!(
+            notes
+                .note("base", "checks_timed_out", 5.0, "exit status: 1")
+                .is_some()
+        );
+    }
+
     use super::{Event, Gauge, PAST_DEADLINE, Phase, Running, Shared, Worker, forward_frames};
     use crate::config::{
         MAX_PENDING, READ_FRAMES, ReaderConfig, ReaderLimits, WRITE_BYTES, WRITE_FRAMES,

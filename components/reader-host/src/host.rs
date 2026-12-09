@@ -91,6 +91,9 @@ impl Host {
                 "the network's mapped addresses {mapped:?} aren't exactly those the host's profile maps {maps:?}"
             )));
         }
+        for note in config.start_notes() {
+            eprintln!("{note}");
+        }
         let mut readers = BTreeMap::new();
         let mut workers = Vec::new();
         let (fit, refused) = config.fitting();
