@@ -184,6 +184,35 @@ fn check_refuses_the_test_profile_in_a_production_deployment() {
     assert!(out.status.success());
 }
 
+/// A production deployment never runs its upgrades `at_once`: `platform.staging` is the file's own word, and `at_once`
+/// puts an accepted upgrade in force the moment it starts, with none of the staged release's share, window or answered
+/// operations. It is held to the deployment's kind: `at_once` is for a development or a test deployment alone.
+// verifies: REQ-PRT-1
+#[test]
+fn check_refuses_at_once_staging_in_a_production_deployment() {
+    let deployment = Deployment::new("at-once-in-production");
+    let mut settings = deployment.settings.clone();
+    settings["platform"]["cgroup"] = serde_json::json!({ "root": "/sys/fs/cgroup/rutent" });
+    settings["deployment"]["apart_from"] =
+        serde_json::json!([{ "name": "rutent-other", "keys": [] }]);
+    let staged = settings["platform"]["staging"].clone();
+    for (kind, staging, ok) in [
+        ("production", serde_json::json!("at_once"), false),
+        ("production", staged.clone(), true),
+        ("test", serde_json::json!("at_once"), true),
+        ("development", serde_json::json!("at_once"), true),
+    ] {
+        settings["deployment"]["kind"] = serde_json::json!(kind);
+        settings["platform"]["staging"] = staging.clone();
+        let (out, ..) = checked(&deployment, &settings);
+        let why = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.success(), ok, "{kind} {staging}: {why}");
+        if !ok {
+            assert!(why.contains("platform.staging"), "{why}");
+        }
+    }
+}
+
 /// A production deployment keeps its providers' state in a production set: `platform.state.profile` is the file's own
 /// word, as the host's profile is, and a `standalone` or `test` set allows a journal alone, which is no majority. So it is
 /// held to the deployment's kind too.

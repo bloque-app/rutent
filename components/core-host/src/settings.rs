@@ -150,6 +150,8 @@ impl Settings {
     ///   development or a test deployment's settings.
     /// - A production deployment's providers' state, where the settings name a journal, is a production set
     ///   (`platform.state.profile`): a `standalone` or `test` set allows a set of one, which is no majority.
+    /// - A production deployment stages its upgrades (`platform.staging`): `at_once` puts an accepted upgrade in
+    ///   force the moment it starts, which is for a development or a test deployment alone.
     /// - Outside a development deployment, the settings name the deployments this one is held apart from
     ///   (`REQ-PRT-1`): an empty list skips the check that its name and keys differ from theirs.
     pub(crate) fn check_fails_closed(&self) -> Result<(), SettingsError> {
@@ -174,6 +176,11 @@ impl Settings {
         {
             return refused(
                 "a production deployment keeps its providers' state in a production set: platform.state.profile is production, so a set of one is never taken for a majority",
+            );
+        }
+        if kind.is_production() && self.platform.staging == Staging::AtOnce {
+            return refused(
+                "a production deployment stages its upgrades: platform.staging is `staged`, not `at_once`, which puts an upgrade in force with no share, window or answered operations first",
             );
         }
         if kind != Kind::Development && self.deployment.apart_from.is_empty() {
