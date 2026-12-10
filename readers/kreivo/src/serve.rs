@@ -39,8 +39,9 @@ const KREIVO_FILE: &str = "kreivo-light.json";
 /// How often the reader saves its peers and runtime hint while it serves.
 pub const SAVE_EVERY: Duration = Duration::from_secs(3600);
 
-/// How often the reader reads new finalised blocks while idle: about every block or two (six seconds a block), for the
-/// 1 s an idle refresh may run, so what it reads outpaces the chain at a light client's pace of a few blocks a second.
+/// How often the reader reads new finalised blocks while idle once its window is full and current: about every block or
+/// two (six seconds a block), for the 1 s an idle refresh may run, so what it reads outpaces the chain at a light
+/// client's pace of a few blocks a second. Until then, slices follow one another while each adds blocks.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(8);
 
 /// What the reader is run with, beyond what the host tells it.
@@ -319,7 +320,8 @@ fn serve_inner<N: Node>(
     };
 
     let mut next_save = Instant::now() + settings.save_every;
-    let mut next_refresh = Instant::now() + settings.refresh_every;
+    // The first slice at once: a cold window starts filling before the first question, not one interval after it.
+    let mut next_refresh = Instant::now();
     loop {
         let wait = next_save
             .min(next_refresh)
@@ -350,15 +352,29 @@ fn serve_inner<N: Node>(
             }
             Err(RecvTimeoutError::Timeout) => {
                 if Instant::now() >= next_refresh {
+                    // While the window is not settled and each slice still adds blocks, the next slice follows at once
+                    // (after the loop has looked at the wire, so a question waits for at most one slice): a cold window
+                    // fills in the time the client needs, not one second in every eight. A slice that adds nothing, or
+                    // fails, waits the usual interval, so a client that gives no blocks is not asked in a tight loop.
+                    let mut hurry = false;
                     if let (Some(chain), Some(node)) = (chain.as_mut(), node.as_mut()) {
-                        if let Err(why) = chain.refresh_within(node, IDLE_READ_TIME) {
-                            link.log(format!("the finalised blocks could not be read: {why}"));
+                        let before = chain.held();
+                        match chain.refresh_within(node, IDLE_READ_TIME) {
+                            Ok(()) => hurry = !chain.is_settled() && chain.held() > before,
+                            Err(why) => {
+                                link.log(format!("the finalised blocks could not be read: {why}"));
+                            }
                         }
                         for line in chain.take_log() {
                             link.log(line);
                         }
                     }
-                    next_refresh = Instant::now() + settings.refresh_every;
+                    next_refresh = Instant::now()
+                        + if hurry {
+                            Duration::ZERO
+                        } else {
+                            settings.refresh_every
+                        };
                 }
                 if Instant::now() >= next_save {
                     save(&link, node.as_mut(), settings, &standing);
