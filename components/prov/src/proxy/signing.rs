@@ -24,8 +24,9 @@
 use ed25519_dalek::{Signer, SigningKey};
 use rutent_contracts::module_interface::SecretValue;
 use rutent_contracts::provider_role::{
-    Deployment, HOLD_SHAPE, INNER_SEGMENTS_SHAPE, JUDGEMENT_SHAPE, Operation, PublicKey,
-    RESULT_SHAPE, REVERSAL_CONFIRMATION_SHAPE, ResultBody, Statement, TERMS_SHAPE, signing_input,
+    ARRIVAL_NOTICE_SHAPE, Deployment, HOLD_SHAPE, INNER_SEGMENTS_SHAPE, JUDGEMENT_SHAPE, Operation,
+    PublicKey, RESULT_SHAPE, REVERSAL_CONFIRMATION_SHAPE, ResultBody, Statement, TERMS_SHAPE,
+    signing_input,
 };
 use rutent_contracts::router_api::Timestamp;
 use serde_json::Value;
@@ -197,6 +198,9 @@ impl<'a> Asked<'a> {
             // A provider's record of a private node, in answer to the question of that node's record alone
             // (provider-role 4.0.0, `T-020-58`).
             INNER_SEGMENTS_SHAPE => return self.asks_an_inner_segments_record(body),
+            // A reserve's own arrival notice, in answer to a status question about a withdrawal it was handed: the proof
+            // the withdrawal completed, which Core hands to its arrivals unchanged (provider-role 6.0.0, `T-030-21`).
+            ARRIVAL_NOTICE_SHAPE => return self.asks_an_arrival_notice(body),
             _ => return Err(SigningError::NestedOfAnotherShape),
         };
         // In answer to a status question, a statement the provider's own result nests is judged against the operation
@@ -210,6 +214,31 @@ impl<'a> Asked<'a> {
                 let (asked, answered) = (target.get(*field), body.get(*field));
                 asked.is_some() && asked == answered
             });
+        if asked {
+            Ok(())
+        } else {
+            Err(SigningError::NestedNotAsked)
+        }
+    }
+
+    /// Whether `body`, an arrival notice the provider nested, answers a status question about a withdrawal: the
+    /// question's `about` is carried out as a withdrawal, and the notice names the withdrawal's own outer node, the
+    /// reserve's, and its own asset, so a notice of another node or asset is never signed in its name here. What else a
+    /// notice says can't be tied to the withdrawal by the platform, and is Core's to judge from the notice
+    /// (`REQ-ORD-14`, `REQ-ORD-23`): its amount may differ from the withdrawal's (a short or an excess arrival is
+    /// recorded, not refused), its account and holder are the session's, which only Core's register knows, its
+    /// transaction is the reserve's own per-credit reference, and its destination is the reserve's own setting
+    /// (`REQ-ORD-13`).
+    fn asks_an_arrival_notice(&self, body: &Value) -> Result<(), SigningError> {
+        let Some((about, _)) = &self.about else {
+            return Err(SigningError::NestedNotAsked);
+        };
+        let asked = self.operation.get("kind").and_then(Value::as_str) == Some("status_query")
+            && about.get("kind").and_then(Value::as_str) == Some("withdrawal")
+            && about.get("origin").is_some()
+            && about.get("origin") == body.get("node")
+            && about.get("asset").is_some()
+            && about.get("asset") == body.pointer("/asset/id");
         if asked {
             Ok(())
         } else {
@@ -830,6 +859,57 @@ mod tests {
         let withdrawal = asking("operation-withdrawal-from-a-bank-reserve", &[]);
         assert_eq!(
             sign(&answered, &withdrawal, &carried).err(),
+            Some(SigningError::NestedNotAsked)
+        );
+    }
+
+    /// A reserve's arrival notice nested in its answer to a status question is signed in its name only in answer to a
+    /// status question about a withdrawal, and only if it names that withdrawal's own outer node and asset
+    /// (`T-030-21`, `REQ-ORD-40`, `THR-8`). Its other fields are Core's to judge from the notice.
+    // verifies: REQ-ORD-40, THR-8
+    #[test]
+    fn arrival_notice_nested_in_a_status_answer_is_signed_only_for_the_withdrawals_own_node_and_asset()
+     {
+        let (private, declared, key) = keys([13u8; 32]);
+        let carried = asking("operation-withdrawal-from-a-bank-reserve", &[]);
+        let asked = asking("operation-status-query", &[]);
+        let about = serde_json::to_value(&carried).expect("JSON");
+        let mut arrived = fixture("result-status-query-arrived");
+        // The reserve's notice of a credit at the withdrawal's own node and asset.
+        arrived["statement"]["outcome"]["notice"]["statement"]["node"] = about["origin"].clone();
+        arrived["statement"]["outcome"]["notice"]["statement"]["asset"]["id"] =
+            about["asset"].clone();
+        let sign = |result: &Value, question: &Operation, about: &Operation| {
+            sign_about(result, question, about, None, &private, &declared)
+        };
+        let signed = sign(&arrived, &asked, &carried).expect("signed");
+        assert!(verifies(&signed["statement"]["outcome"]["notice"], &key));
+        // Another node, or another asset, than the withdrawal's.
+        for (field, value) in [
+            ("node", serde_json::json!({ "network": "another-network" })),
+            ("asset", serde_json::json!({ "id": "USDC", "decimals": 6 })),
+        ] {
+            let mut lying = arrived.clone();
+            lying["statement"]["outcome"]["notice"]["statement"][field] = value;
+            assert_eq!(
+                sign(&lying, &asked, &carried).err(),
+                Some(SigningError::NestedNotAsked),
+                "{field}"
+            );
+        }
+        // No operation carried out under the transaction asked about, or one that isn't a withdrawal.
+        assert_eq!(
+            sign_as(&arrived, "acme-co", &asked, &private, &declared).err(),
+            Some(SigningError::NestedNotAsked)
+        );
+        let deposit = asking("operation-deposit-as-a-dry-run", &[]);
+        assert_eq!(
+            sign(&arrived, &asked, &deposit).err(),
+            Some(SigningError::NestedNotAsked)
+        );
+        // In answer to another kind of question.
+        assert_eq!(
+            sign(&arrived, &carried, &carried).err(),
             Some(SigningError::NestedNotAsked)
         );
     }

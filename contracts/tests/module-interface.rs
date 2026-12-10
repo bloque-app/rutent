@@ -22,7 +22,7 @@ const TAKEN_AT: &str = "2026-11-06T15:04:05Z";
 
 /// Every schema the contract's shapes reach, by contract and name; each is registered by its `$id`,
 /// `urn:rutent:<contract>:<name>`. The provider-role schemas are referred to, never copied.
-const SCHEMAS: [(&str, &str); 22] = [
+const SCHEMAS: [(&str, &str); 23] = [
     ("module-interface", "common"),
     ("module-interface", "declaration"),
     ("module-interface", "outside-request"),
@@ -45,6 +45,7 @@ const SCHEMAS: [(&str, &str); 22] = [
     ("provider-role", "terms"),
     ("provider-role", "hold"),
     ("provider-role", "inner-segments"),
+    ("provider-role", "arrival-notice"),
 ];
 
 /// The shapes fixtures are written in. A fixture's shape is the longest of these its file name starts with,

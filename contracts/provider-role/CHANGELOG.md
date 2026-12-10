@@ -1,5 +1,20 @@
 # provider-role changelog
 
+## 6.0.0
+- A status query can be answered with proof of a withdrawal (`T-030-21`, the milestone reviewer's PULL ruling): the
+  operator pulls the arrival notice instead of waiting for a push.
+  - `StatusOutcome` gains `arrived` (carries the provider's own signed `ArrivalNotice`, whole) and `failed` (no
+    detail). Both are closed objects in `result.schema.json` (`status_arrived`, `status_failed`).
+  - A carried notice of another maker than the provider asked is refused (`NestedMaker`).
+  - Four valid fixtures and three invalid ones.
+  - A reserve's withdrawal whose provider declares no `status_query` tracking is left out of route search (the
+    catalogue snapshot's `NoStatusQueryTracking`, on a tuple from an outer node to an inner one alone), so no order starts where its withdrawal can't be asked about.
+  - The platform signs a nested arrival notice only in answer to a status question about a withdrawal, naming the
+    withdrawal's own outer node.
+  - Ignorable: no. `StatusOutcome` is a closed enum, so an older reader refuses the two new values. `VERSION` is
+    `6.0.0`; every contract that references this one takes its major (module-interface 8.0.0, router-api 7.0.0,
+    state-machine 6.0.0, core-internal 5.0.0), and so does reader 4.0.0. (DEC-4, DEC-20, REQ-ORD-40, T-030-21)
+
 ## 5.0.0
 - Breaking: a succeeded movement or conversion names the on-chain transaction at its public end (`T-031-09`, the
   milestone reviewer's rulings of 2026-12-02 and 2026-12-03). The only link a reader had from a segment to its movement

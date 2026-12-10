@@ -262,6 +262,14 @@ fn schema_rule_fixtures() -> Vec<(&'static str, Vec<(&'static str, &'static str)
             vec![("/statement", "required")],
         ),
         (
+            "result-status-query-arrived-without-its-notice",
+            vec![("/statement/outcome", "required")],
+        ),
+        (
+            "result-status-query-failed-with-a-detail",
+            vec![("/statement/outcome", "additionalProperties")],
+        ),
+        (
             "result-hold-held-without-its-hold",
             vec![("/statement/outcome", "required")],
         ),
@@ -934,6 +942,10 @@ fn rust_rule_fixtures() -> Vec<(&'static str, String)> {
         ),
         (
             "result-status-query-carrying-another-makers-result",
+            "NestedMaker".to_owned(),
+        ),
+        (
+            "answered-status-query-carrying-another-makers-notice",
             "NestedMaker".to_owned(),
         ),
         (
@@ -2786,22 +2798,22 @@ fn statement_under_provider_role_3_0_0_is_taken_under_4_0_0_only_while_3_0_0_is_
     assert_eq!(twice, in_force);
 }
 
-/// A provider re-signs under 5.0.0 before 4.0.0's cutover: until then a reader holding 4.0.0 in force takes a
-/// statement under it, a nested one included; one holding 5.0.0 alone, or reading a version it holds nowhere, refuses
+/// A provider re-signs under 6.0.0 before 5.0.0's cutover: until then a reader holding 5.0.0 in force takes a
+/// statement under it, a nested one included; one holding 6.0.0 alone, or reading a version it holds nowhere, refuses
 /// it (finding 9 of `M3`'s milestone review, first written for 3.0.0 and 4.0.0; `T-031-09` moved it on with
-/// 5.0.0; `REQ-PRT-1`'s exact binding kept).
+/// 5.0.0; `T-030-21` moved it on with 6.0.0; `REQ-PRT-1`'s exact binding kept).
 // verifies: REQ-PRT-1, REQ-PRT-4
 #[test]
-fn statement_under_provider_role_4_0_0_is_taken_under_5_0_0_only_while_4_0_0_is_in_force() {
-    assert_eq!(provider_role::VERSION, "5.0.0");
+fn statement_under_provider_role_5_0_0_is_taken_under_6_0_0_only_while_5_0_0_is_in_force() {
+    assert_eq!(provider_role::VERSION, "6.0.0");
     let cutover = "2026-12-01T00:00:00Z";
     let before = "2026-11-30T23:59:59.999Z";
-    let in_force = ProtocolVersions::only(provider_role::VERSION).with_older("4.0.0", cutover);
+    let in_force = ProtocolVersions::only(provider_role::VERSION).with_older("5.0.0", cutover);
     for name in ["result-transfer-failed", "result-judgement-yes"] {
         let mut value = fixture("valid", name);
-        value["protocol_version"] = "4.0.0".into();
+        value["protocol_version"] = "5.0.0".into();
         if let Some(nested) = value.pointer_mut("/statement/outcome/judgement") {
-            nested["protocol_version"] = "4.0.0".into();
+            nested["protocol_version"] = "5.0.0".into();
         }
         let statement: Statement<ResultBody> = serde_json::from_value(value).expect("deserialises");
         let here = statement.deployment.clone();
@@ -2819,9 +2831,9 @@ fn statement_under_provider_role_4_0_0_is_taken_under_5_0_0_only_while_4_0_0_is_
                 ),
                 Err(ContextMismatch::ProtocolVersion { .. })
             ),
-            "{name}: 5.0.0 alone takes nothing under 4.0.0"
+            "{name}: 6.0.0 alone takes nothing under 5.0.0"
         );
-        let other = ProtocolVersions::only(provider_role::VERSION).with_older("4.1.0", cutover);
+        let other = ProtocolVersions::only(provider_role::VERSION).with_older("5.1.0", cutover);
         assert!(
             matches!(
                 statement.check_context(&here, &other, before),
@@ -2843,7 +2855,7 @@ fn statement_under_provider_role_4_0_0_is_taken_under_5_0_0_only_while_4_0_0_is_
     let twice = in_force
         .clone()
         .with_older(provider_role::VERSION, cutover)
-        .with_older("4.0.0", "2027-01-01T00:00:00Z");
+        .with_older("5.0.0", "2027-01-01T00:00:00Z");
     assert_eq!(twice, in_force);
 }
 
