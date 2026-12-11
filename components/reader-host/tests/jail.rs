@@ -44,6 +44,19 @@ fn kreivo_reader_binary_is_held_to_its_light_client_jail_and_reads_only_after_it
     panic!("Linux only: an ignored test run by hand off Linux must not pass");
 }
 
+// verifies: DEC-28
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "the reader's jail is Linux's: the jail-probe job runs this"
+)]
+fn kreivo_reader_binary_gets_past_the_hosts_start_frame_under_its_light_client_jail() {
+    #[cfg(target_os = "linux")]
+    linux::real_kreivo_reader_survives_its_start_frame();
+    #[cfg(not(target_os = "linux"))]
+    panic!("Linux only: an ignored test run by hand off Linux must not pass");
+}
+
 // The host's own confinement check, under the host's AppArmor profile (`deployment/apparmor/rutent`). It needs that
 // profile, so it is ignored in a plain run: the job `under-profile` of `.github/workflows/jail-probes.yml` runs it
 // with `--ignored` under `aa-exec -p rutent-reader-host`.
@@ -306,6 +319,101 @@ mod linux {
         assert!(alive, "and it is still reading its input after it was held");
         eprintln!(
             "jail-probe run {run}: reader-host: kreivo_reader_binary_is_held_to_its_light_client_jail_and_reads_only_after_it: held"
+        );
+    }
+
+    /// The real Kreivo reader binary under the host's launcher, handed the host's `Start` frame the way the worker sends it:
+    /// it must go on running and say nothing of a panic. On the TEST host it panicked right after the frame, in every
+    /// thread ("cannot initialize I/O event notification: PermissionDenied", `async-io` `src/reactor.rs:99`): its light
+    /// client's executor needs an `epoll` reactor, which the light-client jail's system-call allow-list refused
+    /// (`EPERM`), so it crash-looped and the host, which discarded its standard error, could not say why.
+    pub fn real_kreivo_reader_survives_its_start_frame() {
+        use std::io::Write;
+        use std::os::unix::process::ExitStatusExt;
+        let run = std::env::var("GITHUB_RUN_ID").unwrap_or_else(|_| "local".to_owned());
+        let Some(program) = std::env::var_os("RUTENT_KREIVO_READER") else {
+            eprintln!(
+                "jail-probe run {run}: reader-host: real kreivo reader start: skipped, RUTENT_KREIVO_READER is not set"
+            );
+            return;
+        };
+        let mut reader = light_reader(
+            "kreivo",
+            &["peer-a.kreivo.example:p2p:30333"],
+            kreivo_rule(2),
+            &[],
+        );
+        reader.program = program.into();
+        reader.args = Vec::new();
+        // Kreivo's own genesis (`readers/kreivo/specs/PINS`): the reader starts its light client only for a host whose
+        // network identity is the one it is pinned to; for any other it refuses before the executor is ever started,
+        // and a test that gave it the stand-in's genesis would pass without reaching the reactor at all.
+        reader.identity = rutent_contracts::reader::NetworkIdentity::GenesisHash {
+            hash: rutent_contracts::reader::GenesisHash::new(
+                "0xc710a5f16adc17bcd212cff0aedcbf1c1212a043cdc0fb2dcba861efe5305b01",
+            )
+            .expect("a genesis hash"),
+        };
+        rutent_reader_host::jail::harden_host().expect("the host made undumpable");
+        let dir = workdir(&std::env::temp_dir(), "kreivo-start", 1).expect("a working directory");
+        let mut launch = command(&reader, &dir).expect("the host's launcher");
+        launch.stderr(std::process::Stdio::piped());
+        let mut child = launch.spawn().expect("started");
+        let start = rutent_reader_host::wire::ToReader::Start {
+            reader: reader.name.clone(),
+            network: reader.network.clone(),
+            version: reader.version.clone(),
+            identity: reader.identity.clone(),
+            trust: reader.trust.clone(),
+            light_client: reader.light_client.clone(),
+        };
+        let bytes = serde_json::to_vec(&start).expect("a start frame");
+        let mut stdin = child.stdin.take().expect("its input");
+        rutent_reader_host::wire::write_frame(&mut stdin, &bytes)
+            .expect("the start frame is written");
+        stdin.flush().expect("flushed");
+        // Its light client starts on the frame: a reader whose executor's threads panicked stays up and says so on its
+        // standard error, which is the only place it shows, so it is read, and the reader is held to say no such thing.
+        std::thread::sleep(Duration::from_secs(8));
+        let ended = child.try_wait().ok().flatten();
+        let mut errors = child.stderr.take().expect("its stderr");
+        let (etx, erx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut errors, &mut text);
+            let _ = etx.send(text);
+        });
+        stop(child);
+        let stderr = erx.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
+        eprintln!(
+            "jail-probe run {run}: reader stderr: {}",
+            stderr.chars().take(1500).collect::<String>()
+        );
+        let said = if stderr.contains("panicked") {
+            Some(format!(
+                "its stderr says it panicked: {}",
+                stderr
+                    .lines()
+                    .find(|l| l.contains("panicked"))
+                    .unwrap_or("")
+            ))
+        } else {
+            ended.map(|status| {
+                format!(
+                    "exit code {:?}, signal {:?}",
+                    status.code(),
+                    status.signal()
+                )
+            })
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            said.is_none(),
+            "jail-probe run {run}: the real Kreivo reader did nothing after its start frame: {}",
+            said.unwrap_or_default()
+        );
+        eprintln!(
+            "jail-probe run {run}: reader-host: kreivo_reader_binary_gets_past_the_hosts_start_frame_under_its_light_client_jail: running"
         );
     }
 

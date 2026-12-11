@@ -43,7 +43,8 @@ use rutent_prov::confine::{Limits, Role, confine, isolated};
 use crate::config::ReaderConfig;
 
 /// A command that starts `config`'s reader in its jail, in `workdir`, an empty directory of its own, with its
-/// standard input and output each a pipe to the host and its standard error discarded.
+/// standard input, output and error each a pipe to the host: the worker reads the error into the host's log, line-capped
+/// (`worker::forward_stderr`).
 pub fn command(config: &ReaderConfig, workdir: &Path) -> io::Result<Command> {
     let args: Vec<&str> = config.args.iter().map(String::as_str).collect();
     // A light client's limits let it write its working directory, which is its state directory (`T-031-02` part 5).
@@ -53,7 +54,7 @@ pub fn command(config: &ReaderConfig, workdir: &Path) -> io::Result<Command> {
         Limits::PROVIDER
     };
     let mut command = isolated(&config.program, &args, workdir, limits)?;
-    command.stderr(Stdio::null());
+    command.stderr(Stdio::piped());
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;

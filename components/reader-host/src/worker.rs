@@ -81,6 +81,24 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    /// Keeps `line` in the log, cut to [`LOG_LINE`] bytes, and the last [`LOG_LINES`] lines.
+    pub(crate) fn push(&self, line: String) {
+        let mut line = line;
+        if line.len() > LOG_LINE {
+            let mut end = LOG_LINE;
+            while !line.is_char_boundary(end) {
+                end -= 1;
+            }
+            line.truncate(end);
+        }
+        if let Ok(mut log) = self.log.lock() {
+            if log.len() == LOG_LINES {
+                log.pop_front();
+            }
+            log.push_back(line);
+        }
+    }
+
     pub(crate) fn new() -> Self {
         Shared {
             state: Mutex::new(ReaderState::Starting),
@@ -159,6 +177,58 @@ pub(crate) fn forward_frames(
         if to.send(event).is_err() || last {
             return;
         }
+    }
+}
+
+/// The most lines of one process's standard error the host keeps and prints: a reader that panics says why in a few
+/// lines, and one that floods its standard error must not flood the host's log.
+pub(crate) const STDERR_LINES: usize = 64;
+
+/// What the host reads of one line of a reader's standard error, in bytes: the rest of a longer line is dropped.
+pub(crate) const STDERR_LINE: usize = 1024;
+
+/// Reads a reader's standard error to its end: the first [`STDERR_LINES`] lines, each cut to [`STDERR_LINE`] bytes,
+/// go to the host's own log and to the reader's, marked with the reader's name; the rest is read and dropped, so the
+/// reader never blocks on a full pipe, and said so once.
+pub(crate) fn forward_stderr(error: impl Read, shared: &Shared, name: &str) {
+    use std::io::{BufRead, BufReader};
+    let mut error = BufReader::new(error);
+    let mut kept = 0usize;
+    let mut buffer = Vec::new();
+    loop {
+        buffer.clear();
+        // At most one line's worth, and the rest of the line, if longer, read on and dropped.
+        match (&mut error)
+            .take(STDERR_LINE as u64)
+            .read_until(b'\n', &mut buffer)
+        {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        if buffer.last() != Some(&b'\n') {
+            let mut rest = Vec::new();
+            loop {
+                rest.clear();
+                match (&mut error).take(4096).read_until(b'\n', &mut rest) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) if rest.last() == Some(&b'\n') => break,
+                    Ok(_) => {}
+                }
+            }
+        }
+        kept += 1;
+        if kept > STDERR_LINES + 1 {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&buffer);
+        let text = text.trim_end_matches(['\n', '\r']);
+        let line = if kept == STDERR_LINES + 1 {
+            format!("reader {name}: standard error: further lines dropped after {STDERR_LINES}")
+        } else {
+            format!("reader {name}: standard error: {text}")
+        };
+        eprintln!("{line}");
+        shared.push(line);
     }
 }
 
@@ -319,20 +389,7 @@ impl Worker {
     }
 
     fn log(&self, line: String) {
-        let mut line = line;
-        if line.len() > LOG_LINE {
-            let mut end = LOG_LINE;
-            while !line.is_char_boundary(end) {
-                end -= 1;
-            }
-            line.truncate(end);
-        }
-        if let Ok(mut log) = self.shared.log.lock() {
-            if log.len() == LOG_LINES {
-                log.pop_front();
-            }
-            log.push_back(line);
-        }
+        self.shared.push(line);
     }
 
     fn timer(&self) -> Option<Instant> {
@@ -514,6 +571,10 @@ impl Worker {
             self.set_state(ReaderState::Down);
             return;
         };
+        if let Some(error) = child.stderr.take() {
+            let (shared, name) = (self.shared.clone(), self.config.name.as_str().to_owned());
+            std::thread::spawn(move || forward_stderr(error, &shared, &name));
+        }
         let (sender, gauge) = (self.sender.clone(), Arc::new(Gauge::default()));
         let max = self.config.limits.max_frame as usize;
         let reading = gauge.clone();
@@ -976,6 +1037,42 @@ pub(crate) fn holds(
 
 #[cfg(test)]
 mod tests {
+    use super::{STDERR_LINE, STDERR_LINES, forward_stderr};
+
+    // verifies: T-015-04
+    #[test]
+    fn a_readers_standard_error_goes_to_its_log_a_line_at_a_time_and_capped() {
+        let shared = Shared::new();
+        let long = "x".repeat(STDERR_LINE * 3);
+        let mut input = format!("thread 'main' panicked at src/a.rs:1:2:\nreason\n{long}\n");
+        for n in 0..(STDERR_LINES * 2) {
+            input.push_str(&format!("noise {n}\n"));
+        }
+        forward_stderr(input.as_bytes(), &shared, "kreivo");
+        let log: Vec<String> = shared.log.lock().unwrap().iter().cloned().collect();
+        assert_eq!(
+            log[0],
+            "reader kreivo: standard error: thread 'main' panicked at src/a.rs:1:2:"
+        );
+        assert_eq!(log[1], "reader kreivo: standard error: reason");
+        // A longer line is cut, and the rest of it is not a line of its own.
+        assert!(log[2].len() <= "reader kreivo: standard error: ".len() + STDERR_LINE);
+        assert!(log[3].ends_with("noise 0"), "got {:?}", log[3]);
+        // At most the cap, and a last line that says the rest was dropped.
+        assert_eq!(log.len(), STDERR_LINES + 1);
+        assert!(log.last().unwrap().contains("further lines dropped"));
+    }
+
+    // verifies: T-015-04
+    #[test]
+    fn a_readers_standard_error_that_is_not_text_or_has_no_end_of_line_is_still_read() {
+        let shared = Shared::new();
+        forward_stderr(&b"\xff\xfe broken\nlast words"[..], &shared, "kreivo");
+        let log: Vec<String> = shared.log.lock().unwrap().iter().cloned().collect();
+        assert_eq!(log.len(), 2, "got {log:?}");
+        assert!(log[1].ends_with("last words"));
+    }
+
     // verifies: T-015-04
     #[test]
     fn a_crash_loop_is_logged_first_on_each_change_and_every_tenth_repeat() {

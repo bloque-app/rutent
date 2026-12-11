@@ -948,6 +948,14 @@ mod linux {
                 ("renameat2", libc::SYS_renameat2),
                 ("unlink", libc::SYS_unlink),
                 ("unlinkat", libc::SYS_unlinkat),
+                // The reactor of the light client's executor (`async-io`, over `polling`'s epoll backend): an epoll
+                // instance, its interest list, its wait, and the eventfd that wakes it. None takes a path, a socket
+                // or a process. `eventfd2` and not `pipe2` (`polling` falls back to a pipe only if the eventfd
+                // fails); no `timerfd_*` (`polling` treats it as optional); no `io_uring_*`.
+                ("epoll_create1", libc::SYS_epoll_create1),
+                ("epoll_ctl", libc::SYS_epoll_ctl),
+                ("epoll_pwait", libc::SYS_epoll_pwait),
+                ("eventfd2", libc::SYS_eventfd2),
             ]),
             Role::Compiler => {}
         }
