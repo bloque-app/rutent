@@ -26,7 +26,13 @@
 //! streams with no further send, and logs how many lines came in how many frames),
 //! `stop-seal` (on the host's stop frame, has a state sealed through the host and leaves `stopped-sealed` in its state
 //! directory if the seal came back, then exits) and `ignore-stop` (never exits on it), `inspect` (logs its arguments, its environment and every frame it reads) and `probe-network=<address:port>` (tries
-//! to connect to that address, and to a public one, at start, and logs what happened).
+//! to connect to that address, and to a public one, at start, and logs what happened),
+//! `slow-open` (a light client: once its peers are open, asks for one more connection and goes on sending to its first
+//! peer, one line every 5 ms for seven seconds, reading nothing, then reads the answer to the opening and logs it),
+//! `open-many` (a light client: in place of its start-up checks, asks for forty connections at once, reads all the
+//! answers and logs how they came out and how soon the refusals came, and then waits) and `die-while-opening` (a
+//! light client: on its first start only, which a file in its state directory marks, asks for a connection and exits
+//! with the answer still pending).
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -231,8 +237,102 @@ impl Reader {
         ));
     }
 
+    /// `slow-open`: one more connection asked for, with its answer not waited for, and the first peer sent a line every
+    /// 5 ms meanwhile, for seven seconds. Reads nothing meanwhile, so what it logs is only the host's keeping up with it.
+    fn slow_open(&mut self) {
+        let conn = *self.conns.first().expect("a peer");
+        let call = self.next_call();
+        self.io.send(&FromReader::Open {
+            call,
+            protocol: Protocol::P2p,
+            host: "slow.kreivo.example".to_owned(),
+            port: 30333,
+        });
+        let until = std::time::Instant::now() + Duration::from_secs(7);
+        while std::time::Instant::now() < until {
+            self.io.send(&FromReader::Send {
+                conn,
+                bytes: b"wait\n".to_vec(),
+            });
+            pause(Duration::from_millis(5));
+        }
+        loop {
+            if let ToReader::Opened { call: c, result } = self.io.receive()
+                && c == call
+            {
+                self.io.log(format!("slow-open: {result:?}"));
+                return;
+            }
+        }
+    }
+
+    /// `open-many`: forty connections asked for at once, to forty names, and every answer read: how many connected,
+    /// how many were found unreachable, how many were refused for the cap, and how many of those refusals came within
+    /// half a second.
+    fn open_many(&mut self) {
+        let started = std::time::Instant::now();
+        let mut calls = Vec::new();
+        for n in 0..40 {
+            let call = self.next_call();
+            calls.push(call);
+            self.io.send(&FromReader::Open {
+                call,
+                protocol: Protocol::P2p,
+                host: format!("slow-{n}.kreivo.example"),
+                port: 30333,
+            });
+        }
+        let (mut connected, mut unreachable, mut limit, mut quick, mut other) = (0, 0, 0, 0, 0);
+        let mut left = calls.len();
+        while left > 0 {
+            if let ToReader::Opened { call, result } = self.io.receive()
+                && calls.contains(&call)
+            {
+                left -= 1;
+                match result {
+                    OpenResult::Open { .. } => connected += 1,
+                    OpenResult::Refused { why } if why == "unreachable" => unreachable += 1,
+                    OpenResult::Refused { why } if why == "limit_reached" => {
+                        limit += 1;
+                        if started.elapsed() < Duration::from_millis(500) {
+                            quick += 1;
+                        }
+                    }
+                    OpenResult::Refused { .. } => other += 1,
+                }
+            }
+        }
+        self.io.log(format!(
+            "open-many: connected={connected} unreachable={unreachable} limit_reached={limit} \
+             quick_limit_reached={quick} other={other}"
+        ));
+    }
+
     /// The start-up checks: the network's identity, found through the host.
     fn check(&mut self) -> Option<NetworkIdentity> {
+        if self.light
+            && self.hostile("die-while-opening")
+            && std::fs::metadata("died-opening").is_err()
+        {
+            // The first start only: asks for a connection, and exits with the answer still pending.
+            let _ = std::fs::write("died-opening", b"1");
+            let call = self.next_call();
+            self.io.send(&FromReader::Open {
+                call,
+                protocol: Protocol::P2p,
+                host: "dying.kreivo.example".to_owned(),
+                port: 30333,
+            });
+            let _ = self.io.output.flush();
+            pause(Duration::from_millis(100));
+            std::process::exit(3);
+        }
+        if self.light && self.hostile("open-many") {
+            self.open_many();
+            loop {
+                std::thread::park();
+            }
+        }
         if self.light {
             let peers: Vec<(Protocol, String, u16)> = self
                 .peers
@@ -248,6 +348,9 @@ impl Reader {
                 if let OpenResult::Open { conn } = result {
                     self.conns.push(conn);
                 }
+            }
+            if self.hostile("slow-open") {
+                self.slow_open();
             }
             let conn = *self.conns.first()?;
             loop {

@@ -490,22 +490,41 @@ pub fn failing() -> Answerer {
     })
 }
 
-/// Maps each public address a test uses to the loopback peer standing for it.
+/// Maps each public address a test uses to the loopback peer standing for it. It can be slow, as a far or dead peer is:
+/// `unmapped_delay` is how long a connection to an address no peer stands for takes to fail, `mapped_delay` how long one
+/// to a peer takes to be made. It counts its connections, and how many were being made at once at most.
 #[derive(Default)]
 pub struct MappedDialer {
     pub map: Mutex<BTreeMap<IpAddr, SocketAddr>>,
+    pub unmapped_delay: Mutex<Option<Duration>>,
+    pub mapped_delay: Mutex<Option<Duration>>,
+    pub calls: AtomicUsize,
+    pub active: AtomicUsize,
+    pub peak: AtomicUsize,
 }
 
 impl Dialer for MappedDialer {
     fn connect(&self, to: SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let now = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(now, Ordering::SeqCst);
         let mapped = self.map.lock().unwrap().get(&to.ip()).copied();
-        match mapped {
+        let delay = match mapped {
+            Some(_) => *self.mapped_delay.lock().unwrap(),
+            None => *self.unmapped_delay.lock().unwrap(),
+        };
+        if let Some(delay) = delay {
+            std::thread::sleep(delay);
+        }
+        let made = match mapped {
             Some(at) => TcpStream::connect_timeout(&at, timeout),
             None => Err(io::Error::new(
                 io::ErrorKind::ConnectionRefused,
                 "no peer stands there",
             )),
-        }
+        };
+        self.active.fetch_sub(1, Ordering::SeqCst);
+        made
     }
 }
 
@@ -516,6 +535,10 @@ pub struct Peer {
     pub address: SocketAddr,
     pub open: Arc<AtomicBool>,
     pub accepted: Arc<AtomicUsize>,
+    /// How many of the connections it accepted have ended, from its side.
+    pub ended: Arc<AtomicUsize>,
+    /// How many `wait` lines it has read, on all its connections.
+    pub waits: Arc<AtomicUsize>,
 }
 
 impl Peer {
@@ -524,18 +547,24 @@ impl Peer {
         let address = listener.local_addr().expect("its address");
         let open = Arc::new(AtomicBool::new(open));
         let accepted = Arc::new(AtomicUsize::new(0));
+        let ended = Arc::new(AtomicUsize::new(0));
+        let waits = Arc::new(AtomicUsize::new(0));
         let (gate, count) = (open.clone(), accepted.clone());
+        let (over, waited) = (ended.clone(), waits.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
                 count.fetch_add(1, Ordering::SeqCst);
                 let gate = gate.clone();
+                let (over, waited) = (over.clone(), waited.clone());
                 std::thread::spawn(move || {
                     let mut writer = stream.try_clone().expect("a stream");
+                    let _end = Ended(over);
                     for line in BufReader::new(stream).lines() {
                         let Ok(line) = line else { return };
                         // `wait` is never answered: a peer that keeps a light client waiting.
                         if line == "wait" {
+                            waited.fetch_add(1, Ordering::SeqCst);
                             continue;
                         }
                         if line == "subscribe" {
@@ -568,7 +597,18 @@ impl Peer {
             address,
             open,
             accepted,
+            ended,
+            waits,
         }
+    }
+}
+
+/// Counts a peer's connection as ended when its thread is done with it, however it leaves.
+struct Ended(Arc<AtomicUsize>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -588,9 +628,25 @@ impl Rig {
         connector: Arc<StubConnector>,
         peers: &[(&str, &Peer)],
     ) -> Rig {
+        Rig::start_slow(readers, connector, peers, None, None)
+    }
+
+    /// As [`Rig::start`], with a dialer that is slow from the first connection: `unmapped` is how long a connection to
+    /// an address no peer stands for takes to fail, `mapped` how long one to a peer takes to be made.
+    pub fn start_slow(
+        readers: Vec<ReaderConfig>,
+        connector: Arc<StubConnector>,
+        peers: &[(&str, &Peer)],
+        unmapped: Option<Duration>,
+        mapped: Option<Duration>,
+    ) -> Rig {
         let records = Arc::new(MemoryRecords::new());
         let resolver = Arc::new(StubResolver::default());
-        let dialer = Arc::new(MappedDialer::default());
+        let dialer = Arc::new(MappedDialer {
+            unmapped_delay: Mutex::new(unmapped),
+            mapped_delay: Mutex::new(mapped),
+            ..MappedDialer::default()
+        });
         for (name, peer) in peers {
             dialer
                 .map
