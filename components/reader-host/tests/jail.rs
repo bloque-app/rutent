@@ -346,6 +346,10 @@ mod linux {
         reader.args = Vec::new();
         rutent_reader_host::jail::harden_host().expect("the host made undumpable");
         let dir = workdir(&std::env::temp_dir(), "kreivo-start", 1).expect("a working directory");
+        // PROBE ONLY: a pause before the reader starts, for a tracer to attach to this process.
+        if let Some(secs) = std::env::var("RUTENT_PROBE_PAUSE").ok().and_then(|v| v.parse::<u64>().ok()) {
+            std::thread::sleep(Duration::from_secs(secs));
+        }
         let mut child = command(&reader, &dir)
             .expect("the host's launcher")
             .spawn()

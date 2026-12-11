@@ -93,7 +93,15 @@ jobs:
           export RUTENT_KREIVO_READER="$GITHUB_WORKSPACE/readers/kreivo/target/debug/rutent-reader-kreivo"
           bin=$(cargo test --locked -p rutent-reader-host --test jail --no-run --message-format=json 2>/dev/null | jq -r 'select(.reason=="compiler-artifact" and .target.name=="jail" and .executable!=null) | .executable' | tail -1)
           echo "test binary: $bin"
-          sudo -E strace -f -o "$RUNNER_TEMP/strace.txt" "$bin" kreivo_reader_binary_gets_past_the_hosts_start_frame --test-threads=1 --nocapture || true
+          RUTENT_PROBE_PAUSE=6 "$bin" kreivo_reader_binary_gets_past_the_hosts_start_frame --test-threads=1 --nocapture > "$RUNNER_TEMP/probe-test.txt" 2>&1 &
+          tp=$!
+          sleep 2
+          # attach to the PARENT (the test, which launches the jail), following its children into the jail
+          sudo strace -f -qq -p "$tp" -e trace=epoll_create1,epoll_create,epoll_ctl,epoll_wait,epoll_pwait,epoll_pwait2,eventfd2,eventfd,timerfd_create,timerfd_settime,pipe2,pipe,poll,ppoll,io_uring_setup -o "$RUNNER_TEMP/strace.txt" &
+          sp=$!
+          wait "$tp" || true
+          sleep 1; sudo kill "$sp" 2>/dev/null || true
+          tail -5 "$RUNNER_TEMP/probe-test.txt"
           {
             echo "### PROBE strace: size and tail"
             wc -l "$RUNNER_TEMP/strace.txt"
