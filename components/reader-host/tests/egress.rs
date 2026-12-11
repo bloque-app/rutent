@@ -645,12 +645,14 @@ fn a_dialer_that_panics_answers_each_opening_and_leaves_the_pool_and_the_cap_who
     // goes on, so forty openings at a cap of sixteen all come to an end, sixteen of them as unreachable.
     let mut reader = light_reader("kreivo", &[], kreivo_rule(16), &["open-many"]);
     reader.limits.egress_give_up_after_ms = 30_000;
-    let rig = Rig::start(
+    // The dialer takes 200 ms to fail, as a dialer does, so that the forty answers do not reach the reader in one burst
+    // past the host's queue of frames for it: that bound is the host's, and not what this test is about.
+    let rig = Rig::start_faulty(
         vec![reader.clone()],
         Arc::new(StubConnector::default()),
         &[],
+        Duration::from_millis(200),
     );
-    rig.dialer.panic_unmapped.store(true, Ordering::SeqCst);
     let summary = logged(&rig.host, &reader, "open-many: ", Duration::from_secs(15))
         .unwrap_or_else(|| panic!("no summary: {:?}", rig.host.log(&reader.name)));
     assert_eq!(summary, FORTY_AT_A_CAP_OF_SIXTEEN);

@@ -646,13 +646,38 @@ impl Rig {
         unmapped: Option<Duration>,
         mapped: Option<Duration>,
     ) -> Rig {
-        let records = Arc::new(MemoryRecords::new());
-        let resolver = Arc::new(StubResolver::default());
         let dialer = Arc::new(MappedDialer {
             unmapped_delay: Mutex::new(unmapped),
             mapped_delay: Mutex::new(mapped),
             ..MappedDialer::default()
         });
+        Rig::start_dialer(readers, connector, peers, dialer)
+    }
+
+    /// As [`Rig::start`], with a dialer whose connection to an address no peer stands for panics after `delay`, from
+    /// the first connection.
+    pub fn start_faulty(
+        readers: Vec<ReaderConfig>,
+        connector: Arc<StubConnector>,
+        peers: &[(&str, &Peer)],
+        delay: Duration,
+    ) -> Rig {
+        let dialer = Arc::new(MappedDialer {
+            unmapped_delay: Mutex::new(Some(delay)),
+            panic_unmapped: std::sync::atomic::AtomicBool::new(true),
+            ..MappedDialer::default()
+        });
+        Rig::start_dialer(readers, connector, peers, dialer)
+    }
+
+    fn start_dialer(
+        readers: Vec<ReaderConfig>,
+        connector: Arc<StubConnector>,
+        peers: &[(&str, &Peer)],
+        dialer: Arc<MappedDialer>,
+    ) -> Rig {
+        let records = Arc::new(MemoryRecords::new());
+        let resolver = Arc::new(StubResolver::default());
         for (name, peer) in peers {
             dialer
                 .map
