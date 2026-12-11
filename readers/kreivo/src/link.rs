@@ -185,7 +185,10 @@ impl Link {
 
     /// Closes connection `conn`: the host closes it, and nothing more arrives on it.
     pub fn close(&self, conn: u64) {
-        if let Some(c) = lock(&self.shared).conns.remove(&conn) {
+        // The lock is let go before the host is written to: a write that waits on the host must not hold what the
+        // thread reading the host's frames needs.
+        let removed = lock(&self.shared).conns.remove(&conn);
+        if let Some(c) = removed {
             c.close();
             let _ = self.send(&FromReader::Close { conn });
         }
@@ -318,24 +321,31 @@ impl Link {
 /// The most frames the reader keeps between reading the host's wire and acting on it.
 pub const QUEUE_FRAMES: usize = 1024;
 
-/// The most bytes of frames the reader keeps between reading the host's wire and acting on it.
+/// The most bytes of frames the reader keeps between reading the host's wire and acting on it, counted in the frames'
+/// own bytes as they came (the host's JSON, a byte of a connection's data being about 3.6 of them). A running reader
+/// holds at most this much of it beside what its light client holds, against the 12.5 GiB the host's task cap leaves
+/// the readers together (`task_bytes`): 64 MiB is a small part of it, and about 18 MiB of a peer's own bytes.
 pub const QUEUE_BYTES: usize = 64 << 20;
 
-/// The exit status of a reader whose queue of the host's frames overflowed.
+/// The exit status of a reader whose queue of the host's frames overflowed, or whose wire broke.
 pub const EXIT_QUEUE_FULL: i32 = 6;
 
+/// How often, at most, the reader says on its standard error that its queue is more than half full.
+const HALF_FULL_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The bound of the queue between the reader's two threads on the host's wire, and what the reader does when it is
-/// passed: [`Queue::default`] says why on its standard error and exits with [`EXIT_QUEUE_FULL`]. A frame is never
-/// dropped: the host counts on every one it sent, and a reader that lost one would answer from a wire that is not the
-/// host's.
+/// passed, or when the wire breaks (a frame longer than the reader reads, or one it cannot read): [`Queue::default`]
+/// says why on its standard error and exits with [`EXIT_QUEUE_FULL`]. The end of the wire is a clean end, not a fault.
+/// A frame is never dropped: the host counts on every one it sent, and a reader that lost one would answer from a wire
+/// that is not the host's.
 #[derive(Clone)]
 pub struct Queue {
     /// The most frames waiting.
     pub frames: usize,
     /// The most bytes waiting.
     pub bytes: usize,
-    /// What happens when either is passed, given why.
-    pub on_full: Arc<dyn Fn(&str) + Send + Sync>,
+    /// What happens when either is passed, or the wire breaks, given why.
+    pub on_fault: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
 impl Default for Queue {
@@ -343,8 +353,8 @@ impl Default for Queue {
         Queue {
             frames: QUEUE_FRAMES,
             bytes: QUEUE_BYTES,
-            on_full: Arc::new(|why| {
-                eprintln!("the reader's queue of the host's frames is full: {why}; exiting");
+            on_fault: Arc::new(|why| {
+                eprintln!("the reader cannot go on with the host's wire: {why}; exiting");
                 std::process::exit(EXIT_QUEUE_FULL);
             }),
         }
@@ -364,35 +374,64 @@ pub fn spawn_dispatch(
     let (to_handler, frames): (SyncSender<Vec<u8>>, Receiver<Vec<u8>>) =
         std::sync::mpsc::sync_channel(queue.frames);
     let waiting = Arc::new(AtomicUsize::new(0));
-    let counted = waiting.clone();
+    let waiting_frames = Arc::new(AtomicUsize::new(0));
+    let (counted, counted_frames) = (waiting.clone(), waiting_frames.clone());
+    let on_fault = queue.on_fault.clone();
     let drain = std::thread::Builder::new()
         .name("reader-drain".to_owned())
         .spawn(move || {
-            while let Ok(Some(bytes)) = read_frame(&mut input, MAX_FRAME) {
+            let mut said = None::<std::time::Instant>;
+            loop {
+                let bytes = match read_frame(&mut input, MAX_FRAME) {
+                    Ok(Some(bytes)) => bytes,
+                    // The wire ended (or the host is gone mid-frame): dropping the sender ends the handler once what
+                    // waits is done.
+                    Ok(None) => return,
+                    Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                        (queue.on_fault)(&format!("a frame longer than {MAX_FRAME} bytes"));
+                        return;
+                    }
+                    Err(_) => return,
+                };
                 let size = bytes.len();
-                if counted.fetch_add(size, Ordering::SeqCst) + size > queue.bytes {
-                    (queue.on_full)(&format!("more than {} bytes waiting", queue.bytes));
+                let held = counted.fetch_add(size, Ordering::SeqCst) + size;
+                let frames_held = counted_frames.fetch_add(1, Ordering::SeqCst) + 1;
+                if held > queue.bytes {
+                    (queue.on_fault)(&format!("more than {} bytes waiting", queue.bytes));
                     return;
                 }
                 match to_handler.try_send(bytes) {
                     Ok(()) => {}
                     Err(TrySendError::Full(_)) => {
-                        (queue.on_full)(&format!("more than {} frames waiting", queue.frames));
+                        (queue.on_fault)(&format!("more than {} frames waiting", queue.frames));
                         return;
                     }
                     Err(TrySendError::Disconnected(_)) => return,
                 }
+                // How close the reader runs, said on the standard error (never through the link: a write to the host can
+                // wait, and this thread never does).
+                if (held > queue.bytes / 2 || frames_held > queue.frames / 2)
+                    && said.is_none_or(|at| at.elapsed() >= HALF_FULL_EVERY)
+                {
+                    said = Some(std::time::Instant::now());
+                    eprintln!(
+                        "the reader's queue of the host's frames is over half full: {frames_held} frames, {held} bytes"
+                    );
+                }
             }
-            // The wire ended or broke: dropping the sender ends the handler once what waits is done.
         })?;
     let handler = std::thread::Builder::new()
         .name("reader-link".to_owned())
         .spawn(move || {
             for bytes in frames {
                 waiting.fetch_sub(bytes.len(), Ordering::SeqCst);
+                waiting_frames.fetch_sub(1, Ordering::SeqCst);
                 match serde_json::from_slice::<ToReader>(&bytes) {
                     Ok(frame) => link.handle(frame, &questions),
-                    Err(_) => break,
+                    Err(_) => {
+                        on_fault("a frame of the host's that the reader cannot read");
+                        break;
+                    }
                 }
             }
             link.shut();
