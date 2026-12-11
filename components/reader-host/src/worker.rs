@@ -25,7 +25,7 @@ use rutent_contracts::reader::{
 };
 
 use crate::config::{READ_FRAMES, ReaderConfig, WRITE_BYTES, WRITE_FRAMES};
-use crate::egress::{ReaderEgress, Relay, Serving};
+use crate::egress::{Begun, Dialed, ReaderEgress, Relay, Serving};
 use crate::host::ReaderState;
 use crate::jail;
 use crate::keys::{resolve_seal_key, seal_holds, seal_state};
@@ -63,6 +63,9 @@ pub(crate) enum Event {
     /// What a light client's connection, opened for the process of this generation, gave: its number, and the bytes
     /// or its end (`T-031-02` part 6).
     Relayed(u64, u64, ReceiveResult),
+    /// What an opening the dialing pool took came to, for the reader's call of this number, of this generation: the
+    /// answer to the reader is the worker's to send, and the relay is the one the connection will give its bytes to.
+    Dialed(u64, u64, Dialed, Relay),
     /// The host is stopping.
     Stop,
 }
@@ -452,6 +455,14 @@ impl Worker {
                     if generation == self.generation && self.running.is_some() =>
                 {
                     self.on_relayed(conn, result)
+                }
+                // A reader's opening that settled: answered to the reader that asked; one of a reader that is gone is
+                // dropped here, and its connection shut (`Connected`'s drop), the pool having recorded it.
+                Some(Event::Dialed(generation, call, dialed, relay))
+                    if generation == self.generation && self.running.is_some() =>
+                {
+                    let result = self.egress.open_finish(dialed, relay);
+                    self.send(&ToReader::Opened { call, result });
                 }
                 Some(_) => {}
             }
@@ -920,8 +931,20 @@ impl Worker {
                 let relay: Relay = Arc::new(move |conn, result| {
                     let _ = events.send(Event::Relayed(generation, conn, result));
                 });
-                let result = self.egress.open(&serving, protocol, &host, port, relay);
-                self.send(&ToReader::Opened { call, result });
+                // Every check of the reader's rule and the cap is made here, on this thread; only resolving the name,
+                // the public-range check of what it gives and the connection are handed to the dialing pool, so a slow
+                // or unreachable peer never stops this loop from handing the reader its frames.
+                let done_relay = relay.clone();
+                let done_events = self.sender.clone();
+                let done: Box<dyn FnOnce(Dialed) + Send> = Box::new(move |dialed| {
+                    let _ = done_events.send(Event::Dialed(generation, call, dialed, done_relay));
+                });
+                if let Begun::Done(result) = self
+                    .egress
+                    .open_begin(&serving, protocol, &host, port, done)
+                {
+                    self.send(&ToReader::Opened { call, result });
+                }
             }
             FromReader::Send { conn, bytes } => {
                 if let Some(result) = self.egress.send(conn, &bytes) {
