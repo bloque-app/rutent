@@ -12,6 +12,7 @@ use common::*;
 use rutent_contracts::module_interface::{CallOutcome, RefusalReason, Refused};
 use rutent_contracts::reader::{Answered, Standing};
 use rutent_prov::egress::Response;
+use rutent_reader_host::ReaderConfig;
 use rutent_reader_host::config::Protocol;
 use rutent_reader_host::records::{CallRecord, ConnectionOutcome, START_UP};
 
@@ -390,4 +391,366 @@ fn light_client_reader_streams_over_its_dialled_connections_within_its_protocol_
         1,
         "peer-b's alone: none past the cap or on an undeclared port"
     );
+}
+
+/// The first line of `reader`'s log that starts with `prefix`, without it, waited for up to `within`.
+fn logged(
+    host: &rutent_reader_host::Host,
+    reader: &ReaderConfig,
+    prefix: &str,
+    within: Duration,
+) -> Option<String> {
+    let until = std::time::Instant::now() + within;
+    loop {
+        if let Some(line) = host
+            .log(&reader.name)
+            .iter()
+            .find_map(|l| l.strip_prefix(prefix).map(str::to_owned))
+        {
+            return Some(line);
+        }
+        if std::time::Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Waits up to `within` for `done`.
+fn eventually(within: Duration, done: impl Fn() -> bool) -> bool {
+    let until = std::time::Instant::now() + within;
+    while !done() {
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
+/// The outcomes recorded for connections to a host whose name starts with `prefix`.
+fn outcomes_for(rig: &Rig, prefix: &str) -> Vec<ConnectionOutcome> {
+    rig.records
+        .all()
+        .into_iter()
+        .filter_map(|r| match r {
+            CallRecord::Connection(c) if c.host.starts_with(prefix) => Some(c.outcome),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A new state directory of mode 0700, which the host takes as a light client's.
+fn state_directory(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("rutent-egress-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    dir
+}
+
+// What the reader's forty openings come to: sixteen admitted and found unreachable, twenty-four refused for the cap.
+const FORTY_AT_A_CAP_OF_SIXTEEN: &str =
+    "connected=0 unreachable=16 limit_reached=24 quick_limit_reached=24 other=0";
+
+// verifies: T-015-04
+#[test]
+fn a_peer_slow_to_connect_does_not_stop_the_host_serving_the_reader_its_frames() {
+    // The defect: an opening was resolved and connected on the worker's own loop, so a peer that takes five seconds
+    // to fail froze it, the reader's frames piled past their bound and it was stopped for hitting a limit. The
+    // reader here asks for such a peer and goes on sending to a peer it has open, a line every 5 ms, reading nothing:
+    // it is neither stopped nor restarted, its lines reach its peer meanwhile, and its opening is answered at the end.
+    let peer = Peer::serve(GENESIS, true);
+    let mut reader = light_reader(
+        "kreivo",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(4),
+        &["slow-open"],
+    );
+    reader.limits.hang_after_ms = 30_000;
+    reader.limits.egress_give_up_after_ms = 5_000;
+    let rig = Rig::start_slow(
+        vec![reader.clone()],
+        Arc::new(StubConnector::default()),
+        &[("peer-a.kreivo.example", &peer)],
+        Some(Duration::from_secs(5)),
+        None,
+    );
+    let opened = logged(&rig.host, &reader, "slow-open: ", Duration::from_secs(20));
+    let log = rig.host.log(&reader.name);
+    let opened = opened.unwrap_or_else(|| {
+        panic!(
+            "the reader's slow opening was never answered; starts {}, log {log:?}",
+            rig.host.starts(&reader.name)
+        )
+    });
+    assert!(opened.contains("unreachable"), "{opened}");
+    assert_eq!(
+        rig.host.starts(&reader.name),
+        1,
+        "the reader was not stopped: {log:?}"
+    );
+    assert!(
+        rig.host.wait_ready(&reader.name, READY),
+        "{:?}",
+        rig.host.log(&reader.name)
+    );
+    assert!(
+        peer.waits.load(Ordering::SeqCst) >= 400,
+        "its lines kept reaching its peer while the opening was pending: {}",
+        peer.waits.load(Ordering::SeqCst)
+    );
+    assert_eq!(
+        outcomes_for(&rig, "slow."),
+        vec![ConnectionOutcome::Unreachable],
+        "recorded once"
+    );
+}
+
+// verifies: T-015-04
+#[test]
+fn forty_slow_openings_at_a_cap_of_sixteen_admit_sixteen_and_refuse_the_rest_at_once() {
+    // New behaviour: openings that wait for a dialing thread count with the open connections against the cap, so a
+    // reader never has more than the cap in flight whatever its peers' speed, and the dialer sees at most four at once.
+    let mut reader = light_reader("kreivo", &[], kreivo_rule(16), &["open-many"]);
+    // Long enough that no admitted opening is given up while it waits for a dialing thread: they all reach the dialer.
+    reader.limits.egress_give_up_after_ms = 30_000;
+    let rig = Rig::start_slow(
+        vec![reader.clone()],
+        Arc::new(StubConnector::default()),
+        &[],
+        Some(Duration::from_secs(1)),
+        None,
+    );
+    let summary = logged(&rig.host, &reader, "open-many: ", Duration::from_secs(60))
+        .unwrap_or_else(|| panic!("no summary: {:?}", rig.host.log(&reader.name)));
+    assert_eq!(summary, FORTY_AT_A_CAP_OF_SIXTEEN);
+    assert_eq!(
+        rig.dialer.calls.load(Ordering::SeqCst),
+        16,
+        "only the admitted ones were dialled"
+    );
+    let peak = rig.dialer.peak.load(Ordering::SeqCst);
+    assert!(
+        (1..=4).contains(&peak),
+        "at most four dialled at a time: {peak}"
+    );
+    let mut outcomes = outcomes_for(&rig, "slow-");
+    outcomes.sort_by_key(|o| format!("{o:?}"));
+    let mut expected = vec![ConnectionOutcome::LimitReached; 24];
+    expected.extend(vec![ConnectionOutcome::Unreachable; 16]);
+    expected.sort_by_key(|o| format!("{o:?}"));
+    assert_eq!(outcomes, expected, "each of the forty recorded once");
+}
+
+// verifies: T-015-04
+#[test]
+fn an_opening_that_settles_after_its_reader_died_is_dropped_its_socket_shut_and_recorded_once() {
+    // New behaviour: the reader asks for a connection and dies with the answer pending; the peer connects two seconds
+    // later, for a reader that is gone, or a newer one. The connection is not handed to anyone: it is shut, and the one
+    // record of it is the pool's.
+    let (dying, other) = (Peer::serve(GENESIS, true), Peer::serve(GENESIS, true));
+    let dir = state_directory("late");
+    let mut reader = light_reader(
+        "kreivo",
+        &["peer-b.kreivo.example:p2p:30333"],
+        kreivo_rule(4),
+        &["die-while-opening"],
+    );
+    reader.state_dir = Some(dir.clone());
+    let rig = Rig::start_slow(
+        vec![reader.clone()],
+        Arc::new(StubConnector::default()),
+        &[
+            ("dying.kreivo.example", &dying),
+            ("peer-b.kreivo.example", &other),
+        ],
+        None,
+        Some(Duration::from_secs(2)),
+    );
+    assert!(
+        eventually(Duration::from_secs(20), || dying
+            .accepted
+            .load(Ordering::SeqCst)
+            == 1),
+        "the late connection was made"
+    );
+    assert!(
+        eventually(Duration::from_secs(10), || dying
+            .ended
+            .load(Ordering::SeqCst)
+            == 1),
+        "and shut, not kept for anyone"
+    );
+    assert!(
+        rig.host.wait_ready(&reader.name, READY),
+        "{:?}",
+        rig.host.log(&reader.name)
+    );
+    assert_eq!(rig.host.starts(&reader.name), 2, "it was started again");
+    assert_eq!(dying.accepted.load(Ordering::SeqCst), 1, "made once");
+    assert_eq!(
+        outcomes_for(&rig, "dying."),
+        vec![ConnectionOutcome::Connected],
+        "exactly one record of it"
+    );
+    drop(rig);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// verifies: T-015-04
+#[test]
+fn a_reader_that_died_with_an_opening_pending_has_its_whole_cap_when_it_is_started_again() {
+    // New behaviour: the pending opening of the reader that died counts against nothing of the next one: started
+    // again, it is admitted sixteen openings at a cap of sixteen, though the dead one's is still being dialled.
+    let dir = state_directory("cap");
+    let mut reader = light_reader(
+        "kreivo",
+        &[],
+        kreivo_rule(16),
+        &["die-while-opening", "open-many"],
+    );
+    reader.state_dir = Some(dir.clone());
+    reader.limits.egress_give_up_after_ms = 30_000;
+    let rig = Rig::start_slow(
+        vec![reader.clone()],
+        Arc::new(StubConnector::default()),
+        &[],
+        Some(Duration::from_secs(1)),
+        None,
+    );
+    let summary = logged(&rig.host, &reader, "open-many: ", Duration::from_secs(60))
+        .unwrap_or_else(|| panic!("no summary: {:?}", rig.host.log(&reader.name)));
+    assert_eq!(summary, FORTY_AT_A_CAP_OF_SIXTEEN);
+    assert_eq!(rig.host.starts(&reader.name), 2, "started again once");
+    assert_eq!(
+        rig.dialer.calls.load(Ordering::SeqCst),
+        17,
+        "the dead reader's opening and the sixteen admitted"
+    );
+    // Four for the reader now, and the one the dead reader's pool was still dialling.
+    assert!(rig.dialer.peak.load(Ordering::SeqCst) <= 5);
+    drop(rig);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// verifies: T-015-04
+#[test]
+fn a_dialer_that_panics_answers_each_opening_and_leaves_the_pool_and_the_cap_whole() {
+    // A panic in a dialing thread is the opening's refusal, recorded once: the cap's slot is given back and the thread
+    // goes on, so forty openings at a cap of sixteen all come to an end, sixteen of them as unreachable.
+    let mut reader = light_reader("kreivo", &[], kreivo_rule(16), &["open-many"]);
+    reader.limits.egress_give_up_after_ms = 30_000;
+    // The dialer takes 200 ms to fail, as a dialer does, so that the forty answers do not reach the reader in one burst
+    // past the host's queue of frames for it: that bound is the host's, and not what this test is about.
+    let rig = Rig::start_faulty(
+        vec![reader.clone()],
+        Arc::new(StubConnector::default()),
+        &[],
+        Duration::from_millis(200),
+    );
+    let summary = logged(&rig.host, &reader, "open-many: ", Duration::from_secs(15))
+        .unwrap_or_else(|| panic!("no summary: {:?}", rig.host.log(&reader.name)));
+    assert_eq!(summary, FORTY_AT_A_CAP_OF_SIXTEEN);
+    assert_eq!(
+        outcomes_for(&rig, "slow-")
+            .iter()
+            .filter(|o| **o == ConnectionOutcome::Unreachable)
+            .count(),
+        16,
+        "each admitted opening recorded once"
+    );
+}
+
+// verifies: T-015-04
+#[test]
+fn the_openings_of_a_reader_that_died_do_not_keep_the_dialers_for_the_next_one() {
+    // The reader asks for eight connections to slow peers and dies. Four are being dialled; the four that wait for a
+    // dialing thread belong to a reader that is gone, and are never dialled: the next reader's own opening is the
+    // dialer's next call, not queued behind them.
+    let peer = Peer::serve(GENESIS, true);
+    let dir = state_directory("stale");
+    let mut reader = light_reader(
+        "kreivo",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(16),
+        &["die-with-eight"],
+    );
+    reader.state_dir = Some(dir.clone());
+    reader.limits.egress_give_up_after_ms = 30_000;
+    let rig = Rig::start_slow(
+        vec![reader.clone()],
+        Arc::new(StubConnector::default()),
+        &[("peer-a.kreivo.example", &peer)],
+        Some(Duration::from_secs(1)),
+        None,
+    );
+    assert!(
+        rig.host.wait_ready(&reader.name, READY),
+        "{:?}",
+        rig.host.log(&reader.name)
+    );
+    // Long enough for every stale opening the old pool still had to be dialled, if it were going to.
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(rig.host.starts(&reader.name), 2);
+    assert_eq!(
+        rig.dialer.calls.load(Ordering::SeqCst),
+        5,
+        "the four dialled when the reader died, and the new reader's own"
+    );
+    assert_eq!(
+        outcomes_for(&rig, "stale-"),
+        vec![ConnectionOutcome::Unreachable; 8],
+        "each of the eight recorded once"
+    );
+    drop(rig);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// verifies: T-015-04
+#[test]
+fn an_opening_that_settles_while_the_host_stops_the_reader_is_answered_and_given_up() {
+    // The host has told the reader to stop and waits for it to exit; its opening settles meanwhile. The reader is
+    // answered (refused, the host being stopping) and the connection made for it is shut, so it has what it waited
+    // for and leaves on its own, long before the host's bound.
+    let peer = Peer::serve(GENESIS, true);
+    let dir = state_directory("stopping");
+    let mut reader = light_reader(
+        "kreivo",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(4),
+        &["open-then-stop"],
+    );
+    reader.state_dir = Some(dir.clone());
+    reader.limits.stop_within_ms = 20_000;
+    reader.limits.egress_give_up_after_ms = 5_000;
+    // The dialer takes a second to connect: the opening the reader sends once it is ready is on the pool when the stop
+    // frame goes out.
+    let rig = Rig::start_slow(
+        vec![reader.clone()],
+        Arc::new(StubConnector::default()),
+        &[("peer-a.kreivo.example", &peer)],
+        None,
+        Some(Duration::from_secs(1)),
+    );
+    assert!(rig.host.wait_ready(&reader.name, READY));
+    let before = std::time::Instant::now();
+    let dialer = rig.dialer.clone();
+    drop(rig);
+    let took = before.elapsed();
+    let said = std::fs::read_to_string(dir.join("opened-on-stop")).unwrap_or_default();
+    assert!(
+        said.contains("host_stopping"),
+        "the reader was answered: {said:?} (the dialer saw {} calls)",
+        dialer.calls.load(Ordering::SeqCst)
+    );
+    assert!(
+        took < Duration::from_secs(10),
+        "and left on its own: {took:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -24,7 +24,7 @@ use rutent_contracts::reader::{
 use rutent_reader_host::wire::{FromReader, ToReader, read_frame};
 
 use crate::events::Layout;
-use crate::link::Link;
+use crate::link::{Link, Queue, spawn_dispatch};
 use crate::pins::{self, METADATA, PINS};
 use crate::read::{BUDGET, Chain, IDLE_READ_TIME, WINDOW};
 use crate::startup::{self, Expected, Node, Refusal};
@@ -207,7 +207,14 @@ pub fn serve<N: Node>(
     settings: &Settings,
     boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
 ) -> io::Result<()> {
-    serve_inner(input, output, settings, |expected| expected, boot)
+    serve_inner(
+        input,
+        output,
+        settings,
+        |expected| expected,
+        Queue::default(),
+        boot,
+    )
 }
 
 /// [`serve`] with what the reader expects of its node adjusted first: for tests only (the `test-hooks` feature).
@@ -219,7 +226,20 @@ pub fn serve_expecting<N: Node>(
     adjust: impl FnOnce(Expected) -> Expected,
     boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
 ) -> io::Result<()> {
-    serve_inner(input, output, settings, adjust, boot)
+    serve_inner(input, output, settings, adjust, Queue::default(), boot)
+}
+
+/// [`serve`] with the bound of its queue of the host's frames, and what happens past it, chosen: for tests only (the
+/// `test-hooks` feature).
+#[cfg(feature = "test-hooks")]
+pub fn serve_queued<N: Node>(
+    input: impl Read + Send + 'static,
+    output: impl Write + Send + 'static,
+    settings: &Settings,
+    queue: Queue,
+    boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
+) -> io::Result<()> {
+    serve_inner(input, output, settings, |expected| expected, queue, boot)
 }
 
 /// The serving loop, with what the reader expects of its node adjusted first. [`serve`] never adjusts it; only
@@ -230,6 +250,7 @@ fn serve_inner<N: Node>(
     output: impl Write + Send + 'static,
     settings: &Settings,
     adjust: impl FnOnce(Expected) -> Expected,
+    queue: Queue,
     boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
 ) -> io::Result<()> {
     let first = read_frame(&mut input, MAX_FIRST_FRAME)?
@@ -261,12 +282,7 @@ fn serve_inner<N: Node>(
     // at a time (`worker.rs`, "ready"), so at most one is ever queued here.
     let (questions, asked) = mpsc::channel::<ReaderQuestion>();
     // Read the host from now on: the light client's start-up checks need its frames.
-    let reading = {
-        let link = link.clone();
-        std::thread::Builder::new()
-            .name("reader-link".to_owned())
-            .spawn(move || link.dispatch(input, &questions))?
-    };
+    let reading = spawn_dispatch(link.clone(), input, questions, queue)?;
 
     let mut node = None;
     let mut chain = None;
@@ -372,7 +388,9 @@ fn serve_inner<N: Node>(
     // shutdown needs a stop frame from the host that leaves the wire open until the reader exits; until the host has
     // one, the peers lost are those of at most the last interval.
     drop(node);
-    let _ = reading.join();
+    for thread in reading {
+        let _ = thread.join();
+    }
     Ok(())
 }
 

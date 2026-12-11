@@ -347,7 +347,7 @@ jail test's unconfined reader is the host's check seen red on its own.
 CHANGES, on one High and one Medium, with six Lows; each fixed in this row (pre-production).
 
 - **H1. A reader that stops reading froze its worker.** Writes to a reader now go through a writer thread of its
-  own over a bounded queue (`WRITE_FRAMES`, 32 frames, and `WRITE_BYTES`, 4 MiB); the worker only queues, and a
+  own over a bounded queue (`WRITE_FRAMES`, 1024 frames, and `WRITE_BYTES`, 4 MiB; 32 and 4 MiB until the frame count, which a burst reaches while the writer thread is descheduled, was made a loose bound); the worker only queues, and a
   reader whose frames wait past either bound has stopped reading: it is killed (`reader_stopped_reading`), its
   questions answered unreadable, and it is started again. The phase's bound (a question's `hang_after_ms`, the start-up
   checks' `start_within_ms`) is read on every turn of the worker, so a reader that keeps talking is stopped at its bound

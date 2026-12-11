@@ -558,3 +558,127 @@ fn no_saved_state_asks_the_host_nothing() {
     drop(feed);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What the reader has read of its wire, in bytes: a wire the test feeds, counting what the reader takes of it.
+struct Counted(Feed, Arc<std::sync::atomic::AtomicUsize>);
+
+impl Read for Counted {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(out)?;
+        self.1.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+        Ok(n)
+    }
+}
+
+/// A host wire that stops taking what the reader writes, while `blocked` is set, until it is let go.
+#[derive(Clone, Default)]
+struct Gate(
+    Arc<(Mutex<bool>, std::sync::Condvar)>,
+    Arc<std::sync::atomic::AtomicUsize>,
+);
+
+impl Gate {
+    fn shut(&self) {
+        *self.0.0.lock().unwrap() = true;
+    }
+    fn open(&self) {
+        *self.0.0.lock().unwrap() = false;
+        self.0.1.notify_all();
+    }
+}
+
+impl Write for Gate {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut blocked = self.0.0.lock().unwrap();
+        while *blocked {
+            blocked = self.0.1.wait(blocked).unwrap();
+        }
+        self.1
+            .fetch_add(bytes.len(), std::sync::atomic::Ordering::SeqCst);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_reader_blocked_writing_to_the_host_still_reads_the_hosts_wire() {
+    use rutent_reader_host::config::Protocol;
+    use rutent_reader_host::wire::{OpenResult, ReceiveResult};
+    use std::sync::atomic::Ordering;
+
+    let (feed, wire) = mpsc::channel::<Vec<u8>>();
+    let read = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let gate = Gate::default();
+    let first = frames(&[start(
+        &pinned_genesis(),
+        TrustRule::LightClient(NoDetail {}),
+    )]);
+    let input = Counted(Feed(wire, Cursor::new(first)), read.clone());
+    let (held, ready) = mpsc::channel::<()>();
+    let written = gate.1.clone();
+    let reader = {
+        let gate = gate.clone();
+        std::thread::spawn(move || {
+            serve(
+                input,
+                gate.clone(),
+                &Settings::new(Some(now())),
+                move |link, _| {
+                    // The connection comes up, then the host stops taking what the reader writes, and the reader closes the
+                    // connection: a write to the host that waits.
+                    let conn = futures_lite::future::block_on(link.open(
+                        Protocol::P2p,
+                        "peer".into(),
+                        30333,
+                    ))
+                    .expect("the connection opens");
+                    gate.shut();
+                    let _ = held.send(());
+                    link.close(conn.0);
+                    Ok(good_node())
+                },
+            )
+        })
+    };
+    // The host's answer to the reader's first call, once that call is written to the host: connection 7 is open.
+    let until = Instant::now() + Duration::from_secs(10);
+    while written.load(Ordering::SeqCst) == 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    feed.send(frames(&[ToReader::Opened {
+        call: 1,
+        result: OpenResult::Open { conn: 7 },
+    }]))
+    .unwrap();
+    ready
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the reader got to its close");
+    // The host keeps sending while the reader waits on it.
+    let before = read.load(Ordering::SeqCst);
+    let mut sent = 0;
+    for _ in 0..200 {
+        let frame = frames(&[ToReader::Received {
+            conn: 99,
+            result: ReceiveResult::Bytes {
+                bytes: vec![7; 1024],
+            },
+        }]);
+        sent += frame.len();
+        feed.send(frame).unwrap();
+    }
+    let until = Instant::now() + Duration::from_secs(5);
+    while read.load(Ordering::SeqCst) < before + sent && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let took = read.load(Ordering::SeqCst) - before;
+    gate.open();
+    drop(feed);
+    reader.join().unwrap().unwrap();
+    assert_eq!(
+        took, sent,
+        "the reader took {took} of the {sent} bytes the host sent while it waited to write to the host"
+    );
+}

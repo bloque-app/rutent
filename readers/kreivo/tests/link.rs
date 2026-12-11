@@ -184,3 +184,34 @@ fn a_peer_that_outpaces_the_reader_is_closed_on() {
     assert!(conn.is_closed());
     assert!(written.frames().contains(&FromReader::Close { conn: 3 }));
 }
+
+// verifies: DEC-28, REQ-MDL-7
+#[test]
+fn a_connection_the_reader_no_longer_waits_for_is_closed_on_the_host() {
+    // An answer to an opening the reader has no call for (or whose future it dropped) holds a slot of the host's cap
+    // for as long as the reader lives: the reader closes it.
+    let (link, written, questions) = setup();
+    link.handle(
+        ToReader::Opened {
+            call: 41,
+            result: OpenResult::Open { conn: 9 },
+        },
+        &questions,
+    );
+    assert_eq!(written.frames(), vec![FromReader::Close { conn: 9 }]);
+
+    let opening = link.open(Protocol::P2p, "peer.example".to_owned(), 30333);
+    drop(opening);
+    link.handle(
+        ToReader::Opened {
+            call: 1,
+            result: OpenResult::Open { conn: 10 },
+        },
+        &questions,
+    );
+    assert_eq!(
+        written.frames().last(),
+        Some(&FromReader::Close { conn: 10 }),
+        "the opening was given up before it was answered"
+    );
+}

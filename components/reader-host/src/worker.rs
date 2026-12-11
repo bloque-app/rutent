@@ -25,7 +25,7 @@ use rutent_contracts::reader::{
 };
 
 use crate::config::{READ_FRAMES, ReaderConfig, WRITE_BYTES, WRITE_FRAMES};
-use crate::egress::{ReaderEgress, Relay, Serving};
+use crate::egress::{Begun, Dialed, ReaderEgress, Relay, Serving};
 use crate::host::ReaderState;
 use crate::jail;
 use crate::keys::{resolve_seal_key, seal_holds, seal_state};
@@ -63,6 +63,9 @@ pub(crate) enum Event {
     /// What a light client's connection, opened for the process of this generation, gave: its number, and the bytes
     /// or its end (`T-031-02` part 6).
     Relayed(u64, u64, ReceiveResult),
+    /// What an opening the dialing pool took came to, for the reader's call of this number, of this generation: the
+    /// answer to the reader is the worker's to send, and the relay is the one the connection will give its bytes to.
+    Dialed(u64, u64, Dialed, Relay),
     /// The host is stopping.
     Stop,
 }
@@ -453,6 +456,14 @@ impl Worker {
                 {
                     self.on_relayed(conn, result)
                 }
+                // A reader's opening that settled: answered to the reader that asked; one of a reader that is gone is
+                // dropped here, and its connection shut (`Connected`'s drop), the pool having recorded it.
+                Some(Event::Dialed(generation, call, dialed, relay))
+                    if generation == self.generation && self.running.is_some() =>
+                {
+                    let result = self.egress.open_finish(dialed, relay);
+                    self.send(&ToReader::Opened { call, result });
+                }
                 Some(_) => {}
             }
         }
@@ -504,6 +515,12 @@ impl Worker {
                 }
                 Ok(Event::Relayed(g, conn, result)) if g == generation => {
                     self.on_relayed(conn, result)
+                }
+                // An opening that settled meanwhile: its slot is free, the connection made for it is shut, and the reader
+                // is told how it ended, so it has what it waited for.
+                Ok(Event::Dialed(g, call, dialed, _)) if g == generation => {
+                    let result = self.egress.open_abandon(dialed);
+                    self.send(&ToReader::Opened { call, result });
                 }
                 // It exited, or its output ended.
                 Ok(Event::Gone(g, _)) if g == generation => break,
@@ -920,8 +937,20 @@ impl Worker {
                 let relay: Relay = Arc::new(move |conn, result| {
                     let _ = events.send(Event::Relayed(generation, conn, result));
                 });
-                let result = self.egress.open(&serving, protocol, &host, port, relay);
-                self.send(&ToReader::Opened { call, result });
+                // Every check of the reader's rule and the cap is made here, on this thread; only resolving the name,
+                // the public-range check of what it gives and the connection are handed to the dialing pool, so a slow
+                // or unreachable peer never stops this loop from handing the reader its frames.
+                let done_relay = relay.clone();
+                let done_events = self.sender.clone();
+                let done: Box<dyn FnOnce(Dialed) + Send> = Box::new(move |dialed| {
+                    let _ = done_events.send(Event::Dialed(generation, call, dialed, done_relay));
+                });
+                if let Begun::Done(result) = self
+                    .egress
+                    .open_begin(&serving, protocol, &host, port, done)
+                {
+                    self.send(&ToReader::Opened { call, result });
+                }
             }
             FromReader::Send { conn, bytes } => {
                 if let Some(result) = self.egress.send(conn, &bytes) {
@@ -1267,6 +1296,55 @@ mod tests {
         }
         worker.send(&ToReader::Stop);
         assert_eq!(why_down(&worker), Some("reader_stopped_reading"));
+    }
+
+    // verifies: REQ-MDL-11
+    #[test]
+    fn a_burst_of_small_frames_while_the_writer_is_not_yet_draining_does_not_stop_a_reader() {
+        // The frame count is not the signal that a reader has stopped reading: the writer thread can be descheduled for
+        // a moment while the worker queues what a burst of answers and relayed bytes asks of it. Two hundred small frames
+        // wait, nobody taking them, and the reader is not stopped; the bytes bound is the one that stops it (next test).
+        let (mut worker, _queued) = worker_with_a_reader_that_never_reads();
+        for _ in 0..200 {
+            worker.send(&ToReader::Stop);
+        }
+        assert_eq!(
+            why_down(&worker),
+            None,
+            "a burst is not a reader that doesn't read"
+        );
+    }
+
+    // verifies: REQ-MDL-11
+    #[test]
+    fn a_burst_of_large_frames_is_stopped_by_the_bytes_waiting_not_by_their_number() {
+        // The memory a reader's queue may hold is the bytes bound, whatever the frames' number: frames of 64 KiB, nobody
+        // taking them, are accepted until the bytes waiting would pass `WRITE_BYTES`, well before `WRITE_FRAMES`, and the
+        // next one stops the reader.
+        let (mut worker, _queued) = worker_with_a_reader_that_never_reads();
+        let frame = ToReader::Rpc {
+            call: 1,
+            result: crate::wire::RpcResult::Agreed {
+                body: "x".repeat(64 << 10),
+            },
+        };
+        let size = serde_json::to_vec(&frame).unwrap().len();
+        let mut accepted = 0;
+        while why_down(&worker).is_none() && accepted < WRITE_FRAMES {
+            worker.send(&frame);
+            if why_down(&worker).is_none() {
+                accepted += 1;
+            }
+        }
+        assert_eq!(why_down(&worker), Some("reader_stopped_reading"));
+        assert!(
+            accepted < WRITE_FRAMES,
+            "stopped by the bytes, not the count"
+        );
+        assert!(
+            accepted * size <= WRITE_BYTES && (accepted + 1) * size > WRITE_BYTES,
+            "{accepted} frames of {size} bytes were queued against a bound of {WRITE_BYTES}"
+        );
     }
 
     // verifies: REQ-MDL-11

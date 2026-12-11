@@ -8,12 +8,19 @@ use rutent_reader_kreivo::pins::{KREIVO_SPEC, KUSAMA_SPEC};
 use rutent_reader_kreivo::platform::HostPlatform;
 use rutent_reader_kreivo::serve::{Settings, saved_state, serve};
 
+/// Says `line` on the standard error, and goes on if it can't: with it closed, `eprintln!` panics, and the reader's exit
+/// status is not for a closed standard error to change.
+fn say(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
+}
+
 fn main() -> std::process::ExitCode {
     // The jail, from inside, before anything is read: the clock, the state directory and the host's wire all come
     // after it. A light client's own role (`T-031-02` part 5, finding A-M2). Elsewhere the isolation was applied
     // before the program started, and this does nothing.
     if let Err(e) = rutent_reader_host::jail::confine_light_client() {
-        eprintln!("the reader is not confined: {e}");
+        say(&format!("the reader is not confined: {e}"));
         return std::process::ExitCode::from(5);
     }
     // An unreadable clock is `None`, which the reader refuses on: never a stand-in time that passes the age check.
@@ -46,7 +53,7 @@ fn main() -> std::process::ExitCode {
     match served {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("the reader stopped: {e}");
+            say(&format!("the reader stopped: {e}"));
             std::process::ExitCode::FAILURE
         }
     }

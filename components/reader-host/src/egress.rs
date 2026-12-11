@@ -28,6 +28,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
 use std::num::{NonZeroU16, NonZeroU32};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
@@ -199,6 +200,15 @@ pub(crate) struct ReaderEgress {
     records: Arc<dyn CallRecords>,
     connections: BTreeMap<u64, Connection>,
     next_connection: u64,
+    /// Openings handed to the dialing pool and not yet answered: they count towards the reader's cap with the open
+    /// connections, so a reader can't have more than the cap in flight whatever its peers' speed.
+    pending: usize,
+    /// The fixed set of threads that resolve and connect for this reader's process, started with its first opening and
+    /// dropped when the process is gone.
+    pool: Option<Pool>,
+    /// Set when the process the openings on the pool were asked by is gone: they that haven't begun are given up, none
+    /// is dialled for a reader that has moved on.
+    cancelled: Arc<AtomicBool>,
 }
 
 /// An endpoint of a pool as the egress layer reaches it, or `None` if the text names none.
@@ -304,6 +314,9 @@ impl ReaderEgress {
             records,
             connections: BTreeMap::new(),
             next_connection: 1,
+            pending: 0,
+            pool: None,
+            cancelled: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -312,6 +325,14 @@ impl ReaderEgress {
         for connection in std::mem::take(&mut self.connections).into_values() {
             connection.end();
         }
+        // The openings still on the pool belong to a reader that is gone: the ones being dialled finish, record
+        // themselves, and their answers are dropped by the worker (another generation); the ones still waiting for a
+        // thread are given up without a connection. The next reader gets a pool of its own, so none of them stands in
+        // its way, and none is counted against its cap.
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.cancelled = Arc::new(AtomicBool::new(false));
+        self.pool = None;
+        self.pending = 0;
     }
 
     /// When a call for `serving` is given up: its own bound, or the end of the phase it serves, whichever is first.
@@ -446,23 +467,26 @@ impl ReaderEgress {
             }));
     }
 
-    /// Opens a light client's connection to `host` and `port` over `protocol`, if the reader's rule declares that
-    /// protocol and port and it holds fewer connections than its cap, to an address that is a public one. What its
-    /// peer gives goes to `relay`, from a thread of the connection's own, as it arrives. Every opening is recorded,
-    /// refused ones included.
-    pub(crate) fn open(
+    /// Starts opening a light client's connection to `host` and `port` over `protocol`. Every policy check is made
+    /// here, on the worker's own thread, before anything is handed off: the reader's rule declares the protocol and
+    /// port, the host name is one the host takes, and the open and pending connections together are fewer than its
+    /// cap. A refusal is answered at once ([`Begun::Done`]). What can wait (resolving the name, the public-range check
+    /// of every address it gives, and the TCP connection) runs on the dialing pool; `done` gets its [`Dialed`]
+    /// outcome, from that thread, to hand back to the worker, which finishes it with [`ReaderEgress::open_finish`].
+    /// Every opening is recorded, refused ones included, once, by whoever settles it.
+    pub(crate) fn open_begin(
         &mut self,
         serving: &Serving,
         protocol: Protocol,
         host: &str,
         port: u16,
-        relay: Relay,
-    ) -> OpenResult {
+        done: Box<dyn FnOnce(Dialed) + Send>,
+    ) -> Begun {
         let refused = |egress: &Self, outcome, why: &str| {
             egress.record(serving, protocol, host, port, None, outcome);
-            OpenResult::Refused {
+            Begun::Done(OpenResult::Refused {
                 why: why.to_owned(),
-            }
+            })
         };
         let Some(rule) = &self.config.light_client else {
             return refused(
@@ -482,11 +506,11 @@ impl ReaderEgress {
                 "undeclared_destination",
             );
         }
-        if self.connections.len() >= rule.max_connections as usize {
+        if self.connections.len() + self.pending >= rule.max_connections as usize {
             return refused(self, ConnectionOutcome::LimitReached, "limit_reached");
         }
-        let addresses = match host.parse::<IpAddr>() {
-            Ok(ip) => vec![ip],
+        let target = match host.parse::<IpAddr>() {
+            Ok(ip) => Target::Address(ip),
             Err(_) => {
                 let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'.';
                 let (Some(name), Some(nonzero)) = (
@@ -506,81 +530,90 @@ impl ReaderEgress {
                         "undeclared_destination",
                     );
                 };
-                match self.network.resolver.resolve_for(&Lookup {
-                    host: &name,
+                Target::Name {
+                    name,
                     port: nonzero,
-                    provider: &provider,
-                    due: self.due(serving),
-                }) {
-                    Ok(addresses) => addresses,
-                    Err(LookupRefused::TooManyInFlight) => {
-                        return refused(self, ConnectionOutcome::LimitReached, "limit_reached");
-                    }
-                    Err(LookupRefused::DeadlinePassed) => {
-                        return refused(self, ConnectionOutcome::Unreachable, "unreachable");
-                    }
+                    provider,
                 }
             }
         };
-        let Some(address) = addresses.first().copied().filter(|_| {
-            addresses
-                .iter()
-                .all(|a| !special(*a) || self.network.mapped.contains(&SocketAddr::new(*a, port)))
-        }) else {
-            return refused(
-                self,
-                ConnectionOutcome::AddressNotAllowed,
-                "address_not_allowed",
-            );
-        };
-        let to = SocketAddr::new(address, port);
-        let Ok(stream) = self
-            .network
-            .dialer
-            .connect(to, self.config.limits.egress_give_up_after())
-        else {
-            self.record(
-                serving,
-                protocol,
-                host,
-                port,
-                None,
-                ConnectionOutcome::Unreachable,
-            );
-            return OpenResult::Refused {
-                why: "unreachable".to_owned(),
-            };
-        };
-        let _ = stream.set_write_timeout(Some(self.config.limits.egress_give_up_after()));
-        let Ok(reading) = stream.try_clone() else {
-            let _ = stream.shutdown(Shutdown::Both);
-            self.record(
-                serving,
-                protocol,
-                host,
-                port,
-                Some(to),
-                ConnectionOutcome::Unreachable,
-            );
-            return OpenResult::Refused {
-                why: "unreachable".to_owned(),
-            };
-        };
-        self.record(
-            serving,
+        let give_up = self.config.limits.egress_give_up_after();
+        let job = Dial {
+            resolver: self.network.resolver.clone(),
+            dialer: self.network.dialer.clone(),
+            mapped: self.network.mapped.clone(),
+            records: self.records.clone(),
+            reader: self.config.name.as_str().to_owned(),
+            version: self.config.version.as_str().to_owned(),
+            request: serving.request.as_str().to_owned(),
             protocol,
-            host,
+            host: host.to_owned(),
             port,
-            Some(to),
-            ConnectionOutcome::Connected,
-        );
-        let conn = self.next_connection;
-        self.next_connection += 1;
-        let window = Arc::new(Window::default());
-        let reads = window.clone();
-        std::thread::spawn(move || relay_from(reading, conn, &reads, &relay));
-        self.connections.insert(conn, Connection { stream, window });
-        OpenResult::Open { conn }
+            target,
+            due: self.due(serving),
+            give_up,
+            cancelled: self.cancelled.clone(),
+        };
+        if self.pool.is_none() {
+            self.pool = Pool::start();
+        }
+        let Some(pool) = &self.pool else {
+            // The system gave no thread to dial with.
+            return refused(self, ConnectionOutcome::Unreachable, "unreachable");
+        };
+        self.pending += 1;
+        pool.submit(Box::new(move || {
+            // A fault in what resolves or connects is this opening's refusal, recorded once: it must not take the
+            // thread, or the slot the opening holds in the cap, with it.
+            let dialed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()))
+                .unwrap_or_else(|_| {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        job.record(None, ConnectionOutcome::Unreachable)
+                    }));
+                    Dialed::Refused { why: "unreachable" }
+                });
+            done(dialed);
+        }));
+        Begun::Pending
+    }
+
+    /// Finishes an opening the pool settled, on the worker's thread: the connection it made gets its number, its window
+    /// and its thread, or the refusal is answered. The record was written by the pool.
+    pub(crate) fn open_finish(&mut self, dialed: Dialed, relay: Relay) -> OpenResult {
+        self.pending = self.pending.saturating_sub(1);
+        match dialed {
+            Dialed::Refused { why } => OpenResult::Refused {
+                why: why.to_owned(),
+            },
+            Dialed::Connected(mut connected) => {
+                let (Some(stream), Some(reading)) =
+                    (connected.stream.take(), connected.reading.take())
+                else {
+                    return OpenResult::Refused {
+                        why: "unreachable".to_owned(),
+                    };
+                };
+                let conn = self.next_connection;
+                self.next_connection += 1;
+                let window = Arc::new(Window::default());
+                let reads = window.clone();
+                std::thread::spawn(move || relay_from(reading, conn, &reads, &relay));
+                self.connections.insert(conn, Connection { stream, window });
+                OpenResult::Open { conn }
+            }
+        }
+    }
+
+    /// Gives up an opening the pool settled while the reader is being stopped: the slot it held is free, the connection
+    /// it made, if any, is shut, and what the reader is told is the opening's end.
+    pub(crate) fn open_abandon(&mut self, dialed: Dialed) -> OpenResult {
+        self.pending = self.pending.saturating_sub(1);
+        OpenResult::Refused {
+            why: match dialed {
+                Dialed::Refused { why } => why.to_owned(),
+                Dialed::Connected(_) => "host_stopping".to_owned(),
+            },
+        }
     }
 
     /// Writes `bytes` on a connection, and waits for nothing: what its peer gives comes to the reader as it arrives.
@@ -616,6 +649,200 @@ impl ReaderEgress {
         if let Some(connection) = self.connections.remove(&conn) {
             connection.end();
         }
+    }
+}
+
+/// Where an opening goes: an address the reader gave, or a name the host resolves.
+enum Target {
+    Address(IpAddr),
+    Name {
+        name: Host,
+        port: NonZeroU16,
+        provider: Identifier,
+    },
+}
+
+/// What [`ReaderEgress::open_begin`] came to on the worker's thread.
+pub(crate) enum Begun {
+    /// Answered at once: a refusal by the reader's rule, a name the host doesn't take, or the cap.
+    Done(OpenResult),
+    /// Handed to the dialing pool; the worker hears of it through the `done` it gave.
+    Pending,
+}
+
+/// A TCP connection the pool made, held by its two ends. Dropped unfinished (a reader that is gone), it is shut.
+pub(crate) struct Connected {
+    stream: Option<TcpStream>,
+    reading: Option<TcpStream>,
+}
+
+impl Drop for Connected {
+    fn drop(&mut self) {
+        for end in [self.stream.take(), self.reading.take()]
+            .into_iter()
+            .flatten()
+        {
+            let _ = end.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+/// How an opening on the pool ended.
+pub(crate) enum Dialed {
+    /// A connection to a checked public address.
+    Connected(Connected),
+    /// No connection, and why, in the reader's own word.
+    Refused { why: &'static str },
+}
+
+/// One opening's work for the pool: everything it needs, owned. It makes the same checks as the synchronous opening
+/// did, in the same order, with the same code (`pick_address`), and records its outcome once.
+struct Dial {
+    resolver: Arc<dyn NameResolver + Send + Sync>,
+    dialer: Arc<dyn Dialer + Send + Sync>,
+    mapped: Vec<SocketAddr>,
+    records: Arc<dyn CallRecords>,
+    reader: String,
+    version: String,
+    request: String,
+    protocol: Protocol,
+    host: String,
+    port: u16,
+    target: Target,
+    /// When the opening is given up: its own bound, or the end of the phase it serves.
+    due: Option<Instant>,
+    give_up: std::time::Duration,
+    /// Whether the reader that asked is gone: set, the opening is given up before it resolves and before it connects.
+    cancelled: Arc<AtomicBool>,
+}
+
+/// The address a connection goes to: the first of the addresses a name gave, and only if every one of them is a
+/// public one (or one a test profile's dialer maps).
+fn pick_address(addresses: &[IpAddr], port: u16, mapped: &[SocketAddr]) -> Option<SocketAddr> {
+    let address = addresses.first().copied()?;
+    addresses
+        .iter()
+        .all(|a| !special(*a) || mapped.contains(&SocketAddr::new(*a, port)))
+        .then(|| SocketAddr::new(address, port))
+}
+
+impl Dial {
+    fn record(&self, address: Option<SocketAddr>, outcome: ConnectionOutcome) {
+        self.records
+            .record(CallRecord::Connection(ConnectionRecord {
+                reader: self.reader.clone(),
+                version: self.version.clone(),
+                request: self.request.clone(),
+                started_at: now_rfc3339(),
+                protocol: self.protocol,
+                host: self.host.clone(),
+                port: self.port,
+                address: address.map(|a| a.ip().to_string()),
+                outcome,
+            }));
+    }
+
+    fn refuse(
+        &self,
+        address: Option<SocketAddr>,
+        outcome: ConnectionOutcome,
+        why: &'static str,
+    ) -> Dialed {
+        self.record(address, outcome);
+        Dialed::Refused { why }
+    }
+
+    fn run(&self) -> Dialed {
+        if self.cancelled.load(Ordering::SeqCst) {
+            return self.refuse(None, ConnectionOutcome::Unreachable, "unreachable");
+        }
+        let addresses = match &self.target {
+            Target::Address(ip) => vec![*ip],
+            Target::Name {
+                name,
+                port,
+                provider,
+            } => match self.resolver.resolve_for(&Lookup {
+                host: name,
+                port: *port,
+                provider,
+                due: self.due,
+            }) {
+                Ok(addresses) => addresses,
+                Err(LookupRefused::TooManyInFlight) => {
+                    return self.refuse(None, ConnectionOutcome::LimitReached, "limit_reached");
+                }
+                Err(LookupRefused::DeadlinePassed) => {
+                    return self.refuse(None, ConnectionOutcome::Unreachable, "unreachable");
+                }
+            },
+        };
+        let Some(to) = pick_address(&addresses, self.port, &self.mapped) else {
+            return self.refuse(
+                None,
+                ConnectionOutcome::AddressNotAllowed,
+                "address_not_allowed",
+            );
+        };
+        // Given up while it waited for a thread of the pool: no connection is made for a reader that has moved on.
+        if self.cancelled.load(Ordering::SeqCst)
+            || self.due.is_some_and(|due| Instant::now() >= due)
+        {
+            return self.refuse(None, ConnectionOutcome::Unreachable, "unreachable");
+        }
+        let Ok(stream) = self.dialer.connect(to, self.give_up) else {
+            return self.refuse(None, ConnectionOutcome::Unreachable, "unreachable");
+        };
+        let _ = stream.set_write_timeout(Some(self.give_up));
+        let Ok(reading) = stream.try_clone() else {
+            let _ = stream.shutdown(Shutdown::Both);
+            return self.refuse(Some(to), ConnectionOutcome::Unreachable, "unreachable");
+        };
+        self.record(Some(to), ConnectionOutcome::Connected);
+        Dialed::Connected(Connected {
+            stream: Some(stream),
+            reading: Some(reading),
+        })
+    }
+}
+
+/// How many threads dial for one reader at once: the cap on its connections is what bounds how many openings wait.
+const DIALERS: usize = 4;
+
+/// A fixed set of threads that run the openings handed to them, in order. They end when the pool is dropped.
+struct Pool {
+    jobs: std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>,
+}
+
+impl Pool {
+    /// The pool, with as many of its threads as the system gives; none if it gives none.
+    fn start() -> Option<Self> {
+        let (jobs, queue) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        let queue = Arc::new(Mutex::new(queue));
+        let mut started = 0;
+        for n in 0..DIALERS {
+            let queue = queue.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("reader-dial-{n}"))
+                .spawn(move || {
+                    loop {
+                        let next = queue.lock().map(|q| q.recv());
+                        match next {
+                            // A job that panics is no reason for the thread to end.
+                            Ok(Ok(job)) => {
+                                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                            }
+                            _ => return,
+                        }
+                    }
+                });
+            started += usize::from(spawned.is_ok());
+        }
+        (started > 0).then_some(Pool { jobs })
+    }
+
+    fn submit(&self, job: Box<dyn FnOnce() + Send>) {
+        let _ = self.jobs.send(job);
     }
 }
 
