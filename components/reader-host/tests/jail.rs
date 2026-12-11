@@ -44,6 +44,19 @@ fn kreivo_reader_binary_is_held_to_its_light_client_jail_and_reads_only_after_it
     panic!("Linux only: an ignored test run by hand off Linux must not pass");
 }
 
+// verifies: DEC-28
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "the reader's jail is Linux's: the jail-probe job runs this"
+)]
+fn kreivo_reader_binary_gets_past_the_hosts_start_frame_under_its_light_client_jail() {
+    #[cfg(target_os = "linux")]
+    linux::real_kreivo_reader_survives_its_start_frame();
+    #[cfg(not(target_os = "linux"))]
+    panic!("Linux only: an ignored test run by hand off Linux must not pass");
+}
+
 // The host's own confinement check, under the host's AppArmor profile (`deployment/apparmor/rutent`). It needs that
 // profile, so it is ignored in a plain run: the job `under-profile` of `.github/workflows/jail-probes.yml` runs it
 // with `--ignored` under `aa-exec -p rutent-reader-host`.
@@ -306,6 +319,69 @@ mod linux {
         assert!(alive, "and it is still reading its input after it was held");
         eprintln!(
             "jail-probe run {run}: reader-host: kreivo_reader_binary_is_held_to_its_light_client_jail_and_reads_only_after_it: held"
+        );
+    }
+
+    /// The real Kreivo reader binary under the host's launcher, handed the host's `Start` frame the way the worker sends it:
+    /// it must go on running. On the TEST host it panicked (exit 101) right after the frame, in every thread: its light
+    /// client's executor needs an `epoll` reactor, which the light-client jail's system-call allow-list refused (`EPERM`),
+    /// so it crash-looped. A reader that exits, whatever the code, after its start frame has not started.
+    pub fn real_kreivo_reader_survives_its_start_frame() {
+        use std::io::Write;
+        use std::os::unix::process::ExitStatusExt;
+        let run = std::env::var("GITHUB_RUN_ID").unwrap_or_else(|_| "local".to_owned());
+        let Some(program) = std::env::var_os("RUTENT_KREIVO_READER") else {
+            eprintln!(
+                "jail-probe run {run}: reader-host: real kreivo reader start: skipped, RUTENT_KREIVO_READER is not set"
+            );
+            return;
+        };
+        let mut reader = light_reader(
+            "kreivo",
+            &["peer-a.kreivo.example:p2p:30333"],
+            kreivo_rule(2),
+            &[],
+        );
+        reader.program = program.into();
+        reader.args = Vec::new();
+        rutent_reader_host::jail::harden_host().expect("the host made undumpable");
+        let dir = workdir(&std::env::temp_dir(), "kreivo-start", 1).expect("a working directory");
+        let mut child = command(&reader, &dir)
+            .expect("the host's launcher")
+            .spawn()
+            .expect("started");
+        let start = rutent_reader_host::wire::ToReader::Start {
+            reader: reader.name.clone(),
+            network: reader.network.clone(),
+            version: reader.version.clone(),
+            identity: reader.identity.clone(),
+            trust: reader.trust.clone(),
+            light_client: reader.light_client.clone(),
+        };
+        let bytes = serde_json::to_vec(&start).expect("a start frame");
+        let mut stdin = child.stdin.take().expect("its input");
+        rutent_reader_host::wire::write_frame(&mut stdin, &bytes).expect("the start frame is written");
+        stdin.flush().expect("flushed");
+        // Alive for a while after the frame: its light client's start (executor, timers, threads) has run by then.
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut ended = None;
+        while Instant::now() < until {
+            if let Ok(Some(status)) = child.try_wait() {
+                ended = Some(status);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let said = ended.map(|status| format!("exit code {:?}, signal {:?}", status.code(), status.signal()));
+        stop(child);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            said.is_none(),
+            "jail-probe run {run}: the real Kreivo reader ended after its start frame: {}",
+            said.unwrap_or_default()
+        );
+        eprintln!(
+            "jail-probe run {run}: reader-host: kreivo_reader_binary_gets_past_the_hosts_start_frame_under_its_light_client_jail: running"
         );
     }
 
