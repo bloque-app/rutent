@@ -323,9 +323,10 @@ mod linux {
     }
 
     /// The real Kreivo reader binary under the host's launcher, handed the host's `Start` frame the way the worker sends it:
-    /// it must go on running. On the TEST host it panicked (exit 101) right after the frame, in every thread: its light
-    /// client's executor needs an `epoll` reactor, which the light-client jail's system-call allow-list refused (`EPERM`),
-    /// so it crash-looped. A reader that exits, whatever the code, after its start frame has not started.
+    /// it must go on running and say nothing of a panic. On the TEST host it panicked right after the frame, in every
+    /// thread ("cannot initialize I/O event notification: PermissionDenied", `async-io` `src/reactor.rs:99`): its light
+    /// client's executor needs an `epoll` reactor, which the light-client jail's system-call allow-list refused
+    /// (`EPERM`), so it crash-looped and the host, which discarded its standard error, could not say why.
     pub fn real_kreivo_reader_survives_its_start_frame() {
         use std::io::Write;
         use std::os::unix::process::ExitStatusExt;
@@ -344,12 +345,17 @@ mod linux {
         );
         reader.program = program.into();
         reader.args = Vec::new();
+        // Kreivo's own genesis (`readers/kreivo/specs/PINS`): the reader starts its light client only for a host whose
+        // network identity is the one it is pinned to; for any other it refuses before the executor is ever started,
+        // and a test that gave it the stand-in's genesis would pass without reaching the reactor at all.
+        reader.identity = rutent_contracts::reader::NetworkIdentity::GenesisHash {
+            hash: rutent_contracts::reader::GenesisHash::new(
+                "0xc710a5f16adc17bcd212cff0aedcbf1c1212a043cdc0fb2dcba861efe5305b01",
+            )
+            .expect("a genesis hash"),
+        };
         rutent_reader_host::jail::harden_host().expect("the host made undumpable");
         let dir = workdir(&std::env::temp_dir(), "kreivo-start", 1).expect("a working directory");
-        // PROBE ONLY: a pause before the reader starts, for a tracer to attach to this process.
-        if let Some(secs) = std::env::var("RUTENT_PROBE_PAUSE").ok().and_then(|v| v.parse::<u64>().ok()) {
-            std::thread::sleep(Duration::from_secs(secs));
-        }
         let mut launch = command(&reader, &dir).expect("the host's launcher");
         launch.stderr(std::process::Stdio::piped());
         let mut child = launch.spawn().expect("started");
@@ -363,21 +369,13 @@ mod linux {
         };
         let bytes = serde_json::to_vec(&start).expect("a start frame");
         let mut stdin = child.stdin.take().expect("its input");
-        rutent_reader_host::wire::write_frame(&mut stdin, &bytes).expect("the start frame is written");
+        rutent_reader_host::wire::write_frame(&mut stdin, &bytes)
+            .expect("the start frame is written");
         stdin.flush().expect("flushed");
-        // It must act on the frame: its light client's start (executor, timers, threads) sends the host something (a
-        // connection to open, or its checks' result). A reader whose threads panicked stays up, silent: alive is not enough.
-        let mut stdout = child.stdout.take().expect("its output");
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(rutent_reader_host::wire::read_frame(&mut stdout, 1 << 20));
-        });
-        let first = rx.recv_timeout(Duration::from_secs(8));
+        // Its light client starts on the frame: a reader whose executor's threads panicked stays up and says so on its
+        // standard error, which is the only place it shows, so it is read, and the reader is held to say no such thing.
+        std::thread::sleep(Duration::from_secs(8));
         let ended = child.try_wait().ok().flatten();
-        let first_text = match &first {
-            Ok(Ok(Some(bytes))) => String::from_utf8_lossy(bytes).chars().take(300).collect::<String>(),
-            other => format!("{:?}", other.as_ref().map(|r| r.as_ref().map(|o| o.is_some()))),
-        };
         let mut errors = child.stderr.take().expect("its stderr");
         let (etx, erx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -387,12 +385,26 @@ mod linux {
         });
         stop(child);
         let stderr = erx.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
-        eprintln!("jail-probe run {run}: first frame: {first_text}");
-        eprintln!("jail-probe run {run}: reader stderr: {}", stderr.chars().take(1500).collect::<String>());
+        eprintln!(
+            "jail-probe run {run}: reader stderr: {}",
+            stderr.chars().take(1500).collect::<String>()
+        );
         let said = if stderr.contains("panicked") {
-            Some(format!("its stderr says it panicked: {}", stderr.lines().find(|l| l.contains("panicked")).unwrap_or("")))
+            Some(format!(
+                "its stderr says it panicked: {}",
+                stderr
+                    .lines()
+                    .find(|l| l.contains("panicked"))
+                    .unwrap_or("")
+            ))
         } else {
-            ended.map(|status| format!("exit code {:?}, signal {:?}", status.code(), status.signal()))
+            ended.map(|status| {
+                format!(
+                    "exit code {:?}, signal {:?}",
+                    status.code(),
+                    status.signal()
+                )
+            })
         };
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
