@@ -97,15 +97,15 @@ jobs:
           tp=$!
           sleep 2
           # attach to the PARENT (the test, which launches the jail), following its children into the jail
-          sudo strace -f -qq -p "$tp" -e trace=epoll_create1,epoll_create,epoll_ctl,epoll_wait,epoll_pwait,epoll_pwait2,eventfd2,eventfd,timerfd_create,timerfd_settime,pipe2,pipe,poll,ppoll,io_uring_setup -o "$RUNNER_TEMP/strace.txt" &
+          sudo strace -f -qq -p "$tp" -e "trace=!futex,read,write,mmap,munmap,mprotect,madvise,rt_sigprocmask,rt_sigaction,clock_gettime,sched_yield,brk,close,fstat,newfstatat,statx,sigaltstack,gettid,getpid,getrandom,rseq,set_robust_list,openat,lseek" -o "$RUNNER_TEMP/strace.txt" &
           sp=$!
           wait "$tp" || true
           sleep 1; sudo kill "$sp" 2>/dev/null || true
-          tail -5 "$RUNNER_TEMP/probe-test.txt"
+          grep -E "jail-probe run|panicked" "$RUNNER_TEMP/probe-test.txt" | cut -c1-1800
           {
             echo "### PROBE strace: size and tail"
             wc -l "$RUNNER_TEMP/strace.txt"
-            tail -40 "$RUNNER_TEMP/strace.txt" | cut -c1-220
+            grep -E "= -1 E|execve|clone|epoll|eventfd|timerfd|pipe2" "$RUNNER_TEMP/strace.txt" | head -80 | cut -c1-220
             echo "### PROBE strace: refused calls (EPERM/ENOSYS/EACCES)"
             echo '```'
             grep -E '= -1 (EPERM|ENOSYS)' "$RUNNER_TEMP/strace.txt" | sed -E 's/^[0-9]+ +//' | cut -c1-200 | sort | uniq -c | sort -rn | head -60

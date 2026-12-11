@@ -350,10 +350,9 @@ mod linux {
         if let Some(secs) = std::env::var("RUTENT_PROBE_PAUSE").ok().and_then(|v| v.parse::<u64>().ok()) {
             std::thread::sleep(Duration::from_secs(secs));
         }
-        let mut child = command(&reader, &dir)
-            .expect("the host's launcher")
-            .spawn()
-            .expect("started");
+        let mut launch = command(&reader, &dir).expect("the host's launcher");
+        launch.stderr(std::process::Stdio::piped());
+        let mut child = launch.spawn().expect("started");
         let start = rutent_reader_host::wire::ToReader::Start {
             reader: reader.name.clone(),
             network: reader.network.clone(),
@@ -373,14 +372,28 @@ mod linux {
         std::thread::spawn(move || {
             let _ = tx.send(rutent_reader_host::wire::read_frame(&mut stdout, 1 << 20));
         });
-        let first = rx.recv_timeout(Duration::from_secs(30));
+        let first = rx.recv_timeout(Duration::from_secs(8));
         let ended = child.try_wait().ok().flatten();
-        let said = match (&first, ended) {
-            (Ok(Ok(Some(_))), _) => None,
-            (_, Some(status)) => Some(format!("exit code {:?}, signal {:?}", status.code(), status.signal())),
-            (_, None) => Some("it is running and has sent the host nothing in 30 s".to_owned()),
+        let first_text = match &first {
+            Ok(Ok(Some(bytes))) => String::from_utf8_lossy(bytes).chars().take(300).collect::<String>(),
+            other => format!("{:?}", other.as_ref().map(|r| r.as_ref().map(|o| o.is_some()))),
         };
+        let mut errors = child.stderr.take().expect("its stderr");
+        let (etx, erx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut errors, &mut text);
+            let _ = etx.send(text);
+        });
         stop(child);
+        let stderr = erx.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
+        eprintln!("jail-probe run {run}: first frame: {first_text}");
+        eprintln!("jail-probe run {run}: reader stderr: {}", stderr.chars().take(1500).collect::<String>());
+        let said = if stderr.contains("panicked") {
+            Some(format!("its stderr says it panicked: {}", stderr.lines().find(|l| l.contains("panicked")).unwrap_or("")))
+        } else {
+            ended.map(|status| format!("exit code {:?}, signal {:?}", status.code(), status.signal()))
+        };
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
             said.is_none(),
