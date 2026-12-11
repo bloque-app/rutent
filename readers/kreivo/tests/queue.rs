@@ -70,15 +70,17 @@ fn received(conn: u64, data: usize) -> Vec<u8> {
     })
 }
 
-/// A reader whose thread acting on the host's frames is stopped: it holds a connection that the host's bytes overran,
-/// and the write that closes it waits on a host that takes nothing. What the host sends from here waits in the queue.
-/// Gives the feed, the faults the queue reported (it does not exit), the gate, and the threads.
-fn stalled() -> (
+type Stalled = (
     mpsc::Sender<Vec<u8>>,
     Arc<Mutex<Vec<String>>>,
     Gate,
     [std::thread::JoinHandle<()>; 2],
-) {
+);
+
+/// A reader whose thread acting on the host's frames is stopped: it holds a connection that the host's bytes overran,
+/// and the write that closes it waits on a host that takes nothing. What the host sends from here waits in the queue.
+/// Gives the feed, the faults the queue reported (it does not exit), the gate, and the threads.
+fn stalled() -> Stalled {
     let gate = Gate::default();
     let link = Link::new(gate.clone());
     let (questions, _asked) = mpsc::channel();

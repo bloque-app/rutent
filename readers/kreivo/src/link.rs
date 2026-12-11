@@ -11,7 +11,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
@@ -331,8 +331,10 @@ impl Link {
     }
 }
 
-/// The most frames the reader keeps between reading the host's wire and acting on it.
-pub const QUEUE_FRAMES: usize = 1024;
+/// The most frames the reader keeps between reading the host's wire and acting on it: a loose bound, far above what
+/// [`QUEUE_BYTES`] of the smallest frame the host sends would hold, so that the bytes are what stops a reader and a burst
+/// of small frames is not mistaken for one that has stopped acting on them.
+pub const QUEUE_FRAMES: usize = 1 << 20;
 
 /// The most bytes of frames the reader keeps between reading the host's wire and acting on it, counted in the frames'
 /// own bytes as they came (the host's JSON, a byte of a connection's data being about 3.6 of them). A running reader
@@ -392,8 +394,9 @@ pub fn spawn_dispatch(
     questions: Sender<ReaderQuestion>,
     queue: Queue,
 ) -> io::Result<[JoinHandle<()>; 2]> {
-    let (to_handler, frames): (SyncSender<Vec<u8>>, Receiver<Vec<u8>>) =
-        std::sync::mpsc::sync_channel(queue.frames);
+    // Unbounded in itself: what bounds it is the bytes waiting, counted below as each frame is added, and the frames
+    // waiting, a count far above what [`QUEUE_BYTES`] of the smallest frame the host sends would hold.
+    let (to_handler, frames): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = std::sync::mpsc::channel();
     let waiting = Arc::new(AtomicUsize::new(0));
     let waiting_frames = Arc::new(AtomicUsize::new(0));
     let (counted, counted_frames) = (waiting.clone(), waiting_frames.clone());
@@ -421,13 +424,12 @@ pub fn spawn_dispatch(
                     (queue.on_fault)(&format!("more than {} bytes waiting", queue.bytes));
                     return;
                 }
-                match to_handler.try_send(bytes) {
-                    Ok(()) => {}
-                    Err(TrySendError::Full(_)) => {
-                        (queue.on_fault)(&format!("more than {} frames waiting", queue.frames));
-                        return;
-                    }
-                    Err(TrySendError::Disconnected(_)) => return,
+                if frames_held > queue.frames {
+                    (queue.on_fault)(&format!("more than {} frames waiting", queue.frames));
+                    return;
+                }
+                if to_handler.send(bytes).is_err() {
+                    return;
                 }
                 // How close the reader runs, said on the standard error (never through the link: a write to the host can
                 // wait, and this thread never does).
