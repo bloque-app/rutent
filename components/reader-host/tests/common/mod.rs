@@ -498,6 +498,8 @@ pub struct MappedDialer {
     pub map: Mutex<BTreeMap<IpAddr, SocketAddr>>,
     pub unmapped_delay: Mutex<Option<Duration>>,
     pub mapped_delay: Mutex<Option<Duration>>,
+    /// Whether a connection to an address no peer stands for panics, as a dialer with a fault does.
+    pub panic_unmapped: std::sync::atomic::AtomicBool,
     pub calls: AtomicUsize,
     pub active: AtomicUsize,
     pub peak: AtomicUsize,
@@ -515,6 +517,10 @@ impl Dialer for MappedDialer {
         };
         if let Some(delay) = delay {
             std::thread::sleep(delay);
+        }
+        if mapped.is_none() && self.panic_unmapped.load(Ordering::SeqCst) {
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            panic!("the dialer's fault");
         }
         let made = match mapped {
             Some(at) => TcpStream::connect_timeout(&at, timeout),

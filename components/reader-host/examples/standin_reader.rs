@@ -32,7 +32,10 @@
 //! `open-many` (a light client: in place of its start-up checks, asks for forty connections at once, reads all the
 //! answers and logs how they came out and how soon the refusals came, and then waits) and `die-while-opening` (a
 //! light client: on its first start only, which a file in its state directory marks, asks for a connection and exits
-//! with the answer still pending).
+//! with the answer still pending), `die-with-eight` (a light client: on its first start only, asks for eight connections
+//! at once and exits with every answer pending) and `open-then-stop` (a light client: once its checks pass, asks for a
+//! connection to its first peer and waits for the answer, which it leaves in the file `opened-on-stop` of its state
+//! directory before it exits; it takes the host's stop frame as no reason to leave first).
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -323,6 +326,22 @@ impl Reader {
                 host: "dying.kreivo.example".to_owned(),
                 port: 30333,
             });
+            let _ = self.io.output.flush();
+            pause(Duration::from_millis(100));
+            std::process::exit(3);
+        }
+        if self.light && self.hostile("die-with-eight") && std::fs::metadata("died-eight").is_err()
+        {
+            let _ = std::fs::write("died-eight", b"1");
+            for n in 0..8 {
+                let call = self.next_call();
+                self.io.send(&FromReader::Open {
+                    call,
+                    protocol: Protocol::P2p,
+                    host: format!("stale-{n}.kreivo.example"),
+                    port: 30333,
+                });
+            }
             let _ = self.io.output.flush();
             pause(Duration::from_millis(100));
             std::process::exit(3);
@@ -723,6 +742,23 @@ fn main() {
     }
     if reader.hostile("light-jail") {
         light_jail(&mut reader.io);
+    }
+    if reader.hostile("open-then-stop") {
+        let call = reader.next_call();
+        reader.io.send(&FromReader::Open {
+            call,
+            protocol: Protocol::P2p,
+            host: "peer-a.kreivo.example".to_owned(),
+            port: 30333,
+        });
+        loop {
+            if let ToReader::Opened { call: c, result } = reader.io.receive()
+                && c == call
+            {
+                let _ = std::fs::write("opened-on-stop", format!("{result:?}"));
+                std::process::exit(0);
+            }
+        }
     }
     loop {
         let question = match reader.io.receive() {
