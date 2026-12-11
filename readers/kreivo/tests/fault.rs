@@ -9,12 +9,29 @@ use rutent_contracts::reader::{GenesisHash, NetworkIdentity, TrustRule};
 use rutent_contracts::router_api::{Id, Version};
 use rutent_reader_host::wire::{ToReader, write_frame};
 
+/// The serving loop without its jail (`examples/fault_probe.rs`, built beside the tests by `cargo test`): the binary's own
+/// jail refuses to start on a machine that can't confine it, and then there is no wire to break.
+fn probe() -> std::path::PathBuf {
+    let exe = std::env::current_exe().expect("this test's path");
+    let probe = exe
+        .parent()
+        .and_then(|deps| deps.parent())
+        .map(|debug| debug.join("examples").join("fault_probe"))
+        .expect("a target directory");
+    assert!(
+        probe.exists(),
+        "no probe beside {}: build it with `cargo build --examples`",
+        exe.display()
+    );
+    probe
+}
+
 // verifies: DEC-28
 #[test]
 fn a_reader_whose_standard_error_is_gone_still_exits_6_on_a_frame_it_cannot_read() {
     // A frame longer than the reader reads is its fault path: it says why on standard error and exits 6. With nowhere
     // to say it, it exits 6 all the same; it is not left running with the host's wire unread.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rutent-reader-kreivo"))
+    let mut child = Command::new(probe())
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
