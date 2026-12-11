@@ -216,8 +216,11 @@ pub const MAX_PENDING: u32 = 4096;
 /// The most frames from one reader waiting for the host to read them.
 pub const READ_FRAMES: usize = 64;
 
-/// The most frames waiting to be written to one reader.
-pub const WRITE_FRAMES: usize = 32;
+/// The most frames waiting to be written to one reader: the same number as the frames a reader keeps waiting for its own
+/// handler. A count is a loose bound on purpose: a writer thread descheduled for a moment while the worker queues a burst
+/// (the answers to a reader's openings, bytes relayed from its connections) is no reader that has stopped reading;
+/// [`WRITE_BYTES`] is the bound that tells one.
+pub const WRITE_FRAMES: usize = 1024;
 
 /// The most bytes waiting to be written to one reader.
 pub const WRITE_BYTES: usize = 4 << 20;
