@@ -82,6 +82,8 @@ jobs:
           grep -qx 'test reader_process_has_no_network_route_but_the_reader_host ... ok' "$RUNNER_TEMP/reader-host-jail.txt"
           grep -qx 'test reader_that_skips_its_own_memory_limit_is_refused_by_the_hosts_check ... ok' "$RUNNER_TEMP/reader-host-jail.txt"
           grep -qx 'test kreivo_reader_binary_is_held_to_its_light_client_jail_and_reads_only_after_it ... ok' "$RUNNER_TEMP/reader-host-jail.txt"
+          grep -qx 'test kreivo_reader_binary_gets_past_the_hosts_start_frame_under_its_light_client_jail ... ok' "$RUNNER_TEMP/reader-host-jail.txt"
+          grep -q 'reader-host: kreivo_reader_binary_gets_past_the_hosts_start_frame_under_its_light_client_jail: running$' "$RUNNER_TEMP/reader-host-jail.txt"
           # The probe says `skipped` and still passes when the variable is lost; only a held reader prints this line.
           grep -q 'reader-host: kreivo_reader_binary_is_held_to_its_light_client_jail_and_reads_only_after_it: held$' "$RUNNER_TEMP/reader-host-jail.txt"
       - name: The probes' results, with the run id
