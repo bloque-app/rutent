@@ -10,10 +10,11 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
+use std::thread::JoinHandle;
 
 use futures_channel::oneshot;
 use rutent_contracts::reader::ReaderQuestion;
@@ -312,4 +313,89 @@ impl Link {
         }
         self.shut();
     }
+}
+
+/// The most frames the reader keeps between reading the host's wire and acting on it.
+pub const QUEUE_FRAMES: usize = 1024;
+
+/// The most bytes of frames the reader keeps between reading the host's wire and acting on it.
+pub const QUEUE_BYTES: usize = 64 << 20;
+
+/// The exit status of a reader whose queue of the host's frames overflowed.
+pub const EXIT_QUEUE_FULL: i32 = 6;
+
+/// The bound of the queue between the reader's two threads on the host's wire, and what the reader does when it is
+/// passed: [`Queue::default`] says why on its standard error and exits with [`EXIT_QUEUE_FULL`]. A frame is never
+/// dropped: the host counts on every one it sent, and a reader that lost one would answer from a wire that is not the
+/// host's.
+#[derive(Clone)]
+pub struct Queue {
+    /// The most frames waiting.
+    pub frames: usize,
+    /// The most bytes waiting.
+    pub bytes: usize,
+    /// What happens when either is passed, given why.
+    pub on_full: Arc<dyn Fn(&str) + Send + Sync>,
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Queue {
+            frames: QUEUE_FRAMES,
+            bytes: QUEUE_BYTES,
+            on_full: Arc::new(|why| {
+                eprintln!("the reader's queue of the host's frames is full: {why}; exiting");
+                std::process::exit(EXIT_QUEUE_FULL);
+            }),
+        }
+    }
+}
+
+/// Reads the host's wire on its own thread from the first instant, and acts on it on another: a thread that only reads
+/// can't be stopped by anything the reader does with a frame (a lock, a write to the host, the light client's work), so
+/// the host's own queue of frames for the reader (at most `WRITE_FRAMES`, bounded on purpose) never fills because the
+/// reader is busy. What it reads waits in `queue`; past either bound the reader exits (see [`Queue`]).
+pub fn spawn_dispatch(
+    link: Arc<Link>,
+    mut input: impl Read + Send + 'static,
+    questions: Sender<ReaderQuestion>,
+    queue: Queue,
+) -> io::Result<[JoinHandle<()>; 2]> {
+    let (to_handler, frames): (SyncSender<Vec<u8>>, Receiver<Vec<u8>>) =
+        std::sync::mpsc::sync_channel(queue.frames);
+    let waiting = Arc::new(AtomicUsize::new(0));
+    let counted = waiting.clone();
+    let drain = std::thread::Builder::new()
+        .name("reader-drain".to_owned())
+        .spawn(move || {
+            while let Ok(Some(bytes)) = read_frame(&mut input, MAX_FRAME) {
+                let size = bytes.len();
+                if counted.fetch_add(size, Ordering::SeqCst) + size > queue.bytes {
+                    (queue.on_full)(&format!("more than {} bytes waiting", queue.bytes));
+                    return;
+                }
+                match to_handler.try_send(bytes) {
+                    Ok(()) => {}
+                    Err(TrySendError::Full(_)) => {
+                        (queue.on_full)(&format!("more than {} frames waiting", queue.frames));
+                        return;
+                    }
+                    Err(TrySendError::Disconnected(_)) => return,
+                }
+            }
+            // The wire ended or broke: dropping the sender ends the handler once what waits is done.
+        })?;
+    let handler = std::thread::Builder::new()
+        .name("reader-link".to_owned())
+        .spawn(move || {
+            for bytes in frames {
+                waiting.fetch_sub(bytes.len(), Ordering::SeqCst);
+                match serde_json::from_slice::<ToReader>(&bytes) {
+                    Ok(frame) => link.handle(frame, &questions),
+                    Err(_) => break,
+                }
+            }
+            link.shut();
+        })?;
+    Ok([drain, handler])
 }
