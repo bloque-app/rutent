@@ -95,6 +95,9 @@ jobs:
           echo "test binary: $bin"
           sudo -E strace -f -o "$RUNNER_TEMP/strace.txt" "$bin" kreivo_reader_binary_gets_past_the_hosts_start_frame --test-threads=1 --nocapture || true
           {
+            echo "### PROBE strace: size and tail"
+            wc -l "$RUNNER_TEMP/strace.txt"
+            tail -40 "$RUNNER_TEMP/strace.txt" | cut -c1-220
             echo "### PROBE strace: refused calls (EPERM/ENOSYS/EACCES)"
             echo '```'
             grep -E '= -1 (EPERM|ENOSYS)' "$RUNNER_TEMP/strace.txt" | sed -E 's/^[0-9]+ +//' | cut -c1-200 | sort | uniq -c | sort -rn | head -60

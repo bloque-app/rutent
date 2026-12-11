@@ -362,22 +362,25 @@ mod linux {
         let mut stdin = child.stdin.take().expect("its input");
         rutent_reader_host::wire::write_frame(&mut stdin, &bytes).expect("the start frame is written");
         stdin.flush().expect("flushed");
-        // Alive for a while after the frame: its light client's start (executor, timers, threads) has run by then.
-        let until = Instant::now() + Duration::from_secs(5);
-        let mut ended = None;
-        while Instant::now() < until {
-            if let Ok(Some(status)) = child.try_wait() {
-                ended = Some(status);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let said = ended.map(|status| format!("exit code {:?}, signal {:?}", status.code(), status.signal()));
+        // It must act on the frame: its light client's start (executor, timers, threads) sends the host something (a
+        // connection to open, or its checks' result). A reader whose threads panicked stays up, silent: alive is not enough.
+        let mut stdout = child.stdout.take().expect("its output");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(rutent_reader_host::wire::read_frame(&mut stdout, 1 << 20));
+        });
+        let first = rx.recv_timeout(Duration::from_secs(30));
+        let ended = child.try_wait().ok().flatten();
+        let said = match (&first, ended) {
+            (Ok(Ok(Some(_))), _) => None,
+            (_, Some(status)) => Some(format!("exit code {:?}, signal {:?}", status.code(), status.signal())),
+            (_, None) => Some("it is running and has sent the host nothing in 30 s".to_owned()),
+        };
         stop(child);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
             said.is_none(),
-            "jail-probe run {run}: the real Kreivo reader ended after its start frame: {}",
+            "jail-probe run {run}: the real Kreivo reader did nothing after its start frame: {}",
             said.unwrap_or_default()
         );
         eprintln!(
