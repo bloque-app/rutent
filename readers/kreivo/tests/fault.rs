@@ -4,6 +4,11 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use rutent_contracts::provider_role::NoDetail;
+use rutent_contracts::reader::{GenesisHash, NetworkIdentity, TrustRule};
+use rutent_contracts::router_api::{Id, Version};
+use rutent_reader_host::wire::{ToReader, write_frame};
+
 // verifies: DEC-28
 #[test]
 fn a_reader_whose_standard_error_is_gone_still_exits_6_on_a_frame_it_cannot_read() {
@@ -17,6 +22,19 @@ fn a_reader_whose_standard_error_is_gone_still_exits_6_on_a_frame_it_cannot_read
         .expect("the reader starts");
     drop(child.stderr.take());
     let mut input = child.stdin.take().expect("its input");
+    // Its start, for another network than its own: it refuses what it is asked and goes on reading the host's wire, which
+    // it does from the start frame on.
+    let start = ToReader::Start {
+        reader: Id::new("kreivo-reader").unwrap(),
+        network: Id::new("kreivo").unwrap(),
+        version: Version::new("0.1.0").unwrap(),
+        identity: NetworkIdentity::GenesisHash {
+            hash: GenesisHash::new(format!("0x{}", "cd".repeat(32))).unwrap(),
+        },
+        trust: TrustRule::LightClient(NoDetail {}),
+        light_client: None,
+    };
+    write_frame(&mut input, &serde_json::to_vec(&start).unwrap()).unwrap();
     // A length of 2 GiB, which no frame may have.
     let _ = input.write_all(&(0x8000_0000u32).to_le_bytes());
     let _ = input.flush();

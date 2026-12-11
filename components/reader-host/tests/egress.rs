@@ -632,7 +632,8 @@ fn a_reader_that_died_with_an_opening_pending_has_its_whole_cap_when_it_is_start
         17,
         "the dead reader's opening and the sixteen admitted"
     );
-    assert!(rig.dialer.peak.load(Ordering::SeqCst) <= 4);
+    // Four for the reader now, and the one the dead reader's pool was still dialling.
+    assert!(rig.dialer.peak.load(Ordering::SeqCst) <= 5);
     drop(rig);
     let _ = std::fs::remove_dir_all(&dir);
 }

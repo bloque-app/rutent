@@ -28,6 +28,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
 use std::num::{NonZeroU16, NonZeroU32};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
@@ -202,8 +203,12 @@ pub(crate) struct ReaderEgress {
     /// Openings handed to the dialing pool and not yet answered: they count towards the reader's cap with the open
     /// connections, so a reader can't have more than the cap in flight whatever its peers' speed.
     pending: usize,
-    /// The fixed set of threads that resolve and connect for this reader, started with its first opening.
+    /// The fixed set of threads that resolve and connect for this reader's process, started with its first opening and
+    /// dropped when the process is gone.
     pool: Option<Pool>,
+    /// Set when the process the openings on the pool were asked by is gone: they that haven't begun are given up, none
+    /// is dialled for a reader that has moved on.
+    cancelled: Arc<AtomicBool>,
 }
 
 /// An endpoint of a pool as the egress layer reaches it, or `None` if the text names none.
@@ -311,6 +316,7 @@ impl ReaderEgress {
             next_connection: 1,
             pending: 0,
             pool: None,
+            cancelled: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -319,8 +325,13 @@ impl ReaderEgress {
         for connection in std::mem::take(&mut self.connections).into_values() {
             connection.end();
         }
-        // The openings still on the pool belong to a reader that is gone: they finish, record themselves, and their
-        // answers are dropped by the worker (another generation), so none is counted against the next reader.
+        // The openings still on the pool belong to a reader that is gone: the ones being dialled finish, record
+        // themselves, and their answers are dropped by the worker (another generation); the ones still waiting for a
+        // thread are given up without a connection. The next reader gets a pool of its own, so none of them stands in
+        // its way, and none is counted against its cap.
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.cancelled = Arc::new(AtomicBool::new(false));
+        self.pool = None;
         self.pending = 0;
     }
 
@@ -541,10 +552,28 @@ impl ReaderEgress {
             target,
             due: self.due(serving),
             give_up,
+            cancelled: self.cancelled.clone(),
         };
-        let pool = self.pool.get_or_insert_with(Pool::start);
+        if self.pool.is_none() {
+            self.pool = Pool::start();
+        }
+        let Some(pool) = &self.pool else {
+            // The system gave no thread to dial with.
+            return refused(self, ConnectionOutcome::Unreachable, "unreachable");
+        };
         self.pending += 1;
-        pool.submit(Box::new(move || done(job.run())));
+        pool.submit(Box::new(move || {
+            // A fault in what resolves or connects is this opening's refusal, recorded once: it must not take the
+            // thread, or the slot the opening holds in the cap, with it.
+            let dialed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()))
+                .unwrap_or_else(|_| {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        job.record(None, ConnectionOutcome::Unreachable)
+                    }));
+                    Dialed::Refused { why: "unreachable" }
+                });
+            done(dialed);
+        }));
         Begun::Pending
     }
 
@@ -572,6 +601,18 @@ impl ReaderEgress {
                 self.connections.insert(conn, Connection { stream, window });
                 OpenResult::Open { conn }
             }
+        }
+    }
+
+    /// Gives up an opening the pool settled while the reader is being stopped: the slot it held is free, the connection
+    /// it made, if any, is shut, and what the reader is told is the opening's end.
+    pub(crate) fn open_abandon(&mut self, dialed: Dialed) -> OpenResult {
+        self.pending = self.pending.saturating_sub(1);
+        OpenResult::Refused {
+            why: match dialed {
+                Dialed::Refused { why } => why.to_owned(),
+                Dialed::Connected(_) => "host_stopping".to_owned(),
+            },
         }
     }
 
@@ -671,6 +712,8 @@ struct Dial {
     /// When the opening is given up: its own bound, or the end of the phase it serves.
     due: Option<Instant>,
     give_up: std::time::Duration,
+    /// Whether the reader that asked is gone: set, the opening is given up before it resolves and before it connects.
+    cancelled: Arc<AtomicBool>,
 }
 
 /// The address a connection goes to: the first of the addresses a name gave, and only if every one of them is a
@@ -709,7 +752,10 @@ impl Dial {
         Dialed::Refused { why }
     }
 
-    fn run(self) -> Dialed {
+    fn run(&self) -> Dialed {
+        if self.cancelled.load(Ordering::SeqCst) {
+            return self.refuse(None, ConnectionOutcome::Unreachable, "unreachable");
+        }
         let addresses = match &self.target {
             Target::Address(ip) => vec![*ip],
             Target::Name {
@@ -739,7 +785,9 @@ impl Dial {
             );
         };
         // Given up while it waited for a thread of the pool: no connection is made for a reader that has moved on.
-        if self.due.is_some_and(|due| Instant::now() >= due) {
+        if self.cancelled.load(Ordering::SeqCst)
+            || self.due.is_some_and(|due| Instant::now() >= due)
+        {
             return self.refuse(None, ConnectionOutcome::Unreachable, "unreachable");
         }
         let Ok(stream) = self.dialer.connect(to, self.give_up) else {
@@ -767,22 +815,30 @@ struct Pool {
 }
 
 impl Pool {
-    fn start() -> Self {
+    /// The pool, with as many of its threads as the system gives; none if it gives none.
+    fn start() -> Option<Self> {
         let (jobs, queue) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
         let queue = Arc::new(Mutex::new(queue));
-        for _ in 0..DIALERS {
+        let mut started = 0;
+        for n in 0..DIALERS {
             let queue = queue.clone();
-            std::thread::spawn(move || {
-                loop {
-                    let next = queue.lock().map(|q| q.recv());
-                    match next {
-                        Ok(Ok(job)) => job(),
-                        _ => return,
+            let spawned = std::thread::Builder::new()
+                .name(format!("reader-dial-{n}"))
+                .spawn(move || {
+                    loop {
+                        let next = queue.lock().map(|q| q.recv());
+                        match next {
+                            // A job that panics is no reason for the thread to end.
+                            Ok(Ok(job)) => {
+                                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                            }
+                            _ => return,
+                        }
                     }
-                }
-            });
+                });
+            started += usize::from(spawned.is_ok());
         }
-        Pool { jobs }
+        (started > 0).then_some(Pool { jobs })
     }
 
     fn submit(&self, job: Box<dyn FnOnce() + Send>) {

@@ -516,6 +516,12 @@ impl Worker {
                 Ok(Event::Relayed(g, conn, result)) if g == generation => {
                     self.on_relayed(conn, result)
                 }
+                // An opening that settled meanwhile: its slot is free, the connection made for it is shut, and the reader
+                // is told how it ended, so it has what it waited for.
+                Ok(Event::Dialed(g, call, dialed, _)) if g == generation => {
+                    let result = self.egress.open_abandon(dialed);
+                    self.send(&ToReader::Opened { call, result });
+                }
                 // It exited, or its output ended.
                 Ok(Event::Gone(g, _)) if g == generation => break,
                 Ok(Event::Ask(_, reply)) => self.reply(&reply, Err("host_stopping")),

@@ -243,18 +243,31 @@ impl Link {
                 let _ = questions.send(question);
             }
             ToReader::Opened { call, result } => {
-                let Some(waiting) = shared.opens.remove(&call) else {
-                    return;
-                };
-                let answer = match result {
-                    OpenResult::Open { conn } => {
+                // A connection the host opened for a call the reader no longer waits for (it has none, or it gave the
+                // opening up) holds a slot of the host's cap for as long as the reader lives: it is closed.
+                let leaked = match (shared.opens.remove(&call), result) {
+                    (None, OpenResult::Open { conn }) => Some(conn),
+                    (None, OpenResult::Refused { .. }) => None,
+                    (Some(waiting), OpenResult::Open { conn }) => {
                         let c = Arc::new(Conn::default());
                         shared.conns.insert(conn, c.clone());
-                        Ok((conn, c))
+                        match waiting.send(Ok((conn, c))) {
+                            Ok(()) => None,
+                            Err(_) => {
+                                shared.conns.remove(&conn);
+                                Some(conn)
+                            }
+                        }
                     }
-                    OpenResult::Refused { why } => Err(why),
+                    (Some(waiting), OpenResult::Refused { why }) => {
+                        let _ = waiting.send(Err(why));
+                        None
+                    }
                 };
-                let _ = waiting.send(answer);
+                if let Some(conn) = leaked {
+                    drop(shared);
+                    let _ = self.send(&FromReader::Close { conn });
+                }
             }
             ToReader::Sealed { call, result } => {
                 if let Some(waiting) = shared.seals.remove(&call) {
@@ -333,6 +346,12 @@ pub const EXIT_QUEUE_FULL: i32 = 6;
 /// How often, at most, the reader says on its standard error that its queue is more than half full.
 const HALF_FULL_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Says `line` on the standard error, and goes on if it can't: a reader whose standard error is closed or broken must
+/// still do what it was about to do (`eprintln!` panics there).
+fn say(line: &str) {
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
+}
+
 /// The bound of the queue between the reader's two threads on the host's wire, and what the reader does when it is
 /// passed, or when the wire breaks (a frame longer than the reader reads, or one it cannot read): [`Queue::default`]
 /// says why on its standard error and exits with [`EXIT_QUEUE_FULL`]. The end of the wire is a clean end, not a fault.
@@ -354,7 +373,9 @@ impl Default for Queue {
             frames: QUEUE_FRAMES,
             bytes: QUEUE_BYTES,
             on_fault: Arc::new(|why| {
-                eprintln!("the reader cannot go on with the host's wire: {why}; exiting");
+                say(&format!(
+                    "the reader cannot go on with the host's wire: {why}; exiting"
+                ));
                 std::process::exit(EXIT_QUEUE_FULL);
             }),
         }
@@ -414,9 +435,9 @@ pub fn spawn_dispatch(
                     && said.is_none_or(|at| at.elapsed() >= HALF_FULL_EVERY)
                 {
                     said = Some(std::time::Instant::now());
-                    eprintln!(
+                    say(&format!(
                         "the reader's queue of the host's frames is over half full: {frames_held} frames, {held} bytes"
-                    );
+                    ));
                 }
             }
         })?;
