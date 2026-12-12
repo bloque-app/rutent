@@ -30,6 +30,19 @@
   One valid fixture (`handover-state-read-refused-by-the-store`), one invalid (`…-found-and-refused`). Ignorable: yes.
   (DEC-4, REQ-MDL-8, T-032-05)
 
+- Within 4.0.0, before it is released (#634): `unknown-outcome-settles-on-its-confirmation` is narrowed. A provider's
+  answer to Core's own status question still moves nothing by itself. But a `move_value` whose result was `unanswered`
+  now also takes its final `done` without a confirmation where Core took that answer as the segment's settlement: the
+  log holds a `segment_settled` of the move's order and segment, of a part no `stuck_declared` input names, whose
+  evidence rests on a verified result the move's provider made about the segment, and Core's `ask_status` of the
+  segment, to that provider, with a `done` result. Grading the answer at or above its tuple's evidence floor is
+  `CMP-EVIDENCE`'s, before the settlement; the log holds a commitment to the answer's bytes, not the bytes. A stuck
+  part's move, a `failed`, and an outcome that doesn't grade still settle only on a permitted `confirm_outcome` by
+  another actor. No shape changes. Fixtures: admitted
+  `--a-move-settled-on-its-providers-answer-to-cores-status-question`; refused (`missing`)
+  `--a-stuck-parts-move-settled-on-its-status-answer` and `--a-move-settled-on-a-status-question-left-unanswered`.
+  (DEC-4, REQ-ORD-1, REQ-AUZ-4, AC-6)
+
 ## 3.0.0
 - `T-030-16`, the engineer's ruling of 2026-12-04, item 12 (`DEC-4`, `DEC-20`; `REQ-QTE-1`, `REQ-ORD-32`, `REQ-AUD-2`):
   `answer-follows-its-question` admits a provider's result about no order where its question, under the same

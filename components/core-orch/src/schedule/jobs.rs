@@ -10,7 +10,7 @@
 //! | measures, pairs, unbuilt pairs | `Segments::write_measures`, `write_pairs`, `write_unbuilt` | the log's comparisons and measure writer (`CMP-CORE-AUDIT`) |
 //! | closing | which orders, the records of the routes each ran (intake's, each held to the log's digest), `closing::report_logged_price` | nothing more |
 //! | holding check | each account of the register read once a check (`L3`) by a decided read ([`Segments::read_holding_balance`]), the reading built (account, provider, word, what Core's segments rest there, time) and checked, a public node's beside the wallet host's own record as a second comparison; an account not read, or the catalogue's holder the register doesn't name, raised once a spell (`holding_not_read`) | the register of holding accounts and the host's record of each; the platform, which carries the question to the module |
-//! | status questions | which segments are unknown, at whose cadence ([`super::Schedule`]), `Reversals::ask_unknown_status_again` | the platform, policy |
+//! | status questions | which segments are unknown, at whose cadence ([`super::Schedule`]), `Reversals::ask_unknown_status_again`; an answer saying the move settled, of a part not stuck, settled on through `Segments::answer_settles` once it grades at or above its tuple's floor (#634) | the platform, policy |
 //! | stuck watch | which orders, their current route, `Stuck::watch`; a route Core can't name declared stuck (L7) | the notices channel |
 //! | stuck reports | only a stuck part, only the move's own provider's typed answer (`L5`), the mover as reporter, the kept statement named once | policy |
 //! | waits | `Arrivals::end_expired` | intake's desk |
@@ -57,8 +57,8 @@ use crate::notice::{NoticeKey, Notices, Transport};
 use crate::recalc::{Parts as RecalcParts, Recalculations};
 use crate::reversal::{At, Moving, Parts as ReversalParts, ReversalError, Reversals};
 use crate::segments::{
-    Balance, BalanceRead, Landings, Parts as SegmentParts, RepeatOf, Repeated, Says, Segments,
-    UnbuiltPair,
+    Balance, BalanceRead, ConfirmedDone, Landings, Parts as SegmentParts, RepeatOf, Repeated, Says,
+    Segments, UnbuiltPair,
 };
 use crate::snapshot::Clock;
 use crate::snapshot::Price;
@@ -812,6 +812,69 @@ impl Jobs<'_> {
         }
     }
 
+    /// Settles the move of `one`, unknown until now, on `answer`, its own provider's answer to Core's status question as
+    /// Core kept it (#634): taken as the segment's own provider's result about the move's transaction
+    /// ([`Segments::late_kept`]) and, where it says settled, settled by the segments on it
+    /// ([`Segments::answer_settles`]), the path a confirmed done takes, with no report or second actor: only where the
+    /// part isn't stuck and the answer grades at or above the evidence floor of the segment's tuple. A stuck part's move
+    /// settles only through its mover's report and another actor's confirmation (`AC-6`, [`Jobs::report_kept_for`]); an
+    /// answer saying failed is left to that path as before. `None` where the answer says nothing settled, or the part is
+    /// stuck; why it didn't settle, where it says settled.
+    pub(super) fn settle_on_answer(
+        &mut self,
+        one: &Unknown,
+        answer: &Receipt,
+    ) -> Option<Result<Receipt, String>> {
+        let started = self.ports.intake().started(&one.order).cloned()?;
+        let placed = started.placed(&one.segment)?;
+        if self.ports.stuck().is_stuck(&one.order, &placed.part) {
+            return None;
+        }
+        self.ports
+            .segments()
+            .unknown_move(&one.order, &one.segment)?;
+        let bytes = self
+            .ports
+            .reversals()
+            .kept_statement_receipts(&one.order, &one.segment)
+            .into_iter()
+            .find(|(_, kept)| *kept == Some(answer))
+            .map(|(bytes, _)| bytes.to_vec())?;
+        let actors = self.ports.actors();
+        let history = self.ports.history();
+        let entry = record_entry(&history, &started.record);
+        let live = started.live(&one.order, &placed, &actors, entry.as_ref());
+        let mut settled = None;
+        self.ports.with_segments(&mut |segments, parts| {
+            let late = match segments.late_kept(parts, &live, &one.segment, &bytes, answer) {
+                Ok(late) => late,
+                Err(why) => {
+                    settled = Some(Err(format!("{why:?}")));
+                    return;
+                }
+            };
+            if late.says != Says::Settled {
+                return;
+            }
+            settled = Some(
+                segments
+                    .answer_settles(
+                        parts,
+                        &live,
+                        ConfirmedDone {
+                            order: &one.order,
+                            part: &placed.part,
+                            segment: &one.segment,
+                            evidence: &late.receipt,
+                        },
+                    )
+                    .map_err(|why| format!("{why:?}")),
+            );
+        });
+        self.ports.fed();
+        settled
+    }
+
     /// The stuck move `one` reported to its mover from what Core kept of its provider's answers (`AC-6`, `REQ-ORD-1`):
     /// only a segment of a part Core declared stuck, only an answer the segments judge the move's own provider's and
     /// saying failed or settled (typed, `L5`), the move's mover as the reporter, and the statement named by the entry
@@ -1404,6 +1467,7 @@ impl Duties for Jobs<'_> {
                 asked: Err("the order didn't start".to_owned()),
                 kept: None,
                 status: None,
+                settled: None,
             };
         };
         let history = self.ports.history();
@@ -1425,11 +1489,17 @@ impl Duties for Jobs<'_> {
             };
         });
         self.ports.fed();
+        let kept = asked.as_ref().ok().and_then(|a| a.answer.clone());
+        // An answer that says the move settled settles it here, where it grades and the part isn't stuck (#634).
+        let settled = kept
+            .as_ref()
+            .and_then(|answer| self.settle_on_answer(unknown, answer));
         StatusTried {
             unknown: unknown.clone(),
-            kept: asked.as_ref().ok().and_then(|a| a.answer.clone()),
+            kept,
             status: asked.as_ref().ok().cloned(),
             asked: asked.map(|a| a.effect),
+            settled,
         }
     }
 

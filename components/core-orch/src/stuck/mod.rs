@@ -65,7 +65,10 @@
 //! decided. A move confirmed done is taken only through [`Stuck::confirm_segment_done`]: the provider's late result,
 //! which the segments took ([`Segments::late_statement`]), is graded through `CMP-EVIDENCE` as any settlement is
 //! before anything is asked of policy, and only then do the segments record the final result and the segment's
-//! input ([`Segments::confirmed_done`]); a done that grades to nothing waits, held, and nothing is recorded.
+//! input ([`Segments::confirmed_done`]); a done that grades to nothing waits, held, and nothing is recorded. Before
+//! the part is declared stuck, the move's own provider's answer to Core's status question that says it settled, and
+//! grades at or above its tuple's floor, settles it by Core alone, on the same path
+//! ([`Segments::answer_settles`], #634); once stuck, only the report and the confirmation do.
 //!
 //! **A report that is wrong** (`T-020-20`). A move's outcome is reported once and its report stands until another
 //! actor of another party and login confirms it ([`Stuck::confirm_outcome`]) or declines it

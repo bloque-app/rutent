@@ -352,6 +352,104 @@ fn move_without_outcome(order: &Id, segment: &Id, history: &History) -> bool {
     })
 }
 
+/// Whether `settled`, an earlier input, settles the move of the `move_value` effect at `effect` on its own provider's
+/// answer to Core's status question (`unknown-outcome-settles-on-its-confirmation`, #634): a `segment_settled` of that
+/// move's order and segment, of a part this log holds no `stuck_declared` of, whose evidence rests on a verified result
+/// its provider made about the order and segment, where the log holds Core's `ask_status` of that segment, to that
+/// provider, answered (its result `done`). Grading that answer against the tuple's floor is `CMP-EVIDENCE`'s, before
+/// the settlement; the log holds a commitment to the answer's bytes, not the bytes.
+fn settled_on_its_status_answer(
+    effect: &Receipt,
+    settled: &VerifiedEntry,
+    history: &History,
+) -> bool {
+    let Some(i) = input(settled) else {
+        return false;
+    };
+    let Observed::SegmentSettled { evidence } = &i.observed else {
+        return false;
+    };
+    let Some((order, segment, provider)) = history.iter().find_map(|(r, e)| {
+        match effect_action(verified(e).filter(|_| r == effect)?)? {
+            (
+                Action::MoveValue {
+                    order,
+                    segment,
+                    provider,
+                    ..
+                },
+                _,
+            ) => Some((order, segment, provider)),
+            _ => None,
+        }
+    }) else {
+        return false;
+    };
+    let of_the_move = i.subject.order.as_str() == order.as_str()
+        && i.subject.segment.as_ref().map(|s| s.as_str()) == Some(segment.as_str());
+    if !of_the_move {
+        return false;
+    }
+    let declared_stuck = history.iter().any(|(_, e)| {
+        verified(e).and_then(input).is_some_and(|d| {
+            matches!(d.observed, Observed::StuckDeclared { .. })
+                && d.subject.order == i.subject.order
+                && d.subject.part == i.subject.part
+        })
+    });
+    if declared_stuck {
+        return false;
+    }
+    let asked: Vec<&Receipt> = history
+        .iter()
+        .filter(|(_, e)| {
+            verified(e)
+                .and_then(effect_action)
+                .is_some_and(|(action, _)| {
+                    matches!(action, Action::AskStatus { order: o, segment: s, provider: p, .. }
+                    if o == order && s == segment && p == provider)
+                })
+        })
+        .map(|(r, _)| r)
+        .collect();
+    let answered = history.iter().any(|(_, x)| {
+        verified(x).is_some_and(|x| {
+            x.outcome == (Outcome::Done {})
+                && matches!(&x.what, What::Result { effect: a } if asked.contains(&a))
+        })
+    });
+    if !answered {
+        return false;
+    }
+    history
+        .iter()
+        .filter_map(|(_, e)| match &verified(e)?.what {
+            What::Evidence {
+                evidence: id,
+                order: o,
+                segment: s,
+                rests_on,
+                ..
+            } if id.as_str() == evidence.as_str() && o == order && s == segment => Some(rests_on),
+            _ => None,
+        })
+        .flatten()
+        .any(|on| {
+            history.iter().any(|(r, e)| {
+                r == on
+                    && stated(e).is_some_and(|s| {
+                        matches!(s.attribution, Attribution::Verified { .. })
+                            && s.what.statement.as_str() == crate::provider_role::RESULT_SHAPE
+                            && maker_provider(s) == provider
+                            && s.about.as_ref().is_some_and(|a| {
+                                a.order.as_ref() == Some(order)
+                                    && a.segment.as_ref() == Some(segment)
+                            })
+                    })
+            })
+        })
+}
+
 /// Whether `history` holds an `ask_reversal` effect of `segment` of `order` with no final result: its outcome unknown, so
 /// it is resolved under its own transaction, never asked again (`T-020-61`, the review of #355's round 2, H1).
 fn reversal_ask_without_outcome(order: &Id, segment: &Id, history: &History) -> bool {
@@ -1444,7 +1542,10 @@ pub static RELATIONS: [Relation; 126] = [
             "a move whose outcome was unknown settles on the outcome its confirmation names",
         )],
         // Its first result `unanswered`, its final one follows policy's permitted confirmation, on two actors'
-        // word (`outcome-confirmation-rests-on-its-move`).
+        // word (`outcome-confirmation-rests-on-its-move`). Or, for a `move_value` of a part not declared stuck, a
+        // final `done` follows its segment's `segment_settled` on evidence resting on its own provider's result about
+        // the segment, where the log holds Core's `ask_status` of the segment answered (#634): Core took its own
+        // question's graded answer as the settlement.
         cites: |e, h| match (&e.what, &e.outcome) {
             (What::Result { effect }, Outcome::Done {} | Outcome::Failed {})
                 if h.iter().any(|(_, x)| {
@@ -1458,8 +1559,17 @@ pub static RELATIONS: [Relation; 126] = [
             }
             _ => none(),
         },
-        answers: |e, _, t, _| {
-            let (What::Result { effect }, Some(t)) = (&e.what, permitted(t)) else {
+        answers: |e, _, t, h| {
+            let What::Result { effect } = &e.what else {
+                return Match::NotTarget;
+            };
+            if let Some(settled) = verified(t).filter(|t| input(t).is_some()) {
+                return judge(
+                    settled_on_its_status_answer(effect, settled, h),
+                    &[e.outcome == (Outcome::Done {})],
+                );
+            }
+            let Some(t) = permitted(t) else {
                 return Match::NotTarget;
             };
             match &t.what {

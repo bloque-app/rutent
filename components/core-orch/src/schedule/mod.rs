@@ -317,6 +317,10 @@ pub struct StatusTried {
     pub kept: Option<Receipt>,
     /// The question as Core put it, where it did.
     pub status: Option<StatusAsked>,
+    /// What the answer came to, where Core's own provider's answer said the move settled (#634): the receipt of the
+    /// move's final result, `done`, where the segment settled on it, its part not stuck and the answer graded at or
+    /// above its tuple's evidence floor; why it settled nothing, else. `None` where the answer said nothing of the kind.
+    pub settled: Option<Result<Receipt, String>>,
 }
 
 /// An order Core closed, or tried to: its price reported, or why it wasn't (`REQ-QTE-7`).
@@ -835,6 +839,7 @@ mod tests {
                 },
                 kept: None,
                 status: None,
+                settled: None,
             }
         }
         fn watch(&mut self) -> Vec<Watched> {

@@ -472,6 +472,22 @@ pub struct ConfirmedDone<'a> {
     pub evidence: &'a Receipt,
 }
 
+/// Why a provider's answer to Core's status question settled nothing ([`Segments::answer_settles`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnswerUnsettled {
+    /// The segment's part stands stuck: its move settles only on a report and a confirmation by another actor
+    /// ([`crate::stuck::Stuck::confirm_segment_done`]).
+    Stuck,
+    /// Core took no such answer of the segment's own provider, or it doesn't say settled.
+    NotSettled,
+    /// `CMP-EVIDENCE` has it wait.
+    Waits(Short),
+    /// It grades below the evidence floor the operator set on the segment's tuple, or the tuple has none.
+    BelowFloor,
+    /// The settlement couldn't be recorded.
+    Unrecorded(SegmentsError),
+}
+
 /// What a settled result says, as the segment's settlement needs it.
 struct Figures {
     amount_in: String,
@@ -3285,8 +3301,9 @@ impl Segments {
     /// key its maker published for statements), a result, and names the transaction the move ran under; the move's
     /// own provider's is judged as the segment's own result is, against the operation Core signed. It is kept once as
     /// its maker's stated entry about the order, the segment and the transaction, however often it is tried. It moves
-    /// nothing and settles nothing: a reporter names it ([`crate::stuck::Stuck::report_segment_outcome`]) and a
-    /// confirmer, with another maker's, confirms.
+    /// nothing and settles nothing by itself: a reporter names it ([`crate::stuck::Stuck::report_segment_outcome`]) and a
+    /// confirmer, with another maker's, confirms; or, where it is the provider's answer to Core's own status question
+    /// and its part isn't stuck, Core settles on it once it grades ([`Segments::answer_settles`], #634).
     pub fn late_statement(
         &mut self,
         parts: &mut Parts<'_>,
@@ -3568,6 +3585,73 @@ impl Segments {
             .ok_or(SegmentsError::Plan(
                 "a settled segment's result is recorded",
             ))
+    }
+
+    /// Settles the move of `answered.segment`, unknown until now, on its own provider's answer to Core's status
+    /// question, `answered.evidence`, which the segments took and judged settled ([`Segments::late_kept`]), with no
+    /// second actor's confirmation (#634): only while its part isn't stuck, and only where the answer grades through
+    /// `CMP-EVIDENCE` ([`Segments::grade_late`]) at or above the evidence floor the operator set on the segment's
+    /// tuple. It then takes the path a confirmed done takes ([`Segments::confirmed_done`]): the entries it graded to,
+    /// `segment_settled`, the effect's final result, `done`, its fees and charge check (`REQ-ORD-1`, `REQ-ORD-33`,
+    /// `REQ-ORD-39`). An answer that doesn't grade, grades below the floor or says anything else settles nothing, and
+    /// a stuck part keeps its report and confirmation (`AC-6`).
+    ///
+    /// # Errors
+    ///
+    /// Why nothing settled; nothing is recorded but where [`AnswerUnsettled::Unrecorded`] says an append stopped,
+    /// which a later call takes on from where it stopped.
+    pub fn answer_settles(
+        &mut self,
+        parts: &mut Parts<'_>,
+        live: &Live<'_>,
+        answered: ConfirmedDone<'_>,
+    ) -> Result<Receipt, AnswerUnsettled> {
+        if self.stuck(answered.order, answered.part) {
+            return Err(AnswerUnsettled::Stuck);
+        }
+        match self.grade_late(parts, live, answered.segment, answered.evidence) {
+            Ok(()) => {}
+            Err(Some(short)) => return Err(AnswerUnsettled::Waits(short)),
+            Err(None) => return Err(AnswerUnsettled::NotSettled),
+        }
+        let at = (
+            answered.order.as_str().to_owned(),
+            answered.segment.as_str().to_owned(),
+        );
+        let place = self.flight(&at).map_err(AnswerUnsettled::Unrecorded)?.place;
+        let graded = self
+            .flight(&at)
+            .map_err(AnswerUnsettled::Unrecorded)?
+            .graded
+            .as_ref()
+            .and_then(|(cites, steps)| {
+                steps.iter().find_map(|step| match step.entry.entry() {
+                    Entry::Verified(v) => match &v.what {
+                        What::Evidence {
+                            evidence, grade, ..
+                        } if evidence == cites => Some(*grade),
+                        _ => None,
+                    },
+                    Entry::Stated(_) => None,
+                })
+            });
+        let floor = live
+            .record
+            .chosen()
+            .and_then(|chosen| chosen.parts.get(live.at))
+            .and_then(|part| part.operations.get(place))
+            .and_then(|operation| {
+                parts
+                    .catalogue
+                    .evidence_floor(&crate::closing::tuple_of(operation))
+            });
+        match (graded, floor) {
+            (Some(graded), Some(floor))
+                if !rutent_evidence::GradeExt::is_stronger_than(floor, graded) => {}
+            _ => return Err(AnswerUnsettled::BelowFloor),
+        }
+        self.confirmed_done(parts, live, answered)
+            .map_err(AnswerUnsettled::Unrecorded)
     }
 
     /// Puts `promotion.provider`'s staged release in force, as policy decides, by the decision's caller: only the
