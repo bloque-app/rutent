@@ -508,6 +508,7 @@ reserve that #628 delivers from only to the end's own outer node.
 | A private node whose publisher is `Q`'s publisher, with the value handed to `Q` there (**Next** or **Brought**, as in #628) | Shape A. Shape B also applies, if the end is `Q`'s outer node and the destination is unchanged. |
 | A public node whose holding account is registered as reserve `Q`'s own, and the into-segment's **kept holder** (section 8.1a.3) is `Reserve { owner: Q }` | Shape A by `Q` only (G6, G13, G14). Shape B by `Q` only (section 8.1a, rule 6). The wallet's hand-on refuses: no wallet module is ever lent for it. Any other provider is refused, at the mover and at the segments' start gate (rule 8). |
 | A public node where value rests but the live entry was dropped or changed since the into-segment settled (F2) | The kept holder governs, never the live entry. Every arm refuses, and it is raised, until the live entry equals the kept one again. Then only the kept owner may move the value (rule 7). |
+| A public node whose live entry is `Reserve`, with no kept holder: the into-segment settled with no tied movement, a shared movement, a statement grade or another address (R2-2) | Every reserve arm refuses (Shape A, Shape B by any provider, a reserve's segment out of `N` at the gate), and the case is raised. The value was raised when it settled (QA10). The wallet arm refuses too, since `holder(N)` is none. |
 | A public node with no holding account and no kept holder | Not routable (`snapshot.rs:172`), so no value rests there. Shape A refuses (G6). |
 | Value in motion: a segment handed over, an outcome unknown, or a resolution in motion | Refused at decide time (`within`, `idle`, `in_motion`), and again by G2. |
 
@@ -720,11 +721,17 @@ exit:
 6. **Who moves value from it: the owner, by its own tuples.**
    - **Shape A:** the hand-on's `by` must be the owner (G6(b), G13, G14).
    - **Shape B (#628):** the held guard reads the into-segment's **kept holder** (section 8.1a.3), never the live
-     catalogue, and whether or not a hand is lent. A kept `Reserve { owner }` is held for every provider but the owner.
-     The owner's deliver goes ahead only where the kept holder carries a Core-checked address equal to the live entry's
-     (the same checks as G13 and G14), and under #628's other guards: the end's reserve, the tied basis and its own
-     tuple. Only then is it shown, not asserted, that the into-segment paid the owner's address, so the owner's deposit
-     pays from where the value is. A kept holder that is absent, statement-only or different refuses (F1).
+     catalogue alone, and whether or not a hand is lent. It follows rule 7's one rule, "permit only on the kept holder,
+     refuse on either" (R2-2). At a public inner node, a provider's deliver goes ahead only where the kept holder is
+     `Reserve { owner: by }` with a Core-checked address equal to the live entry's (the same checks as G13 and G14),
+     and under #628's other guards: the end's reserve, the tied basis and its own tuple. Only then is it shown, not
+     asserted, that the into-segment paid the owner's address, so the owner's deposit pays from where the value is.
+     It is refused in these cases (F1, R2-2):
+     - the kept holder is absent or statement-only;
+     - the kept holder or the live entry names another reserve;
+     - the kept holder and the live entry differ.
+
+     An absent kept holder is never read as "not held".
    - **The wallet's hand-on:** refused, since `holder(N)` is none. It is also refused wherever the kept holder is
      `Reserve`, even if the wallet register now names a holder at `N` (F2). Otherwise a restore (section 7.1, path 2)
      would credit a wallet with value that sits in the reserve's account.
@@ -737,15 +744,32 @@ exit:
    - the wallet arm's `plan_hand`;
    - the segments' start gate (rule 8).
 
+   **One rule for all of them: permit only on the kept holder, refuse on either (R2-2).**
+   - A reserve arm (Shape A, Shape B's deliver) or a segment out of `N` is permitted only where the kept holder allows
+     the actor and equals the live entry.
+   - It is refused where the kept holder **or** the live entry is `Reserve` and the actor isn't that owner.
+   - At a public inner node, an **absent** kept holder permits no reserve arm and no segment out of `N` by a reserve's
+     tuple. That covers no movement tied, a shared movement, a statement grade, or another address (section 8.1a.3).
+     It refuses and raises. This costs no liveness: a public inner node with no holding account isn't routable
+     (`snapshot.rs:172`), so value rests at one with no kept holder only in this case.
+   - The wallet arm keeps its existing guard at operator nodes: it refuses on a kept `Reserve`, and doesn't require a
+     kept `Operator`. So `wallet_hand_on_is_unchanged` stays green.
+
    If the live entry was dropped, reassigned, or changed in address since that settlement, the case is raised to the
    operator (`reserve_holding_changed_under_resting_value`, once a spell), and every arm refuses. Once the live entry
    equals the kept one again, only the kept owner may move the value. This holds across a restart: the kept holder is
    in the log.
+
+   **With the F4 rebuild.** A rebuild after a done hand-on reads the log only, so it still writes the start after a
+   drop. `L`'s first segment, by the kept owner, then waits at the gate (rule 8) until the live entry equals the kept
+   one again. The two don't contradict each other: the start records what already happened, and the gate holds the
+   next move.
 8. **The segments' start gate refuses a non-owner's segment out of the node (F3).** The snapshot rule (rule 5) only
    keeps new routes clean. A route chosen before the entry existed, for example while `N` was operator-held, is
    refused at the gate. So is any route not built from the current snapshot: recalculated, linked or resumed. The gate
-   (`segments/mod.rs:2314`, beside `StartUnproven`) refuses to begin a segment whose `from` is `Inner(N)` while the
-   value it would move rests there under a kept `Reserve { owner }` whose owner isn't the segment's provider. It
+   (`segments/mod.rs:2314`, beside `StartUnproven`) applies rule 7's one rule to a segment whose `from` is `Inner(N)`
+   at a public node. It refuses where the kept holder or the live entry is `Reserve` and the segment's provider isn't
+   that owner, where the two differ, or where the live entry is `Reserve` and the kept holder is absent (R2-2). It
    raises the case (`out_of_a_reserve_owned_node_by_another`), and nothing is handed over.
 9. **Reversals back into a reserve-owned node (F9).**
    - Today `later_confirmer` (`reversal/mod.rs:2819-2833`) needs only `holding(node)`. It would name the deliverer,
@@ -793,12 +817,25 @@ HeldAt {
 **Written only when Core itself made the comparison.** Closing writes `held` for a segment into a public node with a
 registered holding account only where all of these hold:
 - the evidence grades as a public record, not a statement;
-- the reader's answer names the movement's destination (`to`);
-- Core compared that destination, in canonical form, with the registered address at grading time, and they are equal.
+- the reader **tied a movement** to the segment's transaction, and that movement is this segment's alone (not shared
+  with another segment, `free_for`);
+- Core compared **the tied movement's own `destination`** with the registered address at grading time, in canonical
+  form, and they are equal. That destination is `Tied.destination` (`reader/types.rs:511-516`), which a tied answer
+  always carries, kept as `Moved.destination` (`closing/mod.rs:142`).
 
-A non-final segment into a held node therefore needs a `to` from the reader. Where the answer has none
-(`reader/types.rs:400-415`), or the destinations differ, `held` is absent. The segment settles as it does today, but
-nothing downstream will let a reserve move the value. A new log row, `held-at-names-the-segments-node`, holds
+**What Core never compares (R2-1).** It never compares the question's `to`, or the answer's echo of it. A reader's
+answer must echo the question exactly (`check.rs:117-120`, `MatchesByOtherFields`), and the question's `to` is built
+from the live entry (`closing/mod.rs:858-866`). Comparing it with the registered address would compare the entry with
+itself.
+
+`held` is therefore absent in each of these cases:
+- no movement was tied;
+- the tied movement is shared with another segment;
+- the evidence grades as a statement;
+- the tied movement's `destination` is another address.
+
+The segment settles as it does today, but nothing downstream will let a reserve move the value (rule 7), and the value
+is raised when it settles (QA10). A new log row, `held-at-names-the-segments-node`, holds
 `held.node` to the segment's plan `to`. The register isn't in the log, so the comparison itself is Core's word, kept in
 Core's own verified entry.
 
@@ -1239,8 +1276,11 @@ A2 to A5 cite in `// verifies:` tags: `REQ-ORD-16`, `REQ-ORD-40`, `REQ-ORD-43`, 
   a hand lent.
 - The log contract (A5's first commit, F1): valid and invalid fixtures for `PublicMovement.held`, and the row
   `held-at-names-the-segments-node`.
-- Closing: `held` is written only for a public record whose reader's `to` equals the registered address in canonical
-  form. It is absent for a statement, a missing `to`, or another address.
+- Closing: `held` is written only for a public record whose tied movement's own `destination` equals the registered
+  address in canonical form. It is absent for a statement, no tied movement, a shared movement, or another address.
+  The R2-1 test: a reader answer echoing `to` = the registered address, but tying a movement whose `destination` is
+  another address, writes no `held`.
+- `held_not_kept` (QA10): raised when a segment settles into a held public node with no `held`.
 - The kept holder rebuilt by `Segments::reopened`.
 - The wallet arm refused under a kept `Reserve`, even with a wallet now registered at `N` (F2).
 - The segments' gate (rule 8, F3): a non-owner's segment out of `N` is refused and raised, with nothing handed over.
@@ -1284,6 +1324,7 @@ There are two worlds:
 | `a_route_chosen_before_the_register_switch_is_refused_at_its_out_segment` (F3) | A route through `N` with `R`'s segment out of it, chosen while `N` was operator-held, is refused at the gate once value rests there under `Q`, with nothing handed over | no gate rule |
 | `reserve_hand_on_whose_into_segment_closed_elsewhere_fails` (F1), in the world | The reader's `to` is another address, or there is no public movement: Shape A and Shape B by `Q` are refused before the question | G14 has nothing to read |
 | `refused_then_started_on_the_same_linked_order_rebuilds_from_the_bound_answer` (F4), in the world | Across a restart, one start is written, from effect 2's answer | no reserve arm |
+| `a_settled_into_segment_with_no_kept_holder_lets_no_reserve_move_the_value` (R2-2) | With the live entry `Reserve { Q }` and no `held`, each of these is refused before the question, with the log unchanged: Shape A by `Q` and by `P`, Shape B by `Q` and by `P` (`P` tied by **Brought**, `P == to.reserve`), and `P`'s out-segment at the gate. `held_not_kept` was raised at the settlement. | an absent kept holder reads as "not held" |
 | `reserve_start_at_a_reserve_owned_node_is_labelled_with_the_owners_publisher` (F10) | The start's `publisher` is `Q`'s publisher, not the public node's `None` | no reserve arm |
 | `reversal_back_into_a_reserve_owned_node_is_confirmed_only_by_its_public_read_or_its_owner` (F9) | A reversal back into `N`, confirmed by the ramp's word, stays owed and held. Confirmed by the public read at the kept address, or by `Q`, it counts. | `later_confirmer` names the ramp |
 | `reserve_hand_on_whose_first_segment_is_another_providers_is_refused_before_the_question` | G8 | no reserve arm |
@@ -1322,7 +1363,9 @@ There are two worlds:
 | Rule 7: the kept holder (read the live entry instead) | `a_reserve_owned_entry_dropped_or_reassigned_while_value_rests_lets_no_other_provider_move_it` |
 | Rule 8: the segments' gate | `a_route_chosen_before_the_register_switch_is_refused_at_its_out_segment` |
 | Rule 9: the reversal confirmer | `reversal_back_into_a_reserve_owned_node_is_confirmed_only_by_its_public_read_or_its_owner` |
-| Closing's comparison (write `held` without comparing) | `reserve_hand_on_whose_into_segment_closed_elsewhere_fails` (another address) |
+| Closing's comparison (write `held` without comparing, or compare the question's echoed `to`) | `reserve_hand_on_whose_into_segment_closed_elsewhere_fails` (another address), and closing's R2-1 unit test |
+| Rule 7: an absent kept holder permits nothing (read it as "not held") | `a_settled_into_segment_with_no_kept_holder_lets_no_reserve_move_the_value` |
+| QA10's raise | closing unit `held_not_kept_is_raised_when_the_segment_settles` |
 | The rebuild's binding by transaction (take the first match) | `refused_then_started_on_the_same_linked_order_rebuilds_from_the_bound_answer` |
 | The inner record's maker and signature | unit `a_started_answer_carrying_another_providers_record_is_unknown` |
 
@@ -1389,4 +1432,4 @@ sections.
 | QA7 | Must `L`'s first segment be `Q`'s own tuple, or may it be another provider of the same publisher (`T-020-33`'s reading for wallets)? | `Q`'s own. One party's word then covers the start and the first move, and no value changes hands inside the private node on a start Core can't see. |
 | QA8 | Must every reserve that can hold value at a private node, or own a public node's holding account, implement `hand_on_start`? | No, it is optional. A reserve whose release doesn't list it is never asked (G10). Its stuck value moves by Shape B (by the owner, at a reserve-owned node), or by the customer's choice of another destination. |
 | QA9 | At a reserve-owned public node, may Shape B deliver by the owner (section 8.1a, rule 6)? | Yes, but only where the log holds a Core-checked address for the into-segment (G14's check): only then does Core know the value is in the owner's account. Every other provider stays refused, as on #628. |
-| QA10 | A non-final segment into a reserve-owned or operator-held public node whose reader gives no `to`, or another address: should it still settle on its provider's word (as on `m4`, `closing/mod.rs:959-962`), with `held` absent? | Yes, in this change. Nothing downstream lets a reserve move value without `held`, so it fails closed. Whether such a segment should settle at all is a separate ruling on closing. |
+| QA10 | A non-final segment into a reserve-owned or operator-held public node whose reader gives no `to`, or another address: should it still settle on its provider's word (as on `m4`, `closing/mod.rs:959-962`), with `held` absent? | Yes, in this change, and **the value is raised to the operator when it settles** (`held_not_kept`, once per segment), since it has no exit: under rule 7, nothing moves value with no `held` out of a reserve-owned node. Whether such a segment should settle at all is a separate ruling on closing. Also for the owner (liveness, not security): `held` follows the evidence grade, so a provider that declares statements only never produces it. Basing `held` on Core's own check of the tied movement instead is an option. |
