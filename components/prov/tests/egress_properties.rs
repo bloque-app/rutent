@@ -256,6 +256,8 @@ fn allowed(addresses: &Addresses, address: IpAddr) -> bool {
     !special
         && match addresses {
             Addresses::Public(_) => true,
+            // No name a module's host resolves to is a loopback destination's address.
+            Addresses::Loopback(_) => false,
             Addresses::Blocks(blocks) => blocks.iter().any(|b| {
                 let (ip, len) = b.parts();
                 within(address, ip, len)

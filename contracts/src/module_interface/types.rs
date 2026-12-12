@@ -375,6 +375,54 @@ pub enum Addresses {
     Public(PublicAddresses),
     /// Only these blocks.
     Blocks(Vec<AddressBlock>),
+    /// A service on the host's own loopback address that the operator named in the host settings: reached by that
+    /// name alone, never by an address.
+    Loopback(LoopbackReference),
+}
+
+/// The operator's name for a loopback destination, as a declaration spells it: `{"loopback": "<name>"}`. The name's
+/// port and the certificate pinned for it are the operator's, in the host settings; a declaration holds neither,
+/// and [`validate_declaration`](super::validate_declaration) refuses a name that is an address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LoopbackReference {
+    /// The name the operator gave it.
+    pub loopback: Name,
+}
+
+/// Only from an object with that one key. A derived `Deserialize` would also take a one-element array as the
+/// struct, so `["ledger"]` would pass for a reference the schema refuses.
+impl<'de> Deserialize<'de> for LoopbackReference {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Only;
+
+        impl<'de> serde::de::Visitor<'de> for Only {
+            type Value = LoopbackReference;
+
+            fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.write_str("an object with one key, `loopback`")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut loopback = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key != "loopback" || loopback.is_some() {
+                        return Err(serde::de::Error::custom(
+                            "a loopback reference has one key, `loopback`",
+                        ));
+                    }
+                    loopback = Some(map.next_value::<Name>()?);
+                }
+                loopback
+                    .map(|loopback| LoopbackReference { loopback })
+                    .ok_or_else(|| serde::de::Error::missing_field("loopback"))
+            }
+        }
+
+        deserializer.deserialize_map(Only)
+    }
 }
 
 /// The word `public`.

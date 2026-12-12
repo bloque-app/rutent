@@ -821,6 +821,8 @@ fn allows(addresses: &Addresses, address: IpAddr) -> bool {
             let (ip, len) = block.parts();
             within(address, ip, len)
         }),
+        // A loopback destination is the operator's by name: no address a name resolved to is one.
+        Addresses::Loopback(_) => false,
     }
 }
 

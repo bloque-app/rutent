@@ -25,6 +25,10 @@ pub struct Dial<'a> {
     /// When the operation the call serves must end, if it has a deadline: every step of the exchange, the
     /// connection, the handshake and each read and write, is bounded by what is left until then (`REQ-MDL-11`).
     pub due: Option<Instant>,
+    /// The SHA-256 of the one certificate to trust, for a loopback destination the operator pinned (`THR-79`). The
+    /// peer's certificate chain is then not judged against any root: the peer is verified if it presents that
+    /// certificate and proves it holds the key, and by nothing else. `None` for every other destination.
+    pub pin: Option<[u8; 32]>,
 }
 
 /// Makes one exchange over one connection: dials an address the egress layer checked, verifies the peer, sends

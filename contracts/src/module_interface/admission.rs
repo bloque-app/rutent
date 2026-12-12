@@ -414,6 +414,10 @@ pub fn widening(previous: &Declaration, next: &Declaration) -> Vec<Widening> {
 /// Whether `new` allows an address `old` doesn't.
 fn addresses_grow(old: &Addresses, new: &Addresses) -> bool {
     match (old, new) {
+        // The operator's loopback is a reach `public` and blocks never had: any release that adds it widens, and one
+        // that keeps the same name doesn't.
+        (Addresses::Loopback(old), Addresses::Loopback(new)) => old != new,
+        (_, Addresses::Loopback(_)) | (Addresses::Loopback(_), _) => true,
         (Addresses::Public(_), _) => false,
         (Addresses::Blocks(_), Addresses::Public(_)) => true,
         (Addresses::Blocks(old), Addresses::Blocks(new)) => new

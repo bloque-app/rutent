@@ -188,6 +188,17 @@
               "items": {
                 "$ref": "urn:rutent:module-interface:common#/$defs/address_block"
               }
+            },
+            {
+              "description": "A service on the host's own loopback address that the operator named in the host settings, reached by that name only. The port and the pinned certificate are the operator's. A name that is an address, or localhost, is invalid; that rule is checked in Rust, not by this schema.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["loopback"],
+              "properties": {
+                "loopback": {
+                  "$ref": "urn:rutent:module-interface:common#/$defs/name"
+                }
+              }
             }
           ]
         },

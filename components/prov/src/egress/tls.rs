@@ -27,7 +27,7 @@ use rutent_contracts::module_interface::Scheme;
 
 use super::connector::{ConnectError, Connector, Dial, Request, Response};
 use crate::module::platform::{Monotonic, OperationClock};
-use crate::proxy::{AnswerError, Bounded, client_config, exchange, handshake, left};
+use crate::proxy::{AnswerError, Bounded, client_config, exchange, handshake, left, pinned_config};
 
 /// The default for each of connecting, the handshake, sending and reading.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -155,7 +155,11 @@ impl<D: Dialer> Connector for TlsConnector<D> {
         let bounded = Bounded::new(tcp, self.timeout, dial.due, Arc::clone(&self.clock));
         // The handshake has the same bounds: a peer that stalls it is not verified, and receives nothing. One cut
         // off by the deadline connected to nothing verified either, and is unreachable for this operation.
-        let mut stream = handshake(&self.config, name, bounded).map_err(|()| {
+        let config = match dial.pin {
+            Some(pin) => pinned_config(pin).map_err(|_| ConnectError::NotVerified)?,
+            None => Arc::clone(&self.config),
+        };
+        let mut stream = handshake(&config, name, bounded).map_err(|()| {
             if left(&*self.clock, self.timeout, dial.due).is_none() {
                 ConnectError::Unreachable
             } else {
@@ -284,6 +288,7 @@ mod tests {
                 name: &host,
                 to: SocketAddr::new([203, 0, 113, 7].into(), port),
                 due: None,
+                pin: None,
             };
             let bytes = request_bytes(&dial, &request);
             let end = bytes

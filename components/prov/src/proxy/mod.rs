@@ -64,7 +64,9 @@ pub use calls::{
     RouteNotNamed, judge_call, no_route,
 };
 pub use https::HttpsTransport;
-pub(crate) use https::{AnswerError, Bounded, client_config, exchange, handshake, left};
+pub(crate) use https::{
+    AnswerError, Bounded, client_config, exchange, handshake, left, pinned_config,
+};
 pub use kv::{InvalidConfig, KvConfig, KvResolver, Server, Token};
 pub use resolver::{ResolveError, Resolver};
 pub use settings::{

@@ -66,6 +66,12 @@ pub enum RuleViolation {
         /// Index into that destination's blocks.
         block: usize,
     },
+    /// A loopback destination whose name is an address, or `localhost`, and not a name the operator gave: a module
+    /// reaches the loopback only through the operator's names (`THR-79`).
+    LoopbackNameIsAnAddress {
+        /// Index into `outside.destinations`.
+        destination: usize,
+    },
     /// A secret lookup names an outside operation the module doesn't declare (`REQ-MDL-8`).
     LookupForUndeclaredOperation,
     /// A secret lookup names a secret its outside operation doesn't declare, though another may (`REQ-MDL-3`,
@@ -297,26 +303,43 @@ fn overlaps_special_purpose(ip: IpAddr, len: u8) -> bool {
     })
 }
 
+/// Whether `name` can be one the operator gave a loopback destination: it starts with a letter, holds only letters,
+/// digits, `-` and `_`, and is not `localhost`. So it is never an address, with or without a port.
+fn is_operator_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && !name.eq_ignore_ascii_case("localhost")
+}
+
 /// Checks a declaration's rules the schema can't express, and returns every one broken:
 ///
 /// - every destination and secret an outside operation names is declared by the outside part;
 /// - no two operations, destinations or calls share a name or callee;
 /// - no declared call is to the module's own provider;
-/// - no pinned address block overlaps a special-purpose range ([`SPECIAL_PURPOSE`]).
+/// - no pinned address block overlaps a special-purpose range ([`SPECIAL_PURPOSE`]);
+/// - a loopback destination is named as the operator names it, never as an address.
 pub fn validate_declaration(declaration: &Declaration) -> Result<(), Vec<RuleViolation>> {
     let mut violations = Vec::new();
     let outside = &declaration.outside;
     for (d, destination) in outside.destinations.iter().enumerate() {
-        if let Addresses::Blocks(blocks) = &destination.addresses {
-            for (b, block) in blocks.iter().enumerate() {
-                let (ip, len) = block.parts();
-                if overlaps_special_purpose(ip, len) {
-                    violations.push(RuleViolation::SpecialPurposeAddressBlock {
-                        destination: d,
-                        block: b,
-                    });
+        match &destination.addresses {
+            Addresses::Blocks(blocks) => {
+                for (b, block) in blocks.iter().enumerate() {
+                    let (ip, len) = block.parts();
+                    if overlaps_special_purpose(ip, len) {
+                        violations.push(RuleViolation::SpecialPurposeAddressBlock {
+                            destination: d,
+                            block: b,
+                        });
+                    }
                 }
             }
+            Addresses::Loopback(reference) if !is_operator_name(reference.loopback.as_str()) => {
+                violations.push(RuleViolation::LoopbackNameIsAnAddress { destination: d });
+            }
+            Addresses::Public(_) | Addresses::Loopback(_) => {}
         }
     }
     for (i, operation) in outside.operations.iter().enumerate() {

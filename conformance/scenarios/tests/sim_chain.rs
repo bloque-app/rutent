@@ -299,6 +299,7 @@ fn ingest_over_tls_records_a_movement_only_for_the_egress_connector_that_verifie
             name: &host,
             to: chain.ingest.parse().expect("an address"),
             due: None,
+            pin: None,
         };
         let request = Request::new(
             Method::Post,

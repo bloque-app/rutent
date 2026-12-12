@@ -10,6 +10,7 @@ use rutent_contracts::module_interface::{
 };
 
 use super::connector::{ConnectError, Connector, Dial, Request, Response, origin_form};
+use super::loopback::Loopbacks;
 use super::resolve::{Lookup, LookupRefused, NameResolver};
 
 /// The most connections one outbound call makes, the first and each redirect followed.
@@ -133,6 +134,7 @@ pub enum Outcome {
 pub struct Egress<R, C> {
     resolver: R,
     connector: C,
+    loopbacks: Loopbacks,
 }
 
 impl<R: NameResolver, C: Connector> Egress<R, C> {
@@ -141,7 +143,14 @@ impl<R: NameResolver, C: Connector> Egress<R, C> {
         Egress {
             resolver,
             connector,
+            loopbacks: Loopbacks::default(),
         }
+    }
+
+    /// The same layer, with the loopback destinations the operator named. Without them, none is reachable.
+    pub fn with_loopbacks(mut self, loopbacks: Loopbacks) -> Self {
+        self.loopbacks = loopbacks;
+        self
     }
 
     /// Sends `request` to `endpoint` for `call`, following redirects only to destinations the operation in
@@ -249,38 +258,54 @@ impl<R: NameResolver, C: Connector> Egress<R, C> {
                 address: None,
             };
 
-            // Resolved once for this connection; the connector gets the address checked, never the name. The lookup
-            // is given up at the operation's deadline, and nothing is dialled then (`REQ-MDL-11`).
-            let answer = match self.resolver.resolve_for(&Lookup {
-                host: &destination.host,
-                port: destination.port,
-                provider: &call.declaration.provider,
-                due: call.due,
-            }) {
-                Ok(answer) => answer,
-                Err(LookupRefused::DeadlinePassed) => {
-                    hops.push(hop);
-                    return (hops, Outcome::Unreachable, None);
-                }
-                Err(LookupRefused::TooManyInFlight) => {
-                    hops.push(hop);
-                    return (hops, Outcome::Refused(Refusal::LimitReached), None);
-                }
-            };
-            let checked = answer
-                .first()
-                .copied()
-                .filter(|_| answer.iter().all(|a| allows(&destination.addresses, *a)))
-                .and_then(|a| Address::new(a.to_string()).map(|text| (a, text)));
-            let Some((checked, text)) = checked else {
+            // A loopback destination is the operator's: its address, its port and its pin are the operator's, nothing
+            // is resolved and a name the operator didn't give reaches nothing. Any other is resolved once for this
+            // connection; the connector gets the address checked, never the name. The lookup is given up at the
+            // operation's deadline, and nothing is dialled then (`REQ-MDL-11`).
+            let (checked, port, pin) =
+                if let Addresses::Loopback(reference) = &destination.addresses {
+                    let Some(named) = self.loopbacks.get(reference.loopback.as_str()) else {
+                        hops.push(hop);
+                        return (hops, Outcome::Refused(Refusal::AddressNotAllowed), None);
+                    };
+                    (named.address().ip(), named.port, Some(named.pin))
+                } else {
+                    let answer = match self.resolver.resolve_for(&Lookup {
+                        host: &destination.host,
+                        port: destination.port,
+                        provider: &call.declaration.provider,
+                        due: call.due,
+                    }) {
+                        Ok(answer) => answer,
+                        Err(LookupRefused::DeadlinePassed) => {
+                            hops.push(hop);
+                            return (hops, Outcome::Unreachable, None);
+                        }
+                        Err(LookupRefused::TooManyInFlight) => {
+                            hops.push(hop);
+                            return (hops, Outcome::Refused(Refusal::LimitReached), None);
+                        }
+                    };
+                    let Some(checked) = answer
+                        .first()
+                        .copied()
+                        .filter(|_| answer.iter().all(|a| allows(&destination.addresses, *a)))
+                    else {
+                        hops.push(hop);
+                        return (hops, Outcome::Refused(Refusal::AddressNotAllowed), None);
+                    };
+                    (checked, destination.port.get(), None)
+                };
+            let Some(text) = Address::new(checked.to_string()) else {
                 hops.push(hop);
                 return (hops, Outcome::Refused(Refusal::AddressNotAllowed), None);
             };
             let dial = Dial {
                 scheme: destination.scheme,
                 name: &destination.host,
-                to: SocketAddr::new(checked, destination.port.get()),
+                to: SocketAddr::new(checked, port),
                 due: call.due,
+                pin,
             };
             let answer = self.connector.exchange(&dial, &request);
             // The hop names the address only if a verified connection was made to it: not after a failed TLS
@@ -443,6 +468,8 @@ fn allows(addresses: &Addresses, address: IpAddr) -> bool {
     !special
         && match addresses {
             Addresses::Public(_) => true,
+            // Never reached by an address a name resolved to: a loopback destination is not resolved.
+            Addresses::Loopback(_) => false,
             Addresses::Blocks(blocks) => blocks.iter().any(|block| {
                 let (ip, len) = block.parts();
                 within(address, ip, len)

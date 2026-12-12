@@ -27,6 +27,7 @@
 
 mod connector;
 mod layer;
+mod loopback;
 mod names;
 mod resolve;
 mod tls;
@@ -41,6 +42,7 @@ pub use connector::{
 pub use layer::{
     Call, CallLog, Egress, Endpoint, MAX_HOPS, MAX_RESPONSE_BYTES, Outcome, Refusal, kept_headers,
 };
+pub use loopback::{CertificateHash, Loopback, Loopbacks};
 pub use names::{MappedDialer, MappedNames, NameMap, NameMapRefused};
 pub use resolve::{
     Lookup, LookupRefused, MAX_LOOKUPS_IN_FLIGHT, NameResolver, SystemResolver, ThreadedResolver,
