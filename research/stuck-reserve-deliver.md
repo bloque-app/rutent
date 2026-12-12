@@ -250,3 +250,123 @@ the owner's rulings and the separate DEC-20 security review.
    be required (the default requires both)?
 5. **Shape A's start proof:** Core's record, or a new statement from the reserve (a provider-role change)? This
    question only arises if A is taken up.
+
+## 6. Shape A, question 5: what proves the start? (on paper only)
+
+The owner ruled that Shape A is not to be coded. This section answers only question 5, for a later decision: if a
+hand-on ever starts a linked route from a reserve that holds the value (`Q`, at inner node `N`), with no wallet in
+between, what proves its start?
+
+Today the start of a route handed on is proven by the holding account's own record. That record is a `WithdrawalRecord`
+from `Holdings::start_handed_on` (`prov/src/holding/wallet/handed_on.rs:26-39`). `hand_on::proves_start` holds it
+(`core-orch/src/hand_on/rule.rs:324-356`), and the log keeps it as `What::HoldingWithdrawal` with these rules:
+
+- `holding-withdrawal-rests-on-its-record` (`relations.rs:5548`): the record is a verified result made by the holder,
+  about the linked order, naming a transaction, and labelled with the publisher at a private node.
+- `holding-withdrawal-starts-a-handed-on-route` (`relations.rs:5611`).
+- `one-start-per-holding-record`.
+- `handed-on-route-starts-on-its-holding-record` (`relations.rs:697`).
+
+`REQ-ORD-40` says the same in words: the holding account's own record proves the start, and at a private node that
+record is its publisher's word, labelled as such.
+
+### 6.1 Option 1: Core's own record
+
+Core would write a new verified entry, for example
+`What::ReserveStart { order, handed_on_from, reserve, node, into, amount }`. It would cite three things Core already
+holds:
+
+- the settled segment that brought the value into `N`: its `segment_settled` input and the graded evidence it rests
+  on;
+- the accepted plan that names `Q`'s segment from `N` as next;
+- the absence of any landing of that segment in a holding account.
+
+What it needs:
+
+- **SPEC text.** `REQ-ORD-40`, `REQ-ORD-16`, `REQ-ORD-43`, `REQ-CAT-17` and `INV-5` all say a holding account's own
+  record proves the start.
+- **A core-internal change (DEC-20).** The new `What` arm; its own versions of the four relations above; a
+  `one-start-per-into-segment` rule, keyed by `(order, segment)`, so that one settlement starts at most one linked
+  route; `standing::holder_of_the_order` learning the new arm; and the schemas, fixtures and a version bump.
+- **No provider-role or module change.** `Q` is asked nothing until the linked order's first segment.
+
+What is wrong with it:
+
+- **Nobody but Core says the value is there for the linked order.** `Q` never states that it holds the value for
+  order `O`, or that the value now stands for linked order `L`. Core would be re-attributing value in another
+  party's reserve on its own word. `INV-5` says rutent holds no customer value, and `THR-126` says a private node's
+  word is all there is. The start would rest on neither.
+- **The resolution's move is empty.** The `resolve_stuck` effect hands nothing to anyone, so the two-party gate
+  guards only a book entry.
+- **Any mismatch surfaces late.** If `Q` does not hold the value (the settlement went elsewhere, or `Q` already
+  re-used it), that shows up only at the linked order's first segment, as `Q`'s refusal or an unknown outcome. The
+  first order's part has already ended `handed_on`.
+
+### 6.2 Option 2: the reserve's own statement
+
+`Q`'s module is asked to state that it holds the value for the linked order. This is the T-020-17 gap 5 path, "a
+private node's holder (a provider's module)". `Q` answers with a signed result carrying a record shaped like
+`WithdrawalRecord`: `by` = `Q`, the node, the asset, the first order, the amount, and its own reference.
+
+What it needs:
+
+- **provider-role (DEC-20).** A new operation, for example
+  `HandOnStart { transaction, provider, node, asset, amount, from_order, to_order }`, with its result and evidence
+  piece, schema and fixtures. None of the existing operations fits:
+  - `Withdrawal` (`provider_role/operation.rs:58-83`) means value entering from `Q`'s outer node, which would be false.
+  - `HoldingBalance` (`:179-188`) is per node, not per order, and changes nothing.
+  - `BalanceVerification` (`:158-171`) is a customer-session question bounded by `INV-9`.
+- **module-interface and the simulated reserves.** The new operation is dispatched to reserve modules, and the kit's
+  reserves answer it. Every reserve that can hold value between segments would implement it.
+- **core-orch.** `Withdrawals` gains a holder that is a provider's module, beside the wallet. `plan_hand`'s holder
+  check (`mover.rs:1074`) reads Core's records as section 2.1 does (the **Next** basis, the publisher of a private
+  node, no landing) instead of the wallet register. The mover's arm otherwise stays as it is: the question shown
+  first and recorded attributed, the module asked once, and `Unknown` unless the record proves the start.
+- **core-internal: no new arm and no relation change.** `HoldingWithdrawal` with `holder` = `Q` already satisfies
+  every relation above. The record is a verified result whose maker is the holder, about the linked order, under the
+  transaction the operator's question bound, labelled with the publisher at a private node. In
+  `handed-on-route-starts-on-its-holding-record`, `Q` is both the named holder and the first segment's provider,
+  which is exactly the customer hand-on's reading of that rule.
+- **SPEC: none at a private node.** `REQ-CAT-23` already makes a private node's holding account "its publisher's"
+  interface, and `REQ-ORD-40` already makes the record its publisher's word. A public node is different; see 6.4.
+
+What it buys:
+
+- `Q` itself says the value is there and now stands for `L`. Its word, signed and checkable against its
+  advertisement and publisher, is the evidence, and Core vouches for nothing it can't see.
+- The two-party gate guards a real question to the party holding the value.
+- The existing `Unknown`/`Failed`/`Done` mapping, the known-outcome path (T-020-26) and INV-8 all apply unchanged.
+- A mismatch shows up at the start, before the first order's part ends.
+
+### 6.3 Recommendation for question 5: Option 2
+
+Option 2 keeps the evidence with the party holding the value, as `REQ-ORD-40` and `INV-5` already require. It also
+leaves core-internal's relations and the SPEC text as they are, for private nodes. Option 1 is cheaper in modules,
+but it changes the spec and makes Core's own entry the proof of value in another party's reserve.
+
+Estimates:
+
+| Option | Work | Hours |
+| --- | --- | --- |
+| 2 | provider-role operation and schema | 10-14 |
+| 2 | module-interface and the simulated reserves | 8-10 |
+| 2 | core-orch holder arm (T-020-17 gap 5) | 10-12 |
+| 2 | tests | 10 |
+| 2 | **total** | **about 40-46**, plus the DEC-20 review of provider-role |
+| 1 | everything, before the spec change | about 30-40 |
+
+The test models for Option 2 are the ones Shape A already lists in section 3.3. Two new tests:
+
+- a record whose `by` is not `Q`, or that is about another order, proves nothing, and the part stays held;
+- `Q`'s "failed" frees nothing until another party confirms it.
+
+### 6.4 What stays open
+
+- **A public node.** `INV-5` says value between segments rests in a node's holding account, and at a public node
+  that is the operator's wallet. Value that rests in `Q`'s reserve at a public node therefore reads as outside
+  `INV-5`'s own picture. Before any shape A is built there, the owner should rule whether a reserve's own account
+  at a public node may count as the node's holding account for value handed to it. Option 2 would then need
+  `REQ-CAT-23`'s wording for public nodes widened. Option 1 would need it as well.
+- **Every reserve that can hold value between segments must implement the operation.** A reserve that answers it
+  "not handled" fails closed, and the platform refuses the operation before anything passes out
+  (`nothing_passed_out`). Its stuck value then stays deliverable only by Shape B.
