@@ -3264,8 +3264,9 @@ impl<W: World> Platform<W> {
     ///
     /// The question moves nothing: it is no operation carried out (it is no repeat of itself nor of `about`), no
     /// record is kept of it, and the transaction asked about is left as it was, its segment in flight on the version
-    /// it runs on, which answers; the provider's module is asked only if its release lists `status_query` in
-    /// `handles`, and is `NotHandled` otherwise, never run. Refused as `DuplicateTransaction` where `asking` is the
+    /// it runs on. The version that answers is the one the transaction is on, or the one in force where that one
+    /// lists no `status_query` in `handles` and the one in force does; the module is asked only if the release
+    /// chosen lists `status_query`, and is `NotHandled` otherwise, never run. Refused as `DuplicateTransaction` where `asking` is the
     /// transaction asked about or one the platform holds a record of, a segment of or ended: a question has a
     /// transaction of its own. Refused as `Unavailable`, nothing run, where the platform carried nothing out under
     /// `about` at this provider. As for any operation, a version declared exploited answers nothing.
@@ -3431,7 +3432,8 @@ impl<W: World> Platform<W> {
         if self.unconfirmed.contains(provider) {
             return Handled::Refused(PlatformRefusal::Unavailable);
         }
-        // A status question about a transaction no segment holds runs on the version that carried it out.
+        // A status question about a transaction no segment holds runs on the version that carried it out, or on the
+        // version in force where that one lists no `status_query` and the one in force does (`status_fallback`).
         let carried_on = match (&operation.statement, called) {
             (Operation::StatusQuery(_), false) => {
                 self.status_run.as_ref().and_then(|run| run.version.clone())
