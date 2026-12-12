@@ -48,7 +48,7 @@ use rutent_contracts::provider_role::{
     Statement, Terms,
 };
 use rutent_contracts::router_api::{Id, PolicyBounds, PositiveAmount, Timestamp};
-use rutent_contracts::state_machine::{OperationKind, SegmentState};
+use rutent_contracts::state_machine::{OperationKind, Part as StmPart, SegmentState};
 use rutent_prov::catalogue::Catalogue;
 use rutent_prov::holding::wallet::{
     HandedOnStart, StartError, WalletError, WithdrawalRecord, proof_of_withdrawal,
@@ -391,8 +391,9 @@ fn now(parts: &Parts<'_>) -> Result<Timestamp, AppendFailure> {
         .ok_or(AppendFailure::Refused(super::NO_TIME))
 }
 
-/// The inner node of `provider`'s the value of `part` rests at, from Core's record of what it signed for the part's
-/// settled segments: the destination of the latest one that took the value into a node of `provider`'s.
+/// The inner node `provider` moves the value of `part` of `order` from, read from Core's own records
+/// ([`resting_from`]): the part as Core follows it, the operations Core signed for its segments, and the landings
+/// of its value in a node's holding account.
 fn resting_node(
     parts: &Parts<'_>,
     order: &Id,
@@ -405,6 +406,30 @@ fn resting_node(
         .parts
         .iter()
         .find(|p| p.part_id.as_str() == part.as_str())?;
+    resting_from(
+        part,
+        provider,
+        asset,
+        &|segment| {
+            parts
+                .segments
+                .sent(order, segment)
+                .map(|(_, operation)| operation.clone())
+        },
+        &|segment| parts.segments.landed(order, segment),
+    )
+}
+
+/// The inner node of `provider`'s the value of `part` rests at, from `sent`, Core's record of what it signed for each
+/// of the part's settled segments: the destination of the latest one of `provider`'s that took the value into a node.
+fn resting_from(
+    part: &StmPart,
+    provider: &Id,
+    asset: &str,
+    sent: &dyn Fn(&Id) -> Option<ProviderOperation>,
+    landed: &dyn Fn(&Id) -> bool,
+) -> Option<String> {
+    let _ = landed;
     let mut node = None;
     for segment in &part.segments {
         if segment.provider.as_str() != provider.as_str() || segment.state != SegmentState::Settled
@@ -414,13 +439,13 @@ fn resting_node(
         let Some(id) = Id::new(segment.segment_id.as_str()) else {
             continue;
         };
-        let Some((_, operation)) = parts.segments.sent(order, &id) else {
+        let Some(operation) = sent(&id) else {
             continue;
         };
         node = match operation {
-            ProviderOperation::Withdrawal(w) if w.asset == asset => Some(w.destination.clone()),
-            ProviderOperation::Transfer(t) if t.asset == asset => Some(t.destination.clone()),
-            ProviderOperation::Conversion(c) if c.to == asset => Some(c.node.clone()),
+            ProviderOperation::Withdrawal(w) if w.asset == asset => Some(w.destination),
+            ProviderOperation::Transfer(t) if t.asset == asset => Some(t.destination),
+            ProviderOperation::Conversion(c) if c.to == asset => Some(c.node),
             _ => node,
         };
     }
@@ -1601,5 +1626,245 @@ mod tests {
         assert!(nothing_passed_out(PlatformRefusal::Unavailable));
         assert!(!nothing_passed_out(PlatformRefusal::DuplicateTransaction));
         assert!(!nothing_passed_out(PlatformRefusal::OutcomeUnknown));
+    }
+
+    /// Where a stuck part's value rests, and who may move it from there, as Core's own records say
+    /// ([`resting_from`]).
+    mod resting {
+        use super::*;
+        use rutent_contracts::provider_role::{
+            Denomination, Direction, OuterNode, Transfer, Withdrawal,
+        };
+        use rutent_contracts::state_machine::{self as stm, Endpoint, OrderState, Segment};
+
+        const IN: &str = "reserve-in";
+        const RAMP: &str = "ramp";
+        const OUT: &str = "reserve-out";
+
+        fn cop() -> Denomination {
+            Denomination {
+                id: "COP".to_owned(),
+                decimals: 2,
+            }
+        }
+
+        fn inner(node: &str) -> Endpoint {
+            Endpoint {
+                node: NodeRef::Inner(node.to_owned()),
+                asset: cop(),
+            }
+        }
+
+        fn outer(network: &str) -> Endpoint {
+            Endpoint {
+                node: NodeRef::Outer(OuterNode {
+                    network: network.to_owned(),
+                }),
+                asset: cop(),
+            }
+        }
+
+        fn segment(
+            id: &str,
+            provider: &str,
+            kind: OperationKind,
+            (from, to): (Endpoint, Endpoint),
+            state: SegmentState,
+        ) -> Segment {
+            Segment {
+                segment_id: stm::Id::new(id).unwrap(),
+                provider: stm::Id::new(provider).unwrap(),
+                kind,
+                from,
+                to,
+                state,
+            }
+        }
+
+        fn part(segments: Vec<Segment>) -> StmPart {
+            let last = segments.last().unwrap().clone();
+            StmPart {
+                part_id: stm::Id::new("part-1").unwrap(),
+                state: OrderState::Stuck,
+                linked_order: None,
+                segments,
+                retired_segments: Vec::new(),
+                destination: stm::Destination {
+                    provider: last.provider,
+                    to: last.to,
+                },
+                deposit_failed_at: None,
+                waiting_since: None,
+                resolved_to: None,
+            }
+        }
+
+        /// The operation Core signed for a segment, as the segments keep it: a withdrawal or a transfer to the
+        /// segment's end.
+        fn signed(part: &StmPart, segment: &Id) -> Option<ProviderOperation> {
+            let s = part
+                .segments
+                .iter()
+                .find(|s| s.segment_id.as_str() == segment.as_str())?;
+            let (NodeRef::Inner(to), from) = (&s.to.node, &s.from.node) else {
+                return None;
+            };
+            Some(match (s.kind, from) {
+                (OperationKind::Withdrawal, NodeRef::Outer(origin)) => {
+                    ProviderOperation::Withdrawal(Withdrawal {
+                        transaction: format!("tx-{}", s.segment_id.as_str()),
+                        provider: s.provider.as_str().to_owned(),
+                        session: None,
+                        origin: OuterNode {
+                            network: origin.network.clone(),
+                        },
+                        destination: to.clone(),
+                        asset: "COP".to_owned(),
+                        amount: "500".to_owned(),
+                        dry_run: false,
+                        inputs: BTreeMap::new(),
+                    })
+                }
+                (_, NodeRef::Inner(origin)) => ProviderOperation::Transfer(Transfer {
+                    transaction: format!("tx-{}", s.segment_id.as_str()),
+                    provider: s.provider.as_str().to_owned(),
+                    origin: origin.clone(),
+                    destination: to.clone(),
+                    asset: "COP".to_owned(),
+                    direction: Direction::ExactIn,
+                    amount: "500".to_owned(),
+                    dry_run: false,
+                    inputs: BTreeMap::new(),
+                }),
+                _ => return None,
+            })
+        }
+
+        fn at(part: &StmPart, by: &str, landed: &[&str]) -> Option<String> {
+            resting_from(
+                part,
+                &Id::new(by).unwrap(),
+                "COP",
+                &|segment| signed(part, segment),
+                &|segment| landed.contains(&segment.as_str()),
+            )
+        }
+
+        /// One reserve withdraws into the ledger, another deposits from it: `state` is the deposit's.
+        fn two_reserves(state: SegmentState) -> StmPart {
+            part(vec![
+                segment(
+                    "s1",
+                    IN,
+                    OperationKind::Withdrawal,
+                    (outer("in-bank"), inner("ledger")),
+                    SegmentState::Settled,
+                ),
+                segment(
+                    "s2",
+                    OUT,
+                    OperationKind::Deposit,
+                    (inner("ledger"), outer("out-bank")),
+                    state,
+                ),
+            ])
+        }
+
+        /// The value rests at the ledger for the reserve whose deposit from it never ran, or failed: Core's accepted
+        /// plan handed it the value there, so it moves the value from there, though it settled nothing of the part.
+        // verifies: REQ-AUZ-4, REQ-ORD-28
+        #[test]
+        fn the_reserve_the_value_was_handed_to_moves_it_from_the_node_it_rests_at() {
+            assert_eq!(
+                at(&two_reserves(SegmentState::Pending), OUT, &[]).as_deref(),
+                Some("ledger")
+            );
+            assert_eq!(
+                at(&two_reserves(SegmentState::FailedReversalOwed), OUT, &[]).as_deref(),
+                Some("ledger"),
+                "a failed deposit leaves the value where it was"
+            );
+        }
+
+        /// The reserve whose withdrawal brought the value in moves it from where it still rests, as before.
+        // verifies: REQ-AUZ-4
+        #[test]
+        fn the_provider_that_brought_the_value_in_moves_it_from_where_it_still_rests() {
+            assert_eq!(
+                at(&two_reserves(SegmentState::Pending), IN, &[]).as_deref(),
+                Some("ledger")
+            );
+        }
+
+        /// A provider whose segment brought the value to a node a later segment moved it on from moves nothing: the
+        /// value isn't there any more, whatever it signed once.
+        // verifies: REQ-AUZ-4, INV-8
+        #[test]
+        fn a_provider_whose_value_moved_on_moves_nothing_from_where_it_left() {
+            let part = part(vec![
+                segment(
+                    "s1",
+                    IN,
+                    OperationKind::Withdrawal,
+                    (outer("in-bank"), inner("ledger")),
+                    SegmentState::Settled,
+                ),
+                segment(
+                    "s2",
+                    RAMP,
+                    OperationKind::Route,
+                    (inner("ledger"), inner("chain")),
+                    SegmentState::Settled,
+                ),
+                segment(
+                    "s3",
+                    OUT,
+                    OperationKind::Deposit,
+                    (inner("chain"), outer("out-bank")),
+                    SegmentState::Pending,
+                ),
+            ]);
+            assert_eq!(at(&part, IN, &[]), None, "the value left the ledger");
+            assert_eq!(at(&part, RAMP, &[]).as_deref(), Some("chain"));
+            assert_eq!(at(&part, OUT, &[]).as_deref(), Some("chain"));
+        }
+
+        /// A provider no segment ties to the node the value rests at moves nothing from it.
+        // verifies: REQ-AUZ-4
+        #[test]
+        fn a_provider_tied_to_no_segment_at_the_node_moves_nothing() {
+            assert_eq!(at(&two_reserves(SegmentState::Pending), "other", &[]), None);
+        }
+
+        /// Value that landed in the node's holding account is the account's: no reserve moves it by a deliver, and
+        /// only the account's own hand-on takes it on.
+        // verifies: INV-5, REQ-AUZ-4
+        #[test]
+        fn value_landed_in_a_holding_account_is_moved_by_no_reserve() {
+            let part = two_reserves(SegmentState::Pending);
+            assert_eq!(at(&part, IN, &["s1"]), None);
+            assert_eq!(at(&part, OUT, &["s1"]), None);
+        }
+
+        /// While the deposit from the node may have moved the value (begun, or its outcome unknown), the value rests
+        /// nowhere a reserve may move it from: a second move could pay it twice.
+        // verifies: INV-8, REQ-AUZ-4
+        #[test]
+        fn value_that_may_be_moving_is_moved_by_no_reserve() {
+            for state in [SegmentState::Started, SegmentState::OutcomeUnknown] {
+                let part = two_reserves(state);
+                assert_eq!(at(&part, IN, &[]), None, "{state:?}");
+                assert_eq!(at(&part, OUT, &[]), None, "{state:?}");
+            }
+        }
+
+        /// A node Core signed no operation into is none it holds the value at.
+        // verifies: REQ-AUZ-4
+        #[test]
+        fn a_node_core_signed_nothing_into_is_no_resting_node() {
+            let part = two_reserves(SegmentState::Pending);
+            let none = resting_from(&part, &Id::new(OUT).unwrap(), "COP", &|_| None, &|_| false);
+            assert_eq!(none, None);
+        }
     }
 }
