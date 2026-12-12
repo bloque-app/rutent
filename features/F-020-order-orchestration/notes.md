@@ -12356,7 +12356,7 @@ had settled, so that reserve, which settled nothing of the part, could deliver n
 | # | Rule switched off | Where | Test that went red |
 |---|---|---|---|
 | 1 | a refused reliance fails the move (the note's H2) | `stuck/mover.rs`, `advance` | `stuck_delivery_whose_reliance_the_log_refuses_sends_nothing` |
-| 2 | the provider is the reserve the destination names | `stuck/mover.rs`, `write` | none: the deposit tuple check refuses first (defence in depth) |
+| 2 | the provider is the reserve the destination names | `stuck/mover.rs`, `write` | none in the first world (the deposit tuple check refuses first); see fix round 1 for the test that goes red alone |
 
 Before the fix, rule 1's test was green for another reason: the mover read no node, so the reliance was never reached.
 The control `stuck_delivery_by_the_reserve_the_value_was_handed_to_relies_on_the_judgement_before_the_send` stays
@@ -12372,3 +12372,70 @@ green with the rule off, so the refused test's outcome is the rule's.
 
 `cargo fmt --all`, `cargo clippy -p rutent-core-orch -p rutent-scenarios --all-targets -D warnings`: clean.
 `rutent-core-orch --lib stuck::mover`: 9 passed. `stuck_mover`: 32 passed. `assembly_stuck`: 4 passed.
+
+### Fix round 1 (the review of #628 at `6b0663f2`, and the conditions of #627's security review)
+
+**The landing blocker (security condition 2).** `Segments::landed` is `is_placed`: false for a landing still owed (before
+`land_settled`, or after `NotNow`) and for one left `Unconfirmed`, while the value may be in the account. Of the two
+fixes offered, the mover refuses any node a registered holding account holds (`Withdrawals::holder`, as the mover is
+lent the holding accounts), and a recorded landing as before. "Unless the landing is known nothing owed" can't be
+made sound: a landing is the account's attribution, not where the value is. A segment into a held node takes the
+value to the account's address (`T-031-09`; the simulated world's `holding_address`), so at a held node "nothing
+owed" is never known, and the only sound reading is the account's. A mover lent no holding accounts reads none; no
+deployment's is (the host's and the assembly's stuck commands lend them), and such a mover can't hand on either.
+
+**Consequence, for the owner.** Every public node a deployment routes through has its registered holding account
+(routing leaves out an inner node with none, `catalogue/snapshot.rs`), so in a deployment a delivery from a public node
+is now refused (read from the code; no test runs a deployment's holding accounts with it), `T-020-16`'s delivery back to the origin included: such value is the account's, and goes on by a
+hand-on. Shape B delivers from a private node of the delivering reserve's publisher. The kit's scenarios lend no
+holding accounts, so their public ledger still delivers.
+
+**The amount.** `resting_from` doesn't read the amount again: the decide step's `within` held the decided amount to
+what the part holds, and the provider's deposit is its own check (in the module doc and `resting_from`'s).
+
+**The publisher check (security condition 1).** Now `publisher_lets`: at a declared private node (`Some`), only a
+provider `Catalogue::publisher` names as that publisher's own (`Party`, so never the operator's module or a provider of
+no publisher on record) whose accepted advertisement declares the node; no "none equals none". A public node is no
+publisher's, and the holding accounts, the end's-reserve rule and the tuple decide there. No kit world reaches this
+check alone (a provider of another publisher is never on a route through a private node), so its test is a unit test.
+
+**Before the question (security condition 3).** Every guard returns from `write` before the operator's question is
+built or appended: the question enters the log only in `advance`. The scenario refusals assert, with
+`refused_before_the_question`, that no question or answer is under the decided transaction, no hand-over was added and
+no reliance written.
+
+| Security condition | What holds it | Test |
+|---|---|---|
+| 1, the publisher check | `publisher_lets` | `at_a_private_node_only_a_provider_of_its_own_publisher_declaring_it_moves_the_value` |
+| 2, a landing in doubt | `resting_from`'s `held` | `value_owed_a_landing_at_a_node_a_holding_account_holds_is_moved_by_no_reserve`, `value_whose_landing_is_unconfirmed_at_a_node_a_holding_account_holds_is_moved_by_no_reserve`, `delivery_from_a_node_a_holding_account_holds_fails_while_the_landing_is_owed`, `delivery_from_a_node_a_holding_account_holds_fails_when_the_landing_is_unconfirmed` |
+| 3, before the question | every guard in `write` | the four scenario refusals above and below, through `refused_before_the_question` |
+| 4, two providers, value in motion | `within` (`OutcomeUnknown`), after a restart too | `a_delivery_left_unknown_keeps_a_second_provider_from_delivering_the_same_value_even_after_a_restart` |
+| 5, a rule-off for each guard | the table below | |
+| 6, `by == to.reserve` required | `write` | `delivery_to_an_end_on_its_network_by_a_reserve_that_is_not_the_ends_fails_before_anything_is_handed_over`, `delivery_to_an_end_by_a_reserve_that_is_not_the_ends_fails_before_anything_is_handed_over` |
+
+Condition 4 is held at the decide step: the second provider's decision is refused while the first move's outcome is
+unknown, before a mover is reached, and after Core's stuck record is rebuilt from the log.
+
+**Two reserves on one network.** `World::two_parties_on_one_bank`: its last reserve (`sim-duo-out-same-bank`) deposits
+from the shared ledger to the origin reserve's own bank network, so a delivery back to the origin by it passes the tie
+to the value and the tuple check, and only the end's-reserve rule refuses it. The kit's two-party route and ends now
+take each reserve's bank network from its simulated shape (`bank_network`), the same name for every earlier world.
+
+### Rule-offs, fix round 1 (each switched off alone)
+
+| # | Rule switched off | Where | Test that went red |
+|---|---|---|---|
+| 3 | the provider is the reserve the destination names | `write` | `delivery_to_an_end_on_its_network_by_a_reserve_that_is_not_the_ends_fails_before_anything_is_handed_over` (alone) |
+| 4 | the publisher check (any provider at a private node) | `publisher_lets` | `at_a_private_node_only_a_provider_of_its_own_publisher_declaring_it_moves_the_value` |
+| 5 | a node a registered holding account holds | `resting_from` | `delivery_from_a_node_a_holding_account_holds_fails_while_the_landing_is_owed`, `delivery_from_a_node_a_holding_account_holds_fails_when_the_landing_is_unconfirmed` |
+| 6 | a landing Core recorded | `resting_from` | `value_landed_in_a_holding_account_is_moved_by_no_reserve` |
+| 7 | the `value_at` reading (the latest settled segment's end instead) | `resting_from` | `value_that_may_be_moving_is_moved_by_no_reserve` |
+
+### Local checks, fix round 1
+
+`cargo fmt --all`, `cargo clippy -p rutent-core-orch -p rutent-scenarios -p rutent-conformance --all-targets -D
+warnings`: clean. `rutent-core-orch --lib stuck::mover`: 12 passed. `stuck_mover`: 36 passed. `assembly_stuck`: 4 passed.
+`stuck_hand_on`: 22 passed. `rutent-deployment-bdd --test scenarios`: `the_notes_table_matches_the_scenarios_tree`
+passes (the table counts `stuck_mover.rs`'s 36: 29 sim, 7 internal); its four other tests need a standalone deployment
+up (`RUTENT_STANDALONE`), which the local run has none of.
+
