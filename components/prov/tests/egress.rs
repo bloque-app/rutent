@@ -667,7 +667,7 @@ fn tls_check_through_the_rustls_connector_refuses_a_wrong_name_and_no_certificat
     let requests = genuine.requests();
     assert_eq!(requests.len(), 1);
     assert!(
-        requests[0].starts_with("POST /p HTTP/1.0\r\nHost: api.acme.example\r\n"),
+        requests[0].starts_with("POST /p HTTP/1.1\r\nHost: api.acme.example\r\n"),
         "{}",
         requests[0]
     );
@@ -1000,6 +1000,10 @@ fn request_naming_its_own_host_or_framing_is_not_built() {
         Err(InvalidRequest::Framing)
     );
     assert_eq!(header("Content-Length", "0"), Err(InvalidRequest::Framing));
+    assert_eq!(
+        header("Expect", "100-continue"),
+        Err(InvalidRequest::Framing)
+    );
     // Nor can it ask a proxy or the application behind the address to treat it as for another host or target.
     for name in [
         "Forwarded",

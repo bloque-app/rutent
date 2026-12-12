@@ -212,11 +212,12 @@ fn launch_stub_joins_over_the_transport_and_its_balance_comes_through_the_runner
     );
     // The answer came from the destination, through the runner: one GET for the stub's node and asset each time.
     assert!(!requests.is_empty(), "the origin received nothing");
-    // Exactly: the egress layer sends one HTTP/1.0 request per connection, and refuses a chunked answer, which a 1.0
-    // request never asks for (`components/prov/src/proxy/https.rs`); a change to its framing fails here.
+    // Exactly: the egress layer sends one HTTP/1.1 request per connection, with `Connection: close`, and takes an answer
+    // only when its frame says it is whole (rutent#629, `components/prov/src/proxy/https.rs`); a change to its framing
+    // fails here.
     for request in &requests {
         assert_eq!(
-            request, "GET /balance?node=launch-stub-ledger&asset=COP HTTP/1.0",
+            request, "GET /balance?node=launch-stub-ledger&asset=COP HTTP/1.1",
             "{requests:?}"
         );
     }
