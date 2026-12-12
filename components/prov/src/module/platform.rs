@@ -3315,6 +3315,11 @@ impl<W: World> Platform<W> {
         {
             return Handled::Refused(PlatformRefusal::DuplicateTransaction);
         }
+        // Where the version the transaction is on lists no `status_query`, the version in force is asked if it does:
+        // a question moves nothing, so a newer release may answer it, and the platform's record of the run names it.
+        let version = self
+            .status_fallback(provider, &asked_about, in_a_segment, version.as_deref())
+            .or(version);
         let mut question = about.clone();
         question.statement = Operation::StatusQuery(StatusQuery {
             transaction: own.to_owned(),
@@ -3329,6 +3334,42 @@ impl<W: World> Platform<W> {
         let handled = self.handle_in(provider, &question, Some(&asked_about), false);
         self.status_run = None;
         handled
+    }
+
+    /// The version in force, where a status question about `transaction` should be put to it and not to the version the
+    /// transaction is on (`REQ-ORD-1`, `T-013-11`): `recorded` is the version that carried it out where no segment holds
+    /// it, and the segment's own otherwise. Only where that version lists no `status_query` in `handles` and the one in
+    /// force does. A version declared exploited is never put aside for another, and nothing here runs an operation: no
+    /// repeat takes the place of a question.
+    fn status_fallback(
+        &self,
+        provider: &str,
+        transaction: &str,
+        in_a_segment: bool,
+        recorded: Option<&str>,
+    ) -> Option<String> {
+        let own = if in_a_segment {
+            self.lifecycle
+                .version_for(provider, Some(transaction))
+                .ok()?
+        } else {
+            recorded?.to_owned()
+        };
+        if matches!(
+            self.lifecycle.mark(provider, &own),
+            Some(lifecycle::Mark::Exploited)
+        ) || self.handles_status(provider, &own)
+        {
+            return None;
+        }
+        let in_force = self.lifecycle.version_for(provider, None).ok()?;
+        (in_force != own && self.handles_status(provider, &in_force)).then_some(in_force)
+    }
+
+    /// Whether the provider's release of `version` lists `status_query` in its sandboxed `handles`.
+    fn handles_status(&self, provider: &str, version: &str) -> bool {
+        self.declaration_of(provider, version)
+            .is_some_and(|d| d.sandboxed.handles.contains(&OperationKind::StatusQuery))
     }
 
     /// The operator's confirmation, by `by` at the caller's clock `at`, of the provider's releases as the platform's
