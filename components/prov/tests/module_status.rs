@@ -431,7 +431,7 @@ fn a_status_question_about_a_segment_whose_version_handles_none_goes_to_the_vers
         record
             .lines()
             .iter()
-            .any(|line| line.contains("2.0.0") && line.contains("ran")),
+            .any(|line| line.contains(r#""entry":"ran""#) && line.contains(r#""version":"2.0.0""#)),
         "the record names the version that answered: {:?}",
         record.lines()
     );
@@ -549,7 +549,8 @@ fn a_status_question_about_an_unsegmented_transaction_whose_version_handles_none
 
 // verifies: REQ-ORD-1, T-013-11
 #[test]
-fn an_exploited_version_that_carried_out_an_unsegmented_transaction_is_not_put_aside_for_the_one_in_force() {
+fn an_exploited_version_that_carried_out_an_unsegmented_transaction_is_not_put_aside_for_the_one_in_force()
+ {
     let mut s = Signed::new();
     admit(&mut s, RESERVE, "1.0.0", &["withdrawal"]);
     let about = withdrawal(RESERVE, 1);
@@ -572,4 +573,37 @@ fn an_exploited_version_that_carried_out_an_unsegmented_transaction_is_not_put_a
         run,
         "nothing was run on the version in force"
     );
+}
+
+// verifies: REQ-ORD-1, INV-8
+#[test]
+fn a_fallback_answer_stands_in_the_record_after_the_platform_reopens() {
+    let record = MemoryRecord::new();
+    let mut s = Signed::on(Box::new(record.clone()), TestWorld::default());
+    admit(&mut s, RESERVE, "1.0.0", &["withdrawal"]);
+    let about = withdrawal(RESERVE, 1);
+    assert!(matches!(
+        s.platform.handle(RESERVE, &about),
+        Handled::Answered(_)
+    ));
+    admit(&mut s, RESERVE, "2.0.0", &["withdrawal", "status_query"]);
+    assert!(matches!(
+        s.platform.status(RESERVE, &id("status-question-1"), &about),
+        Handled::Answered(_)
+    ));
+    assert_eq!(s.platform.operations_run_on(RESERVE, "2.0.0"), 1);
+
+    // The host and its platform restart on the same record.
+    let world = std::mem::take(&mut s.platform.world);
+    drop(s);
+    let mut s = Signed::on(Box::new(record), world);
+    admit(&mut s, RESERVE, "1.0.0", &["withdrawal"]);
+    admit(&mut s, RESERVE, "2.0.0", &["withdrawal", "status_query"]);
+    assert_eq!(
+        s.platform.operations_run_on(RESERVE, "2.0.0"),
+        1,
+        "the answer the version in force gave is still counted"
+    );
+    assert_eq!(s.platform.operations_run_on(RESERVE, "1.0.0"), 1);
+    assert!(!s.platform.carries("status-question-1"));
 }
