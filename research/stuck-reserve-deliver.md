@@ -479,3 +479,562 @@ listing hands `Q`'s module to the operator. What Core uses instead depends on th
 Under both answers, nothing reads a balance to decide where stuck value rests or how much may move. Those stay with
 Core's log (shape B) or `Q`'s own signed record (shape A, Option 2). A balance read serves only the operator's audit
 check, `REQ-AUD-15`, and an unanswered one is raised, never guessed.
+
+## 8. Shape A: detail for implementation
+
+This section is on paper, for the owner's ruling and for Shape A's own security review. That review is still needed: the
+review on #627 cleared Shape B only. References are to `m4` at `64f2c1be` and to #628 at `72afd54b`.
+
+Shape A builds on section 6.3 (option 2: the reserve's own statement) and on section 7.3 (a reserve is never listed in
+`holding_accounts`). A stuck part's value rests at inner node `N` in reserve `Q`'s books. The operator hands it on to a
+linked order `L` that the customer accepted. `L`'s route starts at `N` with `Q`'s own tuple. Its start is proven by two
+things, and both are required: Core's own records place the value at `N` with `Q`, and `Q`'s own signed record says it
+holds that value for the stuck order `O`, and now for `L`.
+
+Shape A reaches what Shape B can't: a new destination, or a route of several hops, accepted by the customer, out of a
+reserve that #628 delivers from only to the end's own outer node.
+
+### 8.0 Where Shape A applies
+
+| Where the value rests (Core's records) | Path |
+| --- | --- |
+| A held public node: the register names a holder at `N`, or the catalogue's holding entry at `N` has source `Operator` | The wallet's hand-on (`T-020-17`). Shape A refuses (guard G5), as #628 does for a deliver. |
+| A private node whose publisher is `Q`'s publisher, with the value handed to `Q` there (**Next** or **Brought**, as in #628) | Shape A. Shape B also applies, if the end is `Q`'s outer node and the destination is unchanged. |
+| A public node with no operator holding account, where a reserve's receiving account would be the holder (section 7.3, answer 2) | Not in this change. Shape A refuses (G6) until the owner rules (open question QA3). |
+| Value in motion: a segment handed over, an outcome unknown, or a resolution in motion | Refused at decide time (`within`, `idle`, `in_motion`), and again by G2. |
+
+### 8.1 Spec amendment text
+
+Every change is the owner's ruling. `SPEC.md` is edited only in PR A1 (section 8.6), under a task that says so. Line
+numbers are at `64f2c1be`.
+
+**`REQ-ORD-16`** (`SPEC.md:218`), last sentence.
+
+- Before: "A route handed on under `REQ-ORD-43` starts instead from the holding account where the value sits, which
+  counts as its origin reserve."
+- After: "A route handed on under `REQ-ORD-43` starts instead where the value sits, with no withdrawal: from that
+  node's holding account, or, at a private node, from the reserve of that node's publisher to which Core's records
+  hand the value there, whose own tuple is then the route's first segment. Either counts as its origin reserve."
+- Why: today the only start of a route handed on is a holding account. Shape A's start is a reserve, and its first
+  segment is that reserve's own tuple, so no other provider takes the value out of the reserve's books on the start's
+  word.
+
+**`REQ-ORD-40`** (`SPEC.md:242`), last sentence.
+
+- Before: "For a route handed on under `REQ-ORD-43`, the holding account's own record proves the withdrawal; at a
+  private node, that's its publisher's word, labelled as such."
+- After: "For a route handed on under `REQ-ORD-43`, the starting reserve's own signed record proves the start: the
+  holding account's record of its withdrawal, or the resting reserve's record that it holds the value of the order
+  handed on, now for the new order. Before that record is asked for, Core's own records MUST show the value resting
+  at that node, with that reserve: the segment that brought it there settled, and nothing has moved it since. A
+  balance read MUST NOT stand in for either. At a private node, the record is its publisher's word, labelled as such."
+- Why: this names the second record kind. It keeps option 1 of section 6.1 (Core's word alone) out. It makes the
+  reviewer's constraint normative: no holding-balance read.
+
+**`REQ-ORD-43`** (`SPEC.md:245`), the clause on handing on.
+
+- Before: "or the value MAY be handed on to a new order that starts from that node's holding account as its origin
+  reserve."
+- After: "or the value MAY be handed on to a new order that starts where the value sits, from that node's holding
+  account or, at a private node, from the reserve holding it there (`REQ-ORD-16`), as its origin reserve."
+- Why: this keeps `REQ-ORD-43` in step with `REQ-ORD-16`. The customer's acceptance, the operator's right under
+  `REQ-AUZ-4`, and the records pointing to each other are unchanged.
+
+**`REQ-CAT-17`** (`SPEC.md:165`), last sentence.
+
+- Before: "A holding account standing as origin reserve for a route handed on (`REQ-ORD-16`) is the one reserve at an
+  inner node."
+- After: "Two things stand as a reserve at an inner node, and only as origin reserve for a route handed on
+  (`REQ-ORD-16`): a holding account, or, at a private node, the reserve of that node's publisher that holds the value
+  there."
+- Why: the sentence's "the one reserve" excludes Shape A in so many words.
+
+**`INV-5`** (`SPEC.md:387`), first sentence.
+
+- Before: "rutent MUST hold no customer value, and so every route MUST start and end at a reserve, a holding account
+  counting as one for a route handed on (`REQ-ORD-16`)."
+- After: "rutent MUST hold no customer value, and so every route MUST start and end at a reserve, a holding account or
+  a private node's resting reserve counting as one for a route handed on (`REQ-ORD-16`)."
+- The second sentence stays as it is. At a private node, the holding account is the publisher's record of funds
+  (`REQ-CAT-23`), and `Q`'s reserve is in those books.
+- Why: the invariant names the start kinds. rutent still holds nothing: the value never leaves `Q`'s books on the start.
+
+**`AC-40`** (`SPEC.md:439`).
+
+- Before: "when the value is handed on instead, a new order starts from that node's holding account, and the two
+  records point to each other."
+- After: "when the value is handed on instead, a new order starts where the value sits, from that node's holding
+  account or, at a private node, from the reserve holding it, whose own record proves the start, and the two records
+  point to each other."
+
+**The table of requirements that go further than a ruling** (`SPEC.md:371`).
+
+- The row "Adds to `REQ-ORD-40`" changes. Before: "A holding account's own record proves a handed-on withdrawal".
+  After: "A holding account's own record, or at a private node the resting reserve's own record, proves a handed-on
+  start, after Core's records place the value there. A balance read never does."
+- One new row: "Adds to `REQ-CAT-17`: at a private node, the reserve holding the value may stand as a handed-on route's
+  origin reserve. Reason: `PS-168` leaves the start to the node's holder, and a private node's holder is its
+  publisher's books."
+
+**A new threat row, `THR-137`.**
+
+- Who: "Resting reserve at a private node".
+- What: "States that it holds a stuck order's value for a linked order when it doesn't, or uses that value twice".
+- Impact: "The linked order's first segment is refused or its outcome is unknown, and the linked order is stuck in that
+  reserve. Customer, operator."
+- Mitigation: "Mitigated (bounds): `REQ-ORD-40`, `REQ-ORD-39`, `REQ-AUZ-4`. Core's records must place the value there
+  first. The start is the reserve's own signed word, labelled. One record starts one route. Its first segment is its
+  own."
+
+**Unchanged, and why.**
+
+- `REQ-CAT-23`: v1 is limited to private nodes, so the public-node wording stays. Section 6.4's open point stays open as
+  question QA3.
+- `INV-1`: the hand-on re-attributes value within `Q`'s books and moves none, so the node's evidenced total is
+  unchanged.
+- `REQ-ORD-12` and `REQ-ORD-13`: the first order still ends `handed_on`. The linked order keeps the customer as
+  requester, and records the operator acting under `REQ-AUZ-4`.
+- `REQ-AUZ-4`: the decide and move rules are unchanged, and `core-authz` is untouched.
+- `REQ-CAT-3` and `INV-9`: kept by construction. Shape A asks no balance verification (section 8.2.5).
+- `INV-7` and `INV-8`: the question enters the log before the send, and the send happens once.
+
+### 8.2 The Core start record
+
+#### 8.2.1 Shape
+
+There is a new core-internal kind, beside `HoldingWithdrawal` (`core_internal/types.rs:3324`). Question QA4 weighs
+widening that kind instead.
+
+```text
+What::ReserveStart {
+    order: Id,             // L, the linked order whose route it starts
+    handed_on_from: Id,    // O, the stuck order
+    part: Id,              // O's part handed on
+    reserve: Id,           // Q: the effect's Resolution::HandOn.by, and L's first segment's provider
+    node: Id,              // N, the inner node where the value rests and L's route starts
+    into: Receipt,         // Core's log basis: O's taken segment_settled input of the segment that brought the value to N
+    effect: Receipt,       // the resolve_stuck effect (HandOn { by: Q, linked_order: L }) whose result is done
+    record: Receipt,       // Q's own record: its stated entry, the signed hand_on_start result (section 8.4)
+    publisher: Id,         // N's publisher, whose word the record is; required, since v1 is private nodes only
+}
+```
+
+`Resolution::HandOn` keeps its shape. Only the doc of its `by` changes: "the provider whose holding account holds the
+value, or, at a private node, the reserve that holds it there". The mover picks the arm from Core's records. If the
+node is held, it takes the wallet's arm. If the node is a private node with no holder, it takes the reserve's arm. G5
+makes the two arms exclusive.
+
+#### 8.2.2 Who signs what
+
+| Piece | Signed by | Kept as |
+| --- | --- | --- |
+| The decision | the decider, under policy's permit (`stuck_decide`) | verified entry |
+| The move | the mover, another accountable actor (`stuck_move`) | verified entry |
+| The `resolve_stuck` effect | Core, on the move's permit | verified entry |
+| The question: the `hand_on_start` operation | the operator key (`OperatorSigns`, `handing.rs`) | the operator's stated entry, about `{order: L, transaction: T}`, naming no segment |
+| `Q`'s answer and the `ReserveRecord` inside it | `Q`'s statements key, from `Q`'s accepted advertisement | `Q`'s stated entry, about `{order: L, transaction: T}` |
+| `ReserveStart` | Core: a verified entry with `Role::Core` and `Outcome::Observed`, signed by the log and checkpointed (`core-audit`) | verified entry |
+
+No single signer can make a start. The decision and the move are two actors. The question is the operator's. The
+record is `Q`'s. The start is Core's, and it cites all of them.
+
+#### 8.2.3 When it is written
+
+The order relative to the operator's decision and the send:
+
+1. `stuck_decide` is permitted, with `Resolution::HandOn { by: Q, linked_order: L, asset, amount }`. `within` holds the
+   amount to what the part still holds.
+2. `stuck_move` is permitted, by another actor.
+3. The `resolve_stuck` effect is admitted to the log.
+4. The mover runs guards G1 to G12 (section 8.3.3). A refusal answers `Failed` and writes nothing.
+5. The operator's question is appended, attributed. One that is unattributed hands nothing over (as `mover.rs:1229`'s
+   model test pins).
+6. The question is handed to `Q`'s module once (section 8.4). This is the send.
+7. What came back is kept: the drains, and `Q`'s answer as `Q`'s stated entry.
+8. The effect's result is written: `Done`, `Failed` or `Unknown` (section 8.3.4).
+9. If the result is `Done`, Core's run (`schedule/run.rs:1009`, `hand_on`) records `O`'s `handed_on`.
+10. It records `L`'s `route_chosen`, with `handed_on_from = O`.
+11. It records **`ReserveStart`**, which cites `into`, `effect` and `record`.
+12. The segments' start gate (`segments/mod.rs:2314`, `StartUnproven`) opens for `L`. `L`'s first segment, `Q`'s own
+    tuple, goes under `L`'s own `move_value` policy.
+
+`ReserveStart` is never written before the send, and never without `Q`'s `started` record. Core alone never starts a
+route. It is written after the done result and `route_chosen`, which its rows require, and before `L`'s first move,
+whose row requires it.
+
+#### 8.2.4 What proves where the value rests
+
+These are the two halves of question 5. Each is checked before the start is written. The mover checks before the
+question, and the log rows check before the start is kept.
+
+- **Core's log.** `standing::resting_node(O, part)` (`standing.rs:28`) is `N`. This is `value_at` over the log's taken
+  inputs, the same reading policy and the mover use. `into` is the taken `segment_settled` of `O`'s segment whose
+  plan's `to` is `Inner(N)`, and no later input of the part settled or began a segment. The operation Core signed for
+  that segment took the value to `N`: the mover's `sent` check, as in `resting_from` on #628. Core's accepted plan ties
+  `Q` to the value: `Q` provides the segment out of `N` (**Next**), or the one that brought it in (**Brought**).
+- **The reserve's own signed record.** `Q`'s `ReserveRecord` (section 8.4) names `N`, the asset, the amount, `O`,
+  `into`'s transaction and `L`. It is made by `Q`, under the question's transaction, and labelled as `N`'s publisher's
+  word.
+
+Neither half is enough alone. Core's records without `Q`'s word is option 1, rejected in section 6.1. `Q`'s word
+without Core's records would let a reserve start a route for value Core never placed there.
+
+#### 8.2.5 The binding constraint: no holding-balance read
+
+Shape A reads no balance of `Q`'s reserve, or of `N`'s holding account. It doesn't ask `holding_balance`. It doesn't
+ask `balance_verification`, whether directly, as a dry run, or through a wallet restore. That restore is path 2 of
+section 7.1, `Holdings::restarted`/`restore` in `Wallets::withdraw` (`handing.rs:226`). Three things guarantee it:
+
+1. **The arm can't send anything else.** The reserve arm reaches `Q` only through a new port, `ReserveStarts`
+   (section 8.4.4). Its one call builds a `hand_on_start` operation and no other kind. The arm's ports
+   (`ReserveHanding`) hold no `Withdrawals`, `Holdings`, `Wallets` or holding-check reader. The held-node check (G5)
+   reads the register's names (`holder(node)`) and the catalogue's holding source. Both are lookups, and neither asks
+   a module.
+2. **No guard or record takes a balance as input.** The amount comes from the admitted effect, which `within` held to
+   Core's exposure. `Q`'s record must equal it. Where the value is comes from section 8.2.4. The holding check
+   (`REQ-AUD-15`, path 1) stays an audit job, off the hand-on's path, and an unanswered reading blocks nothing here.
+3. **A test holds it**, with a rule-off:
+   - **`reserve_hand_on_reads_no_holding_balance`** (`conformance/scenarios/tests/stuck_hand_on.rs`). `Q`'s module
+     records every operation it is handed. It refuses `holding_balance` and `balance_verification` as not handled. The
+     publisher's holding-account module in `publisher_accounts` is unreachable, so the holding check raises
+     `holding_not_read` during the run.
+   - The test asserts that the hand-on is `Done`, and that `ReserveStart` is recorded once.
+   - It asserts that, from the effect's admission to the start, the platform handed every module exactly one operation:
+     `Q`'s `hand_on_start`. It also asserts there is no `holding_balance` or `balance_verification` statement under
+     any transaction in the log.
+   - Rule-off: a test-only switch makes the arm ask `Q` for `holding_balance` before the question. The test then goes
+     red twice: the operation count, and the `Done` (`Q` refuses).
+   - A second, static guard is a unit test in `stuck::mover` that the reserve arm's source names none of
+     `HoldingBalance`, `BalanceVerification`, `Holdings`, `Wallets` or `restore`. This follows `entry_points`'s
+     source-scan precedent.
+
+#### 8.2.6 How a restart replays it
+
+| Cut | What the log holds | After reopening |
+| --- | --- | --- |
+| After the effect, before the question | the effect | The mover's existing rule (`mover.rs`, `Kept::Lost`): with no memory of an acted-on effect, the result is `Unknown`, and `Q` is never asked. The part stays held until another party's confirmation. |
+| After the question, before `Q`'s answer is kept | the effect and the question | The same: `Unknown`, and `Q` is never asked again (`INV-8`). The known-outcome path (`T-020-26`): `Q`'s report under `T` (maker = `by`, `outcome-report-rests-on-its-move`), confirmed by another party. |
+| After the answer, before the result | the above, and `Q`'s stated answer | `Unknown`, as above. The answer is already in the log, as the report's evidence. |
+| After the done result, before `handed_on`, `route_chosen` or the start | a done result | Core's run rebuilds from the log, through a new `reserve_started_in_the_log`, the analogue of `withdrawn_in_the_log` (`hand_on/withdrawn.rs`). It finds the question bound to `L` after the effect, and `Q`'s stated answer under that transaction. It checks them again (`check_hand_on_start_answer` and section 8.2.4), then records what is missing, each once. `HandOn::reopened` already rebuilds a half-done `handed_on`. |
+| After `route_chosen`, before the start | the above, and `route_chosen` | Core's run treats the hand-on as not proven unless a `ReserveStart` or a `HoldingWithdrawal` of `L` is in the log. Today's check, `run.rs:~990`, reads only `HoldingWithdrawal`, and must learn the new kind. It then writes the start once. |
+| After the start | `ReserveStart` | `HandOn::recover_starts` (`hand_on/mod.rs:1520`, called at `schedule/reopen.rs:374`) learns the kind and proves `L`'s start in the segments. It reads only Core's own observed entry, for an `L` opened by a `route_chosen` naming `O`, with an `O` `handed_on` naming `L`, at the node the record names, where the done effect's `by` = `reserve` = `L`'s first provider, once per order. |
+
+`Stuck::reopened` rebuilds the part's in-motion state from the log, as #628's condition-4 test pins for a deliver.
+Every append is retried as built, and the log's `NoneOther` rows refuse a second start, whichever kind it is.
+
+#### 8.2.7 Log rows: core-internal relations (DEC-20)
+
+New rows:
+
+- `reserve-start-rests-on-its-record`. `record` is a verified stated result made by `reserve`, about `order`. Its
+  transaction is the one the operator's question bound to `order` after `effect` and before its result, as
+  `about_the_linked_order` reads it (`relations.rs:6659`). Its maker's party is `publisher`.
+- `reserve-start-follows-its-done-hand-on`. `effect` is a `resolve_stuck` with `HandOn { by: reserve, linked_order:
+  order }` on `handed_on_from`, and its result is done.
+- `reserve-start-rests-on-its-settled-into-segment`. `into` is a taken `segment_settled` of `handed_on_from`'s part
+  `part`, whose plan's `to` is `Inner(node)`. No later taken input of that part settles or begins a segment.
+- `reserve-start-starts-a-handed-on-route`. A `route_chosen` of `order` names `handed_on_from`. Every part's first
+  segment is from `Inner(node)`, and its provider is `reserve`.
+- `one-reserve-start-per-record` (`NoneOther`): by the record's transaction.
+- `one-start-per-resting-value` (`NoneOther`): by `into`. One settlement into `N` starts at most one linked route.
+
+Widened rows:
+
+- `one-start-per-linked-order` (`relations.rs:5680`). A `ReserveStart` and a `HoldingWithdrawal` of one linked order,
+  in either order, are two starts.
+- `handed-on-route-starts-on-its-holding-record` (`:697`). A route handed on may also start on its `ReserveStart`, and
+  then its first move's provider must be `reserve`.
+- `hand-on-taken-back-rests-on-the-linked-orders-refusal` (`:2309`). A new field, "unstarted": no `started` record of
+  the hand-on's reserve about the linked order is in the log (question QA6).
+- `standing::holder_of_the_order` (`standing.rs:48`). It learns the kind, as for `HoldingWithdrawal`. The
+  `ReserveStart` kind joins `What::allows`' table, the schema and the fixtures.
+
+### 8.3 State machine changes
+
+#### 8.3.1 The published state machine (`contracts/state-machine`)
+
+There is no new `OrderState` and no new `Observed` kind. `handed_on` (`rules.rs:346`) and `hand_on_taken_back`
+(`:363`) are unchanged. So is `handed_on_route_starts_where_value_sits` (`components/stm/src/hand_on.rs:47`). Which
+start a route has belongs to the log and the segments, not to the order's state. Keeping the state machine as it is
+keeps its contract out of the release.
+
+#### 8.3.2 The mover's reserve flight (`core-orch`, `stuck/mover.rs`)
+
+A new kept kind, `Kept::Reserve(ReserveFlight)`, sits beside `Kept::Hand`. Its states:
+
+| State | Entered when | Next |
+| --- | --- | --- |
+| `Planned` | G1 to G12 all hold (section 8.3.3) | `Questioned`, or `Failed` if the question isn't recorded attributed |
+| `Questioned` | the operator's `hand_on_start` statement is in the log, attributed | `Sent` |
+| `Sent` | handed to `Q`'s module once (`asked = true` before the platform is called) | `Answered`; or `Unknown` if the call stopped |
+| `Answered` | the drains, and `Q`'s answer kept as its stated entry | a verdict (section 8.3.4) |
+| `Lost` | no memory, on an acted-on effect | `Unknown`, for good |
+
+Refusals:
+
+- A flight is never taken from `Sent` back to `Questioned`.
+- A second effect for the same part while one is in motion (not yet answered, or `Unknown`) is refused by `idle` (`stuck/mod.rs:2562`).
+- A deliver's flight under a hand-on effect, or the other way round, is `Lost`, as today.
+
+#### 8.3.3 The guards: each refuses before the question enters the log
+
+Each guard answers `Failed`. The log keeps the effect and its `Failed` result, and nothing else under the transaction:
+no question, no hand-over and no reliance. This is #628's `refused_before_the_question` assertion.
+
+| # | Guard | Read from |
+| --- | --- | --- |
+| G1 | The effect is a `resolve_stuck` `HandOn`, and the reserve ports are lent. Lending none fails closed (#628 review, round 2). | the effect |
+| G2 | `value_at` of the followed part is `Inner(N)`, in the decided asset, and the part holds exactly the decided amount (`hand_on::resting`). | Core's segments |
+| G3 | **Next** or **Brought** ties `by` to `N`. The into-segment settled to `N`, and the operation Core signed for it (`sent`) took the value there. | Core's plan and its operations |
+| G4 | `into` has a taken `segment_settled` in the log, and no later taken input settles or begins a segment of the part. This is the log-side twin of G2 and G3. | the log |
+| G5 | `N` is not held. The register names no holder at `N`, the catalogue's holding entry at `N` isn't `Operator`, and no landing of the into-segment is recorded. This is read whether or not a hand is lent. | register, catalogue, segments |
+| G6 | `N` is a declared private node (`publisher_of_node` is `Some(p)`). `Catalogue::publisher(by)` is `Party(p)`, and `by`'s accepted advertisement declares `N`. A public node is refused. | catalogue |
+| G7 | Core doesn't follow `L` yet. Core's register of linked routes holds `L`'s accepted route, of one part. | segments, `Linked` |
+| G8 | `L`'s first segment isn't a withdrawal, starts at `at` (node, asset and unit), and is run by `by`. `by`'s accepted advertisement has that tuple. | `Linked`, catalogue |
+| G9 | The customer accepted `L` in the log: `requester_of`, then `linked_accepted` (decision record, acceptance, plan within the acceptance). | the log |
+| G10 | `by`'s admitted release lists `hand_on_start` in `handles`. | the platform's admission record |
+| G11 | No `ReserveStart` or `HoldingWithdrawal` of `L`, and none from `into`, is in the log. | the log |
+| G12 | Every field of the operation can be built from the sources above. A field that can't is refused. | section 8.4.2 |
+
+G2, G5 and G6 also hold the wallet arm's exclusivity. Only one of the two arms can ever plan a given effect.
+
+#### 8.3.4 Verdicts after the question
+
+| What happens | Verdict |
+| --- | --- |
+| `Q` answers `started`, `check_hand_on_start_answer` passes, and the answer is kept attributed in the log | `Done` |
+| `Q` answers an attributed `refused` under `T`, made by `Q` | `Failed`. `hand_on_start` moves no value, and no start can rest on a refusal (`reserve-start-rests-on-its-record`). Question QA5 asks whether to map it to `Unknown` instead. |
+| The platform refuses in a way that proves nothing passed out (`nothing_passed_out`, `mover.rs:340`) | `Failed` |
+| The log couldn't take the question now | `AppendFailure::Unavailable`, retried. Nothing was handed over. |
+| Anything else: no answer, an answer that doesn't parse, an unattributed answer, a maker other than `Q`, a record that differs from the question, or an answer Core can't keep | `Unknown`. The part is held, and only the known-outcome path frees it. |
+
+#### 8.3.5 The start gate and the hand-on's records
+
+- `Segments::prove_start(L)` (`segments/mod.rs:1854`) has two callers: `HandOn::prove_start`, for `HoldingWithdrawal`,
+  and a new `HandOn::prove_reserve_start`, for `ReserveStart`.
+- The `StartUnproven` gate refuses `L`'s segments until one of them has run.
+- `HandOn`'s `started` and `spent` maps hold both kinds under one key per linked order, so one linked order has one
+  start (`one-start-per-linked-order`).
+- **The take-back.** Once `Q`'s `started` answer is in the log, `hand_on_taken_back` of `L` is refused, both by Core
+  and by the widened row. Before Core asks `Q`, it has checked everything `route_chosen` needs (G7 and G9). A
+  `route_chosen` the log then refuses outright leaves `O`'s part handed on to an `L` that never opened. That part is
+  raised to the operator, and `route_chosen` is retried. It is never taken back while `Q`'s word ties the value to `L`
+  (question QA6).
+
+### 8.4 The transport call: `hand_on_start`
+
+This is the linked-order call by which Core asks the resting provider's module to start the hand-on. It is a new
+provider-role operation, sent as the operator's signed `Statement<Operation>` through the module platform, like every
+other operation. No new operator-transport call is added: the operator acts through `decide_stuck` and `move_stuck`.
+The customer's acceptance of `L` uses `accept_linked` (`intake/linked.rs`), whose transport is still owed separately
+(section 3.1).
+
+#### 8.4.1 Shape (provider-role, DEC-20)
+
+The model is `HoldRequest` and `Hold` (`operation.rs:263`, `outcome.rs:853`, `check_hold_answer` at `:953`): a request,
+and an answer carrying the provider's own inner signed statement.
+
+```text
+Operation::HandOnStart(HandOnStart {
+    transaction: String,   // T, Core's fresh transaction; the operator's question binds it to L
+    provider: String,      // Q
+    node: String,          // N
+    asset: String,
+    amount: String,        // in the origin unit
+    from_order: String,    // O
+    into: String,          // the transaction of the operation Core signed for the segment that brought the value to N
+    to_order: String,      // L
+    first_segment: String, // L's first segment id: Q's own tuple from N
+})                         // never a dry run, and it moves no value out of Q's books
+
+ResultBody::HandOnStart(HandOnStartResult {
+    transaction: String,   // T
+    outcome: Started { record: Box<Statement<ReserveRecord>> } | Refused(Refused),
+})
+
+ReserveRecord {            // Q's own word, signed with its statements key
+    transaction, provider, node, asset, amount, from_order, into, to_order,
+    reference: String,     // Q's own reference for the re-attribution; one reference starts one route
+}
+```
+
+The module interface's `handles` gains the kind `hand_on_start` (DEC-20). `check_hand_on_start_answer(question,
+answer)` returns a `Vec<HandOnStartMismatch>`. The mismatches are `NotAHandOnStart`, `OfAnotherReserve` (maker ≠
+`provider`), `AnswersAnotherQuestion` (transaction), `RecordsAnotherStart` (any record field ≠ the question's) and
+`NoReference`.
+
+#### 8.4.2 Where every field comes from: nothing from the caller
+
+| Field | Source | Who checks it |
+| --- | --- | --- |
+| `transaction` | Core's fresh id, bound to `L` by the question (`stuck-resolution-transaction-is-unbound-or-its-orders`) | the log |
+| `provider` | the admitted effect's `HandOn.by` | policy (decide and move), G3, G6, G8 |
+| `node`, `asset`, `amount` | `value_at`, the effect, and `within` | G2, G4 |
+| `from_order` | the effect's order | the log |
+| `into` | the transaction of `Segments::sent(O, into-segment)`, an operation Core signed | G3, G4 |
+| `to_order` | the effect's `HandOn.linked_order` | G7, G9 |
+| `first_segment` | `L`'s accepted route in Core's register | G7, G8 |
+
+The operator's request body names none of these. Who and what come from the permits and the effect. The rest come from
+Core's records and the log.
+
+#### 8.4.3 Refusals
+
+- **Before the call**: G1 to G12 answer `Failed`, and nothing is written.
+- **By the caller's own showing**: as for the wallet (`handing.rs`, `Asking`), the statement is shown first. If the
+  showing answers no, which happens when the question was unattributed or the log refused it, nothing is handed to
+  `Q`.
+- **By the platform**: not handled, a release not accepted, or a refusal before the module runs. This is
+  `nothing_passed_out`, so the answer is `Failed`.
+- **By `Q`**: `refused`, with a class. The new classes are `not_held` (no value of `from_order` from `into` at
+  `node`), `another_amount`, `already_started` (that value already stands for another order) and `not_now`. All are
+  `Failed` under section 8.3.4. `not_now` is retried only through a new decision, never by the same effect.
+- **By the check**: any `HandOnStartMismatch` gives `Unknown`.
+
+#### 8.4.4 The core-orch port: the interface PRs A2 and A3 both build on
+
+```text
+trait ReserveStarts {
+    fn handles(&self, provider: &str) -> bool;                                   // G10
+    fn ask(&mut self, ask: &HandOnStartAsk, shown: &mut Show<'_>)
+        -> Result<ReserveStarted, ReserveStartError>;
+}
+// ReserveStarted { reserve, node, asset, amount, from_order, into, to_order, reference, transaction, answer: Vec<u8> }
+// ReserveStartError { NotShown, NothingPassedOut(PlatformRefusal), Refused { class, answer }, Mismatch { answer }, NoAnswer }
+```
+
+PR A2 defines the trait and tests the mover against a fake. PR A3 implements it over the platform in `prov`, which
+calls `check_hand_on_start_answer`, the way `Holdings::start_handed_on` holds the wallet's record. The core-host
+assembly lends it.
+
+### 8.5 Conformance: red-first, per PR
+
+Each test is first committed red, for the reason given, and then made green. Scenario tests end with
+`core.admitted(...)`.
+
+**PR A1: the spec amendment.** No tests of its own. The `records` check must stay green. Its acceptance text is what
+A2 to A4 cite in `// verifies:` tags: `REQ-ORD-16`, `REQ-ORD-40`, `REQ-ORD-43`, `REQ-CAT-17`, `INV-5` and `AC-40`.
+
+**PR A2: the Core start record and the state machine.**
+
+- `contracts/tests/core-internal.rs` has a valid `reserve_start` fixture. Each new or widened row has one invalid
+  fixture per field. They are red until the kind exists:
+  - the record is made by another provider;
+  - the record is about another order;
+  - the record names no transaction;
+  - the publisher label differs;
+  - the effect failed, or its outcome is unknown;
+  - the effect's `by` ≠ `reserve`;
+  - the effect's `linked_order` ≠ `order`;
+  - `into` is not `O`'s;
+  - `into`'s `to` ≠ `node`;
+  - a later input moved the value;
+  - there is no `route_chosen`;
+  - the first segment's provider ≠ `reserve`;
+  - a second start of `L` after a `HoldingWithdrawal`, and the other way round;
+  - a second start from the same `into`;
+  - a take-back after `Q`'s `started` answer;
+  - the first move run by another provider.
+- `stuck::mover` unit tests, with a fake `ReserveStarts`:
+  - one test per guard, G1 to G12, each refused with the log unchanged;
+  - the flight asks `Q` once, and a retried call never asks again;
+  - `Lost` gives `Unknown`;
+  - the verdict table of section 8.3.4, row by row;
+  - the static scan of section 8.2.5.
+- `hand_on` unit tests:
+  - `prove_reserve_start` holds each field;
+  - `recover_starts` proves a `ReserveStart` once, and refuses one that isn't Core's, isn't observed, or names another
+    node or another reserve;
+  - `reserve_started_in_the_log` rebuilds the start after a done result.
+
+**PR A3: the transport call.**
+
+- provider-role schema fixtures: a valid `hand_on_start` and a valid answer; one invalid fixture per field, a dry run
+  included (refused).
+- `check_hand_on_start_answer`: one test per mismatch.
+- module-interface: a `handles` fixture with `hand_on_start`.
+- `prov`:
+  - a module whose release doesn't list the kind is refused by the platform, with nothing passed out;
+  - the kit's simulated reserve answers from its book, by `(from_order, into)`. Its handler is checked to read no
+    balance;
+  - the `ReserveStarts` implementation shows the statement before it hands it over, and a no hands nothing.
+
+**PR A4: conformance scenarios** (`stuck_hand_on.rs`, `assembly_stuck.rs`, `assembly_hand_on.rs`). They run in a world
+with one reserve at its own private ledger. That reserve withdraws into `N` and fails its final deposit, which is the
+single-reserve case. Where a world with two providers of one publisher at one private node exists, the **Next** case
+runs there too. Otherwise the gap is recorded in the F-020 notes, as #628's review asks.
+
+| Test | What it pins | Red today because |
+| --- | --- | --- |
+| `operators_hand_on_from_a_reserve_at_its_private_node_starts_the_linked_route_on_the_reserves_record` | The whole path: question, one `hand_on_start`, `Q`'s record, done, `handed_on`, `route_chosen`, `ReserveStart`, and `L`'s first segment by `Q` handed over | `plan_hand` finds no holder and answers `Failed` |
+| **`reserve_hand_on_reads_no_holding_balance`** | Section 8.2.5 | no reserve arm |
+| **two-party rule**: `reserve_hand_on_keeps_the_two_party_rule`, in `assembly_stuck.rs`, with the real engine and `by = Q` | `Q`'s party deciding, `Q`'s desk moving, one actor deciding and moving, the customer deciding, and `Q`'s party confirming an unknown outcome are each refused, with nothing handed over. The permitted pair is done once. | no reserve arm |
+| **no double resolution**: `a_reserve_hand_on_left_unknown_keeps_any_second_resolution_from_moving_the_value_even_after_a_restart` | With the first hand-on `Unknown`, a second hand-on by `Q` to `L2`, a deliver by `Q` (Shape B) and a wallet hand-on are each refused at decide time, before and after `Stuck::reopened`. At most one is in motion. | no reserve arm |
+| `reserve_hand_on_is_carried_out_once_across_a_restart` | A cut at each row of section 8.2.6: `Q` is asked once, and there is one `ReserveStart` | no reserve arm |
+| `a_reserves_refusal_or_silence_frees_nothing_it_shouldnt` | An attributed refusal gives `Failed`, and a new decision may follow. Silence, or a mismatched record, gives `Unknown` and the part held. | no reserve arm |
+| `reserve_hand_on_at_a_held_node_is_refused_before_the_question` | G5: a register holder, a catalogue `Operator` source, or a landing owed, unconfirmed or placed | refused today, but by the wrong check: rule-off G5 turns it red once the arm exists |
+| `reserve_hand_on_at_a_public_node_is_refused_before_the_question` | G6 | as above |
+| `reserve_hand_on_whose_first_segment_is_another_providers_is_refused_before_the_question` | G8 | no reserve arm |
+| `reserve_hand_on_is_not_taken_back_after_the_reserves_start` | Section 8.3.5, and question QA6 | no reserve arm |
+| `wallet_hand_on_is_unchanged` | The existing `stuck_hand_on.rs` tests (`:538`, `:942`, `:1036`, `:1107`, `:1482`), rerun unchanged | green, kept green |
+
+**Rule-off table** (recorded in the F-020 notes). Switch off one guard at a time. The named test must go red:
+
+| Guard off | Test that goes red |
+| --- | --- |
+| G1 (ports lent) | `stuck::mover` unit `reserve_arm_without_ports_fails` |
+| G2 (`value_at`) | unit `reserve_hand_on_of_value_moved_on_fails` (H1's twin) |
+| G3 (**Next**/**Brought** and `sent`) | `reserve_hand_on_by_a_reserve_the_value_was_not_handed_to_is_refused` |
+| G4 (the log's `into`) | unit `reserve_hand_on_without_a_settled_into_segment_in_the_log_fails` |
+| G5 (held node, read without a hand) | `reserve_hand_on_at_a_held_node_is_refused_before_the_question` |
+| G6 (private node, publisher) | `reserve_hand_on_at_a_public_node_is_refused_before_the_question` |
+| G7 (`L` not followed, accepted route) | unit, modelled on `stuck_hand_on.rs:1378` |
+| G8 (first segment is `Q`'s) | `reserve_hand_on_whose_first_segment_is_another_providers_is_refused_before_the_question` |
+| G9 (the customer's acceptance) | unit, modelled on `stuck_hand_on.rs:1312` |
+| G10 (`handles`) | unit `reserve_that_doesnt_handle_hand_on_start_is_never_asked` |
+| G11 (one start) | unit `second_start_of_a_linked_order_or_a_resting_value_fails` |
+| The arm's sole operation (section 8.2.5) | `reserve_hand_on_reads_no_holding_balance` |
+| The take-back field | `reserve_hand_on_is_not_taken_back_after_the_reserves_start` |
+| `idle` across a restart | `a_reserve_hand_on_left_unknown_keeps_any_second_resolution_from_moving_the_value_even_after_a_restart` |
+
+### 8.6 PR split: four PRs, red-first in parallel
+
+| PR | Content | DEC-20 paths | Depends on |
+| --- | --- | --- | --- |
+| **A1 spec amendment** | `SPEC.md` text of section 8.1, the F-020 notes' reading | none (`SPEC.md` is edited only on a task that says so) | the owner's ruling on QA2 and QA3 of section 8.7 |
+| **A2 Core start record and state machine** | core-internal: `What::ReserveStart`, its rows and the widened ones, `holder_of_the_order`, the schema, fixtures, CHANGELOG and a major. core-orch: the mover's reserve arm and flight, G1 to G12, the `ReserveStarts` trait (section 8.4.4) with a fake, `prove_reserve_start`, `recover_starts`, `reserve_started_in_the_log`, Core's run learning the kind, the take-back guard | `contracts/` | none to start, since the trait is frozen in section 8.4.4. It merges after A1. |
+| **A3 transport call** | provider-role: `HandOnStart`, the result, `ReserveRecord`, `check_hand_on_start_answer`, schemas, fixtures, CHANGELOG and a major. module-interface: the `handles` kind. prov: dispatch, the kit reserve's handler, and `ReserveStarts` over the platform. core-host: lending it. | `contracts/`, and `components/prov/src/module/platform.rs` if dispatch touches it | none to start. It shares only the frozen trait with A2. |
+| **A4 conformance** | The scenario tests and rule-off table of section 8.5, and the F-020 notes | none | written in parallel, red. Green only once A2 and A3 are in. It merges last. |
+
+Every PR is red first: the tests are committed failing, then made green. A2 and A3 run in parallel. Each owns one
+contract's major, and the contract guard forces the majors of the contracts that reference it. Merge order: A1, then A2
+and A3 in either order, then A4. All four land on `develop`. The DEC-20 paths of A2 and A3 reach `main` only with
+Shape A's own security review and the owner's click on the release.
+
+Estimate:
+
+| PR | Hours |
+| --- | --- |
+| A1 | 4-6 |
+| A2 | 24-30 |
+| A3 | 16-20 |
+| A4 | 14-18 |
+| **Total** | **about 58-74** |
+
+On top of that come the security review and the owner's rulings.
+
+### 8.7 Open questions for the owner (release of a contract change, DEC-20)
+
+Each question has a recommended default. Until the owner rules, nothing of Shape A is built beyond these paper
+sections.
+
+| # | Question | Recommended default |
+| --- | --- | --- |
+| QA1 | Release. Ship the core-internal major, the provider-role major and the guard's forced majors together in one release into `main`? | Yes: one release, listing its DEC-20 paths, after Shape A's own security review. No feature switch, since the arm refuses everything outside a private node of the reserve's publisher. |
+| QA2 | Accept the spec wording of section 8.1, limited to private nodes? | Yes, as drafted. |
+| QA3 | Public nodes (sections 6.4 and 7.3, answer 2): may a reserve's own account at a public node be where a handed-on route starts? | Not in this change. Shape A refuses at public nodes (G6). Take it up only with the register kind of section 7.3 and its own review. |
+| QA4 | Should the Core start record be a new kind (`ReserveStart`), or `HoldingWithdrawal` widened with `holder = Q`? | A new kind. It carries Core's log basis (`into`, `effect`), which `HoldingWithdrawal` lacks, so the log can hold it. It leaves the wallet's released rows as they are, and it matches the spec's wording of two start kinds. |
+| QA5 | Should `Q`'s attributed refusal of `hand_on_start` be `Failed` or `Unknown`? | `Failed`. The operation moves no value, and no start can rest on a refusal. Silence and mismatches stay `Unknown`. |
+| QA6 | Take-back once `Q`'s `started` answer is in the log? | Refused. The part stays handed on, the case is raised to the operator, and `route_chosen` is retried. Never taken back while `Q`'s word ties the value to `L`. |
+| QA7 | Must `L`'s first segment be `Q`'s own tuple, or may it be another provider of the same publisher (`T-020-33`'s reading for wallets)? | `Q`'s own. One party's word then covers the start and the first move, and no value changes hands inside the private node on a start Core can't see. |
+| QA8 | Must every reserve that can hold value at a private node implement `hand_on_start`? | No, it is optional. A reserve whose release doesn't list it is never asked (G10). Its stuck value moves by Shape B, or by the customer's choice of another destination. |
