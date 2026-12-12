@@ -5,11 +5,12 @@
 use alloc::{string::String, string::ToString, vec::Vec};
 use core::fmt;
 use core::net::IpAddr;
-use core::num::NonZeroU16;
+use core::num::{NonZeroU16, NonZeroU32};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::module_interface::Digest;
 use crate::provider_role::Operation;
 /// An Ed25519 public key in its one canonical encoding, compared by its decoded bytes: the provider-role
 /// contract's [`PublicKey`](crate::provider_role::PublicKey), which every key in this contract is.
@@ -300,11 +301,28 @@ pub struct Outside {
     pub secrets: Vec<Name>,
     /// The other providers' modules it may call (`REQ-MDL-21`).
     pub calls: Vec<CallDeclaration>,
+    /// The response header names, in lower case, that are credentials of this module's own beyond the ones every
+    /// response drops (`set-cookie`, `authorization` and `proxy-*`): the platform strips them before the module sees the
+    /// answer (`T-031-11`).
+    pub sensitive_response_headers: Vec<String>,
+    /// What the module may keep as its own state (`T-031-11`): past either bound a write is refused and recorded. Zero
+    /// keys and zero bytes declare a module that writes none.
+    pub state: StateBounds,
     /// The public half of the provider's statement-signing key, Ed25519, base64url without padding: the one key
     /// of its advertisement's `keys` that the outside part signs results with (`DEC-4`, `T-003-01`).
     /// [`validate_statement_key`](super::validate_statement_key) checks it against the advertisement and a
     /// signed result.
     pub statement_key: PublicKey,
+}
+
+/// The bounds on the state a module keeps (`T-031-11`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StateBounds {
+    /// The most keys it may hold.
+    pub max_keys: u32,
+    /// The most bytes it may hold in all: keys and values together.
+    pub max_bytes: u64,
 }
 
 /// One outside operation, with the destinations and secrets it may use.
@@ -333,6 +351,10 @@ pub struct Destination {
     pub port: NonZeroU16,
     /// The addresses a connection to it may land on.
     pub addresses: Addresses,
+    /// The most bytes of a response body the platform hands the module from this endpoint (`T-031-11`). Declared per
+    /// endpoint, never defaulted: a destination without one is not admitted. Past it a call is refused and the record
+    /// says why.
+    pub response_cap_bytes: NonZeroU32,
 }
 
 /// How a destination is reached: over TLS only.
@@ -459,6 +481,9 @@ pub enum RefusalReason {
     /// that isn't a path (it would name a host of its own), or a header that names the host or frames the message.
     /// Nothing was sent, and the record holds none of the request (`REQ-MDL-7`, `REQ-MDL-8`).
     RequestNotAllowed,
+    /// The response body is past the cap its destination declares (`T-031-11`). The call reached the destination, so
+    /// what it did there is not known: the record says so, and the module is handed no body.
+    ResponseTooLarge,
 }
 
 /// The outside part's request to resolve one declared secret by name, at call time
@@ -552,6 +577,65 @@ pub struct OutboundCallRecord {
     pub hops: Vec<Hop>,
     /// The outcome.
     pub outcome: CallOutcome,
+    /// What the final hop answered, never the body (`T-031-11`): written before the module sees the answer. Absent
+    /// where no response came.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<ResponseRecord>,
+    /// Each write the module made to its own state during the call: the key's digest, the size and the new version,
+    /// never the value (`T-031-11`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub state_writes: Vec<StateWriteRecord>,
+}
+
+/// What a call's final hop answered (`T-031-11`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResponseRecord {
+    /// The HTTP status.
+    pub status: u16,
+    /// The body's size in bytes.
+    pub size: u64,
+    /// The body's digest.
+    pub digest: Digest,
+}
+
+/// One write a module made to its own state (`T-031-11`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StateWriteRecord {
+    /// The digest of the key.
+    pub key_digest: Digest,
+    /// The value's size in bytes.
+    pub size: u64,
+    /// The version the write made; `0` for one that made none (a refused write) or whose result isn't known.
+    pub version: u64,
+    /// What came of it. Absent for a write that landed, as every one recorded before this field was.
+    #[serde(default, skip_serializing_if = "StateWriteOutcome::is_written")]
+    pub outcome: StateWriteOutcome,
+}
+
+/// What came of a write a module made to its own state (`T-031-11`): the reason a write that didn't land didn't.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StateWriteOutcome {
+    /// It landed: held by a majority, and the version it made is the record's.
+    #[default]
+    Written,
+    /// The key's version wasn't the one the write named: nothing was written.
+    Conflict,
+    /// The write would have passed the declaration's bound on keys or bytes: nothing was written.
+    OverBound,
+    /// The write wasn't allowed, or there was no primary to take it: nothing was written.
+    Unavailable,
+    /// It may be in the journal, held by fewer than a majority: the module reads the version, and the entry may not
+    /// survive a takeover.
+    Unknown,
+}
+
+impl StateWriteOutcome {
+    fn is_written(&self) -> bool {
+        matches!(self, StateWriteOutcome::Written)
+    }
 }
 
 /// One connection of an outbound call.
@@ -718,4 +802,23 @@ pub struct RouteReference {
     pub decision_record: Identifier,
     /// The segment.
     pub segment: Identifier,
+}
+
+/// Why a provider's state store refused to answer a read (`T-032-05` (d)): a file-backed store's own refusals, so a
+/// planted symlink, an oversize file or text that is not UTF-8 is evidence of its own, never a plain missing entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StateReadRefusal {
+    /// The key can't name an entry (empty, `.` or `..`).
+    NotAName,
+    /// The entry is a symbolic link, which the store never follows.
+    Symlink,
+    /// The entry is not a regular file (a directory, a FIFO, a device).
+    NotARegularFile,
+    /// The entry is larger than the store answers.
+    PastSizeCap,
+    /// The entry is not UTF-8 text.
+    NotText,
+    /// The entry couldn't be opened, inspected or read.
+    Unreadable,
 }

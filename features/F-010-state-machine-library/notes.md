@@ -738,3 +738,30 @@ force. The item waits on the form; nothing else of F-010 waits on it.
   are charged `INDEX_PUT` (48 bytes) instead of a flat 128. The native test fails with the ended charge removed
   (cost 1240 bytes against a 32 KiB row). No gated test was added for this: building ended orders whose last rows
   are nearly full needs the packed length, which a node test cannot steer.
+
+## T-030-06 (part 3): format 3 and the cold store (`F-030`'s row, edits here)
+
+`T-030-06` (`F-030`) edits this feature's VOS program and its client for the deployment's cold store; F-030's notes hold
+the row's account, and this section what changed in `F-010`'s code. The milestone reviewer's rulings of 2026-12-04 are
+in `agents/builder-c/T-030-06-RULING.md`: (a) format 2 to 3, with the input digests; (b) every row of an ended order
+goes cold; (c) 80% by `statvfs` as the volume signal's default.
+
+- **The program, format 3** (`components/stm/vos-program/src/lib.rs`). Three new tables: each record's input digest, by
+  record id (`digests`); each order's latest state, by place (`latest`); and each cold row's digest (`cold`). A repeat
+  is held to the input digest, never the row: an equal input in a cold row answers `Submitted::AlreadyCold`, and the
+  client reads the record from the cold store. A read that reaches a cold row answers `Refused::Cold {order, place,
+  chunk, first, digest, seq, index}`. `droppable_from` lists an ended order's rows still held, a page at a time, and
+  `drop_archived(order, chunk, digest)` drops one only where its digest is the one named, keeping the digest, and is
+  refused while the host is halted or importing. A format-2 instance is refused by the format check, as format 1 was.
+- **The digest is BLAKE2b-256**, not the SHA-256 ruling (a) named. The milestone reviewer kept it on 2026-12-04: the
+  same strength, already in the no_std program's lock through `vos-sdk`, and internal to the program and its client,
+  never a contract value (`agents/builder-c/T-030-06-RULING.md`, "Digest function"). The locks gain only the edge.
+- **The client** (`components/stm/vos-program/client/src/cold.rs`, `host.rs`). `ColdStore` keeps each row at
+  `<order in hex>/<chunk>.rsa1`. `VosHost::sweep_cold` moves at most `COLD_PAGE` (64) rows a sweep: each is read,
+  written, synced with its directory, read back and compared, and only then dropped on its digest. A cursor carries
+  the next sweep on from where the last stopped, and a sweep that finds nothing past it looks again from the first place
+  (the row reviews of #406, L1, and #413). `journal`, the halted export and a repeat's record read a cold row from the
+  store, and check it against the program's digest before using it.
+- **Tests** (`client/tests/journal_bounded.rs`, on three VOS nodes in `stm-vos.yml`):
+  `archive_row_is_dropped_only_after_the_cold_store_holds_it`, `archived_order_replays_from_the_cold_store` and
+  `cold_sweep_moves_one_page_at_a_time_and_carries_on_from_its_cursor`.

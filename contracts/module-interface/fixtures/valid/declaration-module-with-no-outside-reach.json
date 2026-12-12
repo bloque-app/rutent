@@ -12,6 +12,11 @@
     "destinations": [],
     "secrets": [],
     "calls": [],
-    "statement_key": "0hGborCc7IvUFtBlnxHXe7O90_PemP4cKISqYOUl4HY"
+    "statement_key": "0hGborCc7IvUFtBlnxHXe7O90_PemP4cKISqYOUl4HY",
+    "sensitive_response_headers": [],
+    "state": {
+      "max_keys": 0,
+      "max_bytes": 0
+    }
   }
 }

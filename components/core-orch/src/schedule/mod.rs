@@ -64,7 +64,7 @@ pub mod run;
 pub use jobs::{
     Actors, Jobs, MoverLent, NotConfirmed, Placed, Ports, PublicAccount, PublisherAccount,
     RecalculationsLent, ReversalDesk, ReversalPlatform, ReversalsLent, Started, StuckLent,
-    confirm_reported_failure,
+    StuckPolicy, confirm_reported_failure,
 };
 pub use run::{HandedOnRan, PartRan, ReversalRan, Runs, resume};
 
@@ -113,11 +113,20 @@ pub enum Job {
     Notify,
     /// The checkpoints due on the schedule fixed in advance, issued and published (`REQ-AUD-14`).
     Checkpoints,
+    /// The prices Core quotes from, refreshed from each granted tuple's signed dry run whose dry run takes no session
+    /// (`T-030-16`, `REQ-QTE-1`; [`crate::rounds::prices`]). It counts as run whatever its answers came to: a tuple
+    /// that wasn't refreshed keeps its last price until it lapses, and is asked again at the job's next cadence, never
+    /// every tick, so each tuple appends at most one answer a cadence.
+    PriceRefresh,
+    /// The start-up check asked again of each listed network whose reader failed it (`T-030-17`; [`crate::closing::readers`]):
+    /// a network whose reader is up by now is listed without a restart. Each network waits longer after each failed
+    /// attempt, so a reader that never comes up is asked at most once in fifteen minutes, whatever the cadence.
+    ReaderRecheck,
 }
 
 impl Job {
     /// Every job, in the order a tick runs them.
-    pub const ALL: [Job; 15] = [
+    pub const ALL: [Job; 17] = [
         Job::LateAnswers,
         Job::LandSettled,
         Job::WriteMeasures,
@@ -132,6 +141,10 @@ impl Job {
         Job::UnbuiltPairs,
         Job::Notify,
         Job::Checkpoints,
+        // Before the order run, whose recalculations quote from the prices.
+        Job::PriceRefresh,
+        // Before the order run, which routes by what is listed.
+        Job::ReaderRecheck,
         Job::Run,
     ];
 
@@ -153,6 +166,8 @@ impl Job {
             Job::UnbuiltPairs => "unbuilt_pairs",
             Job::Notify => "notify",
             Job::Checkpoints => "checkpoints",
+            Job::PriceRefresh => "price_refresh",
+            Job::ReaderRecheck => "reader_recheck",
         }
     }
 
@@ -162,11 +177,11 @@ impl Job {
     }
 
     /// The cadence a job has until the operator sets another, in seconds. A job whose work is only what has happened
-    /// since it last ran runs every tick (zero); a check of a balance, or of a private node's record, which ask a module, runs hourly. The status job runs every
+    /// since it last ran runs every tick (zero); a check of a balance, or of a private node's record, or a price refresh, which ask a module, runs hourly. The status job runs every
     /// tick and holds each segment to its provider's cadence ([`Cadences::status_of`]).
     pub const fn default_seconds(self) -> u64 {
         match self {
-            Job::HoldingCheck | Job::PublishersRecords => 3600,
+            Job::HoldingCheck | Job::PublishersRecords | Job::PriceRefresh => 3600,
             _ => 0,
         }
     }
@@ -374,6 +389,10 @@ pub struct Round {
     pub notified: Option<Result<usize, String>>,
     /// How many checkpoints were published, or why they stopped.
     pub checkpoints: Option<Result<usize, String>>,
+    /// Each tuple's price refresh: the answer it is now priced from, or why it wasn't refreshed.
+    pub prices: Vec<crate::rounds::prices::Refreshed>,
+    /// Each attempt the start-up check was asked again of a network whose reader had failed it (`T-030-17`).
+    pub rechecked: Vec<crate::closing::readers::Rechecked>,
 }
 
 impl Round {
@@ -449,6 +468,11 @@ pub trait Duties {
     ///
     /// Why the checkpointer stopped.
     fn checkpoints(&mut self) -> Result<usize, String>;
+    /// Refreshes the prices Core quotes from; each tuple's refresh.
+    fn refresh_prices(&mut self) -> Vec<crate::rounds::prices::Refreshed>;
+    /// Asks the start-up check again of each listed network whose reader failed it, where its wait has passed; each
+    /// attempt (`T-030-17`).
+    fn recheck_readers(&mut self) -> Vec<crate::closing::readers::Rechecked>;
 }
 
 /// Core's schedule: the cadences and what ran when.
@@ -698,6 +722,14 @@ impl Schedule {
                     round.checkpoints = Some(checkpoints);
                     succeeded
                 }
+                Job::PriceRefresh => {
+                    round.prices = duties.refresh_prices();
+                    true
+                }
+                Job::ReaderRecheck => {
+                    round.rechecked = duties.recheck_readers();
+                    true
+                }
             };
             if succeeded && again.is_none() {
                 self.last.insert(job, now);
@@ -825,6 +857,12 @@ mod tests {
         }
         fn checkpoints(&mut self) -> Result<usize, String> {
             Ok(0)
+        }
+        fn refresh_prices(&mut self) -> Vec<crate::rounds::prices::Refreshed> {
+            Vec::new()
+        }
+        fn recheck_readers(&mut self) -> Vec<crate::closing::readers::Rechecked> {
+            Vec::new()
         }
     }
 

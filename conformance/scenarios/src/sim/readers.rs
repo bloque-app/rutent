@@ -341,7 +341,7 @@ impl Endpoints {
     /// Serves `network` under `rules`, if it isn't served yet, and its reader its endpoints: its pool's three, or its
     /// peer, each at an address of its own, in a range of the readers' own (`185.12.71.0/24`, public), apart from the
     /// providers' hosts.
-    pub(crate) fn serve(&self, network: &str, rules: NetworkRules) {
+    pub fn serve(&self, network: &str, rules: NetworkRules) {
         self.with(|s| {
             s.networks
                 .entry(network.to_owned())
@@ -366,7 +366,7 @@ impl Endpoints {
 
     /// Records `movement`, delivered to `network`, on it: the network's own record of it, and the movement among those
     /// delivered to it, in the order first delivered. Why the network refused it, where it did.
-    pub(crate) fn record(
+    pub fn record(
         &self,
         network: &str,
         movement: &rutent_conformance::sim::Movement,
@@ -494,6 +494,41 @@ impl Endpoints {
                     standing_of(&status)
                         .and_then(|standing| serde_json::to_value(standing).ok())
                         .unwrap_or(Value::Null)
+                }
+                // The movements one transaction made on the network, in the order first delivered (`T-031-09`): each
+                // under the transaction's hash, its position after the `:`.
+                "rutent_movementsIn" => {
+                    let hash = param(0)?;
+                    let ids: Vec<String> = if lies {
+                        vec![format!("{hash}:lie-{}", label_of(host))]
+                    } else {
+                        let mut ids: Vec<String> = s
+                            .seen
+                            .get(&served.network)
+                            .map(|seen| {
+                                seen.iter()
+                                    .filter(|(id, ..)| {
+                                        id.as_str().split_once(':').is_some_and(|(h, _)| h == hash)
+                                    })
+                                    .map(|(id, ..)| id.as_str().to_owned())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        // And those recorded on the network by hand, which no provider delivered: each position the
+                        // network knows, from the first on.
+                        if let Some(net) = network {
+                            for n in 0.. {
+                                let id = format!("{hash}:{n}");
+                                match MovementId::new(id.clone()).map(|m| net.status(&m)) {
+                                    Some(Status::Unknown) | None => break,
+                                    Some(_) if !ids.contains(&id) => ids.push(id),
+                                    Some(_) => {}
+                                }
+                            }
+                        }
+                        ids
+                    };
+                    json!(ids)
                 }
                 "rutent_movementsTo" => {
                     let (to, amount) = (param(0)?, param(1)?);
@@ -630,6 +665,10 @@ pub struct Plan {
     /// The hostile acts planted in each network's reader, by network: `crash`, `malformed`, `other-movement`,
     /// `undeclared`.
     pub hostile: BTreeMap<String, Vec<String>>,
+    /// The networks whose light client reads a real peer endpoint, by network: a sim chain service as a process of its
+    /// own (`T-030-02`), which alone keeps its network's record. The reader's peer address, which the world serves, is
+    /// mapped to it, and the world's own record of that network is never read.
+    pub peer: BTreeMap<String, std::net::SocketAddr>,
     /// The networks whose reader host signs with a key the listing doesn't name.
     pub unlisted_key: BTreeSet<String>,
 }
@@ -674,6 +713,8 @@ impl Plan {
             ties: value["ties"].as_bool()?,
             hostile: serde_json::from_value(value["hostile"].clone()).ok()?,
             unlisted_key: serde_json::from_value(value["unlisted_key"].clone()).ok()?,
+            // The reader host's process of the assembly reads the world's own record, never a peer process's.
+            peer: BTreeMap::new(),
         })
     }
 }

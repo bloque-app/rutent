@@ -1,0 +1,601 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:operator-transport:requests",
+  "title": "Operator transport requests",
+  "description": "The body of each call of the core host's operator transport (`POST /v1/<call>`): the role the caller acts in and the call's own fields. Which call takes which body is in catalogue.json.",
+  "$defs": {
+    "set_setting": {
+      "description": "One of the operator's settings.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "setting"
+      ],
+      "properties": {
+        "role": {
+          "description": "The role the caller acts in. The register of actors must list the caller's login in it; the body never names the caller.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/role"
+        },
+        "setting": {
+          "$ref": "urn:rutent:core-internal:common#/$defs/operator_setting"
+        }
+      }
+    },
+    "of_version": {
+      "description": "A provider's staged release, by version.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "provider",
+        "version"
+      ],
+      "properties": {
+        "role": {
+          "description": "The role the caller acts in. The register of actors must list the caller's login in it; the body never names the caller.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/role"
+        },
+        "provider": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "version": {
+          "description": "A release version.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "change_release": {
+      "description": "A change to a provider's release: exactly one of accept, withdraw, revoke, declare_exploited, mark_stale or confirm.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "provider",
+        "change"
+      ],
+      "properties": {
+        "role": {
+          "description": "The role the caller acts in. The register of actors must list the caller's login in it; the body never names the caller.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/role"
+        },
+        "provider": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "change": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "accept"
+              ],
+              "properties": {
+                "accept": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "version",
+                    "statement_key"
+                  ],
+                  "properties": {
+                    "version": {
+                      "description": "A release version.",
+                      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+                    },
+                    "statement_key": {
+                      "$ref": "urn:rutent:provider-role:common#/$defs/public_key"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "withdraw"
+              ],
+              "properties": {
+                "withdraw": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "version"
+                  ],
+                  "properties": {
+                    "version": {
+                      "description": "A release version.",
+                      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "revoke"
+              ],
+              "properties": {
+                "revoke": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "version"
+                  ],
+                  "properties": {
+                    "version": {
+                      "description": "A release version.",
+                      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "declare_exploited"
+              ],
+              "properties": {
+                "declare_exploited": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "version"
+                  ],
+                  "properties": {
+                    "version": {
+                      "description": "A release version.",
+                      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "mark_stale"
+              ],
+              "properties": {
+                "mark_stale": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "version"
+                  ],
+                  "properties": {
+                    "version": {
+                      "description": "A release version.",
+                      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "confirm"
+              ],
+              "properties": {
+                "confirm": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "versions"
+                  ],
+                  "properties": {
+                    "versions": {
+                      "type": "array",
+                      "items": {
+                        "description": "A release version.",
+                        "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "decide_stuck": {
+      "description": "The decide step of a stuck order's part.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "order",
+        "resolution",
+        "evidence"
+      ],
+      "properties": {
+        "role": {
+          "description": "The role the caller acts in. The register of actors must list the caller's login in it; the body never names the caller.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/role"
+        },
+        "order": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "resolution": {
+          "$ref": "urn:rutent:core-internal:stuck-decide#/$defs/resolution"
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "urn:rutent:module-interface:common#/$defs/digest"
+          }
+        }
+      }
+    },
+    "move_stuck": {
+      "description": "The move step, carrying out the decision the decide step recorded.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "order",
+        "carries_out"
+      ],
+      "properties": {
+        "role": {
+          "description": "The role the caller acts in. The register of actors must list the caller's login in it; the body never names the caller.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/role"
+        },
+        "order": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "carries_out": {
+          "$ref": "urn:rutent:core-internal:common#/$defs/decided"
+        }
+      }
+    },
+    "report_stuck_outcome": {
+      "description": "The report of a move's outcome, once unknown, by its mover.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "order",
+        "carries_out",
+        "outcome",
+        "statement"
+      ],
+      "properties": {
+        "role": {
+          "description": "The role the caller acts in. The register of actors must list the caller's login in it; the body never names the caller.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/role"
+        },
+        "order": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "carries_out": {
+          "$ref": "urn:rutent:core-internal:common#/$defs/decided"
+        },
+        "outcome": {
+          "description": "What the move came to: it moved, or it did not. Unknown is no outcome to report.",
+          "enum": [
+            "done",
+            "failed"
+          ]
+        },
+        "statement": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+          "description": "A provider's signed statement about the move, standard base64 of the bytes it was made in. Core parses and verifies it and records it before policy is asked; the caller never says what it states."
+        }
+      }
+    },
+    "settle_stuck_outcome": {
+      "description": "The confirmation or the decline of a move's reported outcome.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "order",
+        "carries_out",
+        "report",
+        "statement"
+      ],
+      "properties": {
+        "role": {
+          "description": "The role the caller acts in. The register of actors must list the caller's login in it; the body never names the caller.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/role"
+        },
+        "order": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "carries_out": {
+          "$ref": "urn:rutent:core-internal:common#/$defs/decided"
+        },
+        "report": {
+          "description": "The report answered, as its caller read it.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "outcome",
+            "version",
+            "evidence"
+          ],
+          "properties": {
+            "outcome": {
+              "description": "What the move came to: it moved, or it did not. Unknown is no outcome to report.",
+              "enum": [
+                "done",
+                "failed"
+              ]
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "evidence": {
+              "description": "The receipt of the evidence the report names.",
+              "$ref": "urn:rutent:core-internal:receipt"
+            }
+          }
+        },
+        "statement": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+          "description": "The caller's own statement, standard base64: another than the one the report rests on, and by another party than the report's."
+        }
+      }
+    },
+    "erase_statement": {
+      "description": "The erasure of a kept statement's bytes; its commitment stays in the log.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "commitment",
+        "reason"
+      ],
+      "properties": {
+        "role": {
+          "description": "The role the caller acts in. The register of actors must list the caller's login in it; the body never names the caller.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/role"
+        },
+        "commitment": {
+          "$ref": "urn:rutent:module-interface:common#/$defs/digest"
+        },
+        "reason": {
+          "$ref": "urn:rutent:core-internal:common#/$defs/token"
+        }
+      }
+    },
+    "takeover": {
+      "description": "Taking over the providers' state journal on this host's copy (T-031-11): a manual operator action that raises the journal's term; the old primary is fenced.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "copy"
+      ],
+      "properties": {
+        "role": {
+          "description": "The role the caller acts in. The register of actors must list the caller's login in it; the body never names the caller.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/role"
+        },
+        "copy": {
+          "description": "The name the deployment's settings give this host's copy of the journal.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "release_held": {
+      "description": "The release of an order held since the state machine's restore.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "order"
+      ],
+      "properties": {
+        "role": {
+          "description": "The role the caller acts in. The register of actors must list the caller's login in it; the body never names the caller.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/role"
+        },
+        "order": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "permission_change": {
+      "description": "The grant or the revocation of a read permission.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "permission",
+        "grantee",
+        "scope"
+      ],
+      "properties": {
+        "role": {
+          "description": "The role the caller acts in. The register of actors must list the caller's login in it; the body never names the caller.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/role"
+        },
+        "permission": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "grantee": {
+          "$ref": "urn:rutent:core-internal:common#/$defs/actor"
+        },
+        "scope": {
+          "$ref": "urn:rutent:core-internal:read-check#/$defs/reads"
+        }
+      }
+    },
+    "read_trail": {
+      "description": "A read of the audit trail, resting on a read permission granted where one is named.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role"
+      ],
+      "properties": {
+        "role": {
+          "description": "The role the caller acts in. The register of actors must list the caller's login in it; the body never names the caller.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/role"
+        },
+        "permission": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "read_advertised_versions": {
+      "description": "A read of the protocol version each provider's accepted advertisement is at.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role"
+      ],
+      "properties": {
+        "role": {
+          "description": "The role the caller acts in. The register of actors must list the caller's login in it; the body never names the caller.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/role"
+        }
+      }
+    },
+    "change_network": {
+      "description": "A public network: with its listing to list it, without to delist it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "network"
+      ],
+      "properties": {
+        "role": {
+          "description": "The role the caller acts in. The register of actors must list the caller's login in it; the body never names the caller.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/role"
+        },
+        "network": {
+          "$ref": "urn:rutent:core-internal:common#/$defs/public_network"
+        }
+      }
+    },
+    "admit_release": {
+      "description": "A release's signed assertion and its binaries, each standard base64.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "assertion",
+        "sandboxed",
+        "outside"
+      ],
+      "properties": {
+        "role": {
+          "description": "The role the caller acts in. The register of actors must list the caller's login in it; the body never names the caller.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/role"
+        },
+        "assertion": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+          "description": "Standard base64 (RFC 4648 section 4), padded."
+        },
+        "sandboxed": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+          "description": "Standard base64 (RFC 4648 section 4), padded."
+        },
+        "outside": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+          "description": "Standard base64 (RFC 4648 section 4), padded."
+        }
+      }
+    },
+    "grant": {
+      "description": "The grant of a provider: its advertisement and the terms the operator states.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "advertisement",
+        "terms"
+      ],
+      "properties": {
+        "role": {
+          "description": "The role the caller acts in. The register of actors must list the caller's login in it; the body never names the caller.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/role"
+        },
+        "advertisement": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+          "description": "The provider's signed advertisement, standard base64 of the bytes it was made in."
+        },
+        "terms": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "provider",
+            "party",
+            "expires_at",
+            "categories",
+            "reversal_capacity"
+          ],
+          "properties": {
+            "provider": {
+              "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+            },
+            "party": {
+              "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+            },
+            "expires_at": {
+              "$ref": "urn:rutent:provider-role:common#/$defs/timestamp"
+            },
+            "categories": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              }
+            },
+            "reversal_capacity": {
+              "$ref": "urn:rutent:core-internal:grant-terms#/$defs/reversal_capacity"
+            }
+          }
+        }
+      }
+    },
+    "advertise": {
+      "description": "A provider's advertisement, received once its grant is in force.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "advertisement"
+      ],
+      "properties": {
+        "role": {
+          "description": "The role the caller acts in. The register of actors must list the caller's login in it; the body never names the caller.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/role"
+        },
+        "advertisement": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+          "description": "The provider's signed advertisement, standard base64 of the bytes it was made in."
+        }
+      }
+    }
+  }
+}

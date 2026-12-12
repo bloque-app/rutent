@@ -30,7 +30,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rutent_contracts::core_internal::calls::{
-    AppendFailure, Authorisations, Comparisons, Measures, Operator, StuckOrders,
+    AppendFailure, Authorisations, Comparisons, Measures, Operator, OutcomeDeclines, StuckOrders,
 };
 use rutent_contracts::core_internal::{
     Actor, Authorisation, Difference, Entry, HoldingNotRead, HoldingReading, Receipt, Role, What,
@@ -130,7 +130,14 @@ pub type RecalculationsLent<'f> =
 /// What a stuck command does with what the deployment lends to carry a move out: the stuck orders, what they reach,
 /// policy, and the production mover with what a hand-on's withdrawal reaches.
 pub type MoverLent<'f> =
-    dyn FnMut(&mut Stuck, &mut StuckParts<'_>, &mut dyn StuckOrders, &mut Delivering<'_>) + 'f;
+    dyn FnMut(&mut Stuck, &mut StuckParts<'_>, &mut dyn StuckPolicy, &mut Delivering<'_>) + 'f;
+
+/// The policy a stuck command is decided by: its two steps and the settling of an unknown move
+/// ([`StuckOrders`]), and the decline of a report ([`OutcomeDeclines`]). It adds nothing of its own: a policy that
+/// offers both is one (`T-030-18`).
+pub trait StuckPolicy: StuckOrders + OutcomeDeclines {}
+
+impl<T: StuckOrders + OutcomeDeclines + ?Sized> StuckPolicy for T {}
 
 /// The platform as a reversal reaches it: the modules a reversal asked of a failed provider is carried out through, and
 /// the providers' modules a reserve's confirmation question is handed to, exactly as Core signed it (`REQ-ORD-3`).
@@ -221,6 +228,18 @@ pub trait Ports {
     ///
     /// Why it stopped.
     fn run_checkpoints(&mut self) -> Result<usize, String>;
+    /// Refreshes the prices Core quotes from ([`crate::rounds::prices::refresh`]); each tuple's refresh. A deployment
+    /// that sources no prices this way (the scenario assembly, which builds its prices from its stand-ins) refreshes
+    /// none.
+    fn refresh_prices(&mut self) -> Vec<crate::rounds::prices::Refreshed> {
+        Vec::new()
+    }
+    /// Asks the start-up check again of each listed network whose reader failed it, where its wait has passed
+    /// ([`crate::closing::readers::Readers::recheck`], `T-030-17`); each attempt. A deployment with no reader adapter of
+    /// its own (the scenario assembly) asks none.
+    fn recheck_readers(&mut self) -> Vec<crate::closing::readers::Rechecked> {
+        Vec::new()
+    }
     /// What the log took reaches the state machine.
     fn fed(&mut self);
 
@@ -1470,6 +1489,14 @@ impl Duties for Jobs<'_> {
     fn checkpoints(&mut self) -> Result<usize, String> {
         self.ports.run_checkpoints()
     }
+
+    fn refresh_prices(&mut self) -> Vec<crate::rounds::prices::Refreshed> {
+        self.ports.refresh_prices()
+    }
+
+    fn recheck_readers(&mut self) -> Vec<crate::closing::readers::Rechecked> {
+        self.ports.recheck_readers()
+    }
 }
 
 #[cfg(test)]
@@ -2011,7 +2038,7 @@ mod tests {
             .expect("a public node");
         deployment
             .catalogue
-            .register_public_holding("bank-ledger", "operator-wallet")
+            .register_public_holding("bank-ledger", "operator-wallet", "bank-ledger-holding")
             .expect("its holding account");
         let mut schedule = Schedule::new();
         let round = schedule.tick(1_764_000_000, &mut Jobs::new(&mut deployment));

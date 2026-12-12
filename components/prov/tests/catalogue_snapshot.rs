@@ -179,7 +179,7 @@ fn tuple_with_no_evidence_floor_is_left_out_of_the_snapshot() {
     catalogue.add_public_node("polygon").unwrap();
     catalogue.publish_operator_module("wallet").unwrap();
     catalogue
-        .register_public_holding("polygon", "wallet")
+        .register_public_holding("polygon", "wallet", "polygon-holding")
         .unwrap();
     let ad = exchange_advertisement();
     catalogue
@@ -313,7 +313,7 @@ fn node_without_a_holding_account_cannot_be_on_a_route() {
 
     catalogue.publish_operator_module("wallet").unwrap();
     catalogue
-        .register_public_holding("polygon", "wallet")
+        .register_public_holding("polygon", "wallet", "polygon-holding")
         .unwrap();
     assert_eq!(left_out_reasons(&catalogue).len(), 2);
 
@@ -332,7 +332,7 @@ fn public_nodes_holding_account_is_only_a_module_the_operator_publishes() {
     // A provider's module, and a module no one has published, are never a public node's holding account.
     for reference in ["bridge-pay", "unpublished-wallet"] {
         assert_eq!(
-            catalogue.register_public_holding("ethereum", reference),
+            catalogue.register_public_holding("ethereum", reference, "ethereum-holding"),
             Err(NodeError::NotOperatorModule(reference.into())),
             "{reference}"
         );
@@ -344,11 +344,110 @@ fn public_nodes_holding_account_is_only_a_module_the_operator_publishes() {
         .publish_operator_module("unpublished-wallet")
         .unwrap();
     catalogue
-        .register_public_holding("ethereum", "unpublished-wallet")
+        .register_public_holding("ethereum", "unpublished-wallet", "ethereum-holding")
         .unwrap();
     let account = catalogue.nodes().holding("ethereum").unwrap();
     assert_eq!(account.reference, "unpublished-wallet");
     assert_eq!(account.source, HoldingSource::Operator);
+}
+
+/// A holding account registered at a public node names its address on the node's network, which Core names to the
+/// network's reader as the address a segment's movement reaches or leaves (`T-031-09`): one without it is refused, and
+/// so is one naming an address another public node's account holds, since the catalogue doesn't record a network's
+/// chain and holds an address once across the public list (the milestone reviewer, 2026-12-03). The account
+/// registered keeps its address, and a private node's, its publisher's word, has none.
+// verifies: REQ-CAT-23
+#[test]
+fn holding_account_registered_at_a_public_node_without_its_address_is_refused() {
+    let mut catalogue = acme_catalogue(&[ramp_advertisement()]);
+    catalogue.add_public_node("ethereum").unwrap();
+    catalogue.publish_operator_module("wallet-e").unwrap();
+    for blank in ["", "  "] {
+        assert_eq!(
+            catalogue.register_public_holding("ethereum", "wallet-e", blank),
+            Err(NodeError::NoAddress("ethereum".into())),
+            "{blank:?}"
+        );
+    }
+    assert!(catalogue.nodes().holding("ethereum").is_none());
+    catalogue
+        .register_public_holding(
+            "ethereum",
+            "wallet-e",
+            "0x00000000000000000000000000000000000000e1",
+        )
+        .unwrap();
+    assert_eq!(
+        catalogue
+            .nodes()
+            .holding("ethereum")
+            .unwrap()
+            .address
+            .as_deref(),
+        Some("0x00000000000000000000000000000000000000e1")
+    );
+
+    // Another public node's account can't hold the same address; its own, registered again, can.
+    catalogue.add_public_node("arbitrum").unwrap();
+    catalogue.publish_operator_module("wallet-a").unwrap();
+    assert_eq!(
+        catalogue.register_public_holding(
+            "arbitrum",
+            "wallet-a",
+            "0x00000000000000000000000000000000000000e1"
+        ),
+        Err(NodeError::AddressTaken {
+            address: "0x00000000000000000000000000000000000000e1".into(),
+            node: "ethereum".into(),
+        })
+    );
+    assert!(catalogue.nodes().holding("arbitrum").is_none());
+    catalogue
+        .register_public_holding(
+            "ethereum",
+            "wallet-e",
+            "0x00000000000000000000000000000000000000e1",
+        )
+        .unwrap();
+    catalogue
+        .register_private_holding("acme-ledger", "acme", "record-interface")
+        .unwrap();
+    assert_eq!(
+        catalogue.nodes().holding("acme-ledger").unwrap().address,
+        None
+    );
+
+    // An EVM address is held in lower case, as a reader answers it, whatever casing its checksum gave it: so the same
+    // address in another casing is the one already held (the row review of #379, L1).
+    catalogue.add_public_node("base").unwrap();
+    catalogue.publish_operator_module("wallet-b").unwrap();
+    catalogue
+        .register_public_holding(
+            "base",
+            "wallet-b",
+            "0x52908400098527886E0F7030069857D2E4169EE7",
+        )
+        .unwrap();
+    assert_eq!(
+        catalogue
+            .nodes()
+            .holding("base")
+            .unwrap()
+            .address
+            .as_deref(),
+        Some("0x52908400098527886e0f7030069857d2e4169ee7")
+    );
+    assert_eq!(
+        catalogue.register_public_holding(
+            "arbitrum",
+            "wallet-a",
+            "0x52908400098527886e0f7030069857d2e4169ee7"
+        ),
+        Err(NodeError::AddressTaken {
+            address: "0x52908400098527886e0f7030069857d2e4169ee7".into(),
+            node: "base".into(),
+        })
+    );
 }
 
 // verifies: REQ-CAT-23
@@ -368,7 +467,7 @@ fn holding_account_of_a_private_node_comes_from_its_publisher() {
         Err(NodeError::NotDeclaredPrivate("nowhere".into()))
     );
     assert_eq!(
-        catalogue.register_public_holding("acme-ledger", "x"),
+        catalogue.register_public_holding("acme-ledger", "x", "acme-ledger-holding"),
         Err(NodeError::NotPublic("acme-ledger".into()))
     );
     assert_eq!(

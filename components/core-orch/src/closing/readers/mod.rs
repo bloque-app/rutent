@@ -40,7 +40,7 @@ pub mod raise;
 pub mod tls;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
@@ -56,19 +56,20 @@ use rutent_contracts::core_internal::{
 use rutent_contracts::module_interface::DigestAlgorithm;
 use rutent_contracts::provider_role::{Deployment, NoDetail, ProtocolVersions, Statement};
 use rutent_contracts::reader::{
-    Answered, Asked, Expected, Finality, ReaderAnswer, ReaderMismatch, ReaderQuestion, Reason,
-    ReorgRule, RequestId, Standing as Stood, check_pairing, check_reader_answer,
+    Answered, Asked, Expected, Finality, NetworkIdentity, ReaderAnswer, ReaderMismatch,
+    ReaderQuestion, Reason, ReorgRule, RequestId, Standing as Stood, check_pairing,
+    check_reader_answer,
 };
 use rutent_contracts::router_api::{Id, Timestamp};
 use rutent_evidence::{MovementId, NetworkRules, Status};
 use rutent_prov::catalogue::Catalogue;
 
-use super::{Moved, PublicRecords};
+use super::{Matching, Moved, PublicRecords};
 use crate::segments::RaiseDesk;
 use crate::snapshot::{Clock, Reading};
 
 pub use raise::Raised;
-pub use tls::{ReaderTls, TlsRefusal};
+pub use tls::{Intermediates, ReaderTls, TlsRefusal, is_ca};
 
 /// How long, on Core's clock, Core waits for an answer: its deadline is the time it asked plus this. It also bounds the
 /// whole of one exchange on the operating system's clock, connection, handshake, question and answer together, so a
@@ -113,6 +114,14 @@ pub enum Unreadable {
     /// The answer, though signed and held to the question, doesn't read as Core reads it (a movement's figures the
     /// evidence checker can't hold).
     Unstated,
+    /// Several of the network's movements match the segment's `movement_of` equally, so the reader tied none
+    /// (`T-031-09`): the segment settles nothing on any of them and waits, and Core raises it once
+    /// (`AmbiguousMovement`). The candidates are the reader's, at most its contract's number.
+    Ambiguous(rutent_contracts::reader::Ambiguous),
+    /// The reader tied a movement whose id isn't its network's one canonical spelling (`T-031-09`; the review agent's
+    /// review of `T-031-03`, M1): another spelling of one movement would be a second movement to the log, so Core takes
+    /// no evidence from it, whatever the reader holds.
+    NotCanonical,
 }
 
 /// Why a listed network did not start.
@@ -129,6 +138,26 @@ pub enum NotStarted {
     OtherTrust,
     /// Not checked since it was listed, or since Core opened.
     Unchecked,
+    /// Its listing's trust rule is a light client's, and the operator set `confirmations` on its public node
+    /// (`T-031-02` part 8, `F-020`'s gap on `confirmations`): its finality is its relay chain's, which no count of
+    /// confirmations stands for, so a setting that says otherwise is refused before its reader is asked anything.
+    ConfirmationsOnALightClient,
+    /// Its listing's trust rule is an RPC pool's, and its reader declared another finality than the `confirmations`
+    /// the operator set on its public node (`T-031-03` part 2): that setting is the reader's finality depth, so a reader
+    /// that would answer final at another depth doesn't start.
+    OtherDepth,
+}
+
+/// Whether a reader's coming up, or being replaced by a right one, can change why its network did not start: not a
+/// listing that breaks its rules, a `confirmations` the listing's trust rule contradicts, or a host the deployment gave
+/// no address or another CA than its own (`T-030-17`).
+fn can_pass_by_waiting(why: &NotStarted) -> bool {
+    !matches!(
+        why,
+        NotStarted::ListingBreaksItsRules
+            | NotStarted::ConfirmationsOnALightClient
+            | NotStarted::Unread(Unreadable::NoHost | Unreadable::OtherCa)
+    )
 }
 
 /// Where a network stands with Core's adapter.
@@ -182,11 +211,63 @@ pub struct Readers {
     versions: ProtocolVersions,
     listed: BTreeMap<String, NetworkListing>,
     standing: BTreeMap<String, NotStarted>,
+    /// The operator's `confirmations` on each public node that has them, as Core's settings hold them.
+    confirmations: BTreeMap<String, u64>,
+    /// The depth each network read through an RPC pool declared at its last passed start-up check (`T-031-03` part 2):
+    /// what a live `confirmations` on a started network is held to.
+    declared: BTreeMap<String, u64>,
     random: Box<dyn RandomSource>,
     clock: Box<dyn Clock>,
     put: RefCell<VecDeque<Put>>,
     raised: Raised,
+    /// Each network the re-check is trying again: how many attempts it has made in this spell, and when the next is due,
+    /// in whole seconds of Core's clock ([`Readers::recheck`]).
+    retry: BTreeMap<String, (u32, u64)>,
+    /// Networks whose reader passed while the log still says it didn't start, and whose raise of it the log has not
+    /// taken yet (`T-030-17b`): held off every route until it does.
+    pending_started: BTreeSet<String>,
+    /// The local address each recent link to a reader host left from, for the deployment to record (`T-030-07` (2)),
+    /// at most [`LINK_SOURCES`].
+    sources: RefCell<VecDeque<SocketAddr>>,
+    /// How many questions in a row Core's last ones to each network's reader came back unreadable, reset to 0 by any
+    /// readable one, for the host's metrics (`LAUNCH-ALARMS` (b)). A network never asked has no entry.
+    streaks: RefCell<BTreeMap<String, u32>>,
 }
+
+/// What Core knows of one listed network's reader for the host's metrics (`LAUNCH-ALARMS` (b)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReaderSignal {
+    /// Whether the reader passed Core's start-up check. One that did not (it never started, or a re-check has not
+    /// started it yet) is held off every route, whatever the questions say.
+    pub started: bool,
+    /// How many of the last questions put to it in a row were unreadable: 0 once one was readable. Always 0 for a
+    /// reader that has not started, which is asked nothing.
+    pub streak: u32,
+}
+
+/// How long the re-check waits after a network's first failed attempt, in seconds; each failure after doubles the wait
+/// up to [`RECHECK_AT_MOST`] (`T-030-17`).
+pub const RECHECK_FIRST: u64 = 5;
+
+/// The longest the re-check waits between two attempts at one network, in seconds: a network whose reader never comes up
+/// is asked at most once in it, however often the schedule ticks (`T-030-17`).
+pub const RECHECK_AT_MOST: u64 = 900;
+
+/// One attempt of the re-check at a network whose reader hadn't passed (`T-030-17`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rechecked {
+    /// The network.
+    pub network: String,
+    /// How many attempts the re-check has made at it in this spell, this one counted.
+    pub attempt: u32,
+    /// Whether its reader passed, and the network is listed now.
+    pub started: bool,
+    /// Why it did not, where it did not.
+    pub why: Option<NotStarted>,
+}
+
+/// How many links' local addresses [`Readers`] keeps until they are taken ([`Readers::take_link_sources`]).
+pub const LINK_SOURCES: usize = 64;
 
 impl core::fmt::Debug for Readers {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -214,10 +295,16 @@ impl Readers {
             versions,
             listed: BTreeMap::new(),
             standing: BTreeMap::new(),
+            confirmations: BTreeMap::new(),
+            declared: BTreeMap::new(),
             random: Box::new(SystemRandom),
             clock,
             put: RefCell::new(VecDeque::new()),
+            sources: RefCell::new(VecDeque::new()),
+            streaks: RefCell::new(BTreeMap::new()),
             raised: Raised::default(),
+            retry: BTreeMap::new(),
+            pending_started: BTreeSet::new(),
         }
     }
 
@@ -231,7 +318,11 @@ impl Readers {
         self
     }
 
-    fn put_host(&mut self, setting: &str, address: SocketAddr) {
+    /// [`Readers::with_host`] in place: the host setting `setting` now holds `address`, and each listed network that names
+    /// it and has no standing yet is unchecked until Core's next start-up check. Nothing is checked here, and a network
+    /// already raised as not started stays so until a check passes; [`Readers::move_host`] moves a host and checks at
+    /// once. A reader host that comes up at the address its setting already names is this.
+    pub fn put_host(&mut self, setting: &str, address: SocketAddr) {
         self.hosts.insert(setting.to_owned(), address);
         for (network, listing) in &self.listed {
             if listing.endpoint.host_setting.as_str() == setting {
@@ -282,6 +373,7 @@ impl Readers {
         let name = network.network.as_str().to_owned();
         match &network.listing {
             Some(listing) => {
+                self.streaks.borrow_mut().remove(&name);
                 self.listed.insert(name.clone(), listing.clone());
                 let holds = check_pairing(&listing.identity, &listing.trust).is_ok()
                     && listing.trust.check().is_ok();
@@ -297,8 +389,42 @@ impl Readers {
             None => {
                 self.listed.remove(&name);
                 self.standing.remove(&name);
+                self.streaks.borrow_mut().remove(&name);
             }
         }
+    }
+
+    /// The operator's `confirmations` on `network`'s public node, as Core's settings hold them, or none: what Core's
+    /// next start-up check holds a light client's listing to ([`NotStarted::ConfirmationsOnALightClient`]).
+    pub fn set_confirmations(&mut self, network: &str, confirmations: Option<u64>) {
+        match confirmations {
+            Some(count) => self.confirmations.insert(network.to_owned(), count),
+            None => self.confirmations.remove(network),
+        };
+    }
+
+    /// Whether a listing in force names `network`'s reader a light client.
+    pub fn lists_a_light_client(&self, network: &str) -> bool {
+        self.listed.get(network).is_some_and(|listing| {
+            matches!(
+                listing.trust,
+                rutent_contracts::reader::TrustRule::LightClient(_)
+            )
+        })
+    }
+
+    /// The depth `network`'s started reader declared, where it is read through an RPC pool and that depth isn't
+    /// `confirmations`: a live `confirmations` it then refuses, as the reader would answer final at its own depth until
+    /// the next start-up check, which would then hold the network off every route (`T-031-03` part 2). Nothing for a
+    /// network that hasn't started, which Core's next start-up check holds to the setting.
+    pub fn runs_at_another_depth(&self, network: &str, confirmations: u64) -> Option<u64> {
+        if !self.listed.contains_key(network) || self.standing.contains_key(network) {
+            return None;
+        }
+        self.declared
+            .get(network)
+            .copied()
+            .filter(|depth| *depth != confirmations)
     }
 
     /// The listings in force, by network.
@@ -315,6 +441,12 @@ impl Readers {
             None => Standing::Started,
             Some(why) => Standing::NotStarted(why.clone()),
         }
+    }
+
+    /// The local addresses Core's recent links to a reader host left from, oldest first, taken: the address and port
+    /// of Core's own socket, which a reader host that sees Core's own address names in turn (`T-030-07` (2), L8).
+    pub fn take_link_sources(&self) -> Vec<SocketAddr> {
+        self.sources.borrow_mut().drain(..).collect()
     }
 
     /// The networks whose reader passed its start-up check, in name order.
@@ -350,25 +482,67 @@ impl Readers {
         if self.standing.get(network) == Some(&NotStarted::ListingBreaksItsRules) {
             return self.standing(network);
         }
+        if matches!(
+            listing.trust,
+            rutent_contracts::reader::TrustRule::LightClient(_)
+        ) && self.confirmations.contains_key(network)
+        {
+            self.standing
+                .insert(network.to_owned(), NotStarted::ConfirmationsOnALightClient);
+            return self.standing(network);
+        }
         let answered = self.ask_listed(network, listing, Asked::NetworkRules(NoDetail {}), clock);
+        let mut declared = None;
         let outcome = match answered {
             Err(why) => Some(NotStarted::Unread(why)),
             Ok(Answered::NetworkRules { rules }) => {
+                if let (
+                    rutent_contracts::reader::TrustRule::RpcPool { .. },
+                    Finality::Confirmations { count },
+                ) = (&listing.trust, &rules.finality)
+                {
+                    declared = Some(u64::from(count.get()));
+                }
                 if rules.identity != listing.identity {
                     Some(NotStarted::OtherIdentity)
                 } else if rules.trust != listing.trust {
                     Some(NotStarted::OtherTrust)
+                } else if self.declares_another_depth(network, &listing.trust, &rules.finality) {
+                    Some(NotStarted::OtherDepth)
                 } else {
                     None
                 }
             }
             Ok(_) => Some(NotStarted::Unread(Unreadable::Malformed)),
         };
+        match (&outcome, declared) {
+            (None, Some(depth)) => {
+                self.declared.insert(network.to_owned(), depth);
+            }
+            _ => {
+                self.declared.remove(network);
+            }
+        }
         match outcome {
             Some(why) => self.standing.insert(network.to_owned(), why),
             None => self.standing.remove(network),
         };
         self.standing(network)
+    }
+
+    /// Whether `network`'s reader, read through an RPC pool, declares a finality other than the `confirmations` the
+    /// operator set on its public node (`T-031-03` part 2). Nothing to hold it to where none are set.
+    fn declares_another_depth(
+        &self,
+        network: &str,
+        trust: &rutent_contracts::reader::TrustRule,
+        finality: &Finality,
+    ) -> bool {
+        let Some(count) = self.confirmations.get(network) else {
+            return false;
+        };
+        matches!(trust, rutent_contracts::reader::TrustRule::RpcPool { .. })
+            && !matches!(finality, Finality::Confirmations { count: depth } if u64::from(depth.get()) == *count)
     }
 
     /// Core's start-up check (`T-020-60` (2), (7)), as it runs when Core opens or reopens (`schedule::reopen`) and
@@ -386,7 +560,7 @@ impl Readers {
         &mut self,
         history: &[(Receipt, Entry)],
         catalogue: &mut Catalogue,
-        desk: RaiseDesk<'_>,
+        mut desk: RaiseDesk<'_>,
     ) -> Result<Vec<(String, NotStarted)>, AppendFailure> {
         let in_force = listings_of(history);
         let gone: Vec<String> = self
@@ -398,6 +572,8 @@ impl Readers {
         for network in gone {
             self.listed.remove(&network);
             self.standing.remove(&network);
+            self.streaks.borrow_mut().remove(&network);
+            self.pending_started.remove(&network);
             catalogue.drop_public_network(&network);
         }
         let mut not_started = BTreeMap::new();
@@ -407,16 +583,157 @@ impl Readers {
             let started = match self.check(name) {
                 Standing::NotStarted(why) => {
                     not_started.insert(name.to_owned(), why);
+                    self.pending_started.remove(name);
                     false
                 }
                 _ => true,
             };
-            let _ = catalogue.list_public_network(name, network.listing.is_some(), started);
+            // A reader that passes where the log still says it didn't start is listed only once the log says it did
+            // (`T-030-17b`); where it can't now, the network stays off every route and the next re-check says so.
+            let announced = !started || self.announce_started(name, history, desk.lent()).is_ok();
+            let _ = catalogue.list_public_network(
+                name,
+                network.listing.is_some(),
+                started && announced,
+            );
         }
         let names: Vec<String> = self.listed.keys().cloned().collect();
         self.raised
             .raise(&names, &not_started, history, desk)
             .map(|_| not_started.into_iter().collect())
+    }
+
+    /// The re-check of the start-up check (`T-030-17`): each listed network whose reader failed it, or wasn't checked,
+    /// asked once more at `now` (whole seconds of Core's clock) if its wait has passed, and put on the catalogue's public
+    /// list where its reader now passes. It only checks: a listing decision is never changed, nor a host moved, and a
+    /// network that started is never asked again. A network whose reader fails waits twice as long for the next
+    /// attempt, from [`RECHECK_FIRST`] seconds to at most [`RECHECK_AT_MOST`], so one that never comes up is asked
+    /// at most once in that. One network is asked in a call, the one waiting longest, so a tick carries one reader
+    /// check at most. A network whose listing breaks its rules, or whose setting contradicts it, or that names a
+    /// host the deployment gave no address, or another CA, is left alone: waiting changes none of them. The spell of
+    /// a network that passed ends, so a later failure raises it again ([`Raised`]); one still failing is not raised
+    /// again.
+    ///
+    /// A network not checked yet ([`NotStarted::Unchecked`]) is asked on the first call, not after a first wait. The
+    /// attempts made are answered whether or not the log took a raise, which is answered beside them: the first raise the
+    /// log refused or couldn't take now, as [`Readers::start`], whose network stays out of its spell so the next attempt
+    /// raises it again.
+    pub fn recheck(
+        &mut self,
+        now: u64,
+        history: &[(Receipt, Entry)],
+        catalogue: &mut Catalogue,
+        mut desk: RaiseDesk<'_>,
+    ) -> (Vec<Rechecked>, Result<(), AppendFailure>) {
+        let mut tried = Vec::new();
+        let mut due: Vec<String> = self
+            .standing
+            .iter()
+            .filter(|(network, why)| {
+                self.listed.contains_key(network.as_str())
+                    && can_pass_by_waiting(why)
+                    // Due once its wait has passed, or where the clock went back past the longest wait: it fails
+                    // closed, asking more, never less.
+                    && self.retry.get(network.as_str()).is_none_or(|(_, next)| {
+                        now >= *next || now < next.saturating_sub(RECHECK_AT_MOST)
+                    })
+            })
+            .map(|(network, _)| network.clone())
+            .collect();
+        // A network whose reader passed and whose raise of it the log has not taken is asked again too, on the same waits:
+        // it is listed only after its reader passes once more and the log has the record, and it never starves another.
+        for network in &self.pending_started {
+            let waiting = self
+                .retry
+                .get(network.as_str())
+                .is_none_or(|(_, next)| now >= *next || now < next.saturating_sub(RECHECK_AT_MOST));
+            if waiting && self.listed.contains_key(network.as_str()) && !due.contains(network) {
+                due.push(network.clone());
+            }
+        }
+        // One network in a call: each check can wait out a connect and an answer window, and the schedule runs this inside
+        // its tick, whose bound a serial run of them could pass. The network waiting longest goes first (one never
+        // asked, before any), so a network never starves another.
+        due.sort_by_key(|network| self.retry.get(network).map_or(0, |(_, next)| *next));
+        due.truncate(1);
+        let mut announce_failed = Ok(());
+        for network in due {
+            let attempts = self.retry.get(&network).map_or(0, |(n, _)| *n) + 1;
+            let passed = matches!(self.check(&network), Standing::Started);
+            let why = match self.standing(&network) {
+                Standing::NotStarted(why) => Some(why),
+                _ => None,
+            };
+            let mut said = passed;
+            if passed {
+                // The log is told it started before the network is listed again, where it says it did not.
+                match self.announce_started(&network, history, desk.lent()) {
+                    Ok(()) => {
+                        let _ = catalogue.list_public_network(&network, true, true);
+                    }
+                    Err(failure) => {
+                        said = false;
+                        announce_failed = Err(failure);
+                    }
+                }
+            } else {
+                self.pending_started.remove(&network);
+            }
+            if said {
+                self.retry.remove(&network);
+            } else {
+                let wait = RECHECK_FIRST
+                    .saturating_mul(1 << attempts.saturating_sub(1).min(16))
+                    .min(RECHECK_AT_MOST);
+                self.retry
+                    .insert(network.clone(), (attempts, now.saturating_add(wait)));
+            }
+            tried.push(Rechecked {
+                network,
+                attempt: attempts,
+                started: said,
+                why,
+            });
+        }
+        if tried.is_empty() {
+            return (tried, Ok(()));
+        }
+        let names: Vec<String> = self.listed.keys().cloned().collect();
+        let not_started: BTreeMap<String, NotStarted> = names
+            .iter()
+            .filter_map(|n| match self.standing(n) {
+                Standing::NotStarted(why) => Some((n.clone(), why)),
+                _ => None,
+            })
+            .collect();
+        let raised = self
+            .raised
+            .raise(&names, &not_started, history, desk)
+            .map(|_| ());
+        (tried, announce_failed.and(raised))
+    }
+
+    /// Tells the operator `network`'s reader started, where the log's last raise about it says it didn't, or where an
+    /// earlier try could not be taken (`T-030-17b`). Nothing to tell, nothing appended.
+    fn announce_started(
+        &mut self,
+        network: &str,
+        history: &[(Receipt, Entry)],
+        desk: RaiseDesk<'_>,
+    ) -> Result<(), AppendFailure> {
+        if !self.pending_started.contains(network) && !Raised::says_not_started(history, network) {
+            return Ok(());
+        }
+        match Raised::started(history, network, desk) {
+            Ok(_) => {
+                self.pending_started.remove(network);
+                Ok(())
+            }
+            Err(failure) => {
+                self.pending_started.insert(network.to_owned());
+                Err(failure)
+            }
+        }
     }
 
     /// The deployment moved its host setting `setting` to `address`: Core checks each listed reader again there, as on
@@ -455,6 +772,14 @@ impl Readers {
             readers: self,
             kept: RefCell::new(BTreeMap::new()),
         }
+    }
+
+    /// Whether `network`'s listing names it by a chain id: an EVM network, whose movement ids take one canonical
+    /// spelling ([`is_canonical_evm_movement`]).
+    pub fn listed_by_chain_id(&self, network: &str) -> bool {
+        self.listed
+            .get(network)
+            .is_some_and(|listing| matches!(listing.identity, NetworkIdentity::ChainId { .. }))
     }
 
     /// The reader that reads `network`, as its listing names it, and its version: what an `evidence` entry names.
@@ -505,7 +830,40 @@ impl Readers {
         if self.standing.contains_key(network) {
             return Err(Unreadable::NotStarted);
         }
-        self.ask_listed(network, listing, asked, clock)
+        let result = self.ask_listed(network, listing, asked, clock);
+        let mut streaks = self.streaks.borrow_mut();
+        let streak = streaks.entry(network.to_owned()).or_insert(0);
+        *streak = if result.is_ok() {
+            0
+        } else {
+            streak.saturating_add(1)
+        };
+        result
+    }
+
+    /// What Core knows of each listed network's reader for the metrics: a reader that has not started is `started:
+    /// false` (held off every route, so it is asked nothing); one that has is there once it has been asked, with the
+    /// run of unreadable answers it ended on. A network no listing names has no entry. Each RPC pool's quorum equals
+    /// its size, so one endpoint down turns its network's answers unreadable.
+    pub fn reader_signals(&self) -> BTreeMap<String, ReaderSignal> {
+        let streaks = self.streaks.borrow();
+        self.listed
+            .keys()
+            .filter_map(|network| {
+                let signal = if self.standing.contains_key(network) {
+                    ReaderSignal {
+                        started: false,
+                        streak: 0,
+                    }
+                } else {
+                    ReaderSignal {
+                        started: true,
+                        streak: *streaks.get(network)?,
+                    }
+                };
+                Some((network.clone(), signal))
+            })
+            .collect()
     }
 
     fn ask_listed(
@@ -587,6 +945,13 @@ impl Readers {
         let until = Instant::now() + ANSWER_WINDOW;
         let tcp = TcpStream::connect_timeout(&address, Duration::from_secs(10))
             .map_err(|_| Unreadable::Unreachable)?;
+        if let Ok(local) = tcp.local_addr() {
+            let mut sources = self.sources.borrow_mut();
+            if sources.len() == LINK_SOURCES {
+                sources.pop_front();
+            }
+            sources.push_back(local);
+        }
         let connection = ClientConnection::new(Arc::clone(&self.tls.client), name)
             .map_err(|_| Unreadable::Unreachable)?;
         let mut stream = StreamOwned::new(connection, Bounded { tcp, until });
@@ -747,28 +1112,61 @@ impl PublicRecords for Pass<'_> {
         }
     }
 
-    fn movement(&self, network: &str, transaction: &Id) -> Result<Option<Moved>, Unreadable> {
+    fn movement(&self, network: &str, matching: &Matching) -> Result<Option<Moved>, Unreadable> {
         let read_by = self
             .readers
             .reader_of(network)
             .ok_or(Unreadable::NotListed)?;
-        match self.answer(
-            network,
-            Asked::MovementOf {
-                transaction: transaction.clone(),
-            },
-        )? {
-            Answered::MovementOf { movement: None } => Ok(None),
+        // A question no reader can match by (no reported transaction and not both addresses) isn't asked: the segment
+        // has no public match (`T-031-09`).
+        let Some(asked) = matching.asked() else {
+            return Ok(None);
+        };
+        match self.answer(network, asked)? {
+            Answered::MovementOf {
+                movement: None,
+                ambiguous: None,
+            } => Ok(None),
+            Answered::MovementOf {
+                movement: None,
+                ambiguous: Some(candidates),
+            } => Err(Unreadable::Ambiguous(candidates)),
             Answered::MovementOf {
                 movement: Some(tied),
-            } => Ok(Some(Moved {
-                id: MovementId::new(tied.id.as_str()).ok_or(Unreadable::Unstated)?,
-                destination: tied.destination.as_str().to_owned(),
-                read_by,
-            })),
+                ambiguous: None,
+            } => {
+                if self.readers.listed_by_chain_id(network)
+                    && !is_canonical_evm_movement(tied.id.as_str())
+                {
+                    return Err(Unreadable::NotCanonical);
+                }
+                Ok(Some(Moved {
+                    id: MovementId::new(tied.id.as_str()).ok_or(Unreadable::Unstated)?,
+                    destination: tied.destination.as_str().to_owned(),
+                    read_by,
+                }))
+            }
             _ => Err(Unreadable::Malformed),
         }
     }
+}
+
+/// Whether `id` is an EVM movement's one canonical spelling (`T-031-03`, `T-031-09`): the transaction's hash as `0x`
+/// and 64 lower-case hexadecimal characters, `:`, then the transfer's position among its transaction's own logs in
+/// decimal with no leading zeros.
+pub fn is_canonical_evm_movement(id: &str) -> bool {
+    let Some((hash, index)) = id.split_once(':') else {
+        return false;
+    };
+    let Some(hex) = hash.strip_prefix("0x") else {
+        return false;
+    };
+    hex.len() == 64
+        && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && !index.is_empty()
+        && index.bytes().all(|b| b.is_ascii_digit())
+        && (index == "0" || !index.starts_with('0'))
+        && index.parse::<u64>().is_ok()
 }
 
 /// Every public network the log lists now, in the order first listed: each decided `list_public_network` carried out,

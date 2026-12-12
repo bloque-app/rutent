@@ -42,7 +42,7 @@
       "$ref": "urn:rutent:core-internal:common#/$defs/stated_when"
     },
     "received_at": {
-      "description": "When Core received it, by Core's clock.",
+      "description": "When Core received it: the log's own clock at the append, recorded in place of the time the writer hands in (THR-3, T-022-12).",
       "$ref": "urn:rutent:provider-role:common#/$defs/timestamp"
     },
     "outcome": {

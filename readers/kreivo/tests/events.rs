@@ -1,0 +1,295 @@
+//! Decoding a block's transfers with the pinned metadata (`T-031-02` part 8): the events are built by hand in the
+//! SCALE encoding the metadata describes, since no real block is committed.
+
+use parity_scale_codec::{Compact, Encode};
+use rutent_reader_kreivo::address;
+use rutent_reader_kreivo::events::{Error, Layout, transaction_hash};
+use rutent_reader_kreivo::pins::{self, sha256_hex};
+
+const METADATA: &[u8] = include_bytes!("fixtures/kreivo-metadata-41816076.scale");
+
+const ASSETS: u8 = 13;
+const ISSUED: u8 = 1;
+const TRANSFERRED: u8 = 2;
+
+fn layout() -> Layout {
+    Layout::from_metadata(METADATA, &pinned()).expect("the pinned metadata reads")
+}
+
+fn pinned() -> String {
+    pins::parse_metadata(pins::METADATA).unwrap().sha256
+}
+
+fn account(n: u8) -> [u8; 32] {
+    [n; 32]
+}
+
+fn here(asset: u32) -> Vec<u8> {
+    // Location-like asset id: `Here(u32)` is variant 0.
+    let mut out = vec![0u8];
+    out.extend(asset.encode());
+    out
+}
+
+fn transferred(asset: u32, from: u8, to: u8, amount: u128) -> Vec<u8> {
+    let mut out = vec![ASSETS, TRANSFERRED];
+    out.extend(here(asset));
+    out.extend(account(from));
+    out.extend(account(to));
+    out.extend(amount.encode());
+    out
+}
+
+fn created(asset: u32, creator: u8, owner: u8) -> Vec<u8> {
+    // Assets.Created, an event of the pallet the reader doesn't read.
+    let mut out = vec![ASSETS, 0];
+    out.extend(here(asset));
+    out.extend(account(creator));
+    out.extend(account(owner));
+    out
+}
+
+fn issued(asset: u32, owner: u8, amount: u128) -> Vec<u8> {
+    let mut out = vec![ASSETS, ISSUED];
+    out.extend(here(asset));
+    out.extend(account(owner));
+    out.extend(amount.encode());
+    out
+}
+
+/// One event record: its phase (`0` applying extrinsic `n`, `2` initialising), the runtime event, no topics.
+fn record(phase: Option<u32>, event: Vec<u8>) -> Vec<u8> {
+    let mut out = match phase {
+        Some(n) => {
+            let mut p = vec![0u8];
+            p.extend(n.encode());
+            p
+        }
+        None => vec![2u8],
+    };
+    out.extend(event);
+    out.extend(Compact(0u32).encode());
+    out
+}
+
+fn events(records: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Compact(records.len() as u32).encode();
+    for r in records {
+        out.extend(r);
+    }
+    out
+}
+
+fn extrinsics(n: usize) -> Vec<Vec<u8>> {
+    (0..n).map(|i| vec![0x04, i as u8, 0xaa]).collect()
+}
+
+// verifies: DEC-28
+#[test]
+fn the_fixture_is_the_pinned_metadata() {
+    let pin = pins::parse_metadata(pins::METADATA).unwrap();
+    assert_eq!(sha256_hex(METADATA), pin.sha256);
+    assert_eq!(METADATA.len(), pin.length);
+}
+
+// verifies: DEC-28
+#[test]
+fn a_transfer_is_read_with_its_ids_and_its_position_among_all_the_extrinsics_events() {
+    let body = extrinsics(3);
+    let block = events(&[
+        record(None, created(100, 9, 9)),
+        record(Some(1), created(100, 9, 8)),
+        record(Some(1), transferred(100, 1, 2, 500)),
+    ]);
+    let got = layout().transfers(41_816_076, &block, &body).unwrap();
+    assert_eq!(got.len(), 1);
+    let t = &got[0];
+    // Event 2 of the block; extrinsic 1; event 1 among that extrinsic's own events (a Created came first).
+    assert_eq!(t.id.as_str(), "41816076-1-2");
+    assert_eq!(t.position, 1);
+    assert_eq!(t.transaction, transaction_hash(&body[1]));
+    assert_eq!(t.asset.as_str(), "100");
+    assert_eq!(t.amount.as_str(), "500");
+    assert_eq!(
+        t.from.as_ref().unwrap().as_str(),
+        address::encode(&account(1))
+    );
+    assert_eq!(
+        t.to.as_ref().unwrap().as_str(),
+        address::encode(&account(2))
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn transfers_come_in_the_networks_order_each_with_its_own_extrinsic() {
+    let body = extrinsics(2);
+    let block = events(&[
+        record(Some(0), transferred(100, 1, 2, 7)),
+        record(Some(1), transferred(100, 3, 4, 8)),
+        record(Some(1), transferred(100, 3, 4, 9)),
+    ]);
+    let got = layout().transfers(10, &block, &body).unwrap();
+    let ids: Vec<_> = got.iter().map(|t| (t.id.as_str(), t.position)).collect();
+    assert_eq!(ids, [("10-0-0", 0), ("10-1-1", 0), ("10-1-2", 1)]);
+    assert_ne!(got[0].transaction, got[1].transaction);
+    assert_eq!(got[1].transaction, got[2].transaction);
+}
+
+// verifies: DEC-28
+#[test]
+fn a_transfer_outside_an_extrinsic_or_of_a_foreign_asset_is_not_read() {
+    let body = extrinsics(1);
+    let mut foreign = vec![ASSETS, TRANSFERRED, 1u8];
+    // `Sibling(Para { id: 2000, pallet: 50, index: 1984 })`: a sibling parachain's asset, not a local one.
+    foreign.extend(2000u16.encode());
+    foreign.push(50);
+    foreign.extend(1984u32.encode());
+    foreign.extend(account(1));
+    foreign.extend(account(2));
+    foreign.extend(5u128.encode());
+    let block = events(&[
+        record(None, transferred(100, 1, 2, 7)),
+        record(Some(0), foreign),
+    ]);
+    assert_eq!(layout().transfers(10, &block, &body), Ok(Vec::new()));
+}
+
+// verifies: DEC-28
+#[test]
+fn events_that_are_not_what_the_metadata_says_are_refused() {
+    let body = extrinsics(1);
+    let l = layout();
+    let mut good = events(&[record(Some(0), transferred(100, 1, 2, 7))]);
+    good.push(0);
+    assert!(matches!(
+        l.transfers(1, &good, &body),
+        Err(Error::Events(_))
+    ));
+    let truncated = events(&[record(Some(0), transferred(100, 1, 2, 7))]);
+    assert!(matches!(
+        l.transfers(1, &truncated[..truncated.len() - 3], &body),
+        Err(Error::Events(_))
+    ));
+    // An event of an extrinsic the block does not have.
+    let block = events(&[record(Some(5), transferred(100, 1, 2, 7))]);
+    assert!(matches!(
+        l.transfers(1, &block, &body),
+        Err(Error::Events(_))
+    ));
+}
+
+// verifies: DEC-28
+#[test]
+fn metadata_that_is_not_the_pinned_one_or_not_version_fourteen_is_refused() {
+    // A hash that is not the pinned one refuses the bytes, whatever they hold.
+    let mut other = METADATA.to_vec();
+    other[4] = 15;
+    assert!(matches!(
+        Layout::from_metadata(&other, &pinned()),
+        Err(Error::Metadata(why)) if why == "not the pinned metadata"
+    ));
+    // Bytes that are not metadata, even under their own hash, are refused by their shape.
+    assert!(matches!(
+        Layout::from_metadata(b"not metadata", &sha256_hex(b"not metadata")),
+        Err(Error::Metadata(_))
+    ));
+    assert!(matches!(
+        Layout::from_metadata(&other, &sha256_hex(&other)),
+        Err(Error::Metadata(_))
+    ));
+}
+
+// verifies: DEC-28
+#[test]
+fn an_event_that_does_not_decode_refuses_the_block_whole() {
+    let body = extrinsics(1);
+    // The sender's 32 bytes are cut short: the record can't decode, so the block is refused whole. (The fields that
+    // decode but are unreadable are tested over built values, in `events.rs`.)
+    let mut cut = vec![ASSETS, TRANSFERRED];
+    cut.extend(here(100));
+    cut.extend(&account(1)[..31]);
+    let block = events(&[record(Some(0), cut)]);
+    assert!(matches!(
+        layout().transfers(1, &block, &body),
+        Err(Error::Events(_))
+    ));
+}
+
+// verifies: DEC-28
+#[test]
+fn an_extrinsic_hash_is_blake2b_256_of_its_bytes() {
+    // blake2b-256 of the empty input.
+    assert_eq!(
+        transaction_hash(&[]),
+        "0x0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8"
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn a_transfer_beside_its_extrinsics_failure_refuses_the_block() {
+    let body = extrinsics(1);
+    // System.ExtrinsicFailed { dispatch_error: Other, dispatch_info: { weight, class: Normal, pays_fee: Yes } }.
+    let mut failed = vec![0u8, 1, 0];
+    failed.extend(Compact(0u64).encode());
+    failed.extend(Compact(0u64).encode());
+    failed.extend([0u8, 0]);
+    let with_failure = events(&[
+        record(Some(0), transferred(100, 1, 2, 7)),
+        record(Some(0), failed.clone()),
+    ]);
+    assert!(matches!(
+        layout().transfers(1, &with_failure, &body),
+        Err(Error::Events(why)) if why.contains("failed")
+    ));
+    // A failure of another extrinsic, or none, leaves the transfer read.
+    let body = extrinsics(2);
+    let elsewhere = events(&[
+        record(Some(0), transferred(100, 1, 2, 7)),
+        record(Some(1), failed),
+    ]);
+    assert_eq!(layout().transfers(1, &elsewhere, &body).unwrap().len(), 1);
+}
+
+fn burned(asset: u32, owner: u8, balance: u128) -> Vec<u8> {
+    let mut out = vec![ASSETS, 3];
+    out.extend(here(asset));
+    out.extend(account(owner));
+    out.extend(balance.encode());
+    out
+}
+
+// verifies: DEC-28
+#[test]
+fn a_mint_has_no_sender_and_a_burn_no_destination() {
+    use rutent_reader_kreivo::movement::Kind;
+    let body = extrinsics(1);
+    let block = events(&[
+        record(Some(0), issued(100, 5, 40)),
+        record(Some(0), burned(100, 6, 30)),
+    ]);
+    let got = layout().transfers(9, &block, &body).unwrap();
+    assert_eq!(got.len(), 2);
+    let (mint, burn) = (&got[0], &got[1]);
+    assert_eq!(mint.kind, Kind::Issued);
+    assert_eq!(mint.id.as_str(), "9-0-0");
+    assert_eq!(mint.amount.as_str(), "40");
+    assert_eq!(mint.from, None);
+    assert_eq!(
+        mint.to.as_ref().unwrap().as_str(),
+        address::encode(&account(5))
+    );
+    assert_eq!(burn.kind, Kind::Burned);
+    assert_eq!(burn.id.as_str(), "9-0-1");
+    assert_eq!(burn.position, 1);
+    assert_eq!(burn.amount.as_str(), "30");
+    assert_eq!(burn.to, None);
+    assert_eq!(
+        burn.from.as_ref().unwrap().as_str(),
+        address::encode(&account(6))
+    );
+    // A burn's answer names the burned account as where it went; a mint's, the account minted to.
+    assert_eq!(burn.destination(), burn.from.as_ref());
+    assert_eq!(mint.destination(), mint.to.as_ref());
+}

@@ -1,0 +1,14 @@
+{
+  "call": "report_stuck_outcome",
+  "body": {
+    "role": "operator",
+    "order": "ord-1",
+    "carries_out": {
+      "request": "req-1",
+      "decision": "dec-1"
+    },
+    "outcome": "failed",
+    "statement": "YSBzaWduZWQgc3RhdGVtZW50",
+    "caller": "someone"
+  }
+}

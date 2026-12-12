@@ -697,6 +697,66 @@ fn call_refused_by_a_limit_names_its_own_reason() {
     }
 }
 
+// An empty state key makes an operation's records unloggable and would stall the segment that carries them, so the
+// platform refuses it where it arrives, as it refuses a key too long.
+// verifies: REQ-MDL-11, THR-57
+#[test]
+fn an_empty_state_read_key_is_refused_before_it_is_recorded() {
+    for language in languages() {
+        for part in [PartName::Outside, PartName::Sandboxed] {
+            let mut binding = binding("reserve");
+            let provider = format!("emptykey-{language}-{part:?}").to_lowercase();
+            let steady = format!("steady-{language}-{part:?}").to_lowercase();
+            binding.seed_state(&provider, "", "found");
+            install(
+                &mut binding,
+                &spec(&steady, "1.0.0", Vec::new(), true),
+                &language,
+                "reserve",
+                &[],
+            );
+            install(
+                &mut binding,
+                &spec(
+                    &provider,
+                    "1.0.0",
+                    vec![Step::ReadState {
+                        part,
+                        key: String::new(),
+                    }],
+                    true,
+                ),
+                &language,
+                "reserve",
+                &[],
+            );
+            let pid = binding.process(&provider);
+            binding.take_events();
+            let handled = binding.handle(&provider, &withdrawal(&provider, 1));
+            assert_eq!(
+                handled,
+                Handled::Refused(PlatformRefusal::LimitReached),
+                "{language} {part:?}: an empty key was taken"
+            );
+            let events = binding.take_events();
+            let limits = binding.take_limits();
+            assert_eq!(limits.len(), 1, "{limits:?}");
+            assert_eq!(limits[0].hit.kind, LimitKind::KeyLength);
+            // Not recorded: the world was never asked, and no event holds it.
+            assert!(
+                binding.world.state_asked.iter().all(|k| !k.is_empty()),
+                "the platform handed the empty key to the world"
+            );
+            assert!(
+                events.state_reads.iter().all(|e| !e.key.is_empty()),
+                "an event holds the empty key"
+            );
+            assert_eq!(binding.process(&provider), pid, "the process ended");
+            assert!(answers_as(&mut binding, &steady, "1.0.0", 2));
+        }
+    }
+}
+
 // verifies: REQ-MDL-11, THR-57
 #[test]
 fn oversized_state_read_key_is_refused_before_it_is_copied() {

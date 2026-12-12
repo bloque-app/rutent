@@ -7,7 +7,7 @@ use core::net::IpAddr;
 use super::admission::PartName;
 use super::types::{
     Addresses, CallOutcome, CallRefusalReason, CrossModuleCall, CrossModuleOutcome, Declaration,
-    Hop, OperationKind, OutboundCallRecord, RefusalReason, SecretLookup,
+    Hop, OperationKind, OutboundCallRecord, RefusalReason, SecretLookup, StateWriteOutcome,
 };
 use crate::provider_role::{Advertisement, KeyPurpose, ResultBody, Statement};
 
@@ -109,6 +109,12 @@ pub enum RuleViolation {
     RefusedThoughSent,
     /// A call recorded `refused_after_delivery` though no hop connected, so nothing of it was sent: it is `refused`.
     RefusedAfterDeliveryOfNothing,
+    /// A state write whose version doesn't fit its outcome: one that landed made version 1 or more, and one that
+    /// didn't land (or whose result isn't known) made none, `0` (`T-031-11`).
+    StateWriteVersion {
+        /// Index into `state_writes`.
+        write: usize,
+    },
     /// The advertisement a statement-signing key is checked against is another provider's than the
     /// declaration's.
     AdvertisementOfAnotherProvider,
@@ -374,7 +380,10 @@ pub fn validate_declaration(declaration: &Declaration) -> Result<(), Vec<RuleVio
 ///   nothing was sent);
 /// - a `refused` call shows nothing was sent: no hop before its last connected, and its last hop, if it
 ///   connected, wasn't refused as a redirect, which only an answer to a request sent can be (`RefusedThoughSent`);
-/// - a `refused_after_delivery` call has a hop that connected (`RefusedAfterDeliveryOfNothing`).
+///   Nor was it refused as `response_too_large`, which only a response to a request sent can be, and a `refused`
+///   record carries no `response` (`RefusedThoughSent`, `T-031-11`);
+/// - a `refused_after_delivery` call has a hop that connected (`RefusedAfterDeliveryOfNothing`);
+/// - a state write that landed made version 1 or more, and any other made `0` (`StateWriteVersion`).
 pub fn validate_record(record: &OutboundCallRecord) -> Result<(), Vec<RuleViolation>> {
     let last = record.hops.len().saturating_sub(1);
     let may_end_unconnected = |hop: &Hop| match record.outcome {
@@ -393,7 +402,9 @@ pub fn validate_record(record: &OutboundCallRecord) -> Result<(), Vec<RuleViolat
         CallOutcome::Refused(refused)
             if record.hops[..last].iter().any(Hop::connected)
                 || (refused.reason == RefusalReason::RedirectToUndeclaredDestination
-                    && record.hops.last().is_some_and(Hop::connected)) =>
+                    && record.hops.last().is_some_and(Hop::connected))
+                || refused.reason == RefusalReason::ResponseTooLarge
+                || record.response.is_some() =>
         {
             violations.push(RuleViolation::RefusedThoughSent);
         }
@@ -401,6 +412,12 @@ pub fn validate_record(record: &OutboundCallRecord) -> Result<(), Vec<RuleViolat
             violations.push(RuleViolation::RefusedAfterDeliveryOfNothing);
         }
         _ => {}
+    }
+    for (write, state) in record.state_writes.iter().enumerate() {
+        let landed = state.outcome == StateWriteOutcome::Written;
+        if landed != (state.version >= 1) {
+            violations.push(RuleViolation::StateWriteVersion { write });
+        }
     }
     done(violations)
 }

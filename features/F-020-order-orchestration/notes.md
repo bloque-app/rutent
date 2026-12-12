@@ -12169,3 +12169,152 @@ and deleted after. Results:
   `assembly_real_wallet`, `ending`, `reversing`, `failure`, `secrets_scan`, `hand_on` and `stuck_mover`.
 - `assembly` and `invariants` on seeds 11 to 15.
 - plan-check and tag-check `--strict`: 0 findings, 2798 tests.
+
+## T-020-69: core-internal's next round, for what `M3`'s last checks routed to `M4`
+
+Issue #363. Branch `f-020/t-020-69`, cut from `m4` at `919a59e2` (`develop` with `M3` merged), rebased onto `m4`
+at `8491d4c4` (`M4`'s rows in PLAN.md). `develop`'s
+`core-internal` changelog holds a `1.0.0` heading, so 1.0.0 is released and this round bumps to **2.0.0**, not a fold.
+
+### Design, item by item
+
+1. **R-STALE-END: an end tied to its decision by position** (`F-025`'s third pass, #359's round-2 residual).
+   `end-requested-rests-on-a-permitted-end` gains a field, `latest`: the permitted `end_order` decision the input
+   names must be the latest decision, effect or input of its order in the log. `order_of` (`relations/index.rs`) says
+   what is "of an order": policy's `decide` of an action naming it, an `authorise`, a `stuck_decide` or `stuck_move` of
+   it, an `effect` of an action naming it, and a state-machine `input` about it. So the end is recorded in the same
+   decided step as its permit, and a permit an end that didn't go ahead left behind (`InMotion`), which a deployment's
+   own id source (`ReversalParts.fresh`) hands back, admits nothing once the order has moved on (P2c of the third pass).
+   Core's side: `Reversals::end` asks policy and appends the input with nothing between, as before. What changed is
+   an end kept while the log was down. The next call asks policy again, so its permit follows the kept end's, and the
+   log refuses the kept end. That call now appends the kept end first, as built: where the log took it already (its
+   answer lost), the log answers its receipt; otherwise, refused, it is dropped and the end is built again on this
+   call's permit (`record_end` re-reads motion and applicability first, as it did).
+2. **The `once` check's cost** (the milestone reviewer's check of `T-020-68`, `REQ-OPS-1`). The check walked the whole
+   history for each `end_order` or `dispute_fault` decision it weighed. The contract now has an index:
+   - `Index`, which `HistoryIndex` implements, holds the record ids the log's inputs name, and where each order's
+     latest decision, effect or input sits.
+   - `admit_indexed(history, index, ..)` reads it once for the entry, before any row (`IndexRead`, on the new
+     `VerifiedCiting.index`). The end and dispute rows' `once`, and the end row's `latest`, read that.
+   - An index that indexes another number of entries than the history is refused (`INDEX_OF_ANOTHER_HISTORY`).
+   - `admit_entry` keeps its signature, for a checker or a test that holds only a history, and builds the index in one
+     walk (`HistoryIndex::of`).
+   - `core-audit`'s `AuditLog` keeps its index in its state, taking each entry as it takes it into its history, on an
+     append and on the read back alike, and admits with `admit_indexed`. `AuditLog::index` lends it.
+3. **`Stuck::dispute`'s visibility.** It is now `Stuck::declare_dispute`, `pub(crate)`, renamed so the scan's name
+   matching sees it apart from `Reversals::dispute` and `command::dispute`. It is one of rule 4's `CARRIERS`, and
+   rule 4 gains a finding: a carrier visible outside the crate. `Reversals::dispute` now asks policy in its own body
+   (`.decide(..)`, then `.permit()` kept in a `let .. else`) rather than through the `decided` helper, so rule 4 sees
+   the permit taken before the declaration, by position. The log's `dispute-rests-on-a-permitted-dispute` still refuses
+   an undecided dispute.
+4. **`T-022-12`'s shape.** `core-internal` carries a stated entry's `received_at` from the writer. The shape needs no
+   change: `Log::append`, `StatedEntry.received_at` and the schema's description now say the log records its own
+   clock's reading at the append in place of the writer's, as it records its own attribution. `T-022-12` builds it in
+   `core-audit`; until then the log records the writer's.
+5. **On the way:** `motion_subject`'s doc (`relations.rs`) had come loose onto the helper `T-020-68` added before it,
+   `record_named_before`, which this row removes. The doc is back on its function.
+
+### Named tests
+
+| Test | Where | Tag |
+|---|---|---|
+| `end admitted on a stale permit is refused by the log` | `contracts/tests/core-internal.rs` | `REQ-AUZ-1` |
+| `once check reads no more than its index as the history grows` | `contracts/tests/core-internal.rs` | `REQ-OPS-1` |
+| `dispute is reached only through core's decided path` | `components/core-authz/src/engine/mod.rs` (its body in `entry_points.rs`) | `REQ-AUZ-1`, `INV-4` |
+
+- **The stale-permit test** runs `--a-stale-permit` (the permit placed before p1-s7 was bound and failed) and
+  `--a-decision-of-the-order-between` (a route of `ord-1` posted after the permit). Both are refused on `latest`. The
+  same permit moved back to the history's end is admitted, and so is `--another-orders-decision-between`.
+- **The `once` test** grows the history by 0, 10, 100 and 1,000 other orders' ends, each a decision and its input,
+  which the old check walked for every `end_order` decision. A counting index shows two reads for the entry at every
+  size: `input_named` and `latest_of_order`. An index made to say "named" refuses the entry on `once`. An index made to
+  say "not named", over `--a-decision-used-twice`, passes the end row (the state machine's row still refuses a second
+  content under one record id), so the history isn't walked for `once`. An index of a shorter history is refused.
+- **The scan test** plants three things. The declaration made `pub` is found. A public function reaching it with no
+  decision is found. The decided path is not found. It then scans Core's own tree: no finding, one `declare_dispute`,
+  in `stuck/mod.rs`, not public, and one function reaching it, `Reversals::dispute`, public, which asks policy and
+  takes its permit earlier in its body.
+- Beside them, unnamed: `end_kept_while_the_log_was_down_is_recorded_on_its_new_decision` (`core-orch/tests/reversal.rs`).
+  Its world's log runs `admit_entry` (a new `admitting` switch on the test's `KeptLog`), and one call after the outage
+  ends the order on the second permit, which the replay admits. `core-audit/tests/log.rs` asserts that the log's index
+  is its history's after a full world run, through a failed write and its read back, and after reopening.
+
+### Tests changed, and why
+
+- `lifecycle_actions_are_reached_only_through_the_decided_path`: the planted `pub fn carry_out_roll_back` is one of the
+  crate's carriers, so the new finding (a carrier visible outside the crate) joins the one it had.
+
+### Defaults taken (reversible, each failing closed)
+
+- **2.0.0, a major.** The log admits fewer histories than 1.0.0 did, and `VerifiedCiting` gains a public field. No
+  other contract names `core-internal`'s URNs or module, so no other contract moves.
+- **"Of the order" is wider than the row's "decision or input".** It also counts an effect naming the order and
+  policy's other decisions about it (`authorise`, `stuck_decide`, `stuck_move`). It leaves out reads (`check_read`),
+  charges, questions about a person, results, stated entries and orchestration's records. None of those comes between
+  Core's decide and its append, and none changes what an end rests on.
+- **A dispute is not held to position.** The stuck orders keep a dispute's declaration and append it again from
+  `watch`, with no decision then. A position rule would refuse a customer's kept dispute whenever any input of the
+  order came between, and the dispute would be lost. Its stale-permit reuse needs Core's ids forged, as R-STALE-END
+  does. The declaration is now reached only through `Reversals::dispute`, which decides first. Owner, if wanted:
+  `F-020`. It needs a kept dispute to be decided again before it is retried, as the end now is.
+- **A kept end is tried first, then built again.** Building it again straight away would record a second end where
+  the first was durable with its answer lost, which the state machine would refuse, and Core would never observe the
+  end.
+- **The index is a trait.** The log keeps its own, and a test counts reads through one. `HistoryIndex` is the only
+  implementation, and the admission refuses one of another length. Whatever an index answers is the rows' answer, so
+  only the log's own index is handed to `admit_indexed`.
+- **`IndexRead` is read for every input**, two map lookups, whether or not a row reads it.
+- **`latest` compares the target with the indexed entry by address** (`core::ptr::eq`), as `position` already does.
+  It holds because the engine hands each row the history's own entries.
+- **`decided` stays** for the end and the other reversal decisions. Only `Reversals::dispute` asks inline, where
+  rule 4 needs to see it.
+
+### Gaps, with owners
+
+- **The kept-end retry over the real log** is tested with the reversal world's admitting fake log, not with
+  `AuditLog` in a scenario, since no scenario drives the log down between a decision and its input. Owner: `F-024`,
+  with a scenario store that fails on demand.
+- **The `received_at` stamp** is stated in the contract and built by `T-022-12`. Until it merges, `core-audit` records
+  the writer's.
+- **Other rows still walk the history** for what they cite by fields: the engine's by-fields citation is one walk per
+  row, and the state machine's standing reads the order's inputs. Only `once` was named. Owner: `F-020`, if a later
+  review wants other rows indexed (`REQ-OPS-1`).
+- **Departures from the row's file list.** The row names `contracts/` and `core-orch/src/stuck/`. The work also
+  edits:
+  - `core-orch/src/reversal/` (the kept-end retry, the inline decision);
+  - `core-audit/src/log/` (the kept index; a `DEC-20` path);
+  - `core-authz/src/engine/` (rule 4; a `DEC-20` path).
+
+### Rule-offs
+
+Each rule switched off alone, its test run, and the file restored. Every one turned its test red.
+
+| # | Rule switched off | Where | Test that went red |
+|---|---|---|---|
+| 0 | the end's permit must be the order's latest entry (`latest`) | `contracts/src/core_internal/relations.rs` | `end_admitted_on_a_stale_permit_is_refused_by_the_log` |
+| 1 | `once` reads the index (put back as the old history walk) | the same | `once_check_reads_no_more_than_its_index_as_the_history_grows` |
+| 2 | an index of another history is refused | the same | `once_check_reads_no_more_than_its_index_as_the_history_grows` |
+| 3 | an input is of its order (`order_of`) | `contracts/src/core_internal/relations/index.rs` | `end_admitted_on_a_stale_permit_is_refused_by_the_log` |
+| 4 | the audit log keeps its index as it takes each entry | `components/core-audit/src/log/mod.rs` | `every_action_leaves_its_record` |
+| 5 | a kept end refused by the log is built again on the new permit | `components/core-orch/src/reversal/mod.rs` | `end_kept_while_the_log_was_down_is_recorded_on_its_new_decision` |
+| 6 | `Reversals::dispute` asks policy in its own body (moved to a helper) | the same | `dispute_is_reached_only_through_cores_decided_path` |
+| 7 | `declare_dispute` is crate-visible (made `pub`) | `components/core-orch/src/stuck/mod.rs` | the same |
+| 8 | the scan's finding "a carrier visible outside the crate" | `components/core-authz/src/engine/entry_points.rs` | the same |
+| 9 | `declare_dispute` is one of rule 4's carriers | the same | the same |
+
+Rule 2 first stayed green: the test had no index of a shorter history then. That case was added, and the rule-off
+was run again on the rebased head and went red.
+
+### Local checks
+
+On the rebased head, with the pinned toolchain, the private stand-ins and the wallet:
+
+- `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -D warnings`: clean.
+- `rutent-contracts`, every binary: 264 passed.
+- `rutent-core-audit`, every binary: 149 passed.
+- `rutent-core-orch`, every binary: 421 passed.
+- `rutent-core-authz --lib`: 175 passed.
+- The ending, reversing and stuck scenarios: 50 passed.
+- Invariants and assembly on seeds 11 to 15: 19 passed.
+- `plan-check --strict`: 0 findings. `tag-check --strict`: 2,804 tests, 0 findings.
+- The contract guard: no violations against `origin/m4` (20 paths) or `origin/develop` (21 paths).

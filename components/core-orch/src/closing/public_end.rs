@@ -72,14 +72,46 @@ pub(super) fn stated_figures(expected: &Expected) -> Option<PublicFigures> {
     })
 }
 
-/// A mismatch graded or read from the log, and whether its raise is made.
+/// What a pending raise is of: a public end's mismatch, or a segment's movement its reader couldn't single out
+/// (`T-031-09`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Of {
+    /// A non-final segment's public record contradicts what its provider said (`T-020-22`).
+    Mismatch {
+        found: PublicEndMismatch,
+        moved: PublicFigures,
+        stated: PublicFigures,
+    },
+    /// Several movements match the segment's `movement_of` equally (`AmbiguousMovement`).
+    Ambiguous {
+        network: Id,
+        candidates: rutent_contracts::reader::Ambiguous,
+    },
+}
+
+impl Of {
+    /// The kind of raise, which a segment has once each.
+    fn kind(&self) -> Kind {
+        match self {
+            Of::Mismatch { .. } => Kind::Mismatch,
+            Of::Ambiguous { .. } => Kind::Ambiguous,
+        }
+    }
+}
+
+/// A kind of raise a segment is raised once for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Mismatch,
+    Ambiguous,
+}
+
+/// A mismatch or an ambiguous movement graded or read from the log, and whether its raise is made.
 #[derive(Debug, Clone)]
 struct Pending {
     order: Id,
     segment: Id,
-    found: PublicEndMismatch,
-    moved: PublicFigures,
-    stated: PublicFigures,
+    of: Of,
     /// Its entry's place among the entries the grading answered, until their receipts are told; `None` for one read
     /// from the log, whose receipt is known.
     index: Option<usize>,
@@ -101,9 +133,9 @@ struct Raised {
 #[derive(Debug, Clone, Default)]
 pub(super) struct Unraised {
     pending: Vec<Pending>,
-    /// The segments (order, segment) whose mismatch is raised and recorded, or whose raise the log refused: a segment
-    /// graded again, as after a restart, is never raised a second time.
-    settled: Vec<(Id, Id)>,
+    /// The segments (order, segment) whose mismatch, or ambiguous movement, is raised and recorded, or whose raise the
+    /// log refused, by kind: a segment graded again, as after a restart, is never raised a second time for it.
+    settled: Vec<(Id, Id, Kind)>,
     /// The raises the log refused, with why: kept readable, since a refusal is deterministic and the raise is
     /// advisory, so it stops nothing ([`Closing::refused_raises`](super::Closing::refused_raises)).
     refused: Vec<(Id, Id, Violation)>,
@@ -118,17 +150,22 @@ impl Unraised {
         (found, moved, stated): (PublicEndMismatch, PublicFigures, PublicFigures),
         index: usize,
     ) {
-        let key = (order.clone(), segment.clone());
+        let key = (order.clone(), segment.clone(), Kind::Mismatch);
         if self.settled.contains(&key)
-            || self
-                .pending
-                .iter()
-                .any(|p| p.order == order && p.segment == segment && p.found == found)
+            || self.pending.iter().any(|p| {
+                p.order == order
+                    && p.segment == segment
+                    && matches!(&p.of, Of::Mismatch { found: f, .. } if *f == found)
+            })
         {
             // A pending one read from the log takes the new receipts' place: the entries are equal, so the receipts
             // are the same.
             for p in &mut self.pending {
-                if p.order == order && p.segment == segment && p.index.is_none() {
+                if p.order == order
+                    && p.segment == segment
+                    && p.of.kind() == Kind::Mismatch
+                    && p.index.is_none()
+                {
                     p.index = Some(index);
                 }
             }
@@ -137,11 +174,45 @@ impl Unraised {
         self.pending.push(Pending {
             order,
             segment,
-            found,
-            moved,
-            stated,
+            of: Of::Mismatch {
+                found,
+                moved,
+                stated,
+            },
             index: Some(index),
             receipt: None,
+            raised: None,
+        });
+    }
+
+    /// A segment whose movement its reader couldn't single out (`T-031-09` (7)): several of `network`'s movements match
+    /// its `movement_of` equally. Raised once per segment, citing its result's receipt `result`; ignored where it is
+    /// pending or raised already, as when the segment is graded again on the next pass.
+    pub(super) fn ambiguous(
+        &mut self,
+        (order, segment): (Id, Id),
+        network: Id,
+        candidates: rutent_contracts::reader::Ambiguous,
+        result: Receipt,
+    ) {
+        let key = (order.clone(), segment.clone(), Kind::Ambiguous);
+        if self.settled.contains(&key)
+            || self
+                .pending
+                .iter()
+                .any(|p| p.order == order && p.segment == segment && p.of.kind() == Kind::Ambiguous)
+        {
+            return;
+        }
+        self.pending.push(Pending {
+            order,
+            segment,
+            of: Of::Ambiguous {
+                network,
+                candidates,
+            },
+            index: None,
+            receipt: Some(result),
             raised: None,
         });
     }
@@ -180,6 +251,20 @@ impl Unraised {
             })
         };
         let mut rebuilt = Self::default();
+        // Each segment whose ambiguous movement the log holds a raise of is not raised again; one graded ambiguous and
+        // never raised is raised when it is graded again, on the next pass (`T-031-09`).
+        for (_, entry) in history {
+            if let Entry::Verified(VerifiedEntry {
+                what: What::Raise { raise },
+                ..
+            }) = entry
+                && let Difference::AmbiguousMovement { order, segment, .. } = &raise.difference
+            {
+                rebuilt
+                    .settled
+                    .push((order.clone(), segment.clone(), Kind::Ambiguous));
+            }
+        }
         for (receipt, entry) in history {
             let Entry::Verified(VerifiedEntry {
                 what:
@@ -197,14 +282,18 @@ impl Unraised {
                 continue;
             };
             if raised(receipt) {
-                rebuilt.settled.push((order.clone(), segment.clone()));
+                rebuilt
+                    .settled
+                    .push((order.clone(), segment.clone(), Kind::Mismatch));
             } else {
                 rebuilt.pending.push(Pending {
                     order: order.clone(),
                     segment: segment.clone(),
-                    found: *found,
-                    moved: moved.clone(),
-                    stated: stated.clone(),
+                    of: Of::Mismatch {
+                        found: *found,
+                        moved: moved.clone(),
+                        stated: stated.clone(),
+                    },
                     index: None,
                     receipt: Some(receipt.clone()),
                     raised: None,
@@ -242,15 +331,31 @@ impl Unraised {
                         .ok_or(AppendFailure::Refused(Violation(
                             "Core's clock reads a time a timestamp can hold",
                         )))?;
-                    let raise = Raise {
-                        raise: fresh.id(),
-                        difference: Difference::PublicEnd {
+                    let difference = match &pending.of {
+                        Of::Mismatch {
+                            found,
+                            moved,
+                            stated,
+                        } => Difference::PublicEnd {
                             order: pending.order.clone(),
                             segment: pending.segment.clone(),
-                            found: pending.found,
-                            moved: pending.moved.clone(),
-                            stated: pending.stated.clone(),
+                            found: *found,
+                            moved: moved.clone(),
+                            stated: stated.clone(),
                         },
+                        Of::Ambiguous {
+                            network,
+                            candidates,
+                        } => Difference::AmbiguousMovement {
+                            order: pending.order.clone(),
+                            segment: pending.segment.clone(),
+                            network: network.clone(),
+                            candidates: candidates.clone(),
+                        },
+                    };
+                    let raise = Raise {
+                        raise: fresh.id(),
+                        difference,
                         cites: vec![receipt],
                         at,
                     };
@@ -284,7 +389,8 @@ impl Unraised {
         }
         for at in finished.into_iter().rev() {
             let gone = self.pending.remove(at);
-            self.settled.push((gone.order, gone.segment));
+            let kind = gone.of.kind();
+            self.settled.push((gone.order, gone.segment, kind));
         }
         first
     }

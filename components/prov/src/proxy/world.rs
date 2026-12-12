@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use rutent_contracts::module_interface::{
     AdmissionArtefact, Identifier, Name, OutboundCallRecord, SecretLookup, SecretRefusalReason,
-    SecretValue,
+    SecretValue, StateBounds,
 };
 use rutent_contracts::provider_role::{Advertisement, Statement};
 
@@ -28,12 +28,56 @@ use super::resolver::Resolver;
 use super::shared::{Caller, CredentialProxy, InFlight, Refusal};
 use crate::egress::{self, Call, Connector, Egress, NameResolver, Outcome};
 use crate::module::platform::World;
-use crate::module::types::Endpoint;
+use crate::module::types::{Endpoint, StateWrite};
 
 /// Each provider's own state, as the outside part reads it.
 pub trait StateStore {
     /// The value of `provider`'s state entry `key`, if any.
     fn read(&mut self, provider: &str, key: &str) -> Option<String>;
+
+    /// Why the last [`StateStore::read`] answered `None` by refusing, not for want of the entry: taken, so asked once.
+    fn refusal(&mut self) -> Option<rutent_contracts::module_interface::StateReadRefusal> {
+        None
+    }
+
+    /// `provider`'s state entry `key` with its version, if any (`T-031-11`). The default is [`StateStore::read`]'s
+    /// value at version `0`: a seed layer's, which no write has touched.
+    fn entry(&mut self, provider: &str, key: &str) -> Option<(String, u64)> {
+        self.read(provider, key).map(|value| (value, 0))
+    }
+
+    /// Writes `value` to `provider`'s entry `key` if its version is `expected` (`None`: the key must not exist), and
+    /// durably before it returns, unless that takes the provider past `bounds` (`T-031-11`). The default is a store
+    /// that can't be written: nothing is.
+    fn write(
+        &mut self,
+        provider: &str,
+        key: &str,
+        value: &str,
+        expected: Option<u64>,
+        bounds: StateBounds,
+    ) -> StateWrite {
+        let _ = (provider, key, value, expected, bounds);
+        StateWrite::Unavailable
+    }
+
+    /// What this store is, for the platform's record where it is a set of one: its profile and the size of the set
+    /// that acknowledges a write (`T-031-11`). The default is a store with no set.
+    fn label(&self) -> Option<(String, u64)> {
+        None
+    }
+}
+
+/// A store that is either the files of [`FileState`](super::FileState) or none: with none, every read finds nothing, as
+/// [`NoState`] does, so a deployment whose settings name no state directory is as it was.
+impl StateStore for Option<super::FileState> {
+    fn read(&mut self, provider: &str, key: &str) -> Option<String> {
+        self.as_mut()?.read(provider, key)
+    }
+
+    fn refusal(&mut self) -> Option<rutent_contracts::module_interface::StateReadRefusal> {
+        self.as_mut()?.refusal()
+    }
 }
 
 /// A store with no state in it: every read finds nothing.
@@ -73,6 +117,11 @@ impl<R: Resolver, N: NameResolver, C: Connector, S: StateStore> ProductionWorld<
             advertisements: BTreeMap::new(),
             unadmitted: Vec::new(),
         }
+    }
+
+    /// The store of each provider's state.
+    pub fn state(&self) -> &S {
+        &self.state
     }
 
     /// Holds `advertisement`, the one the catalogue accepted for its provider, for the proxy to admit the
@@ -115,6 +164,29 @@ impl<R: Resolver, N: NameResolver, C: Connector, S: StateStore> World
 
     fn state(&mut self, provider: &str, key: &str) -> Option<String> {
         self.state.read(provider, key)
+    }
+
+    fn state_refusal(&mut self) -> Option<rutent_contracts::module_interface::StateReadRefusal> {
+        self.state.refusal()
+    }
+
+    fn state_entry(&mut self, provider: &str, key: &str) -> Option<(String, u64)> {
+        self.state.entry(provider, key)
+    }
+
+    fn state_write(
+        &mut self,
+        provider: &str,
+        key: &str,
+        value: &str,
+        expected: Option<u64>,
+        bounds: StateBounds,
+    ) -> StateWrite {
+        self.state.write(provider, key, value, expected, bounds)
+    }
+
+    fn state_label(&self) -> Option<(String, u64)> {
+        self.state.label()
     }
 
     fn route(&mut self, _: &Endpoint) -> Option<(IpAddr, Option<Endpoint>)> {

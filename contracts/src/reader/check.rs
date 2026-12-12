@@ -48,6 +48,9 @@ pub enum ReaderMismatch {
     AboutAnotherMovement,
     /// It is about another transaction than the one asked about.
     AboutAnotherTransaction,
+    /// It answers a `movement_of` about the transaction asked about, but names other fields to match by than the
+    /// ones asked: another asset, amount, address or reported transaction (2.0.0).
+    MatchesByOtherFields,
     /// It reached Core after the question's deadline, by Core's own clock.
     PastItsDeadline,
 }
@@ -105,9 +108,16 @@ pub fn check_reader_answer(
                 out.push(ReaderMismatch::AboutAnotherMovement);
             }
         }
-        (Asked::MovementOf { transaction: asked }, Asked::MovementOf { transaction }) => {
+        (
+            Asked::MovementOf {
+                transaction: asked, ..
+            },
+            Asked::MovementOf { transaction, .. },
+        ) => {
             if transaction != asked {
                 out.push(ReaderMismatch::AboutAnotherTransaction);
+            } else if question.asked != body.asked {
+                out.push(ReaderMismatch::MatchesByOtherFields);
             }
         }
         _ => out.push(ReaderMismatch::AnswersAnotherQuestion),

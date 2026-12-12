@@ -8,11 +8,12 @@ use rutent_contracts::provider_role::{
     BalanceVerification, Category, Conversion, ConversionOutcome, Credits, Denomination, Deposit,
     Direction, EvidenceGrade, EvidencePiece, Fee, HoldOutcome, HoldingBalanceOutcome,
     InnerSegmentsOutcome, Inputs, JudgementOutcome, JudgementRequest, JudgementResult, KeyPurpose,
-    NodeRef, OPERATION_SHAPE, Operation, OuterNode, PublicKey, Refusal, ReserveMovementOutcome,
-    ResultBody, Reversal, ReversalConfirmationOutcome, ReversalConfirmationRequest,
-    ReversalConfirmationResult, ReversalOutcome, Signature, SignatureScheme, Slippage, Statement,
-    StatementShape, StatusOutcome, Terms, Tracking, Transfer, TransferOutcome, Withdrawal,
-    check_amounts, check_answer, check_one_credit, member, signing_input, validate_statement,
+    NodeRef, OPERATION_SHAPE, Operation, OuterNode, PublicKey, PublicTransaction, Refusal,
+    ReserveMovementOutcome, ResultBody, Reversal, ReversalConfirmationOutcome,
+    ReversalConfirmationRequest, ReversalConfirmationResult, ReversalOutcome, Signature,
+    SignatureScheme, Slippage, Statement, StatementShape, StatusOutcome, Terms, Tracking, Transfer,
+    TransferOutcome, Withdrawal, check_amounts, check_answer, check_one_credit, member,
+    signing_input, validate_statement,
 };
 
 /// An operation, the result that answers it, and the terms of the tuple it runs through.
@@ -133,6 +134,7 @@ struct Settled {
     fee: Fee,
     rate: Option<String>,
     evidence: Vec<EvidencePiece>,
+    public_transaction: Option<PublicTransaction>,
 }
 
 /// What a result says, as far as the checks need.
@@ -155,6 +157,7 @@ enum Status {
         asset: String,
         amount: String,
         evidence: Vec<EvidencePiece>,
+        public_transaction: Option<PublicTransaction>,
     },
     Confirmed {
         segment: String,
@@ -205,6 +208,7 @@ fn view_of(body: &ResultBody) -> View {
                 fee: s.fee.clone(),
                 rate: None,
                 evidence: s.evidence.clone(),
+                public_transaction: s.public_transaction.clone(),
             }),
             ReserveMovementOutcome::Failed(f) => Status::Failed {
                 evidence: f.evidence.clone(),
@@ -233,6 +237,7 @@ fn view_of(body: &ResultBody) -> View {
                     fee: s.fee.clone(),
                     rate: None,
                     evidence: s.evidence.clone(),
+                    public_transaction: s.public_transaction.clone(),
                 }),
                 TransferOutcome::Failed(f) => Status::Failed {
                     evidence: f.evidence.clone(),
@@ -258,6 +263,7 @@ fn view_of(body: &ResultBody) -> View {
                     fee: s.fee.clone(),
                     rate: Some(s.rate.clone()),
                     evidence: s.evidence.clone(),
+                    public_transaction: s.public_transaction.clone(),
                 }),
                 ConversionOutcome::Failed(f) => Status::Failed {
                     evidence: f.evidence.clone(),
@@ -336,6 +342,7 @@ fn view_of(body: &ResultBody) -> View {
                     asset: s.asset.clone(),
                     amount: s.amount.clone(),
                     evidence: s.evidence.clone(),
+                    public_transaction: s.public_transaction.clone(),
                 },
                 ReversalOutcome::Unknown(_) => Status::Unknown,
                 ReversalOutcome::Refused(r) => Status::Refused((&r.refusal).into()),
@@ -656,6 +663,54 @@ impl Run<'_> {
             (Some(_), None) => self.flag(
                 Check::EvidenceAtDeclaredGrade,
                 format!("{what}: no evidence"),
+            ),
+            _ => {}
+        }
+    }
+
+    /// A success that moves value on a public network names its public transaction (`T-031-09`): a deposit to its
+    /// destination, a transfer to a node, or a withdrawal from its origin, unless its advertisement declares that node
+    /// private.
+    fn check_public_transaction(&mut self, operation: &Operation, settled: &Settled, what: &str) {
+        let reported = settled.public_transaction.as_ref();
+        match operation {
+            Operation::Deposit(d) => self.check_reported(&d.destination.network, reported, what),
+            // A withdrawal from a customer's account on a public network: Core knows neither address, so it rests on
+            // the reported transaction (the milestone reviewer, 2026-12-03).
+            Operation::Withdrawal(w) => self.check_reported(&w.origin.network, reported, what),
+            Operation::Transfer(t) => self.check_reported(&t.destination, reported, what),
+            // A conversion need not name one; one it names is held to its spelling.
+            _ => {
+                if let Some(reported) = reported
+                    && !reported.is_canonical()
+                {
+                    self.flag(
+                        Check::PublicTransactionNamed,
+                        format!(
+                            "{what}: names its public transaction {:?} in another spelling than its canonical one",
+                            reported.hash
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Value that reached `node` names the transaction there, in its canonical spelling, unless the advertisement
+    /// declares `node` private (`T-031-09`): a deposit's destination, a transfer's node, or a reversal's origin node,
+    /// where the value back reaches the node's account.
+    fn check_reported(&mut self, node: &str, reported: Option<&PublicTransaction>, what: &str) {
+        match reported {
+            Some(reported) if !reported.is_canonical() => self.flag(
+                Check::PublicTransactionNamed,
+                format!(
+                    "{what}: names its public transaction {:?} in another spelling than its canonical one",
+                    reported.hash
+                ),
+            ),
+            None if !self.advertisement.private_nodes.iter().any(|n| n == node) => self.flag(
+                Check::PublicTransactionNamed,
+                format!("{what}: value reached {node} without naming its public transaction"),
             ),
             _ => {}
         }
@@ -1214,7 +1269,9 @@ impl Run<'_> {
                 asset: back_in,
                 amount: back,
                 evidence,
+                public_transaction,
             } => {
+                self.check_reported(&back_at, public_transaction.as_ref(), &what);
                 if owed {
                     self.saw(label, Exercised::Reversal);
                 }
@@ -1265,6 +1322,7 @@ impl Run<'_> {
                 }
                 self.check_amounts(answered, what);
                 self.check_evidence(&settled.evidence, what);
+                self.check_public_transaction(answered.0, settled, what);
             }
             Status::Failed { evidence } => self.check_evidence(evidence, what),
             Status::Unknown | Status::Refused(_) => {}
@@ -2354,12 +2412,12 @@ mod tests {
     #[test]
     fn the_other_protocol_versions_are_valid_and_differ_from_the_current_one() {
         assert_eq!(
-            VERSION, "4.0.0",
+            VERSION, "5.0.0",
             "re-pin these values when the protocol version moves"
         );
         let others = other_protocol_versions(VERSION);
         let versions: Vec<&str> = others.iter().map(|(_, v)| v.as_str()).collect();
-        assert_eq!(versions, ["5.0.0", "4.0.1", "3.0.0"]);
+        assert_eq!(versions, ["6.0.0", "5.0.1", "4.0.0"]);
         for version in versions {
             assert!(
                 is_protocol_version(version),

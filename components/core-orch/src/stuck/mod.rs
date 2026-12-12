@@ -80,8 +80,10 @@
 //! The order Core follows takes each part's `stuck_resolved` ([`Segments::observe`]), and a part its resolution
 //! ended is never handed over or timed again.
 //!
-//! **A dispute** (`T-020-12`'s seam): [`Stuck::dispute`] records a part declared stuck in a dispute over who carries
-//! a reversal (`REQ-ORD-11`), as [`Stuck::no_route`] records a part left no route, so it is resolved as any stuck part.
+//! **A dispute** (`T-020-12`'s seam): `Stuck::declare_dispute` records a part declared stuck in a dispute over who
+//! carries a reversal (`REQ-ORD-11`), as [`Stuck::no_route`] records a part left no route, so it is resolved as any
+//! stuck part. It is visible in this crate alone, reached only through [`crate::reversal::Reversals::dispute`], which
+//! asks policy and takes the permit first (`T-020-69`).
 //!
 //! **The production mover** (`T-020-16`): [`Mover`] carries a decided `deliver` out on the platform, in place of
 //! [`Unbuilt`], which fails every resolution. It runs only on an effect the log admitted on a stuck move's permit; see
@@ -133,7 +135,10 @@ use crate::segments::{
 };
 use crate::snapshot::{Clock, Exposures, HoldError, OrchestrationLog, Reading};
 
-pub use command::{decide_stuck, move_stuck};
+pub use command::{
+    ConfirmedReport, confirm_stuck_outcome, decide_stuck, decline_stuck_outcome, move_stuck,
+    report_stuck_outcome,
+};
 pub use handing::{
     AcceptedRoute, HandingOn, Linked, LinkedRoutes, LogRead, OperatorSigns, Show, Wallets,
     Withdrawals,
@@ -538,6 +543,9 @@ pub enum ResolveError {
     /// A confirmation's or decline's evidence is by the party that made the report's own: the reporter's party can't
     /// bear out, or bear down, its own word (`REQ-AUZ-4`, `confirmer-evidence-party`).
     ReportersOwnParty,
+    /// The statement named as evidence wasn't taken (`T-030-18`): not attributable, not a result, of another
+    /// transaction, or one that doesn't count. Nothing is recorded and policy is asked nothing.
+    StatementNotTaken(NotTaken),
     /// The log or policy refused or failed an append. Nothing moved; where an effect was built, it is kept, and the
     /// next call goes on from it.
     Append(AppendFailure),
@@ -930,8 +938,11 @@ impl Stuck {
     /// so the part is declared here and resolved in the two steps as any stuck part. Nothing is rolled back.
     ///
     /// `decided` is the request id of policy's permitted `dispute_fault`, which the declaration carries as its record id
-    /// so the log binds it to that decision alone (`dispute-rests-on-a-permitted-dispute`, `T-020-68`).
-    pub fn dispute(
+    /// so the log binds it to that decision alone (`dispute-rests-on-a-permitted-dispute`, `T-020-68`). Visible in this
+    /// crate alone, and reached only through Core's decided path, [`crate::reversal::Reversals::dispute`], which asks
+    /// policy and takes the permit first; the source scan's rule 4 holds that no function visible outside the crate
+    /// reaches it otherwise (`T-020-69`, the milestone reviewer's check of `T-020-68`).
+    pub(crate) fn declare_dispute(
         &mut self,
         parts: &mut Parts<'_>,
         order: &Id,
@@ -1537,6 +1548,15 @@ impl Stuck {
             },
         );
         self.advance(parts, resolutions, moving.core, &at)
+    }
+
+    /// The receipt of the `resolve_stuck` effect of the move `carries_out` decided, where one was recorded and its
+    /// outcome is unknown: what the statements that report or settle it must follow (`T-030-18`).
+    pub fn unknown_move_effect(&self, carries_out: &Decided) -> Option<Receipt> {
+        self.moving
+            .get(carries_out.request.as_str())
+            .filter(|m| m.resolved == Some(Resolved::Unknown))
+            .and_then(|m| m.effect.receipt.clone())
     }
 
     /// Reports the outcome, now known, of a move whose outcome was unknown, done or failed, as its own mover for its

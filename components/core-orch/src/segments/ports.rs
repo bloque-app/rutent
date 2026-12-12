@@ -533,6 +533,19 @@ pub struct RaiseDesk<'a> {
     pub core: &'a Actor,
 }
 
+impl RaiseDesk<'_> {
+    /// The same desk lent again for one more use, the first ended.
+    pub fn lent(&mut self) -> RaiseDesk<'_> {
+        RaiseDesk {
+            log: &mut *self.log,
+            clock: self.clock,
+            fresh: &mut *self.fresh,
+            operator: &mut *self.operator,
+            core: self.core,
+        }
+    }
+}
+
 /// A stand-in that settles a segment on the provider's result alone, graded as its statement (grade 4), resting on
 /// the result's stated entry, and never a part's final deposit, which waits: a statement alone closes no order
 /// (`REQ-ORD-33`), and the log refuses one that does (`final-deposit-closes-on-a-public-record`). An order closes

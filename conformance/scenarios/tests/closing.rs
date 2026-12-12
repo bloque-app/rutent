@@ -445,7 +445,11 @@ fn deposit_waiting_for_its_public_record_closes_once_it_is_recorded() {
         .network_mut(&bank())
         .expect("the bank's network")
         .record(
-            MovementId::new(transaction.as_str()).unwrap(),
+            MovementId::new(rutent_conformance::sim::movement_id(
+                transaction.as_str(),
+                0,
+            ))
+            .unwrap(),
             rutent_evidence::Movement {
                 destination: "acct-2".into(),
                 asset: "COP".into(),
@@ -659,7 +663,8 @@ fn unlisted_networks_segment_doesnt_settle_on_its_providers_word() {
         let (_service, readers) = readers_of(&world, false);
         let pass = readers.pass();
         assert_eq!(
-            pass.movement(&bank(), &id("any-transaction")).map(|_| ()),
+            pass.movement(&bank(), &askable("any-transaction"))
+                .map(|_| ()),
             Err(rutent_core_orch::closing::Unreadable::NotListed)
         );
         assert_eq!(
@@ -945,4 +950,19 @@ fn guard_refusal_recorded_before_core_reopens_is_not_recorded_again() {
         1,
         "recorded once"
     );
+}
+
+/// A segment's question a reader can match by (`T-031-09`): a reported transaction and the address it reached.
+fn askable(transaction: &str) -> rutent_core_orch::closing::Matching {
+    rutent_core_orch::closing::Matching {
+        transaction: rutent_contracts::router_api::Id::new(transaction).expect("an id"),
+        asset: rutent_contracts::router_api::Id::new("USDC").expect("an id"),
+        amount: rutent_contracts::router_api::Amount::new("1000".to_owned()).expect("an amount"),
+        to: rutent_contracts::router_api::Id::new("acct-9"),
+        from: None,
+        reported: Some(rutent_contracts::provider_role::PublicTransaction {
+            hash: rutent_conformance::sim::public_hash(transaction),
+            log_position: None,
+        }),
+    }
 }

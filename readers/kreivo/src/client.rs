@@ -1,0 +1,269 @@
+//! The light client behind [`crate::startup::Node`] (`T-031-02` part 1): `smoldot-light` started on the pinned specs,
+//! with real JSON-RPC limits, asked its start-up questions over JSON-RPC.
+//!
+//! Kreivo is a parachain, so its heads come from the relay chain: the relay chain (Kusama, with its pinned checkpoint)
+//! is added first, with no JSON-RPC endpoint of its own, and Kreivo is added naming it as its only potential relay
+//! chain, so it can never be paired with another chain of the same name.
+
+use std::num::NonZero;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use smoldot_light::{AddChainConfig, AddChainConfigJsonRpc, ChainId, Client, JsonRpcResponses};
+
+use crate::platform::HostPlatform;
+use crate::startup::{Block, Node};
+
+/// The most JSON-RPC requests the client queues for the reader. `aledgent-settle` sets the maximum; the reader asks
+/// one question at a time, so a small queue is enough and a flood is refused.
+pub const MAX_PENDING_REQUESTS: u32 = 64;
+
+/// The most subscriptions the client allows the reader. The reader follows the chain's finalised head and nothing
+/// else.
+pub const MAX_SUBSCRIPTIONS: u32 = 8;
+
+/// How long the reader waits for an answer to one question.
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How long the hourly save waits for the light client's database: the serving loop answers no question meanwhile, so
+/// it waits under the host's 10 s hang limit, far less than an ordinary call.
+pub const DATABASE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The most bytes of database the reader asks its client for: the peers and the runtime hint are all it keeps, and the
+/// client trims what it gives to fit.
+pub const MAX_DATABASE_BYTES: u64 = 4 << 20;
+
+/// A JSON-RPC 2.0 request.
+pub fn request(id: u64, method: &str, params: Value) -> String {
+    json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string()
+}
+
+/// What a response says of request `id`: `None` if it is not the answer to it (a notification, or another request's
+/// answer), else its result or its error's message.
+pub fn answer(text: &str, id: u64) -> Option<Result<Value, String>> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    if value.get("id").and_then(Value::as_u64) != Some(id) {
+        return None;
+    }
+    if let Some(error) = value.get("error") {
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("an error without a message");
+        return Some(Err(message.to_owned()));
+    }
+    Some(Ok(value.get("result").cloned().unwrap_or(Value::Null)))
+}
+
+/// Bytes of a `0x` hexadecimal string, or why it is not one.
+pub fn from_hex(text: &str) -> Result<Vec<u8>, String> {
+    let digits = text.strip_prefix("0x").ok_or("no 0x prefix")?;
+    // Slicing by byte offsets below is only sound on ASCII: a multi-byte character would split.
+    if !digits.is_ascii() {
+        return Err("not hexadecimal".to_owned());
+    }
+    if digits.len() % 2 != 0 {
+        return Err("an odd number of digits".to_owned());
+    }
+    (0..digits.len())
+        .step_by(2)
+        .map(|i| {
+            u8::from_str_radix(&digits[i..i + 2], 16).map_err(|_| "not hexadecimal".to_owned())
+        })
+        .collect()
+}
+
+/// The storage key of `System.Events`: the two pallet and item names' 128-bit xxHashes, joined.
+const EVENTS_KEY: &str = "0x26aa394eea5630e07c48ae0c9558cef780d41e5e16056765bc8461851072c9d7";
+
+/// The light client, started.
+pub struct LightNode {
+    client: Client<HostPlatform, ()>,
+    chain: ChainId,
+    responses: JsonRpcResponses<HostPlatform>,
+    next: u64,
+    /// The instant every call must be answered by, while a bounded read is under way.
+    until: Option<std::time::Instant>,
+}
+
+impl LightNode {
+    /// Starts the light client on the pinned specs. `saved` is the saved peer list and runtime hint (`state.rs`), or
+    /// empty; the client takes it as a start it can't verify, which is why only peers and the hint are ever saved.
+    pub fn start(
+        platform: HostPlatform,
+        relay_spec: &str,
+        kreivo_spec: &str,
+        saved: &str,
+    ) -> Result<Self, String> {
+        let mut client = Client::new(platform);
+        let relay = client
+            .add_chain(AddChainConfig {
+                user_data: (),
+                specification: relay_spec,
+                database_content: "",
+                potential_relay_chains: std::iter::empty(),
+                json_rpc: AddChainConfigJsonRpc::Disabled,
+                statement_protocol_config: None,
+            })
+            .map_err(|e| format!("the relay chain: {e}"))?;
+        let kreivo = client
+            .add_chain(AddChainConfig {
+                user_data: (),
+                specification: kreivo_spec,
+                database_content: saved,
+                potential_relay_chains: std::iter::once(relay.chain_id),
+                json_rpc: AddChainConfigJsonRpc::Enabled {
+                    max_pending_requests: NonZero::new(MAX_PENDING_REQUESTS)
+                        .expect("a non-zero limit"),
+                    max_subscriptions: MAX_SUBSCRIPTIONS,
+                },
+                statement_protocol_config: None,
+            })
+            .map_err(|e| format!("kreivo: {e}"))?;
+        Ok(Self {
+            client,
+            chain: kreivo.chain_id,
+            responses: kreivo
+                .json_rpc_responses
+                .ok_or("the client gave no JSON-RPC responses")?,
+            next: 0,
+            until: None,
+        })
+    }
+
+    /// Asks one question and waits for its answer, up to [`CALL_TIMEOUT`].
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.call_within(method, params, CALL_TIMEOUT)
+    }
+
+    /// [`call`](Self::call) with its own bound.
+    fn call_within(
+        &mut self,
+        method: &str,
+        params: Value,
+        limit: Duration,
+    ) -> Result<Value, String> {
+        // Inside a bounded read no call waits past the bound, and none starts after it.
+        let limit = match self.until {
+            Some(until) => {
+                let left = until.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    return Err(format!("{method}: out of time"));
+                }
+                limit.min(left)
+            }
+            None => limit,
+        };
+        self.next += 1;
+        let id = self.next;
+        self.client
+            .json_rpc_request(request(id, method, params), self.chain)
+            .map_err(|e| format!("{method}: {e}"))?;
+        let responses = &mut self.responses;
+        smol::block_on(async {
+            let wait = async {
+                while let Some(text) = responses.next().await {
+                    if let Some(answered) = answer(&text, id) {
+                        return answered;
+                    }
+                }
+                Err("the client stopped answering".to_owned())
+            };
+            let timeout = async {
+                smol::Timer::after(limit).await;
+                Err(format!("{method}: no answer in time"))
+            };
+            smol::future::or(wait, timeout).await
+        })
+    }
+}
+
+impl Node for LightNode {
+    fn genesis_hash(&mut self) -> Result<String, String> {
+        let hash = self.call("chainSpec_v1_genesisHash", json!([]))?;
+        hash.as_str()
+            .map(str::to_ascii_lowercase)
+            .ok_or_else(|| "the genesis hash is not a string".to_owned())
+    }
+
+    fn metadata(&mut self) -> Result<Vec<u8>, String> {
+        // At the finalised block: the best block can still be dropped.
+        let head = self.call("chain_getFinalizedHead", json!([]))?;
+        let head = head
+            .as_str()
+            .ok_or("the finalised head is not a string")?
+            .to_owned();
+        let metadata = self.call("state_getMetadata", json!([head]))?;
+        from_hex(metadata.as_str().ok_or("the metadata is not a string")?)
+    }
+
+    fn bound(&mut self, until: Option<std::time::Instant>) {
+        self.until = until;
+    }
+
+    fn finalized_head(&mut self) -> Result<String, String> {
+        let head = self.call("chain_getFinalizedHead", json!([]))?;
+        head.as_str()
+            .map(str::to_ascii_lowercase)
+            .ok_or_else(|| "the finalised head is not a string".to_owned())
+    }
+
+    fn spec_version(&mut self, hash: &str) -> Result<u32, String> {
+        let version = self.call("state_getRuntimeVersion", json!([hash]))?;
+        version
+            .get("specVersion")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| "the runtime version has no spec version".to_owned())
+    }
+
+    fn block(&mut self, hash: &str) -> Result<Block, String> {
+        let block = self.call("chain_getBlock", json!([hash]))?;
+        let block = block
+            .get("block")
+            .ok_or_else(|| format!("the client has no block {hash}"))?;
+        let header = block.get("header").ok_or("a block without a header")?;
+        let parent = header
+            .get("parentHash")
+            .and_then(Value::as_str)
+            .ok_or("a header without a parent hash")?
+            .to_ascii_lowercase();
+        let number = header
+            .get("number")
+            .and_then(Value::as_str)
+            .and_then(|n| u64::from_str_radix(n.strip_prefix("0x")?, 16).ok())
+            .ok_or("a header without a number")?;
+        let extrinsics = block
+            .get("extrinsics")
+            .and_then(Value::as_array)
+            .ok_or("a block without extrinsics")?
+            .iter()
+            .map(|e| from_hex(e.as_str().ok_or("an extrinsic is not a string")?))
+            .collect::<Result<Vec<_>, _>>()?;
+        // `System.Events` at that block: null is an error, never an empty block, which would read as "no transfers".
+        let events = self.call("state_getStorage", json!([EVENTS_KEY, hash]))?;
+        let events = from_hex(
+            events
+                .as_str()
+                .ok_or_else(|| format!("the client has no events of block {hash}"))?,
+        )?;
+        Ok(Block {
+            number,
+            parent,
+            extrinsics,
+            events,
+        })
+    }
+
+    fn database(&mut self) -> Result<String, String> {
+        let database = self.call_within(
+            "chainHead_unstable_finalizedDatabase",
+            json!([MAX_DATABASE_BYTES]),
+            DATABASE_TIMEOUT,
+        )?;
+        database
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "the database is not a string".to_owned())
+    }
+}

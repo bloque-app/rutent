@@ -149,6 +149,123 @@ fn network_whose_reader_does_not_start_is_raised_once_in_its_spell_citing_its_li
     assert_eq!(core.reader_raises().len(), 2, "a new spell, raised again");
 }
 
+/// A network whose reader was down when Core checked it is listed by Core's schedule once the reader is up, with no
+/// restart and no new listing decision: the check is asked again on a tick, the network goes on the catalogue's public
+/// list, and the operator was told once, in the spell, when it did not start (`T-030-17`; `REQ-CAT-22`, `DEC-28`).
+// verifies: REQ-CAT-22, DEC-28
+#[test]
+fn reader_that_comes_up_after_core_checked_it_is_listed_on_a_tick_without_a_restart() {
+    let (mut core, _, _) = bank_only();
+    let bank = bank();
+    let host = core.reader_service().address();
+    let nowhere = TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("a port");
+    core.move_reader_host(nowhere);
+    assert_eq!(
+        core.readers().standing(&bank),
+        Standing::NotStarted(NotStarted::Unread(Unreadable::Unreachable))
+    );
+    assert!(!core.catalogue().nodes().is_started_network(&bank));
+    // LAUNCH-ALARMS (b): a reader that never passed its start-up check is in the signals as not started, so the
+    // alert fires for it without a question being asked.
+    assert_eq!(
+        core.readers()
+            .reader_signals()
+            .get(&bank)
+            .map(|s| s.started),
+        Some(false)
+    );
+    assert_eq!(core.reader_raises().len(), 1, "told once");
+    // The reader host is up at the address the setting names now; nothing moved, no listing decided.
+    core.reader_host_comes_up_at(host);
+    core.tick();
+    assert_eq!(core.readers().standing(&bank), Standing::Started);
+    assert!(core.catalogue().nodes().is_started_network(&bank));
+    assert!(!core.catalogue().nodes().is_withheld_network(&bank));
+    assert_ne!(
+        core.readers()
+            .reader_signals()
+            .get(&bank)
+            .map(|s| s.started),
+        Some(false),
+        "once it started it is no longer held back"
+    );
+    assert_eq!(core.reader_raises().len(), 1, "no second failure is raised");
+    // The log says it started, citing the listing the reader passed under (`T-030-17b`).
+    let started = core.reader_started_raises();
+    assert_eq!(started.len(), 1, "told once, when it started");
+    assert_eq!(started[0].0, bank);
+    assert_eq!(
+        started[0].1,
+        core.reader_raises()[0].2,
+        "it cites the listing the failure cited"
+    );
+    // A network that started is never asked again.
+    core.advance(10_000);
+    assert!(core.recheck_readers().is_empty());
+}
+
+/// A reader that never comes up keeps its network unlisted, and Core asks it with a wait that doubles from five
+/// seconds to fifteen minutes: one attempt in each wait, however often the schedule ticks, each attempt named, and the
+/// operator told once (`T-030-17`).
+// verifies: REQ-CAT-22, DEC-28
+#[test]
+fn reader_that_never_comes_up_is_asked_again_at_most_once_in_each_growing_wait_and_raised_once() {
+    let (mut core, _, _) = bank_only();
+    let bank = bank();
+    let nowhere = TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("a port");
+    core.move_reader_host(nowhere);
+    let attempt = |core: &mut Core| core.recheck_readers();
+    let first = attempt(&mut core);
+    assert_eq!(
+        first
+            .iter()
+            .map(|a| (a.network.as_str(), a.attempt, a.started))
+            .collect::<Vec<_>>(),
+        [(bank.as_str(), 1, false)]
+    );
+    assert!(first[0].why.is_some(), "why it did not pass is named");
+    // Ticks inside the wait ask nothing.
+    for _ in 0..5 {
+        core.tick();
+    }
+    assert!(
+        attempt(&mut core).is_empty(),
+        "inside the first wait of five seconds"
+    );
+    // Each wait doubles, to the cap of fifteen minutes.
+    let mut wait = 5u64;
+    for n in 2..=12u32 {
+        core.advance(wait - 1);
+        assert!(
+            attempt(&mut core).is_empty(),
+            "attempt {n} is not due {} s in",
+            wait - 1
+        );
+        core.advance(1);
+        let tried = attempt(&mut core);
+        assert_eq!(
+            tried
+                .iter()
+                .map(|a| (a.attempt, a.started))
+                .collect::<Vec<_>>(),
+            [(n, false)],
+            "attempt {n} at {wait} s"
+        );
+        wait = (wait * 2).min(900);
+    }
+    assert_eq!(wait, 900, "the wait stops growing at fifteen minutes");
+    assert!(!core.catalogue().nodes().is_started_network(&bank));
+    assert_eq!(
+        core.reader_raises().len(),
+        1,
+        "raised once however often it was asked"
+    );
+}
+
 // verifies: REQ-CAT-22, DEC-28
 #[test]
 fn network_whose_reader_is_unreachable_does_not_start_and_cannot_be_listed() {
@@ -410,12 +527,18 @@ fn reader_answer_not_signed_by_the_catalogued_reader_is_refused() {
         &Plan::everywhere(&listed, "unlisted-key"),
     );
     let (_, read) = readers.ask(&bank, Asked::NetworkRules(NoDetail {}));
-    assert_eq!(read, Read::Unreadable(Unreadable::NotSigned));
+    assert_eq!(
+        read,
+        Read::Unreadable(Unreadable::NotSigned),
+        "the reader host's own start (its stderr is in this run's output above)"
+    );
     // The deployment's own host signing so: Core's start-up check refuses it, and the network doesn't start.
     core.plant_readers(&Plan::everywhere(&listed, "unlisted-key"));
     assert_eq!(
         core.readers().standing(&bank),
-        Standing::NotStarted(NotStarted::Unread(Unreadable::NotSigned))
+        Standing::NotStarted(NotStarted::Unread(Unreadable::NotSigned)),
+        "{}",
+        reader_standings(&core)
     );
     core.plant_readers(&Plan::default());
     assert_eq!(core.readers().standing(&bank), Standing::Started);
@@ -457,7 +580,12 @@ fn unreadable_reader_settles_nothing_and_grades_nothing_down() {
     // The bank's reader answers its rules, so the route is taken and the withdrawal handed over, but can't stand behind
     // any movement: every movement it is asked of is unreadable.
     core.plant_readers(&Plan::everywhere(&listed, "unread-movements"));
-    assert_eq!(core.readers().standing(&bank()), Standing::Started);
+    assert_eq!(
+        core.readers().standing(&bank()),
+        Standing::Started,
+        "{}",
+        reader_standings(&core)
+    );
     let (order, _) = run(&mut core, within("req-1", &session, AMOUNT, RESERVE, OTHER));
     assert_ne!(after_ticks(&mut core, &order, 3), OrderState::Complete);
     let evidence = evidence_of(&core, &order);
@@ -497,7 +625,7 @@ fn final_deposit_to_a_network_whose_reader_is_unreadable_is_not_routed_to() {
     // Core's own grading says so too: a deposit to it can't close.
     core.plant_readers(&Plan::default());
     let (_, told) = quoted_or_not(&mut core, within("req-2", &session, AMOUNT, RESERVE, OTHER));
-    assert!(is_quoted(&told), "{told:?}");
+    assert!(is_quoted(&told), "{told:?}; {}", reader_standings(&core));
 }
 
 // verifies: REQ-ORD-39
@@ -513,7 +641,7 @@ fn one_grading_reads_each_movement_once_from_its_reader() {
         for _ in 0..3 {
             pass.rules(&bank).expect("readable");
             pass.status(&bank, &movement).expect("readable");
-            pass.movement(&bank, &id("a-transaction"))
+            pass.movement(&bank, &askable("a-transaction"))
                 .expect("readable");
         }
     }
@@ -694,6 +822,15 @@ fn reader_that_hangs_is_unreadable_once_its_host_gives_it_up_and_its_segment_wai
         matches!(&read, Err(Unreadable::Reader(why)) if why.as_str() == "reader_hung"),
         "the host answers for the reader it gave up: {read:?}"
     );
+    // LAUNCH-ALARMS (b): Core remembers the last question's outcome for the network, for the host's metrics.
+    assert_eq!(
+        core.readers().reader_signals().get(bank.as_str()),
+        Some(&rutent_core_orch::closing::readers::ReaderSignal {
+            started: true,
+            streak: 1
+        }),
+        "the last question to a reader that hung was unreadable: a streak of one"
+    );
     assert!(
         waited < rutent_core_orch::closing::readers::ANSWER_WINDOW,
         "within Core's own bound: {waited:?}"
@@ -798,7 +935,7 @@ fn leaf_handed_as_the_ca_or_listed_by_its_digest_fails_closed() {
     let leaf = TestCa::new().issue(HOST_NAME, ExtendedKeyUsagePurpose::ServerAuth);
     assert_eq!(
         rutent_core_orch::closing::readers::ReaderTls::new(
-            leaf.chain_pem.as_bytes(),
+            leaf.leaf_pem.as_bytes(),
             readers.core_chain_pem.as_bytes(),
             readers.core_key_pem.as_bytes(),
         )
@@ -854,7 +991,8 @@ fn reader_whose_rules_differ_from_its_listing_does_not_start() {
         let movement = MovementId::new("any-movement").expect("an id");
         assert_eq!(pass.status(&bank, &movement), Err(Unreadable::NotStarted));
         assert_eq!(
-            pass.movement(&bank, &id("any-transaction")).map(|_| ()),
+            pass.movement(&bank, &askable("any-transaction"))
+                .map(|_| ()),
             Err(Unreadable::NotStarted)
         );
         assert_eq!(pass.rules(&bank), Err(Unreadable::NotStarted));
@@ -892,4 +1030,145 @@ fn reader_whose_rules_differ_from_its_listing_does_not_start() {
     );
     adapter.list(&listed[0]);
     assert_eq!(adapter.check_at(&bank, &SystemClock), Standing::Started);
+}
+
+/// A segment's question a reader can match by (`T-031-09`): a reported transaction and the address it reached.
+fn askable(transaction: &str) -> rutent_core_orch::closing::Matching {
+    rutent_core_orch::closing::Matching {
+        transaction: rutent_contracts::router_api::Id::new(transaction).expect("an id"),
+        asset: rutent_contracts::router_api::Id::new("USDC").expect("an id"),
+        amount: rutent_contracts::router_api::Amount::new("1000".to_owned()).expect("an amount"),
+        to: rutent_contracts::router_api::Id::new("acct-9"),
+        from: None,
+        reported: Some(rutent_contracts::provider_role::PublicTransaction {
+            hash: rutent_conformance::sim::public_hash(transaction),
+            log_position: None,
+        }),
+    }
+}
+
+/// The log's say-so comes before the listing: where the log can't take the raise that the reader started, the network
+/// stays off the catalogue's public list, and the next tick says it again; the network is listed once the log has it,
+/// and told once (`T-030-17b`; `REQ-CAT-22`, `DEC-28`).
+// verifies: REQ-CAT-22, DEC-28
+#[test]
+fn network_whose_started_raise_the_log_cannot_take_stays_unlisted_until_it_can() {
+    let (mut core, _, _) = bank_only();
+    let bank = bank();
+    let host = core.reader_service().address();
+    let nowhere = TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("a port");
+    core.move_reader_host(nowhere);
+    assert!(!core.catalogue().nodes().is_started_network(&bank));
+    core.reader_host_comes_up_at(host);
+    // The log turns away every try of the next raise.
+    core.refuse_log_appends("raise", rutent_core_orch::segments::APPEND_TRIES);
+    let tried = core.recheck_readers();
+    assert_eq!(tried.len(), 1);
+    assert!(
+        !core.catalogue().nodes().is_started_network(&bank),
+        "not listed while the log does not say it started"
+    );
+    assert!(core.reader_started_raises().is_empty());
+    // Asked again after its wait, the reader is checked once more, the log takes the raise, and the network is listed;
+    // inside the wait nothing is asked.
+    core.tick();
+    assert!(
+        !core.catalogue().nodes().is_started_network(&bank),
+        "inside the wait"
+    );
+    core.advance(5);
+    core.tick();
+    assert!(core.catalogue().nodes().is_started_network(&bank));
+    assert_eq!(core.reader_started_raises().len(), 1, "told once");
+    core.advance(10_000);
+    assert!(core.recheck_readers().is_empty());
+    assert_eq!(core.reader_started_raises().len(), 1);
+}
+
+/// Deciding the listing again, once the reader passes, tells the log it started, as the re-check does (the review of #512,
+/// M1): the runbook's "decide the listing again" step, which used to leave the log's last word at "did not start" while the
+/// network was served.
+// verifies: REQ-CAT-22, DEC-28
+#[test]
+fn deciding_the_listing_again_once_its_reader_passes_tells_the_log_it_started() {
+    let (mut core, _, listed) = bank_only();
+    let bank = bank();
+    let host = core.reader_service().address();
+    core.delist_public_network(&id(&bank))
+        .expect("delisted: no order uses it");
+    let nowhere = TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("a port");
+    core.move_reader_host(nowhere);
+    core.list_public_network(listed[0].clone(), "list-bank-while-down")
+        .expect("the listing is carried out");
+    assert!(!core.catalogue().nodes().is_started_network(&bank));
+    assert!(core.reader_started_raises().is_empty());
+    assert!(
+        matches!(core.reader_raises().last(), Some((n, ReaderNotStarted::Unreachable, _)) if *n == bank),
+        "the log's word is that it did not start"
+    );
+    // The reader is fixed, and the operator decides the listing again.
+    core.reader_host_comes_up_at(host);
+    core.list_public_network(listed[0].clone(), "list-bank-again")
+        .expect("the listing is carried out");
+    assert!(
+        core.catalogue().nodes().is_started_network(&bank),
+        "the network is served"
+    );
+    assert_eq!(
+        core.reader_started_raises().len(),
+        1,
+        "and the log says its reader started"
+    );
+    // Said once: deciding it a third time tells nothing more.
+    core.list_public_network(listed[0].clone(), "list-bank-a-third-time")
+        .expect("the listing is carried out");
+    assert_eq!(core.reader_started_raises().len(), 1);
+}
+
+/// The start-up check says it too: a Core reopened on a log whose last raise about a network says its reader did not
+/// start, the reader now passing, records that it started, citing the listing, and lists the network (`T-030-17b`).
+// verifies: REQ-CAT-22, DEC-28
+#[test]
+fn reopened_core_records_that_a_reader_which_failed_before_it_started_now_passes() {
+    let (mut core, _, _) = bank_only();
+    let bank = bank();
+    let nowhere = TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("a port");
+    core.move_reader_host(nowhere);
+    assert_eq!(core.reader_raises().len(), 1, "told it did not start");
+    assert!(core.reader_started_raises().is_empty());
+    let core = rutent_scenarios::harness::Scenario::new("execution", "AC-1", given(&[RESERVE]))
+        .reopen(core, 1, &mut rutent_scenarios::assembly::machine::Reference);
+    assert_eq!(core.readers().standing(&bank), Standing::Started);
+    assert!(core.catalogue().nodes().is_started_network(&bank));
+    let started = core.reader_started_raises();
+    assert_eq!(started.len(), 1, "told once, when it started");
+    assert_eq!(started[0].0, bank);
+    assert_eq!(
+        started[0].1,
+        core.reader_raises()[0].2,
+        "citing its listing"
+    );
+}
+
+/// The test CA is the same in every process (`T-030-23`): the reader host runs in a process of its own and is started
+/// again under a plan, each process making the CA anew, while Core keeps the client certificate the first one issued; so
+/// the intermediate the host lists, and the root, must be the same each time, and a leaf of one process is taken by the
+/// other.
+// verifies: DEC-28
+#[test]
+fn test_ca_and_its_intermediate_are_the_same_in_every_process() {
+    let (first, second) = (TestCa::new(), TestCa::new());
+    assert_eq!(first.der(), second.der(), "the root");
+    assert_eq!(first.intermediates(), second.intermediates());
+    assert_ne!(
+        first.intermediates(),
+        TestCa::other().intermediates(),
+        "another CA's intermediate is another"
+    );
 }

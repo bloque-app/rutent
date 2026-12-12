@@ -65,6 +65,8 @@
         "destinations",
         "secrets",
         "calls",
+        "sensitive_response_headers",
+        "state",
         "statement_key"
       ],
       "properties": {
@@ -96,6 +98,19 @@
           "items": {
             "$ref": "#/$defs/call"
           }
+        },
+        "sensitive_response_headers": {
+          "description": "Response header names, in lower case, that are credentials of this module's own, beyond the ones every response drops (set-cookie, authorization and every proxy-* header). The platform strips them before the module sees an answer (T-031-11). Empty if none.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+            "maxLength": 64
+          }
+        },
+        "state": {
+          "$ref": "#/$defs/state_bounds"
         },
         "statement_key": {
           "description": "The public half of the provider's statement-signing key: the one key, of the keys the provider's advertisement publishes, that the outside part signs the sandboxed part's results with (DEC-4, T-003-01). At signing time the outside part resolves the private half through the credential proxy by the deployment's name, the deployment {name, operator_key} its enveloped advertisement names, and signs the RFC 8785 (JCS) canonical JSON of the whole provider-role envelope with only the top-level signature.value removed. The module never holds the key. A signed result belongs to the advertisement's deployment and its signature.key equals this key; this key is one of the advertisement's keys and is never the deployment's operator_key. It is not one of the declared secrets, which are the provider's other credentials, such as an on-chain chain.signing_key.",
@@ -144,7 +159,8 @@
         "scheme",
         "host",
         "port",
-        "addresses"
+        "addresses",
+        "response_cap_bytes"
       ],
       "properties": {
         "name": {
@@ -174,6 +190,12 @@
               }
             }
           ]
+        },
+        "response_cap_bytes": {
+          "description": "The most bytes of a response body the platform hands the module from this endpoint (T-031-11). Declared for each endpoint and never defaulted: a destination without one is not admitted. A response past it is not handed over: the call is refused as response_too_large and its record says so.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
         }
       }
     },
@@ -198,6 +220,28 @@
           "items": {
             "$ref": "#/$defs/operation_kind"
           }
+        }
+      }
+    },
+    "state_bounds": {
+      "description": "What the module may keep as its own state (T-031-11): past either bound a write is refused and recorded. Zero keys and zero bytes declare a module that writes none.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_keys",
+        "max_bytes"
+      ],
+      "properties": {
+        "max_keys": {
+          "description": "The most keys it may hold.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "max_bytes": {
+          "description": "The most bytes it may hold in all, keys and values together.",
+          "type": "integer",
+          "minimum": 0
         }
       }
     }

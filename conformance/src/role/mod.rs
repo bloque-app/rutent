@@ -163,6 +163,13 @@ pub trait RoleHarness: RoleProvider {
         false
     }
 
+    /// Forgets `session`, which [`RoleHarness::open_session`] told it of: it answers in it no more. False where the
+    /// provider holds no sessions.
+    fn close_session(&mut self, session: &str) -> bool {
+        let _ = session;
+        false
+    }
+
     /// Makes the provider's next real operation end with outcome unknown.
     fn force_outcome_unknown(&mut self) -> bool {
         false
@@ -340,6 +347,12 @@ pub enum Check {
     /// A success or failure carries evidence at least as strong as the grade the provider declares
     /// (`REQ-ORD-39`).
     EvidenceAtDeclaredGrade,
+    /// A success that moves value on a public network, a deposit to its destination, a transfer to a node, a withdrawal
+    /// from its origin or a reversal back to it, names the on-chain transaction there (provider-role 5.0.0's `public_transaction`; `T-031-09`, `DEC-13`), unless the
+    /// node it reaches is one its advertisement declares private. Without it no reader can single out the segment's
+    /// movement at a holding wallet every order shares, so the provider fails certification before admission rather
+    /// than leaving its segments waiting in production.
+    PublicTransactionNamed,
     /// A balance check, or a withdrawal dry run, which reveals the same, is answered only in the holder's
     /// session; a balance check is answered yes or no, or refused, and changes nothing (`INV-9`, `REQ-CAT-3`,
     /// `REQ-CAT-4`).

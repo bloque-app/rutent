@@ -2600,6 +2600,7 @@ impl Modules for Watched<'_> {
                     transaction: String::new(),
                     key: "book".into(),
                     found: true,
+                    refused: None,
                 });
         }
         self.drained.push(events.clone());

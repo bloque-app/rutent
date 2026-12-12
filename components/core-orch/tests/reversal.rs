@@ -72,7 +72,7 @@ impl rutent_core_orch::closing::PublicRecords for NoRecords {
     fn movement(
         &self,
         _: &str,
-        _: &Id,
+        _: &rutent_core_orch::closing::Matching,
     ) -> Result<Option<rutent_core_orch::closing::Moved>, rutent_core_orch::closing::Unreadable>
     {
         Ok(None)
@@ -240,6 +240,9 @@ struct KeptLog {
     misreceipting: bool,
     /// Where set, the log records as the audit log does (`World::attributing`).
     attribution: Option<Attributing>,
+    /// While set, the log holds each verified entry orchestration appends to core-internal's `admit_entry` over what
+    /// it holds, as the audit log does, and answers an equal entry it holds with its receipt (`T-020-69`).
+    admitting: bool,
 }
 
 /// What the log reads to attribute a statement, as `core-audit`'s log does (`AuditLog::append_through`): the evidence
@@ -288,6 +291,28 @@ impl Log for KeptLog {
             return Err(AppendFailure::Refused(
                 rutent_contracts::core_internal::Violation("the log refuses it"),
             ));
+        }
+        if self.admitting && matches!(entry.entry(), Entry::Verified(_)) {
+            let history: Vec<(Receipt, Entry)> = self
+                .entries
+                .borrow()
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (receipt_of(i, e), e.clone()))
+                .collect();
+            if let Some((receipt, _)) = history.iter().find(|(_, e)| e == entry.entry()) {
+                return Ok(receipt.clone());
+            }
+            admit_entry(
+                &history,
+                entry.entry(),
+                Through::General,
+                &DeploymentOperator {
+                    maker: operator().acts,
+                    party: operator().party,
+                },
+            )
+            .map_err(AppendFailure::Refused)?;
         }
         if self.misreceipting {
             let at = self.entries.borrow().len();
@@ -2638,6 +2663,49 @@ fn order_ends_without_completing_only_before_its_first_segment_settles() {
     ));
     assert!(only_decided(&world, appended), "nothing is recorded");
     assert_eq!(world.followed().state, OrderState::FirstSegmentSettled);
+}
+
+/// R-STALE-END on Core's side (`T-020-69`): the log ties an end to its permit by position, so an end Core kept while
+/// the log was down, resting on its first call's permit, is refused once the next call's own decision follows that
+/// permit. Core appends it first, as built, then builds the end again on the new permit: one call ends the order, on
+/// the latest decision, and the log the world keeps admits every entry.
+// verifies: REQ-ORD-12, REQ-AUZ-1
+#[test]
+fn end_kept_while_the_log_was_down_is_recorded_on_its_new_decision() {
+    let order = id(ORDER);
+    let mut world = World::over(Platform::settling());
+    world.log.admitting = true;
+    let mark = world.log.len();
+    world.log.down = true;
+    assert_eq!(
+        world.end(&order, &customer()),
+        Err(ReversalError::Append(AppendFailure::Unavailable))
+    );
+    world.log.down = false;
+    world.end(&order, &customer()).unwrap();
+    assert_eq!(world.followed().state, OrderState::EndedWithoutCompleting);
+    let whats = world.whats_from(mark);
+    let permits: Vec<&str> = whats
+        .iter()
+        .filter_map(|w| match w {
+            What::Decide { request, .. } if matches!(request.action, Action::EndOrder { .. }) => {
+                Some(request.request.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    let ends: Vec<&str> = whats
+        .iter()
+        .filter_map(|w| match w {
+            What::Input { input } if matches!(input.observed, stm::Observed::EndRequested {}) => {
+                Some(input.record_id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(permits.len(), 2, "each call asked policy");
+    assert_eq!(ends, [permits[1]], "one end, on the second call's permit");
+    assert_eq!(world.admitted_from(mark), Ok(world.log.len() - mark));
 }
 
 /// A complete order's withdrawal proven undone by its origin reserve, its own segment's reserve, labelled its word:

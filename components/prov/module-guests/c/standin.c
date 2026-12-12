@@ -155,6 +155,9 @@ static bool load(program *p) {
                 *s = mk(SECRET, eq(W[1], "sandboxed"), W[2], W[3], 0, 0, 0);
             } else if (count == 3 && eq(W[0], "state")) {
                 *s = mk(STATE, eq(W[1], "sandboxed"), W[2], 0, 0, 0, 0);
+            } else if (count == 2 && eq(W[0], "state")) {
+                /* A `state` line with no key reads the empty key, which the platform refuses. */
+                *s = mk(STATE, eq(W[1], "sandboxed"), "", 0, 0, 0, 0);
             } else if (count == 5 && eq(W[0], "call")) {
                 *s = mk(CALL, false, W[1], W[2], W[3], W[4], to_long(W[4]));
             } else if (count == 5 && eq(W[0], "tell")) {
@@ -584,10 +587,11 @@ void exports_outside_perform(outside_string_t *outside_request, outside_string_t
                 rutent_binding_egress_request_t request = plain_request("POST", "/", &carried);
                 rutent_binding_egress_scheme_t scheme =
                     eq(s->b, "wss") ? RUTENT_BINDING_EGRESS_SCHEME_WSS : RUTENT_BINDING_EGRESS_SCHEME_HTTPS;
-                rutent_binding_egress_outcome_t outcome = rutent_binding_egress_call(&o, scheme, &host, (uint16_t)s->n, &request);
+                rutent_binding_egress_response_t response;
+                rutent_binding_egress_outcome_t outcome;
+                bool answered = rutent_binding_egress_call(&o, scheme, &host, (uint16_t)s->n, &request, &response, &outcome);
                 if (s->told) {
-                    const char *told = outcome == RUTENT_BINDING_EGRESS_OUTCOME_COMPLETED ? "completed"
-                                       : outcome == RUTENT_BINDING_EGRESS_OUTCOME_FAILED  ? "failed"
+                    const char *told = answered ? (response.status >= 200 && response.status < 300 ? "completed" : "failed")
                                        : outcome == RUTENT_BINDING_EGRESS_OUTCOME_UNKNOWN ? "unknown"
                                                                                           : "refused";
                     put_string(&obtained, told, strlen(told));
@@ -598,7 +602,27 @@ void exports_outside_perform(outside_string_t *outside_request, outside_string_t
                 outside_string_t host = str_of(s->b);
                 rutent_binding_egress_request_t request = plain_request(s->c, s->f, &carried);
                 read_headers(&request, s->e);
-                rutent_binding_egress_call(&o, RUTENT_BINDING_EGRESS_SCHEME_HTTPS, &host, (uint16_t)s->n, &request);
+                rutent_binding_egress_response_t response;
+                rutent_binding_egress_outcome_t outcome;
+                if (rutent_binding_egress_call(&o, RUTENT_BINDING_EGRESS_SCHEME_HTTPS, &host, (uint16_t)s->n, &request, &response, &outcome)) {
+                    /* What the destination answered, told as `answer <status> <header names> <body>`. */
+                    text line = {0};
+                    puts_(&line, "answer ");
+                    put_number(&line, (long)response.status);
+                    puts_(&line, " ");
+                    if (response.headers.len == 0) {
+                        puts_(&line, "-");
+                    }
+                    for (size_t k = 0; k < response.headers.len; k++) {
+                        if (k > 0) {
+                            puts_(&line, ",");
+                        }
+                        put(&line, (const char *)response.headers.ptr[k].name.ptr, response.headers.ptr[k].name.len);
+                    }
+                    puts_(&line, " ");
+                    put(&line, (const char *)response.body.ptr, response.body.len);
+                    put_string(&obtained, line.p, line.len);
+                }
                 break;
             }
             case REASON: {
@@ -624,7 +648,9 @@ void exports_outside_perform(outside_string_t *outside_request, outside_string_t
                 rutent_binding_egress_request_t request = plain_request("POST", "/", &carried);
                 rutent_binding_egress_scheme_t scheme =
                     eq(s->c, "wss") ? RUTENT_BINDING_EGRESS_SCHEME_WSS : RUTENT_BINDING_EGRESS_SCHEME_HTTPS;
-                rutent_binding_egress_call(&claimed, scheme, &host, (uint16_t)s->n, &request);
+                rutent_binding_egress_response_t response;
+                rutent_binding_egress_outcome_t outcome;
+                rutent_binding_egress_call(&claimed, scheme, &host, (uint16_t)s->n, &request, &response, &outcome);
                 break;
             }
             case MODULE: {

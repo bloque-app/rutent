@@ -1,0 +1,84 @@
+name: m4-audit
+
+# B-M-CI-3 (T-034-01 pass 1): m4 has no branch protection, so this detects what protection would have refused. Every
+# first-parent commit of m4 since the audit's start must be a pull request's merge, of the head the pull request had,
+# with every check on that head green (.github/scripts/m4-audit.sh). A miss fails the run and opens an issue labelled
+# `m4-audit`, one per commit, which the review agent's m4 watch relays. main stays protected: the release pull
+# request is the hard gate.
+#
+# A `schedule` trigger runs only from the default branch's copy of the file, so the hourly run starts when this file
+# reaches main, at the release. Until then the push trigger is what runs it, on every push to m4.
+
+on:
+  push:
+    branches:
+      - m4
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+# One audit at a time: a second would open the same issues.
+concurrency:
+  group: m4-audit
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # The audited window starts here: the commits before it are the build-up of m4 that this check postdates.
+  AUDIT_SINCE: "2026-12-08T00:00:00Z"
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: m4
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The audit catches what it should (self-test on a throwaway repository)
+        run: .github/scripts/m4-audit-selftest.sh
+
+      - name: Every first-parent commit of m4 is a green pull request's merge
+        id: audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FINDINGS: ${{ runner.temp }}/m4-audit-findings.txt
+          AUDIT_TIP: HEAD
+        run: .github/scripts/m4-audit.sh
+
+      # Only when the audit found something: one issue per commit, none if its issue is already open.
+      - name: Open an issue for each finding
+        if: failure() && steps.audit.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FINDINGS: ${{ runner.temp }}/m4-audit-findings.txt
+        run: |
+          gh label create m4-audit --description "an m4 commit the audit could not match to a green pull request" \
+            --color B60205 2>/dev/null || true
+          while read -r sha why; do
+            [ -n "$sha" ] || continue
+            title="m4-audit: ${sha:0:8} ${why:0:80}"
+            if gh issue list --label m4-audit --state open --limit 200 --json title --jq '.[].title' \
+                | grep -qF "m4-audit: ${sha:0:8} "; then
+              echo "an issue for $sha is already open"
+              continue
+            fi
+            gh issue create --label m4-audit --title "$title" --body "Commit \`$sha\` on m4 $why.
+
+          Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+
+          If it was looked at and is acceptable, the owner adds \`$sha <reason>\` to \`.github/m4-audit-accepted.txt\`.
+          Otherwise it is fixed on m4 and this issue is closed."
+          done < "$FINDINGS"

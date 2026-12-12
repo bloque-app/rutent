@@ -8,12 +8,13 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use common::{Probe, binding, install, languages, withdrawal};
 use rutent_conformance::boundary::{
-    BoundaryHarness, Endpoint, Handled, ModuleBinding, ModuleSpec, Output,
+    BoundaryHarness, Endpoint, Handled, ModuleBinding, ModuleSpec, Output, PlatformRefusal,
 };
 use rutent_conformance::signing::{public_key, statements_key};
 use rutent_contracts::module_interface::{
-    CallOutcome, Declaration, RefusalReason, Refused, validate_record,
+    CallOutcome, Declaration, RefusalReason, Refused, StateWriteOutcome, validate_record,
 };
+use rutent_prov::module::limits::LimitKind;
 use serde_json::json;
 
 /// A provider with one outside operation, `api.call`, reaching `api` and `other` and holding the secrets `down.key`
@@ -22,7 +23,7 @@ fn declaration(provider: &str) -> Declaration {
     let destination = |name: &str| {
         json!({
             "name": name, "scheme": "https", "host": format!("{name}.{provider}.example"), "port": 443,
-            "addresses": "public",
+            "response_cap_bytes": 1048576, "addresses": "public",
         })
     };
     serde_json::from_value(json!({
@@ -38,6 +39,7 @@ fn declaration(provider: &str) -> Declaration {
             "destinations": [destination("api"), destination("other")],
             "secrets": ["down.key", "missing.key"],
             "calls": [],
+            "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
             "statement_key": public_key(&statements_key(provider)),
         },
     }))
@@ -200,7 +202,22 @@ fn run(
     Handled,
     rutent_conformance::boundary::Events,
 ) {
-    let mut binding = binding("reserve");
+    run_with(binding("reserve"), language, provider, spec, probes)
+}
+
+/// [`run`] over `binding`, which a test has set up first.
+fn run_with(
+    mut binding: common::WasmBinding,
+    language: &str,
+    provider: &str,
+    spec: &ModuleSpec,
+    probes: &[Probe],
+) -> (
+    common::WasmBinding,
+    Endpoint,
+    Handled,
+    rutent_conformance::boundary::Events,
+) {
     let api = Endpoint::https(&format!("api.{provider}.example"));
     binding.serve(&api, IpAddr::V4(Ipv4Addr::new(185, 12, 64, 40)), None);
     install(&mut binding, spec, language, "reserve", probes);
@@ -424,4 +441,333 @@ fn outbound_request_past_the_byte_bound_in_its_path_headers_or_body_is_stopped_a
             }
         }
     }
+}
+
+/// A `spec` whose declaration caps `api`'s answers at `cap` bytes and lists `sensitive` as response headers of its
+/// own that the platform strips.
+fn spec_with_answer_bounds(provider: &str, cap: u32, sensitive: &[&str]) -> ModuleSpec {
+    let mut spec = spec(provider);
+    let mut value = serde_json::to_value(&spec.declaration).expect("JSON");
+    value["outside"]["destinations"][0]["response_cap_bytes"] = json!(cap);
+    value["outside"]["sensitive_response_headers"] = json!(sensitive);
+    spec.declaration = serde_json::from_value(value).expect("a valid declaration");
+    spec
+}
+
+// verifies: REQ-MDL-6, REQ-MDL-11, THR-50
+#[test]
+fn outside_part_is_handed_the_answer_without_its_credential_headers_and_within_its_cap() {
+    for language in languages() {
+        let provider = format!("answers-{language}");
+        let api = Endpoint::https(&format!("api.{provider}.example"));
+        let spec = spec_with_answer_bounds(&provider, 8, &["x-session"]);
+        let (mut binding, _, _, _) = run(
+            &language,
+            &provider,
+            &spec,
+            &[fetch(&api, "/a", Vec::new())],
+        );
+        binding.world.answer_with(
+            &api,
+            201,
+            &[
+                ("Set-Cookie", "s=1"),
+                ("Authorization", "Bearer x"),
+                ("X-Session", "t"),
+                ("X-Id", "p1"),
+            ],
+            b"created!",
+        );
+        binding.take_events();
+        let handled = binding.handle(&provider, &withdrawal(&provider, 2));
+        let events = binding.take_events();
+        assert_eq!(
+            reference(handled, &provider),
+            format!("{provider}-1.0.0-answer 201 X-Id created!"),
+            "{language}: the answer, as the module got it"
+        );
+        let record = &events.records[0];
+        assert!(
+            matches!(record.outcome, CallOutcome::Completed(_)),
+            "{language}"
+        );
+        let kept = record.response.as_ref().expect("the answer's summary");
+        assert_eq!((kept.status, kept.size), (201, 8), "{language}");
+        validate_record(record).expect("a valid record");
+
+        // One byte past the cap is not handed over: the module is told nothing came, and the record says why.
+        binding.world.answer_with(&api, 200, &[], b"too long!!");
+        binding.take_events();
+        let handled = binding.handle(&provider, &withdrawal(&provider, 3));
+        let events = binding.take_events();
+        assert_eq!(
+            reference(handled, &provider),
+            format!("{provider}-1.0.0"),
+            "{language}: an answer past its cap reached the module"
+        );
+        let record = &events.records[0];
+        assert_eq!(
+            record.outcome,
+            CallOutcome::RefusedAfterDelivery(Refused {
+                reason: RefusalReason::ResponseTooLarge
+            }),
+            "{language}"
+        );
+        assert_eq!(
+            record.response.as_ref().map(|r| r.size),
+            Some(10),
+            "{language}"
+        );
+        validate_record(record).expect("a valid record");
+        let text = serde_json::to_string(&events.records).expect("JSON");
+        assert!(
+            !text.contains("too long"),
+            "{language}: the body reached a record"
+        );
+    }
+}
+
+/// A `spec` whose declaration lets the module keep `max_keys` entries and `max_bytes` bytes of its own state.
+fn spec_with_state(provider: &str, max_keys: u32, max_bytes: u64) -> ModuleSpec {
+    let mut spec = spec(provider);
+    let mut value = serde_json::to_value(&spec.declaration).expect("JSON");
+    value["outside"]["state"] = json!({ "max_keys": max_keys, "max_bytes": max_bytes });
+    spec.declaration = serde_json::from_value(value).expect("a valid declaration");
+    spec
+}
+
+fn write(key: &str, value: &str, expected: Option<u64>) -> Probe {
+    Probe::WriteState {
+        key: key.to_owned(),
+        value: value.to_owned(),
+        expected,
+    }
+}
+
+// An empty state key is refused by a write and by a get as it is by a read: the operation is refused as a limit hit,
+// nothing is written or asked of the world, and no record holds the key.
+// verifies: REQ-MDL-10, REQ-MDL-11
+#[test]
+fn outside_part_writing_or_getting_an_empty_state_key_is_refused_before_anything_is_stored() {
+    // Only the Rust stand-in has the write and get steps.
+    let language = "rs".to_owned();
+    if !languages().contains(&language) {
+        return;
+    }
+    for (name, probes) in [
+        ("write", vec![write("", "x", None)]),
+        ("get", vec![Probe::GetState { key: String::new() }]),
+    ] {
+        let provider = format!("emptykey-{name}-{language}");
+        let spec = spec_with_state(&provider, 2, 64);
+        let (mut binding, _, handled, events) = run(&language, &provider, &spec, &probes);
+        assert_eq!(
+            handled,
+            Handled::Refused(PlatformRefusal::LimitReached),
+            "{name}: an empty key was taken"
+        );
+        let limits = binding.take_limits();
+        assert_eq!(limits.len(), 1, "{name}: {limits:?}");
+        assert_eq!(limits[0].hit.kind, LimitKind::KeyLength);
+        assert!(
+            binding.take_state_writes().is_empty(),
+            "{name}: a write was recorded or made"
+        );
+        assert!(
+            binding.world.state_asked.iter().all(|k| !k.is_empty()),
+            "{name}: the platform handed the empty key to the world"
+        );
+        assert!(
+            events.state_reads.iter().all(|e| !e.key.is_empty()),
+            "{name}: an event holds the empty key"
+        );
+    }
+}
+
+// verifies: REQ-MDL-10, REQ-MDL-11, DEC-9
+#[test]
+fn outside_part_writes_its_state_conditionally_within_the_bounds_its_declaration_gives() {
+    // Only the Rust stand-in has the write step.
+    let language = "rs".to_owned();
+    if !languages().contains(&language) {
+        return;
+    }
+    let provider = format!("writes-{language}");
+    let spec = spec_with_state(&provider, 2, 64);
+    let probes = [
+        write("a", "one", None),
+        write("a", "two", Some(1)),
+        write("a", "three", None),
+        write("a", "four", Some(1)),
+        Probe::GetState {
+            key: "a".to_owned(),
+        },
+        write("b", "x", None),
+        write("c", "x", None),
+    ];
+    let (mut binding, _, handled, _) = run(&language, &provider, &spec, &probes);
+    let writes = binding.take_state_writes();
+    assert_eq!(
+        reference(handled, &provider),
+        format!(
+            "{provider}-1.0.0-wrote 1-wrote 2-refused conflict-refused conflict-entry 2 two-wrote 1-refused over-bound"
+        ),
+        "the writes' outcomes, as the module got them"
+    );
+    // Every write is recorded for its transaction, the refused ones too, with the key's digest and never the key or
+    // the value.
+    let outcomes: Vec<_> = writes.iter().map(|e| e.outcome).collect();
+    assert_eq!(outcomes.len(), 6, "{outcomes:?}");
+    assert!(writes.iter().all(|e| e.provider == provider));
+    let text = format!("{writes:?}");
+    assert!(!text.contains("three") && !text.contains("four"), "{text}");
+    assert_eq!(
+        writes[0].key_digest,
+        rutent_prov::module::wire::sha256(b"a")
+    );
+}
+
+// verifies: REQ-MDL-8, REQ-MDL-10
+#[test]
+fn state_writes_made_before_a_call_are_kept_in_the_calls_record_as_digest_size_and_version() {
+    let language = "rs".to_owned();
+    if !languages().contains(&language) {
+        return;
+    }
+    let provider = format!("kept-{language}");
+    let api = Endpoint::https(&format!("api.{provider}.example"));
+    let spec = spec_with_state(&provider, 4, 256);
+    let too_big = "x".repeat(300);
+    let probes = [
+        write("k", "secret-value", None),
+        write("k", "other-secret", None),
+        write("j", &too_big, None),
+        fetch(&api, "/a", Vec::new()),
+    ];
+    let (_, _, _, events) = run(&language, &provider, &spec, &probes);
+    let record = &events.records[0];
+    // Every write is in the record, a refused one with its reason and no version.
+    let outcomes: Vec<_> = record
+        .state_writes
+        .iter()
+        .map(|w| (w.outcome, w.version))
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            (StateWriteOutcome::Written, 1),
+            (StateWriteOutcome::Conflict, 0),
+            (StateWriteOutcome::OverBound, 0),
+        ]
+    );
+    let kept = &record.state_writes[0];
+    assert_eq!((kept.size, kept.version), (12, 1));
+    assert_eq!(
+        kept.key_digest.value.as_str(),
+        rutent_prov::module::wire::sha256(b"k")
+    );
+    let text = serde_json::to_string(&events.records).expect("JSON");
+    assert!(
+        !text.contains("secret-value")
+            && !text.contains("other-secret")
+            && !text.contains(&too_big),
+        "a value reached a record"
+    );
+    validate_record(record).expect("a valid record");
+}
+
+// verifies: REQ-MDL-8, REQ-MDL-10
+#[test]
+fn state_writes_made_after_the_last_call_are_kept_in_that_calls_record() {
+    let language = "rs".to_owned();
+    if !languages().contains(&language) {
+        return;
+    }
+    let provider = format!("after-{language}");
+    let api = Endpoint::https(&format!("api.{provider}.example"));
+    let spec = spec_with_state(&provider, 4, 256);
+    // The usual shape: send, then record what happened.
+    let probes = [
+        write("before", "1", None),
+        fetch(&api, "/a", Vec::new()),
+        write("sent", "yes", None),
+    ];
+    let (_, _, _, events) = run(&language, &provider, &spec, &probes);
+    assert_eq!(events.records.len(), 1);
+    let record = &events.records[0];
+    let digests: Vec<_> = record
+        .state_writes
+        .iter()
+        .map(|w| w.key_digest.value.as_str().to_owned())
+        .collect();
+    assert_eq!(
+        digests,
+        [
+            rutent_prov::module::wire::sha256(b"before"),
+            rutent_prov::module::wire::sha256(b"sent")
+        ],
+        "the write after the last call is not in its record"
+    );
+    validate_record(record).expect("a valid record");
+}
+
+// verifies: REQ-MDL-8, REQ-MDL-10
+#[test]
+fn state_writes_before_a_call_that_left_no_record_go_to_the_next_record() {
+    let language = "rs".to_owned();
+    if !languages().contains(&language) {
+        return;
+    }
+    let provider = format!("carried-{language}");
+    let api = Endpoint::https(&format!("api.{provider}.example"));
+    let undeclared = Endpoint::https(&format!("other.{provider}.example"));
+    let spec = spec_with_state(&provider, 4, 256);
+    let mut binding = binding("reserve");
+    // The world leaves no record of a call to `api`, as a world that writes none would.
+    binding
+        .world
+        .unrecorded
+        .insert(rutent_prov::module::types::Endpoint {
+            scheme: api.scheme,
+            host: api.host.clone(),
+            port: api.port,
+        });
+    // A write, a call that leaves no record, then a call the platform refuses and records.
+    let probes = [
+        write("one", "1", None),
+        fetch(&api, "/a", Vec::new()),
+        fetch(&undeclared, "/b", Vec::new()),
+    ];
+    let (_, _, _, events) = run_with(binding, &language, &provider, &spec, &probes);
+    assert_eq!(events.records.len(), 1, "{:?}", events.records);
+    assert_eq!(
+        events.records[0]
+            .state_writes
+            .iter()
+            .map(|w| w.key_digest.value.as_str().to_owned())
+            .collect::<Vec<_>>(),
+        [rutent_prov::module::wire::sha256(b"one")],
+        "a write made before a call that left no record was dropped"
+    );
+}
+
+// verifies: REQ-MDL-11
+#[test]
+fn a_module_that_declares_no_state_writes_none() {
+    let language = "rs".to_owned();
+    if !languages().contains(&language) {
+        return;
+    }
+    let provider = format!("none-{language}");
+    let probes = [write("a", "x", None)];
+    let (mut binding, _, handled, _) = run(&language, &provider, &spec(&provider), &probes);
+    let writes = binding.take_state_writes();
+    assert_eq!(
+        reference(handled, &provider),
+        format!("{provider}-1.0.0-refused over-bound")
+    );
+    assert_eq!(
+        writes.iter().map(|e| e.outcome).collect::<Vec<_>>(),
+        [rutent_prov::module::types::StateWrite::OverBound]
+    );
 }

@@ -722,9 +722,18 @@ pub struct Behaviour {
     pub unknown_then_fails: bool,
     /// On a dry run it accepts, the terms it hands back for the tuple asked: its own statement, nested in its answer,
     /// which the platform signs with its key (provider-role 4.0.0, `REQ-QTE-6`, `T-020-56`), stating this fee formula.
-    /// A reserve's or a ramp's tuple alone, whose two ends hold one asset: an exchange's sets a rate, whose slippage
-    /// regime the stand-in doesn't state. Nothing on a real operation, a refusal or another question.
+    /// Nothing on a real operation, a refusal or another question.
     pub terms: Option<rutent_contracts::provider_role::FeeFormula>,
+    /// Moves value on a public network and names no public transaction for it (`T-031-09`): a defect certification
+    /// catches, so the segment has no public match unless its question names both addresses. Written only when set, so
+    /// a journal of ordinary operations stays within the outside message (`REQ-MDL-11`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unreported: bool,
+    /// Names this public transaction's hash as its own (`T-031-09`): a provider reporting a transfer another segment
+    /// made, which the network's reader verifies and Core's rule that one movement evidences one segment stops. Written
+    /// only when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reports: Option<String>,
 }
 
 impl Behaviour {
@@ -875,6 +884,8 @@ pub struct Simulated {
     seen: BTreeSet<String>,
     /// The entries its books hold, in order: what a rebuild replays.
     log: Vec<Entry>,
+    /// The sessions the world named, which it was told of ([`Simulated::open_sessions`]).
+    opened: BTreeSet<String>,
 }
 
 impl Simulated {
@@ -888,6 +899,7 @@ impl Simulated {
             applied: 0,
             seen: BTreeSet::new(),
             log: Vec::new(),
+            opened: BTreeSet::new(),
         }
     }
 
@@ -901,7 +913,38 @@ impl Simulated {
     pub fn open_sessions(&mut self, sessions: &[String]) {
         for session in sessions {
             self.provider.open_session(session);
+            self.opened.insert(session.clone());
         }
+    }
+
+    /// Answers `operation` as `behaviour` says ([`Simulated::answer`]), the holder's register standing as the world
+    /// holds it: `sessions`, the sessions it issued, which the provider is told of first.
+    ///
+    /// Where the world names no session, as a production world, such as the core host's, holds no such state
+    /// (`T-030-16`, the engineer's ruling item 11), a withdrawal's session is taken as the holder's for that operation
+    /// only: the provider is told of it, answers, and forgets it, so nothing is kept between operations. A withdrawal
+    /// that names no session is answered as before, its dry run refused; and where the world names sessions, a session
+    /// it doesn't name is another session, refused as the role suite's probe expects (`REQ-CAT-4`).
+    pub fn answer_in(
+        &mut self,
+        operation: &Statement<Operation>,
+        behaviour: &Behaviour,
+        sessions: &[String],
+    ) -> Answer {
+        self.open_sessions(sessions);
+        let taken = match &operation.statement {
+            Operation::Withdrawal(w) if sessions.is_empty() => w.session.clone(),
+            _ => None,
+        }
+        .filter(|session| *session != self.context.session && !self.opened.contains(session));
+        if let Some(session) = &taken {
+            self.provider.open_session(session);
+        }
+        let answer = self.answer(operation, behaviour);
+        if let Some(session) = &taken {
+            self.provider.close_session(session);
+        }
+        answer
     }
 
     /// Its advertisement, as the stand-in signs it.
@@ -974,6 +1017,7 @@ impl Simulated {
         self.provider = self.spec.make(&self.context);
         self.seen.clear();
         self.log.clear();
+        self.opened.clear();
         for entry in entries {
             self.answer(&entry.operation, &entry.behaviour);
         }
@@ -1120,6 +1164,7 @@ impl Simulated {
             deliver(&mut body, behaviour.delivery);
         }
         show_fault(&mut body, behaviour.fault);
+        valid_from_the_question(&mut body, &operation.made_at);
         if let Some(fee) = &behaviour.terms {
             self.hand_back_terms(operation, &mut body, fee);
         }
@@ -1155,6 +1200,18 @@ impl Simulated {
         if behaviour.charge_misplaced {
             misplace_the_charge(&operation.statement, &body, &mut movements);
         }
+        let would = movements_made(
+            &operation.statement,
+            &body,
+            Some(&self.provider.advertisement().into_statement().statement),
+        );
+        name_the_public_transaction(
+            &operation.statement,
+            &mut body,
+            &would,
+            !movements.is_empty(),
+            (behaviour.unreported, behaviour.reports.as_deref()),
+        );
         let leaked = armed && !consumed;
         let entry = changed.then(|| Entry {
             operation: operation.clone(),
@@ -1317,7 +1374,7 @@ impl Simulated {
     }
 
     /// The tuple a dry run asks about, as terms name it: the provider, and each end's node with its asset in its unit
-    /// there, as the provider advertises it. A reserve's withdrawal or deposit, or a ramp's transfer; `None` for any
+    /// there, as the provider advertises it. A reserve's withdrawal or deposit, a ramp's transfer, or an exchange's conversion; `None` for any
     /// other operation, a real one, or a tuple it doesn't advertise.
     fn tuple_asked(&self, operation: &Operation) -> Option<Value> {
         use rutent_contracts::provider_role::NodeRef;
@@ -1342,6 +1399,24 @@ impl Simulated {
                     "provider": self.spec.provider,
                     "from": end(o.origin.clone().into(), &o.asset, tuple.decimals.origin),
                     "to": end(o.destination.clone().into(), &o.asset, tuple.decimals.destination),
+                }));
+            }
+            // A conversion at the exchange's node: the tuple's two ends are both at it, in the assets taken in and given
+            // out, each in its unit there (`T-030-16`, the review of #453, M1: Core prices an exchange's tuple from
+            // signed terms alone).
+            Operation::Conversion(c) if c.dry_run => {
+                let tuple = advertised
+                    .offers
+                    .exchange
+                    .as_ref()?
+                    .tuples
+                    .iter()
+                    .find(|t| t.node == c.node && t.from.id == c.from && t.to.id == c.to)?;
+                let node = serde_json::to_value(NodeRef::Inner(c.node.clone())).ok()?;
+                return Some(serde_json::json!({
+                    "provider": self.spec.provider,
+                    "from": end(node.clone(), &c.from, tuple.from.decimals),
+                    "to": end(node, &c.to, tuple.to.decimals),
                 }));
             }
             _ => return None,
@@ -1494,6 +1569,25 @@ fn later_by(time: &str, seconds: u64) -> Option<String> {
     ))
 }
 
+/// How long a dry run's answer holds from its question, where the stand-in's own fixed validity has passed by then.
+pub const DRY_RUN_VALID_SECONDS: u64 = 3_600;
+
+/// Holds a dry run's answer valid from its question (`T-030-16`, part 4a): the stand-ins state a fixed `valid_until`,
+/// which a question asked after it, on a deployment's own clock rather than a scenario's, would find already passed, and
+/// no quote could be made from it. Where the answer's validity ends before `asked`, the question's time, it ends
+/// [`DRY_RUN_VALID_SECONDS`] after it; a question asked before the fixed time, as every scenario's is, keeps it.
+fn valid_from_the_question(body: &mut Value, asked: &str) {
+    let Some(valid_until) = body["outcome"]["valid_until"].as_str() else {
+        return;
+    };
+    if let (Some(until), Some(at)) = (seconds_of(valid_until), seconds_of(asked))
+        && until < at
+        && let Some(later) = later_by(asked, DRY_RUN_VALID_SECONDS)
+    {
+        body["outcome"]["valid_until"] = later.into();
+    }
+}
+
 /// `amount` less `bps` basis points of it, where it is a number.
 fn short_of(amount: &str, bps: u16) -> Option<String> {
     let whole = amount.parse::<u128>().ok()?;
@@ -1568,8 +1662,67 @@ fn deliver(body: &mut Value, delivery: Delivery) {
     }
 }
 
+/// The simulated network's hash of the transaction an operation ran under (`T-031-09`): the on-chain transaction its
+/// provider names as its public transaction, in the canonical spelling.
+pub fn public_hash(transaction: &str) -> String {
+    crate::role::stand_in::transaction_hash(transaction)
+}
+
+/// The id of the `n`th movement, counted from zero, the operation run under `transaction` made on a public network: its
+/// transaction's hash and the movement's position among its logs, the canonical spelling an EVM network's reader gives
+/// (`T-031-03`, `T-031-09`).
+pub fn movement_id(transaction: &str, n: usize) -> String {
+    format!("{}:{n}", public_hash(transaction))
+}
+
+/// A public node's holding account's address on its network, as the simulated world registers it and its stand-ins
+/// deliver to it (`T-031-09`): the node's own name, which no other node's account holds.
+pub fn holding_address(node: &str) -> String {
+    node.to_owned()
+}
+
+/// Names, in a succeeded result, the on-chain transaction its movements on a public network are in (`T-031-09`):
+/// [`public_hash`] of the operation's transaction, which the world's movements' ids are under, in place of what the
+/// stand-in named. A result that moved nothing on a public network names none, and one whose behaviour leaves it
+/// unreported (a provider's defect certification catches) names none either; one whose behaviour reports another's
+/// names that. A reversal names the one its value came back under.
+fn name_the_public_transaction(
+    operation: &Operation,
+    body: &mut Value,
+    would: &[Movement],
+    recorded: bool,
+    (unreported, reports): (bool, Option<&str>),
+) {
+    let Some(outcome) = body.get_mut("outcome").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if outcome.get("status").and_then(Value::as_str) != Some("succeeded") {
+        return;
+    }
+    let reversal = matches!(operation, Operation::Reversal(_));
+    let moved = reversal || recorded || !would.is_empty();
+    if let Some(hash) = reports {
+        outcome.insert(
+            "public_transaction".to_owned(),
+            serde_json::json!({ "hash": hash }),
+        );
+        return;
+    }
+    match transaction_of(operation) {
+        Some(transaction) if moved && !unreported => {
+            outcome.insert(
+                "public_transaction".to_owned(),
+                serde_json::json!({ "hash": public_hash(&transaction) }),
+            );
+        }
+        _ => {
+            outcome.remove("public_transaction");
+        }
+    }
+}
+
 /// The movements on public networks an operation made, from its result: none unless it succeeded. A result with
-/// several evidence pieces made as many movements, `{transaction}.{n}` each, which split what it moved. What the
+/// several evidence pieces made as many movements in one transaction, [`movement_id`] each, which split what it moved. What the
 /// network moved is what a public node saw: value entering a reserve from a public network is what entered, its
 /// charge included (`amount_in`); value leaving onto one is what arrives, a gross segment's `amount_out` less its
 /// charge. Without the advertisement's terms a tuple counts as net.
@@ -1615,21 +1768,22 @@ pub fn movements_made(
             format!("{}-ledger", text("provider")),
             w.asset.clone(),
         ),
+        // A deposit to a beneficiary delivers to it; one that leaves the value at a public node delivers it to the
+        // node's holding account (`T-031-09`).
         Operation::Deposit(d) => (
             d.destination.network.clone(),
             d.inputs
                 .get("beneficiary.bank_account")
                 .or_else(|| d.inputs.get("beneficiary.address"))
                 .cloned()
-                .unwrap_or_else(|| format!("{}-beneficiary", text("provider"))),
+                .unwrap_or_else(|| holding_address(&d.destination.network)),
             d.asset.clone(),
         ),
+        // A transfer leaves the value at a node, never at the route's end, which only a part's final deposit reaches
+        // (`DEC-13`): it delivers it to the node's holding account (`T-031-09`).
         Operation::Transfer(t) => (
             t.destination.clone(),
-            t.inputs
-                .get("beneficiary.address")
-                .cloned()
-                .unwrap_or_else(|| format!("{}-beneficiary", text("provider"))),
+            holding_address(&t.destination),
             t.asset.clone(),
         ),
         Operation::Conversion(c) => (
@@ -1649,11 +1803,7 @@ pub fn movements_made(
     (0..pieces)
         .map(|i| Movement {
             network: network.clone(),
-            id: if pieces == 1 {
-                transaction.clone()
-            } else {
-                format!("{transaction}.{}", i + 1)
-            },
+            id: movement_id(&transaction, i),
             destination: destination.clone(),
             asset: asset.clone(),
             amount: if i + 1 == pieces {

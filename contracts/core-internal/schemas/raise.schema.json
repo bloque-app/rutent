@@ -51,7 +51,9 @@
             "public_end",
             "pair_not_built",
             "holding_not_read",
-            "reader_not_started"
+            "reader_not_started",
+            "reader_started",
+            "ambiguous_movement"
           ]
         }
       },
@@ -204,6 +206,36 @@
           },
           "then": {
             "$ref": "#/$defs/difference_reader_not_started"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "reader_started"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/difference_reader_started"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "ambiguous_movement"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/difference_ambiguous_movement"
           }
         }
       ]
@@ -516,6 +548,37 @@
         }
       }
     },
+    "difference_ambiguous_movement": {
+      "description": "A segment's movement its network's reader couldn't single out (T-031-09, DEC-13): several of the network's movements match its movement_of question equally, so none is tied to it. The segment settles nothing on any of them and waits; it moves nothing (ADR-0009). Raised once per segment; it cites the segment's result.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "order",
+        "segment",
+        "network",
+        "candidates"
+      ],
+      "properties": {
+        "kind": {
+          "const": "ambiguous_movement"
+        },
+        "order": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "segment": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "network": {
+          "description": "The network, as its listing names it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "candidates": {
+          "description": "The candidates, as the reader named them.",
+          "$ref": "urn:rutent:reader:answer#/$defs/ambiguous"
+        }
+      }
+    },
     "public_end_mismatch": {
       "description": "Which figure differs, in the order the movement's check reads them: its destination, then its asset, then its amount.",
       "enum": [
@@ -711,6 +774,24 @@
         },
         "why": {
           "$ref": "#/$defs/reader_not_started"
+        }
+      }
+    },
+    "difference_reader_started": {
+      "description": "A listed public network whose reader passed Core's start-up check again after it hadn't (T-030-17b, REQ-CAT-22, DEC-28): the network is on the catalogue's public list again. Written before the network is served again, citing the listing its reader passed against. It moves nothing (ADR-0009).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "network"
+      ],
+      "properties": {
+        "kind": {
+          "const": "reader_started"
+        },
+        "network": {
+          "description": "The network, as its listing names it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
         }
       }
     },

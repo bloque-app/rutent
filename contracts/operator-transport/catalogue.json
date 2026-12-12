@@ -1,0 +1,285 @@
+{
+  "transport": "POST /v1/<call>, JSON body, over the core host's authenticated transport",
+  "version": "1.1.0",
+  "intake": [
+    "open_session",
+    "open",
+    "quote",
+    "accept",
+    "told"
+  ],
+  "intake_note": "The five intake calls are the `intake` contract's; they name no role and the caller acts in the customer's. They are listed here so the transport's every call is named once.",
+  "common_errors": [
+    {
+      "status": 400,
+      "when": "the body is not a JSON object, names no role the caller acts in, or is not the call's (an unknown or missing field); or the request's head is malformed (the transport answers these before any call is read)"
+    },
+    {
+      "status": 403,
+      "when": "the login is revoked, or the register of actors does not list it in the role the body names; `admit_release` and `advertise` add their own (see their notes)"
+    },
+    {
+      "status": 404,
+      "when": "no such call"
+    },
+    {
+      "status": 405,
+      "when": "the request is not a POST: every call is a POST"
+    },
+    {
+      "status": 411,
+      "when": "the request has no content length"
+    },
+    {
+      "status": 413,
+      "when": "the body is larger than the transport reads: 1 MiB for every call but `admit_release`, which has a larger cap of its own"
+    },
+    {
+      "status": 431,
+      "when": "the request's head is larger than the transport reads"
+    },
+    {
+      "status": 503,
+      "when": "the host stopped, the revocation list can't be read or recorded, a refusal can't be recorded, or a read can't be recorded (`read_trail` and `read_advertised_versions`); `admit_release` adds its own (see its note)"
+    }
+  ],
+  "calls": [
+    {
+      "call": "set_setting",
+      "request": "set_setting",
+      "permission": {
+        "kind": "setting",
+        "name": "Setting(<kind of the setting>)",
+        "asked": "One permission for each kind of setting; the register must list the caller's login for it. Change(SetSetting) is held by no one."
+      },
+      "entry_point": "Settings::set",
+      "response": "{\"effect\": <receipt of the setting's effect>}"
+    },
+    {
+      "call": "promote",
+      "request": "of_version",
+      "permission": {
+        "kind": "catalogue_change",
+        "name": "Change(Promote)",
+        "asked": "Core checks that the staged version is the one the permit names before the platform promotes."
+      },
+      "entry_point": "Segments::promote",
+      "response": "{\"version\": <the version promoted>}"
+    },
+    {
+      "call": "roll_back",
+      "request": "of_version",
+      "permission": {
+        "kind": "catalogue_change",
+        "name": "Change(RollBack)",
+        "asked": "A permission of its own, apart from promotion."
+      },
+      "entry_point": "Segments::roll_back",
+      "response": "{\"version\": <the staged version ended>}"
+    },
+    {
+      "call": "change_release",
+      "request": "change_release",
+      "permission": {
+        "kind": "catalogue_change",
+        "name": "Change(<AcceptModule | WithdrawRelease | RevokeRelease | DeclareExploited | MarkStale | ConfirmReleases>)",
+        "asked": "By the change named: accept, withdraw, revoke, declare_exploited, mark_stale, confirm."
+      },
+      "entry_point": "Segments::change_release",
+      "response": "the change's outcome, as a string (Debug text of the entry point's result)",
+      "notes": "The `done` body is a debug rendering, not a shape."
+    },
+    {
+      "call": "decide_stuck",
+      "request": "decide_stuck",
+      "permission": {
+        "kind": "stuck",
+        "name": "DecideStuck",
+        "asked": "The decide step, a permission apart from the move's; policy also holds the evidence to statements of a party the order involves."
+      },
+      "entry_point": "stuck::decide_stuck",
+      "response": "the decision entry (core-internal's decision): `done` only where policy permitted it"
+    },
+    {
+      "call": "move_stuck",
+      "request": "move_stuck",
+      "permission": {
+        "kind": "stuck",
+        "name": "MoveStuck",
+        "asked": "The move step: another actor, of another party, than the decider; never the provider holding the funds."
+      },
+      "entry_point": "stuck::move_stuck",
+      "response": "the move's outcome, as a string (Debug text of `Moved`)",
+      "notes": "The `done` body is a debug rendering, not a shape; the three calls below answer the shape in `moved`."
+    },
+    {
+      "call": "report_stuck_outcome",
+      "request": "report_stuck_outcome",
+      "permission": {
+        "kind": "stuck",
+        "name": "MoveStuck (the move's own mover)",
+        "asked": "Policy decides the report; only the move's own mover reports, and a permitted report settles nothing."
+      },
+      "entry_point": "stuck::report_stuck_outcome",
+      "response": "one of {\"not_permitted\": text}, {\"awaits_confirmation\": {\"report\": version}}, {\"declined\": {\"report\": version}}, {\"carried_out\": {\"effect\": receipt, \"resolved\": text, \"result\": receipt or null}}",
+      "notes": "The statement is recorded as evidence before policy is asked, so a refused actor leaves the provider's statement on the log and no report."
+    },
+    {
+      "call": "confirm_stuck_outcome",
+      "request": "settle_stuck_outcome",
+      "permission": {
+        "kind": "stuck",
+        "name": "ConfirmOutcome",
+        "asked": "An actor of another party and another login than the mover; its statement by another party than the report's."
+      },
+      "entry_point": "stuck::confirm_stuck_outcome",
+      "response": "one of {\"not_permitted\": text}, {\"awaits_confirmation\": {\"report\": version}}, {\"declined\": {\"report\": version}}, {\"carried_out\": {\"effect\": receipt, \"resolved\": text, \"result\": receipt or null}}",
+      "notes": "As report_stuck_outcome: the statement is recorded before policy is asked."
+    },
+    {
+      "call": "decline_stuck_outcome",
+      "request": "settle_stuck_outcome",
+      "permission": {
+        "kind": "stuck",
+        "name": "DeclineOutcome",
+        "asked": "As confirming, a permission apart from it. A decline settles nothing and frees nothing."
+      },
+      "entry_point": "stuck::decline_stuck_outcome",
+      "response": "one of {\"not_permitted\": text}, {\"awaits_confirmation\": {\"report\": version}}, {\"declined\": {\"report\": version}}, {\"carried_out\": {\"effect\": receipt, \"resolved\": text, \"result\": receipt or null}}",
+      "notes": "As report_stuck_outcome: the statement is recorded before policy is asked."
+    },
+    {
+      "call": "erase_statement",
+      "request": "erase_statement",
+      "permission": {
+        "kind": "erasure",
+        "name": "EraseStatement (and EraseOverridingCitations where a later entry cites the statement)",
+        "asked": "The second is asked beside the first, never in its place."
+      },
+      "entry_point": "erasure::erase_statement",
+      "response": "{\"effect\": receipt, \"result\": receipt, \"entry\": receipt}"
+    },
+    {
+      "call": "release_held",
+      "request": "release_held",
+      "permission": {
+        "kind": "release",
+        "name": "ReleaseHeld",
+        "asked": "The deployment operator's login alone; Core's own actors never hold it."
+      },
+      "entry_point": "restored::release_held",
+      "response": "{\"decision\": ..., \"effect\": receipt, \"result\": receipt}"
+    },
+    {
+      "call": "takeover",
+      "request": "takeover",
+      "permission": {
+        "kind": "takeover",
+        "name": "Takeover",
+        "asked": "The deployment operator's login alone, one login for each takeover; no other grant implies it, and Core's own actors never hold it."
+      },
+      "entry_point": "takeover::take_over",
+      "response": "{\"decision\": ..., \"effect\": receipt, \"result\": receipt, \"term\": the journal's new term}"
+    },
+    {
+      "call": "grant_permission",
+      "request": "permission_change",
+      "permission": {
+        "kind": "grant",
+        "name": "GrantRead",
+        "asked": "An operator's login granting a regulator or a checker a read permission."
+      },
+      "entry_point": "policy's grant_permission",
+      "response": "the policy decision's answer: {\"request\": ..., \"decision\": ..., \"outcome\": ..., \"receipt\": ...} (core-internal's `Decision`), not the permission change's entry"
+    },
+    {
+      "call": "revoke_permission",
+      "request": "permission_change",
+      "permission": {
+        "kind": "grant",
+        "name": "RevokeRead",
+        "asked": "A permission of its own, apart from granting."
+      },
+      "entry_point": "policy's revoke_permission",
+      "response": "the policy decision's answer: {\"request\": ..., \"decision\": ..., \"outcome\": ..., \"receipt\": ...} (core-internal's `Decision`), not the permission change's entry"
+    },
+    {
+      "call": "read_trail",
+      "request": "read_trail",
+      "permission": {
+        "kind": "read",
+        "name": "the read permission named, or none",
+        "asked": "Handed only where the reader holds the permission the body names; otherwise withheld, the same whatever the reason."
+      },
+      "entry_point": "trail::hand_trail",
+      "response": "{\"read\": receipt, \"entries\": [{\"receipt\": ..., \"entry\": ...}]}, or {\"withheld\": {}}"
+    },
+    {
+      "call": "read_advertised_versions",
+      "request": "read_advertised_versions",
+      "permission": {
+        "kind": "read",
+        "name": "ReadAdvertisedVersions",
+        "asked": "A permission of its own; the read is recorded first and nothing of the catalogue is looked at before policy permits it."
+      },
+      "entry_point": "policy's check_read, then the catalogue",
+      "response": "{\"read\": receipt, \"older_versions\": [{\"version\", \"cutover\"}], \"providers\": [...]}"
+    },
+    {
+      "call": "list_public_network",
+      "request": "change_network",
+      "permission": {
+        "kind": "catalogue_change",
+        "name": "Change(ListPublicNetwork)",
+        "asked": "The listed reader is checked before the catalogue lists the network."
+      },
+      "entry_point": "closing::readers::listing::change_public_network",
+      "response": "{\"effect\": receipt, \"standing\": \"started\" | \"not_started\" | \"not_listed\"}"
+    },
+    {
+      "call": "delist_public_network",
+      "request": "change_network",
+      "permission": {
+        "kind": "catalogue_change",
+        "name": "Change(DelistPublicNetwork)",
+        "asked": "Held while value, a segment, a reversal or an open order rests on the network."
+      },
+      "entry_point": "closing::readers::listing::change_public_network",
+      "response": "{\"effect\": receipt, \"standing\": \"started\" | \"not_started\" | \"not_listed\"}"
+    },
+    {
+      "call": "admit_release",
+      "request": "admit_release",
+      "permission": {
+        "kind": "catalogue_change",
+        "name": "Change(AdmitRelease)",
+        "asked": "Admission takes effect only on a permitted decision; admitting starts nothing that needs the operator's acceptance."
+      },
+      "entry_point": "the core host's release admission",
+      "response": "the admission's outcome",
+      "notes": "Held by the transport itself, before a byte of the body is read: 403 where the login is not on the logins the register lists for `change:admit_release`, and 503 where another admission is in flight (one at a time). Policy decides after."
+    },
+    {
+      "call": "grant",
+      "request": "grant",
+      "permission": {
+        "kind": "catalogue_change",
+        "name": "Change(Grant)",
+        "asked": "Held to the rules on what the operator states before anything is granted."
+      },
+      "entry_point": "settings::grant::grant",
+      "response": "{\"terms\": the operator's statement, \"effects\": [...]}"
+    },
+    {
+      "call": "advertise",
+      "request": "advertise",
+      "permission": {
+        "kind": "catalogue_change",
+        "name": "Change(Grant)",
+        "asked": "The operator's role only, and the register must list the caller's login for `change:grant`: a customer's login, or an operator's without the permission, is refused (403) before a byte of the body is read or anything kept. The call is also bounded for each login, at 10 in a minute (429, send it again after the window). Then received only where Core holds a grant for the advertisement's provider and its signature verifies."
+      },
+      "entry_point": "settings::listing::advertise",
+      "response": "{\"listed\": receipt} or {\"listed\": receipt, \"platform_refused\": why}"
+    }
+  ]
+}

@@ -363,6 +363,15 @@ pub struct ReversalSettlement {
     pub amount: String,
     /// The evidence for the outcome: at least one piece.
     pub evidence: Vec<EvidencePiece>,
+    /// The on-chain transaction that brought the value back, where the segment's origin is a public node (5.0.0,
+    /// `T-031-09`): the value reaches the node's holding account, so a reversal back at a node its advertisement
+    /// doesn't declare private names it, or its provider fails certification.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub public_transaction: Option<PublicTransaction>,
 }
 
 /// A confirmed credit, carried whole.
@@ -402,6 +411,16 @@ pub struct MovementSettlement {
     pub fee: Fee,
     /// The evidence for the outcome: at least one piece.
     pub evidence: Vec<EvidencePiece>,
+    /// The on-chain transaction at the segment's public end, where it moved value on a public network (`DEC-13`;
+    /// 5.0.0, `T-031-09`): what Core asks the network's reader to verify. A segment that reaches the route's
+    /// destination or a holding account on a public network names it, or its provider fails certification. Absent
+    /// where the segment moved nothing on a public network.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub public_transaction: Option<PublicTransaction>,
 }
 
 /// A succeeded conversion.
@@ -418,6 +437,16 @@ pub struct ConversionSettlement {
     pub fee: Fee,
     /// The evidence for the outcome: at least one piece.
     pub evidence: Vec<EvidencePiece>,
+    /// The on-chain transaction at the segment's public end, where it moved value on a public network (`DEC-13`;
+    /// 5.0.0, `T-031-09`): what Core asks the network's reader to verify. A segment that reaches the route's
+    /// destination or a holding account on a public network names it, or its provider fails certification. Absent
+    /// where the segment moved nothing on a public network.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub public_transaction: Option<PublicTransaction>,
 }
 
 /// A failed segment, on stated evidence.
@@ -737,6 +766,37 @@ pub struct Fee {
         skip_serializing_if = "Option::is_none"
     )]
     pub billed_separately: Option<bool>,
+}
+
+/// The on-chain transaction at a segment's public end, as its provider reports it (`DEC-13`; 5.0.0, `T-031-09`): the
+/// transaction's hash on its network and, where it holds more than one transfer, the transfer's position among the
+/// transaction's own logs. The reader verifies the transaction itself; a provider's word on it proves nothing.
+/// Schema: `urn:rutent:provider-role:common#/$defs/public_transaction`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicTransaction {
+    /// The transaction's hash, in its network's own spelling.
+    pub hash: String,
+    /// The transfer's position among the transaction's own logs, counted from zero; absent where the provider
+    /// doesn't say, and the reader takes the one transfer in it that matches, or answers it ambiguous.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub log_position: Option<u32>,
+}
+
+impl PublicTransaction {
+    /// Whether its hash is in its one canonical spelling, as the schema's pattern states it: `0x` and 64 lower-case
+    /// hexadecimal characters. Another spelling of one transaction would be two to whatever keys by it (the review
+    /// agent's review of `T-031-03`, M1).
+    pub fn is_canonical(&self) -> bool {
+        let Some(hex) = self.hash.strip_prefix("0x") else {
+            return false;
+        };
+        hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    }
 }
 
 /// One piece of evidence for an outcome, graded, naming whose it is (`REQ-ORD-33`, `REQ-ORD-39`).

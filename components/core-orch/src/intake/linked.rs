@@ -235,6 +235,7 @@ pub fn accept_linked(
                     OrderInputs {
                         order: order.clone(),
                         inputs: linked.inputs.clone(),
+                        needs: Vec::new(),
                     },
                 )
                 .map_err(|_| LinkedError::Unrecorded("the inputs signed"))?;

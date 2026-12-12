@@ -68,6 +68,7 @@ fn polygon_with_value() -> (Signed, Holdings) {
             "polygon",
             POLYGON_WALLET,
             "USDC",
+            "polygon-holding",
         )
         .expect("registered");
     holdings

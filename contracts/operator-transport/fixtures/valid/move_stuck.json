@@ -1,0 +1,11 @@
+{
+  "call": "move_stuck",
+  "body": {
+    "role": "operator",
+    "order": "ord-1",
+    "carries_out": {
+      "request": "req-1",
+      "decision": "dec-1"
+    }
+  }
+}

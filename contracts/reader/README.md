@@ -14,7 +14,7 @@ Rust: `contracts/src/reader/` (`rutent_contracts::reader`).
 | Shape | Schema | Rust |
 |---|---|---|
 | A question | `urn:rutent:reader:question` | `ReaderQuestion`, `Asked` |
-| An answer | `urn:rutent:reader:answer` | `Statement<ReaderAnswer>`, `Answered` |
+| An answer | `urn:rutent:reader:answer` | `Statement<ReaderAnswer>`, `Answered`, `Tied`, `Ambiguous` |
 | The shared atoms | `urn:rutent:reader:common` | `RequestId`, `NetworkIdentity`, `Finality`, `ReorgRule`, `TrustRule`, `RpcEndpoint`, `Reason` |
 
 ## A question
@@ -27,7 +27,14 @@ only Core asks. Each question is read-only:
   rule, what Core's start-up check compares with the listing.
 - `movement_status`: where a movement stands, by its id: `unknown`, `pending` or `final` with its destination, asset
   and amount, or `reorged_out`.
-- `movement_of`: the movement the network ties to a segment's transaction, by the network's own matching, or none.
+- `movement_of` (2.0.0, `T-031-09`): the movement the network ties to a segment's transaction, or none, or the
+  candidates where several match equally (`ambiguous`). Beside Core's transaction it carries the asset, the amount,
+  the addresses at the segment's public end Core knows (`to`, the one the movement reaches; `from`, the one it leaves)
+  and the on-chain transaction the provider reported (`reported`, provider-role's `public_transaction`). The reader
+  verifies the reported transaction itself: the one transfer in it of the asset, between those addresses, of at least
+  the amount, or the one at its log position. With no reported transaction, the fallback is the one transfer of the
+  asset and exact amount between both addresses in a bounded window of blocks. A holding account at a public node is
+  shared by every order that rests there, so its address alone never singles out a segment's movement.
 
 The link needs no sequencer on three conditions Core holds (`DEC-28`): only Core asks; Core draws each request id at
 random, never from a counter, so a host can't compute an answer before it is asked; and an answer's deadline is
@@ -57,7 +64,10 @@ nothing down.
 | A host name's last label starts with a letter, so no IP literal, decimal or hexadecimal (`0x7f.0x1`), passes as a name. Names a resolver answers locally, such as `.local` ones, are the operator's responsibility | `rpc_endpoint`'s `not`; core-internal's `subject_name`'s `not` | `is_host_name` |
 | A network's identity is paired with its trust rule: a chain id is read from an RPC pool, a genesis hash by a light client | `network_rules`' `allOf` | `NetworkRules::check`, `check_pairing` |
 | An answer answers the kind of question it names, or is unreadable | none | `ReaderAnswer::check` |
-| An answer is held to the question asked: its request, network, kind, movement and transaction | none | `check_reader_answer` |
+| A `movement_of` names a reported transaction, or both addresses; Core names every address it knows | `asked`'s `allOf` | `Asked::check` (in `ReaderQuestion`'s and `ReaderAnswer`'s checks) |
+| A `movement_of` answer ties a movement or names candidates, never both | `answered`'s `not` | `ReaderAnswer::check` |
+| An ambiguous answer names two candidates or more, at most `MOST_CANDIDATES` (8), each once, and says there are more only when it names eight | `ambiguous` | `Ambiguous::check` |
+| An answer is held to the question asked: its request, network, kind, movement and transaction, and a `movement_of`'s fields to match by (`MatchesByOtherFields`) | none | `check_reader_answer` |
 | An answer is the listed reader's: its maker the reader asked, its key the listed statement key, its version the listed version | none | `check_reader_answer` |
 | An answer reaches Core by the question's deadline, by Core's clock, an answer arriving exactly at its deadline accepted; the answer's `made_at` is never read for it | none | `check_reader_answer` |
 | An answer names Core's deployment and a protocol version in force (`REQ-PRT-1`), and holds to its own rules, built in memory as read | the envelope's | `check_reader_answer` (`Expected`, `Statement::check_context`, `ReaderAnswer::check`) |

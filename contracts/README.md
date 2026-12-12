@@ -4,13 +4,18 @@ The contracts every later module and runtime is written against (`PLAN.md` `DEC-
 freeze at `C1` (`T-006-01`); from then on a change needs a version bump, a changelog entry naming a `DEC-*`, and the
 owner's click (`DEC-20`).
 
-## The seven contracts
+## The eight contracts
 
-All seven live in one crate, `rutent-contracts`. Each has a directory for its language-neutral artefacts and a Rust
+All nine live in one crate, `rutent-contracts`. Each has a directory for its language-neutral artefacts and a Rust
 module for its types. The host contract sits inside the state-machine package (`DEC-3`) but has its own version and
 changelog. The sixth, `core-internal`, is the interfaces between Core's three parts (`T-020-01`, `PLAN.md` §4.4):
 it came after `C1`, at 1.0.0, under the same rules. The seventh, `reader`, is the protocol Core and a reader host
-speak over mTLS (`DEC-28`, ADR-0007 as amended, `T-020-59`), at 1.0.0 under the same rules too.
+speak over mTLS (`DEC-28`, ADR-0007 as amended, `T-020-59`), at 1.0.0 under the same rules too. The eighth, `intake`, is
+Core's order intake on the core host's transport, the surface an integrator's SDK pins to (`T-030-15`), at 1.0.0 and
+versioned on its own: it names nothing of `core-internal`, so `core-internal`'s majors never move an integrator. The
+ninth, `operator-transport`, is every other call of the core host's transport, the operator's (`T-030-20`): each call's
+request, answer, errors and the permission Core checks for it, at 1.0.0 and versioned on its own. It refers to
+`core-internal`'s shapes for the bodies that carry them.
 
 | Contract | Artefacts | Rust module | Feature |
 |---|---|---|---|
@@ -21,6 +26,8 @@ speak over mTLS (`DEC-28`, ADR-0007 as amended, `T-020-59`), at 1.0.0 under the 
 | `host` | `contracts/state-machine/host/` | `contracts/src/state_machine/host/` | `F-005` |
 | `core-internal` | `contracts/core-internal/` | `contracts/src/core_internal/` | `F-020` |
 | `reader` | `contracts/reader/` | `contracts/src/reader/` | `F-020` |
+| `intake` | `contracts/intake/` | `contracts/src/intake/` | `F-030` |
+| `operator-transport` | `contracts/operator-transport/` | `contracts/src/operator_transport/` | `F-030` |
 
 `contracts/CONTRACTS` lists the same mapping in a form tools read. A path belongs to the contract whose artefact or
 module directory is its longest matching prefix, so `contracts/state-machine/host/...` is the host contract's, not

@@ -72,8 +72,13 @@ pub struct Limits {
     /// The most file descriptors it may hold open.
     pub open_files: u64,
     /// The largest file it may write, in bytes. With no file system it can write to, this bounds only the
-    /// anonymous memory files (`memfd`) a provider's process makes on Linux for its modules' memory images.
+    /// anonymous memory files (`memfd`) a provider's process makes on Linux for its modules' memory images; for a
+    /// light-client reader it bounds the files of its state directory too.
     pub file_size: u64,
+    /// Whether it may read and write its working directory: a light-client reader's, which is its state directory
+    /// (`T-031-02` part 5). On macOS its profile then allows that directory; on Linux [`confine`] binds it into the
+    /// empty root as [`LIGHT_CLIENT_STATE`].
+    pub writable_workdir: bool,
 }
 
 impl Limits {
@@ -82,6 +87,7 @@ impl Limits {
         cpu_seconds: Some(60),
         open_files: 16,
         file_size: 0,
+        writable_workdir: false,
     };
     /// A provider's process's.
     pub const PROVIDER: Self = Self {
@@ -92,8 +98,29 @@ impl Limits {
         } else {
             0
         },
+        writable_workdir: false,
+    };
+    /// A light-client reader's process's (`T-031-02` part 5): its state directory to write, files up to
+    /// [`LIGHT_CLIENT_STATE_FILE`] in it, and a few more descriptors for them.
+    pub const LIGHT_CLIENT: Self = Self {
+        cpu_seconds: None,
+        open_files: 64,
+        file_size: LIGHT_CLIENT_STATE_FILE,
+        writable_workdir: true,
     };
 }
+
+/// The largest file a light-client reader may write in its state directory, in bytes: its saved state, which holds a
+/// light client's finalised chain information, a few megabytes, with room.
+pub const LIGHT_CLIENT_STATE_FILE: u64 = 256 * 1024 * 1024;
+
+/// The most tasks, its own threads, a light-client reader's process may run on Linux (`RLIMIT_NPROC`, counted in its
+/// own user namespace): a light client's runtime needs a few threads; a provider and the compiler run none.
+pub const LIGHT_CLIENT_TASKS: u64 = 16;
+
+/// Where a light-client reader's state directory is in its jail on Linux: bound into the empty root, read-write,
+/// `nosuid`, `nodev`, `noexec`, and its working directory. Nothing else of the machine's is reachable.
+pub const LIGHT_CLIENT_STATE: &str = "/state";
 
 impl Default for Limits {
     fn default() -> Self {
@@ -108,6 +135,17 @@ pub enum Role {
     Compiler,
     /// A provider's process, `rutent-wasm-provider`.
     Provider,
+    /// A light-client reader's process (`T-031-02` part 5): a provider's confinement, and what a light client needs
+    /// beyond it and no more: threads of its own (`clone` of a thread only, at most [`LIGHT_CLIENT_TASKS`]), timed
+    /// sleeps, and its state directory ([`LIGHT_CLIENT_STATE`]), which Landlock lets it read and write and nothing
+    /// else. No socket: its connections are the reader host's to open and relay.
+    LightClient,
+}
+
+impl Role {
+    /// Where a light-client reader's state directory is in its jail on Linux ([`LIGHT_CLIENT_STATE`]): named on the
+    /// role, so the reader host checks its mount through the admitted `Role` alone.
+    pub const STATE_DIRECTORY: &'static str = LIGHT_CLIENT_STATE;
 }
 
 /// The highest file descriptor [`isolated`] closes in a child before it runs, where it can't close them all at once,
@@ -205,6 +243,15 @@ pub fn layers() -> Vec<String> {
              every other fails with EPERM"
                 .into(),
         );
+        layers.push(
+            "a light-client reader (Role::LightClient, T-031-02) differs in four ways: its working directory, its \
+             state directory, is bound into the empty root at /state, read-write, nosuid, nodev and noexec, and is \
+             its working directory; Landlock is required, and grants it beneath /state alone to read, write, \
+             truncate and list, and to make and remove regular files; RLIMIT_NPROC is 16, for its threads; and its \
+             seccomp list adds threads (clone with CLONE_THREAD only, clone3 failing with ENOSYS), timed sleeps and \
+             its state files' calls, and no socket"
+                .into(),
+        );
     }
     layers
 }
@@ -220,20 +267,29 @@ pub fn layers() -> Vec<String> {
 /// bare `(allow sysctl-read)` would undo the `process-info*` denial: through `sysctl` a child could list every
 /// process (`KERN_PROC_ALL`) and read another's arguments (`KERN_PROCARGS2`), which the probe now tries.
 #[cfg(target_os = "macos")]
-fn profile(executable: &Path) -> String {
-    // The path is a string literal of the profile language: its backslashes and quotes are escaped.
-    let exe = executable
-        .display()
-        .to_string()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
+fn profile(executable: &Path, writable: Option<&Path>) -> String {
+    // A path is a string literal of the profile language: its backslashes and quotes are escaped.
+    let quote = |path: &Path| {
+        path.display()
+            .to_string()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    };
+    let exe = quote(executable);
+    // A light-client reader's state directory, its working directory, read and written beneath it alone.
+    let state = writable.map_or(String::new(), |dir| {
+        format!(
+            "(allow file-read* file-write* (subpath \"{}\"))",
+            quote(dir)
+        )
+    });
     format!(
         "(version 1)(deny default)(deny process-info*)(deny iokit-get-properties)\
          (allow process-exec (literal \"{exe}\"))\
          (allow file-read* file-read-metadata (literal \"{exe}\") (literal \"/\") (subpath \"/usr/lib\") \
          (subpath \"/System\") (literal \"/dev/null\") (literal \"/dev/urandom\") (literal \"/dev/random\"))\
          (allow sysctl-read (sysctl-name \"hw.pagesize\") (sysctl-name \"hw.pagesize_compat\"))\
-         (allow signal (target self))"
+         (allow signal (target self)){state}"
     )
 }
 
@@ -303,8 +359,13 @@ pub(super) fn isolated_layers(
     let executable: PathBuf = executable.canonicalize()?;
     #[cfg(target_os = "macos")]
     let mut command = {
+        let workdir = workdir.canonicalize()?;
+        let writable = limits.writable_workdir.then_some(workdir.as_path());
         let mut command = Command::new("/usr/bin/sandbox-exec");
-        command.arg("-p").arg(profile(&executable)).arg(&executable);
+        command
+            .arg("-p")
+            .arg(profile(&executable, writable))
+            .arg(&executable);
         command
     };
     #[cfg(target_os = "linux")]
@@ -519,16 +580,54 @@ mod linux {
     }
 
     /// Moves the root to an empty `tmpfs`, read-only, `nosuid`, `nodev` and `noexec`, and detaches the old one: no
-    /// file of the machine's is reachable by any path afterwards.
-    fn empty_root() -> Result<(), String> {
+    /// file of the machine's is reachable by any path afterwards. A light client's working directory, its state
+    /// directory, is bound into it first as [`super::LIGHT_CLIENT_STATE`], `nosuid`, `nodev` and `noexec`, before the
+    /// `tmpfs` is made read-only, and becomes its working directory: that directory, and nothing else of the machine's.
+    fn empty_root(role: Role) -> Result<(), String> {
         mount("none", "/", None, libc::MS_REC | libc::MS_PRIVATE, None)?;
-        mount(
-            "rutent-empty",
-            "/tmp",
-            Some("tmpfs"),
-            libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
-            Some("size=4k,mode=0555"),
-        )?;
+        let sealed = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+        let state = super::LIGHT_CLIENT_STATE.trim_start_matches('/');
+        if role == Role::LightClient {
+            mount(
+                "rutent-empty",
+                "/tmp",
+                Some("tmpfs"),
+                sealed,
+                Some("size=4k,mode=0555"),
+            )?;
+            let point = cstr(&format!("/tmp/{state}"))?;
+            // SAFETY: a NUL-terminated path that outlives the call.
+            check(
+                unsafe { libc::mkdir(point.as_ptr(), 0o700) }.into(),
+                "mkdir the state directory's mount point",
+            )?;
+            let at = format!("/tmp/{state}");
+            // The state directory is the working directory, bound by `.`: its path may lie under `/tmp`, which the
+            // empty root now covers, but the working directory still names the directory itself.
+            mount(".", &at, None, libc::MS_BIND, None)?;
+            mount(
+                "none",
+                &at,
+                None,
+                libc::MS_REMOUNT | libc::MS_BIND | sealed,
+                None,
+            )?;
+            mount(
+                "rutent-empty",
+                "/tmp",
+                None,
+                libc::MS_REMOUNT | libc::MS_RDONLY | sealed,
+                Some("size=4k,mode=0555"),
+            )?;
+        } else {
+            mount(
+                "rutent-empty",
+                "/tmp",
+                Some("tmpfs"),
+                libc::MS_RDONLY | sealed,
+                Some("size=4k,mode=0555"),
+            )?;
+        }
         let (tmp, dot, slash) = (cstr("/tmp")?, cstr(".")?, cstr("/")?);
         // SAFETY: NUL-terminated paths that outlive each call.
         unsafe {
@@ -543,6 +642,14 @@ mod linux {
                 "detach the old root",
             )?;
             check(libc::chdir(slash.as_ptr()).into(), "chdir /")?;
+        }
+        if role == Role::LightClient {
+            let state = cstr(super::LIGHT_CLIENT_STATE)?;
+            // SAFETY: a NUL-terminated path that outlives the call.
+            check(
+                unsafe { libc::chdir(state.as_ptr()) }.into(),
+                "chdir to the state directory",
+            )?;
         }
         // The new root holds nothing: a home directory, /run or /var/run would be found only on the old one.
         for gone in [
@@ -644,9 +751,34 @@ mod linux {
 
     const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1;
 
+    /// `struct landlock_path_beneath_attr`, packed as the kernel's is.
+    #[repr(C, packed)]
+    struct PathBeneathAttr {
+        allowed_access: u64,
+        parent_fd: i32,
+    }
+
+    const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
+
+    /// What a light client may do beneath its state directory: read, write and truncate its files, list it, make
+    /// regular files in it and remove them (a save is a new file renamed over the old one, in the same directory).
+    /// Nothing executed, no directory, link, device, socket or pipe made.
+    fn state_rights(abi: u32) -> u64 {
+        const WRITE_FILE: u64 = 1 << 1;
+        const READ_FILE: u64 = 1 << 2;
+        const READ_DIR: u64 = 1 << 3;
+        const REMOVE_FILE: u64 = 1 << 5;
+        const MAKE_REG: u64 = 1 << 8;
+        const TRUNCATE: u64 = 1 << 14;
+        let rights = WRITE_FILE | READ_FILE | READ_DIR | REMOVE_FILE | MAKE_REG;
+        if abi >= 3 { rights | TRUNCATE } else { rights }
+    }
+
     /// A Landlock ruleset that handles every right the kernel's ABI knows and grants none, applied to this process;
-    /// the ABI, or `None` if the kernel has no Landlock.
-    fn landlock() -> Result<Option<u32>, String> {
+    /// the ABI, or `None` if the kernel has no Landlock. A light client's grants [`state_rights`] beneath its state
+    /// directory, and nothing else; and a light client is refused where the kernel has no Landlock, since the rule
+    /// on its directory is what keeps it to its own files there.
+    fn landlock(role: Role) -> Result<Option<u32>, String> {
         // SAFETY: asking for the ABI version takes a null attribute of size 0.
         let abi = unsafe {
             libc::syscall(
@@ -658,7 +790,13 @@ mod linux {
         };
         if abi < 1 {
             return match io::Error::last_os_error().raw_os_error() {
-                Some(libc::ENOSYS) | Some(libc::EOPNOTSUPP) => Ok(None),
+                Some(libc::ENOSYS) | Some(libc::EOPNOTSUPP) if role != Role::LightClient => {
+                    Ok(None)
+                }
+                Some(libc::ENOSYS) | Some(libc::EOPNOTSUPP) => Err(
+                    "a light client's state directory needs Landlock, which this kernel lacks"
+                        .to_owned(),
+                ),
                 _ => Err(os_error("landlock ABI")),
             };
         }
@@ -698,6 +836,13 @@ mod linux {
         if fd < 0 {
             return Err(os_error("landlock ruleset"));
         }
+        if role == Role::LightClient
+            && let Err(e) = add_state_rule(fd as libc::c_int, abi)
+        {
+            // SAFETY: closing the descriptor this function opened.
+            unsafe { libc::close(fd as libc::c_int) };
+            return Err(e);
+        }
         // SAFETY: `fd` is the ruleset just made; it is closed once applied.
         let rc = unsafe { libc::syscall(libc::SYS_landlock_restrict_self, fd, 0u32) };
         let error = (rc != 0).then(|| os_error("landlock restrict_self"));
@@ -707,6 +852,39 @@ mod linux {
             Some(e) => Err(e),
             None => Ok(Some(abi)),
         }
+    }
+
+    /// Adds [`state_rights`] beneath [`super::LIGHT_CLIENT_STATE`] to the ruleset `ruleset`.
+    fn add_state_rule(ruleset: libc::c_int, abi: u32) -> Result<(), String> {
+        let path = cstr(super::LIGHT_CLIENT_STATE)?;
+        // SAFETY: a NUL-terminated path that outlives the call.
+        let dir = unsafe {
+            libc::open(
+                path.as_ptr(),
+                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if dir < 0 {
+            return Err(os_error("open the state directory"));
+        }
+        let attr = PathBeneathAttr {
+            allowed_access: state_rights(abi),
+            parent_fd: dir,
+        };
+        // SAFETY: `attr` is a path-beneath attribute that outlives the call; `dir` is closed after it.
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_landlock_add_rule,
+                ruleset,
+                LANDLOCK_RULE_PATH_BENEATH,
+                &attr as *const PathBeneathAttr,
+                0u32,
+            )
+        };
+        let error = (rc != 0).then(|| os_error("landlock rule on the state directory"));
+        // SAFETY: closing the descriptor this function opened.
+        unsafe { libc::close(dir) };
+        error.map_or(Ok(()), Err)
     }
 
     /// The system calls `role` may make once confined, with their numbers. What both children need: their pipes,
@@ -747,21 +925,56 @@ mod linux {
             ("exit", libc::SYS_exit),
             ("exit_group", libc::SYS_exit_group),
         ];
-        if role == Role::Provider {
-            calls.push(("memfd_create", libc::SYS_memfd_create));
-            calls.push(("ftruncate", libc::SYS_ftruncate));
+        match role {
+            Role::Provider => {
+                calls.push(("memfd_create", libc::SYS_memfd_create));
+                calls.push(("ftruncate", libc::SYS_ftruncate));
+            }
+            // A light client's threads (their `clone` is checked apart: a thread only), its timed sleeps, and the
+            // files of its state directory, which Landlock holds it to.
+            Role::LightClient => calls.extend([
+                ("set_robust_list", libc::SYS_set_robust_list),
+                ("rseq", libc::SYS_rseq),
+                ("sched_getaffinity", libc::SYS_sched_getaffinity),
+                ("nanosleep", libc::SYS_nanosleep),
+                ("clock_nanosleep", libc::SYS_clock_nanosleep),
+                ("openat", libc::SYS_openat),
+                ("getdents64", libc::SYS_getdents64),
+                ("ftruncate", libc::SYS_ftruncate),
+                ("fsync", libc::SYS_fsync),
+                ("fdatasync", libc::SYS_fdatasync),
+                ("rename", libc::SYS_rename),
+                ("renameat", libc::SYS_renameat),
+                ("renameat2", libc::SYS_renameat2),
+                ("unlink", libc::SYS_unlink),
+                ("unlinkat", libc::SYS_unlinkat),
+                // The reactor of the light client's executor (`async-io`, over `polling`'s epoll backend): an epoll
+                // instance, its interest list, its wait, and the eventfd that wakes it. None takes a path, a socket
+                // or a process. `eventfd2` and not `pipe2` (`polling` falls back to a pipe only if the eventfd
+                // fails); no `timerfd_*` (`polling` treats it as optional); no `io_uring_*`.
+                ("epoll_create1", libc::SYS_epoll_create1),
+                ("epoll_ctl", libc::SYS_epoll_ctl),
+                ("epoll_pwait", libc::SYS_epoll_pwait),
+                ("eventfd2", libc::SYS_eventfd2),
+            ]),
+            Role::Compiler => {}
         }
         calls
     }
 
+    /// `clone`'s flag for a new thread of the same process, in its first argument.
+    const CLONE_THREAD: u32 = 0x0001_0000;
+
     /// Installs the `seccomp` filter, an allow-list: a call from any architecture but x86_64, or of the x32 ABI,
     /// kills the process; an allowed call proceeds; `tgkill` proceeds only to this process itself; every other fails
-    /// with `EPERM`.
+    /// with `EPERM`. For a light client, `clone` proceeds only for a thread (`CLONE_THREAD` set), never a process,
+    /// and `clone3`, whose flags a filter can't read, fails with `ENOSYS`, so the C library falls back to `clone`.
     #[cfg(target_arch = "x86_64")]
     fn seccomp(role: Role) -> Result<(), String> {
         const LD_W_ABS: u16 = 0x20;
         const JEQ_K: u16 = 0x15;
         const JGE_K: u16 = 0x35;
+        const JSET_K: u16 = 0x45;
         const RET_K: u16 = 0x06;
         const AUDIT_ARCH_X86_64: u32 = 0xC000_003E;
         const X32_SYSCALL_BIT: u32 = 0x4000_0000;
@@ -775,6 +988,10 @@ mod linux {
         let allow = libc::SECCOMP_RET_ALLOW;
         let calls = allowed(role);
         let n = calls.len();
+        let not_there = libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32;
+        // A light client's checks on `clone3` and `clone`, between the allow-list and `tgkill`'s.
+        let threads = role == Role::LightClient;
+        let extra: usize = if threads { 5 } else { 0 };
         // SAFETY: getpid takes nothing. In its own PID namespace this process is 1.
         let own = unsafe { libc::getpid() } as u32;
         let mut filter = vec![
@@ -785,10 +1002,20 @@ mod linux {
             op(JGE_K, 0, 1, X32_SYSCALL_BIT),
             op(RET_K, 0, 0, kill),
         ];
-        // After the n comparisons: [tgkill?] [refuse] [load arg0] [arg0 == own?] [refuse] [allow].
+        // After the n comparisons, for a light client: [clone3?] [ENOSYS] [clone?] [load arg0] [thread? allow :
+        // refuse]; then for every role: [tgkill?] [refuse] [load arg0] [arg0 == own?] [refuse] [allow].
         for (i, (_, nr)) in calls.iter().enumerate() {
-            let to_allow = u8::try_from(n - i + 4).map_err(|e| e.to_string())?;
+            let to_allow = u8::try_from(n - i + 4 + extra).map_err(|e| e.to_string())?;
             filter.push(op(JEQ_K, to_allow, 0, *nr as u32));
+        }
+        if threads {
+            filter.push(op(JEQ_K, 0, 1, libc::SYS_clone3 as u32));
+            filter.push(op(RET_K, 0, 0, not_there));
+            // Not `clone`: on to `tgkill`'s check, two ahead.
+            filter.push(op(JEQ_K, 0, 2, libc::SYS_clone as u32));
+            filter.push(op(LD_W_ABS, 0, 0, ARG0));
+            // A thread: to `allow`, five ahead; else to the `refuse` after `tgkill`'s check, one ahead.
+            filter.push(op(JSET_K, 5, 1, CLONE_THREAD));
         }
         filter.push(op(JEQ_K, 1, 0, libc::SYS_tgkill as u32));
         filter.push(op(RET_K, 0, 0, refuse));
@@ -839,18 +1066,23 @@ mod linux {
             )?;
         }
         if layers.on(Layer::EmptyRoot) {
-            empty_root()?;
+            empty_root(role)?;
         }
         if layers.on(Layer::CloseInJail) {
             super::close_from_3();
         }
         if layers.on(Layer::Limits) {
-            rlimit(libc::RLIMIT_NPROC, 0, "RLIMIT_NPROC")?;
+            let tasks = if role == Role::LightClient {
+                super::LIGHT_CLIENT_TASKS
+            } else {
+                0
+            };
+            rlimit(libc::RLIMIT_NPROC, tasks, "RLIMIT_NPROC")?;
             rlimit(libc::RLIMIT_CORE, 0, "RLIMIT_CORE")?;
         }
         let space = match role {
             Role::Compiler => super::COMPILER_ADDRESS_SPACE,
-            Role::Provider => super::PROVIDER_ADDRESS_SPACE,
+            Role::Provider | Role::LightClient => super::PROVIDER_ADDRESS_SPACE,
         };
         if layers.on(Layer::AddressSpace) {
             rlimit(libc::RLIMIT_AS, space, "RLIMIT_AS")?;
@@ -860,7 +1092,7 @@ mod linux {
             drop_capabilities()?;
         }
         let landlock_abi = if layers.on(Layer::Landlock) {
-            landlock()?
+            landlock(role)?
         } else {
             None
         };

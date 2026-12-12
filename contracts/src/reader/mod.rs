@@ -40,7 +40,7 @@ pub use check::{Expected, ReaderMismatch, check_reader_answer};
 pub use types::*;
 
 /// The contract's version: the first `## ` heading of `contracts/reader/CHANGELOG.md`.
-pub const VERSION: &str = "1.0.0";
+pub const VERSION: &str = "3.0.0";
 
 /// A rule of the contract that a value breaks.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,5 +1,33 @@
 # module-interface changelog
 
+## 7.0.0
+- Breaking (`T-031-11`, binding 0.3.0; the milestone reviewer, 2026-12-06): a module's outside part is handed what a
+  destination answered, and keeps state of its own. The declaration gains what bounds both, all required so nothing
+  is implied: each destination's `response_cap_bytes` (an integer of at least 1; **no default**, so a destination
+  without one is not admitted), the outside part's `sensitive_response_headers` (lower-case header names stripped from
+  an answer beyond `set-cookie`, `authorization` and `proxy-*`; empty if none) and `state` (`max_keys` and
+  `max_bytes`; zeros declare a module that writes none). The outbound call record gains `response` (the final hop's
+  `status`, the body's `size` and its `digest`, never the body, written before the module sees the answer; absent
+  where no response came) and `state_writes` (per write: the key's `digest`, the value's `size` and the new
+  `version`, never the key or the value). `RefusalReason` gains `response_too_large` (a body past the cap, after the
+  call reached its destination: always `refused_after_delivery`, and `validate_record` refuses a `refused` record with that reason, or one that carries a `response`, as `RefusedThoughSent`). Ignorable: no. The fields' behaviour comes with the binding in two later changes;
+  this one only teaches the contract and admission. (DEC-4, DEC-20, REQ-MDL-7, REQ-MDL-8, T-031-11)
+- Within 7.0.0, before it is released (`T-031-11` piece 3; the engineer's ruling of 2026-12-07): a `state_writes` entry
+  gains `outcome`: `conflict`, `over_bound`, `unavailable` or `unknown`, each the reason a write didn't land (absent for
+  one that did, so every entry written before is still valid), and its `version` may be `0` for a write that made none
+  or whose result isn't known. Every write the module makes is in the next outbound call record, not only the ones
+  that landed; a write made after the operation's last call is in that last call's record, and a call that leaves no
+  record passes its writes on to the next. An operation that makes no outbound call keeps no record of its writes. `validate_record` refuses a write whose version doesn't fit its outcome (`StateWriteVersion`: landed 1 or more, any other 0); two invalid fixtures. Ignorable: yes. (DEC-4, REQ-MDL-7, T-031-11)
+- Within 7.0.0, before it is released (`T-032-05` (d); #489's M1): the Rust type `StateReadRefusal` (`not_a_name`,
+  `symlink`, `not_a_regular_file`, `past_size_cap`, `not_text`, `unreadable`), why a provider's state store refused to
+  answer a read. It lives here so the platform, an outer library, can name it; core-internal's `state_read` hand-over
+  item carries it as `refused`. No schema of this contract changes. Ignorable: yes. (DEC-2, DEC-4, T-032-05)
+
+## 6.0.0
+- Breaking, forced by provider-role 5.0.0 / reader 2.0.0 (`T-031-09`; the contract guard's major rule; the milestone
+  reviewer, 2026-12-03): its Rust module uses `crate::provider_role`, so its shapes changed with provider-role's
+  major. No shape, type or rule of its own changed. `VERSION` is `6.0.0`. (DEC-4, T-031-09)
+
 ## 5.0.0
 - Breaking, following provider-role 4.0.0 (`T-020-45`, findings 4 and 9 of `M3`'s milestone review of 2026-11-24): the
   declaration's `handles` and a call's kinds take provider-role's operation kinds by reference, and provider-role's

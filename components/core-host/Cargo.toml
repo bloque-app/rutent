@@ -1,0 +1,50 @@
+[package]
+name = "rutent-core-host"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# The production assembly (`T-030-01`, `REQ-OPS-4`): Core's three crates and the libraries, wired to a real deployment
+# in one process, the core host. Nothing test-only reaches it: no crate of the scenarios or the conformance suites, no
+# stand-in or simulated provider or reader, and no test-only feature of any crate of ours (`reader-test-hooks`,
+# `rule-switches`, `test-support`, `jail-layers`), in any of its tables. `tools/boundary-check` holds both, and that
+# nothing of ours depends on this crate.
+[dependencies]
+rutent-contracts = { path = "../../contracts" }
+rutent-core-orch = { path = "../core-orch" }
+rutent-core-authz = { path = "../core-authz" }
+rutent-core-audit = { path = "../core-audit" }
+rutent-prov = { path = "../prov" }
+# The router, which Core's intake routes an order's quote with over the transport (`T-030-15`): one of the libraries the
+# production assembly reaches (`tools/boundary-check`).
+rutent-router = { path = "../router" }
+# A release's assertion and binaries in the admission call's body (`T-030-16`): standard base64. Locked and recorded.
+base64 = "0.22.1"
+# The state machine's host on disk, ADR-0002's fallback beside VOS (`T-010-05`): the purpose-built store.
+rutent-stm = { path = "../stm", features = ["purpose-built-store"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+# Fresh identifiers, 128 bits each, from the operating system's generator (`REQ-CAT-5`, `T-025-05`'s L1), as the
+# evidence store's salts are.
+getrandom = "0.3.4"
+# The deployment's keys: Ed25519, zeroised when dropped, as the log's own.
+ed25519-dalek = { version = "2.2.0", default-features = false, features = ["zeroize"] }
+zeroize = "1.9.1"
+# The transport (`T-030-03`): HTTPS with client certificates on rustls over ring's primitives, the reader link's lines;
+# no aws-lc, no OpenSSL, no built-in root store (the operator's root is the one anchor). The web PKI's parser reads the
+# login a caller's certificate names.
+rustls = { version = "0.23.37", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-webpki = { version = "0.103.16", default-features = false, features = ["std"] }
+
+# A stop asked by a signal (`CLEAN-STOP`): TERM and INT set the flag the serving loop reads, so the host drops and its
+# platform's record ends closed. Already in the lock (prov and reader-host use it).
+libc = "0.2"
+
+[dev-dependencies]
+# Test-only certificates for the reader link's settings: a CA and Core's client certificate, generated in the test.
+# ring, not aws-lc.
+rcgen = { version = "=0.13.2", default-features = false, features = ["ring", "pem"] }

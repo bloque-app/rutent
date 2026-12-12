@@ -161,11 +161,14 @@ pub fn change_public_network(
         ),
     )?;
     // Carried out: the adapter takes the listing in, or off, and the catalogue's public list follows the check.
+    let mut passes = false;
     let taken = if listing {
         readers.take(asked.network);
-        let started = matches!(readers.check(&name), Standing::Started);
+        passes = matches!(readers.check(&name), Standing::Started);
+        // On the public list, but on no route until the log says the reader started, where it says it didn't: that
+        // is told below, once this listing's result is in the log for it to cite (`T-030-17b`).
         desk.catalogue
-            .list_public_network(&name, true, started)
+            .list_public_network(&name, true, false)
             .map_err(|e| format!("{e:?}"))
     } else {
         readers.take(asked.network);
@@ -188,6 +191,26 @@ pub fn change_public_network(
         ),
     )?;
     taken.map_err(ChangeRefused::NotTaken)?;
+    // A reader that passes where the log's last word about its network is that it didn't start: the log is told it
+    // started before the network is on any route, as the re-check does (`T-030-17b`, the review of #512, M1). Where it
+    // can't be told now, the network stays off every route and the re-check tells it on its next attempt.
+    if passes {
+        let history = desk.log.history();
+        let told = readers.announce_started(
+            &name,
+            &history,
+            RaiseDesk {
+                log: desk.log,
+                clock: desk.clock,
+                fresh: desk.fresh,
+                operator: desk.operator,
+                core: desk.core,
+            },
+        );
+        if told.is_ok() {
+            let _ = desk.catalogue.list_public_network(&name, true, true);
+        }
+    }
     // A listed network whose reader didn't start is raised, citing the listing the log now holds done.
     let history = desk.log.history();
     let names: Vec<String> = readers.listed().keys().cloned().collect();
