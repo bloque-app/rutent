@@ -880,4 +880,53 @@ fn the_journals_length_and_its_bound_are_written_when_known_and_left_out_when_no
     // A host with no journal says nothing of one: a zero would read as healthy.
     let none = healthy().render();
     assert!(!none.contains("rutent_state_journal_records"));
+    assert!(!none.contains("rutent_state_journal_bytes"));
+}
+
+// verifies: REQ-OPS-2
+#[test]
+fn the_journals_bytes_and_their_bound_are_written_and_the_bound_is_inclusive() {
+    let known = Snapshot {
+        state_journal_bytes: Some(4096),
+        ..healthy()
+    };
+    let text = known.render();
+    assert!(text.contains("rutent_state_journal_bytes 4096"));
+    assert!(text.contains(&format!(
+        "rutent_state_journal_bytes_bound {}",
+        metrics::STATE_JOURNAL_BYTES_BOUND
+    )));
+    let at_its_bound = Snapshot {
+        state_journal_bytes: Some(metrics::STATE_JOURNAL_BYTES_BOUND),
+        ..healthy()
+    };
+    assert!(
+        names(&at_its_bound).is_empty(),
+        "the bound itself is allowed"
+    );
+}
+
+// verifies: REQ-OPS-2
+#[test]
+fn the_runbook_and_the_slo_row_say_why_the_journal_alarm_pages_and_count_bytes() {
+    let read = |path: &str| {
+        std::fs::read_to_string(format!("{}/../../{path}", env!("CARGO_MANIFEST_DIR"))).expect(path)
+    };
+    let runbook = read("operations/runbooks/state-journal.md");
+    let slos = read("operations/slos.md");
+    for (what, text) in [("the runbook", &runbook), ("the SLO table", &slos)] {
+        // The alarm is routed to the incident contact, so no page may call it planned work or no emergency.
+        assert!(
+            !text.contains("not an emergency") && !text.contains("planned work"),
+            "{what} calls an alarm that pages someone planned work"
+        );
+        assert!(
+            text.contains("rutent_state_journal_bytes"),
+            "{what} does not name the bytes figure"
+        );
+    }
+    assert!(
+        runbook.contains("Why this pages"),
+        "the runbook gives the reason the alarm goes to the incident contact"
+    );
 }

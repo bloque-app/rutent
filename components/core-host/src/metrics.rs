@@ -35,6 +35,12 @@ pub const READER_UNREADABLE_STREAK: u32 = 3;
 /// size, and the figure is to be set from the write latency measured on the test deployment (`T-030-12`).
 pub const STATE_JOURNAL_RECORDS_BOUND: usize = 20_000;
 
+/// The most bytes the providers' state journal may hold before `StateJournalLong` fires. Bytes are what each write
+/// re-reads, so this is the bound in the unit that costs; the record bound alone misses a provider that writes values
+/// near its `max_bytes`. A launch figure, to be set from the write latency measured on the test deployment
+/// (`T-030-12`), like the record bound: 64 MiB.
+pub const STATE_JOURNAL_BYTES_BOUND: u64 = 64 * 1024 * 1024;
+
 /// What the host reads of its signals at one moment.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
@@ -80,6 +86,8 @@ pub struct Snapshot {
     pub reader_signals: std::collections::BTreeMap<String, ReaderSignal>,
     /// How many records the providers' state journal holds, where the settings name one.
     pub state_journal_records: Option<usize>,
+    /// How many bytes the providers' state journal holds, where the settings name one.
+    pub state_journal_bytes: Option<u64>,
     /// When the snapshot was taken, in seconds since the epoch. A monitor alerts on a file that stops advancing: a tick
     /// that hangs holds the thread that writes it.
     pub written_at: u64,
@@ -134,7 +142,7 @@ pub const ALERTS: [Alert; 10] = [
     },
     Alert {
         name: "StateJournalLong",
-        says: "The providers' state journal holds more records than its bound: every state write re-reads each replica's whole file, so writes slow as it grows (see the state-journal runbook).",
+        says: "The providers' state journal holds more records or bytes than its bound: every state write re-reads each replica's whole file, so writes slow as it grows (see the state-journal runbook).",
     },
 ];
 
@@ -158,7 +166,10 @@ impl Snapshot {
                 .values()
                 .any(|r| !r.started || r.streak >= READER_UNREADABLE_STREAK),
             self.state_journal_records
-                .is_some_and(|records| records > STATE_JOURNAL_RECORDS_BOUND),
+                .is_some_and(|records| records > STATE_JOURNAL_RECORDS_BOUND)
+                || self
+                    .state_journal_bytes
+                    .is_some_and(|bytes| bytes > STATE_JOURNAL_BYTES_BOUND),
         ];
         ALERTS
             .iter()
@@ -278,6 +289,18 @@ impl Snapshot {
                 "rutent_state_journal_records_bound",
                 "The records the state journal may hold before StateJournalLong fires.",
                 Some(STATE_JOURNAL_RECORDS_BOUND as f64),
+            );
+        }
+        if let Some(bytes) = self.state_journal_bytes {
+            gauge(
+                "rutent_state_journal_bytes",
+                "Bytes the providers' state journal holds.",
+                Some(bytes as f64),
+            );
+            gauge(
+                "rutent_state_journal_bytes_bound",
+                "The bytes the state journal may hold before StateJournalLong fires.",
+                Some(STATE_JOURNAL_BYTES_BOUND as f64),
             );
         }
         if !self.reader_signals.is_empty() {

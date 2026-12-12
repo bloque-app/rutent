@@ -1348,6 +1348,7 @@ impl CoreHost {
             reader_recheck_attempts: self.reader_recheck_attempts.clone(),
             reader_signals: self.readers.reader_signals(),
             state_journal_records: self.state.as_ref().map(|state| state.records()),
+            state_journal_bytes: self.state.as_ref().map(|state| state.bytes()),
             evidence_missing: self.bound.missing().len(),
             evidence_refused_erasures: self.bound.refused_erasures().len(),
             evidence_unsettled_erasures: self.bound.unsettled_erasures().len(),

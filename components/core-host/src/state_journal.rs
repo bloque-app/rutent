@@ -292,10 +292,18 @@ impl<S: Store, R: Store, Seed: StateStore> StateJournal<S, R, Seed> {
         self.term
     }
 
-    /// How many records the local store holds. Each write re-reads every replica's whole file to catch it up, so write
-    /// latency grows with this number (compaction is not built); the host's alarm on it is `StateJournalLong`.
+    /// How many frames the local store holds: every record it has appended, a takeover's and an overwritten value's
+    /// included. It is "frames", not "writes": do not compare it with the number of writes a provider made. It is a
+    /// measure of the file's size in entries; [`StateJournal::bytes`] is the one in the unit that costs.
     pub fn records(&self) -> usize {
         self.records.len()
+    }
+
+    /// How many bytes the local store's frames come to. Each write re-reads every replica's whole file to catch it
+    /// up, so a write's cost grows with this number (compaction is not built); a provider writing values near its
+    /// `max_bytes` reaches the cost long before it reaches many frames. The host's alarm on it is `StateJournalLong`.
+    pub fn bytes(&self) -> u64 {
+        self.records.iter().map(|r| r.len() as u64).sum()
     }
 
     /// Whether this host has lost the lease: it writes nothing and starts again only as a replica.
@@ -484,6 +492,11 @@ impl StateHandle {
     /// How many records the journal holds (see [`StateJournal::records`]).
     pub fn records(&self) -> usize {
         self.journal.borrow().records()
+    }
+
+    /// How many bytes the journal holds (see [`StateJournal::bytes`]).
+    pub fn bytes(&self) -> u64 {
+        self.journal.borrow().bytes()
     }
 
     /// The journal's takeover, run by `by` (see [`StateJournal::take_over`]). Whether `by` may is decided before it
