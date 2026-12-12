@@ -462,6 +462,14 @@ fn result_whose_amounts_break_check_amounts_does_not_count() {
     drop(log);
     assert_eq!(observed(&core), vec![Observed::ProviderBound {}]);
     assert_eq!(in_flight(&core), AMOUNT, "the withdrawal stays held");
+    // A first withdrawal whose result didn't count waits for its reserve's proof, which Core asks for by status
+    // (`T-030-21`, `REQ-ORD-40`).
+    assert_eq!(
+        core.segments
+            .awaiting_withdrawal_proof(&id(ORDER), &done[0].segment)
+            .map(|provider| provider.as_str().to_owned()),
+        Some(RESERVE.to_owned())
+    );
 }
 
 /// The reserve refuses the withdrawal, finally: it cancels it, nothing moved, and the order ends. A withdrawal the

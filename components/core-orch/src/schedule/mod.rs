@@ -317,6 +317,17 @@ pub struct StatusTried {
     pub kept: Option<Receipt>,
     /// The question as Core put it, where it did.
     pub status: Option<StatusAsked>,
+    /// What Core did with the proof of the withdrawal the answer carried, where it carried one (`T-030-21`).
+    pub proof: Option<ProofActed>,
+}
+
+/// What Core did with a reserve's proof of a withdrawal, from its answer to the status question (`T-030-21`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProofActed {
+    /// The reserve's signed arrival notice was handed to `Arrivals::arrive` unchanged: what it came to, or why not.
+    Arrival(Result<crate::arrival::Arrived, String>),
+    /// The reserve's signed failure cancelled the withdrawal, nothing having moved: its outcome, or why it didn't.
+    Cancelled(Result<crate::segments::SegmentOutcome, String>),
 }
 
 /// An order Core closed, or tried to: its price reported, or why it wasn't (`REQ-QTE-7`).
@@ -827,6 +838,7 @@ mod tests {
         fn ask_status_again(&mut self, unknown: &Unknown) -> StatusTried {
             self.asked.push(unknown.segment.as_str().to_owned());
             StatusTried {
+                proof: None,
                 unknown: unknown.clone(),
                 asked: if self.asks_go_out {
                     Ok(receipt())

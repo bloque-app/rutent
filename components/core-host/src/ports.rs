@@ -757,6 +757,32 @@ impl Ports for Due<'_> {
         self.0.with_arrivals(|arrivals, desk| with(arrivals, desk));
     }
 
+    fn open_orders(&mut self) -> Vec<rutent_core_orch::arrival::OpenOrder> {
+        let history = self.0.log.borrow().entries().to_vec();
+        // Every session the log opened, an ended one too (`T-030-21`): the account it speaks for, from policy's register.
+        let sessions: Vec<_> = self
+            .0
+            .policy
+            .engine()
+            .borrow()
+            .register()
+            .sessions()
+            .iter()
+            .map(|s| (s.session.clone(), s.account.clone()))
+            .collect();
+        rutent_core_orch::arrival::open::OpenAt {
+            intake: &self.0.intake,
+            history: &history,
+            account_of: &|session| {
+                sessions
+                    .iter()
+                    .find(|(s, _)| s == session)
+                    .map(|(_, account)| account.clone())
+            },
+        }
+        .all()
+    }
+
     fn with_notices(
         &mut self,
         with: &mut dyn FnMut(&mut Notices, &mut dyn NoticeKey, &mut dyn Transport),

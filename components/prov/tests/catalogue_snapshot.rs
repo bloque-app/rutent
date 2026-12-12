@@ -172,6 +172,35 @@ fn provider_below_the_tuples_evidence_floor_is_left_out_of_the_snapshot() {
     assert_eq!(built.snapshot.figures.len(), 5);
 }
 
+// verifies: REQ-ORD-40
+#[test]
+fn reserve_that_declares_no_status_query_starts_no_route() {
+    // Its withdrawals are left out, so no order is accepted with no way to learn its withdrawal finished; its deposits
+    // are no start of a route, and stay.
+    let tracked = reserve_advertisement();
+    let untracked = untracked_reserve_advertisement();
+    for (ad, starts) in [(tracked, true), (untracked, false)] {
+        let catalogue = acme_catalogue(std::slice::from_ref(&ad));
+        let built = catalogue.snapshot("snap-1", NOW).unwrap();
+        let withdrawals_left_out = built
+            .left_out
+            .iter()
+            .filter(|l| l.reason == LeftOutReason::NoStatusQueryTracking)
+            .count();
+        assert_eq!(withdrawals_left_out > 0, !starts, "{}", ad.provider);
+        if !starts {
+            assert!(
+                built
+                    .left_out
+                    .iter()
+                    .all(|l| matches!(l.tuple.origin, Endpoint::Outer(_))
+                        || l.reason != LeftOutReason::NoStatusQueryTracking),
+                "only a reserve's withdrawal, from its outer node, is kept off"
+            );
+        }
+    }
+}
+
 // verifies: REQ-ORD-39
 #[test]
 fn tuple_with_no_evidence_floor_is_left_out_of_the_snapshot() {

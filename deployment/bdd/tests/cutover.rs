@@ -27,9 +27,9 @@ fn cutover_runner_sets_the_cutover_and_reports_on_the_deployment() {
             "set",
             &changelog(),
             "--to",
-            "5.0.0",
+            "6.0.0",
             "--from",
-            "4.0.0",
+            "5.0.0",
             "--cutover",
             date,
         ],
@@ -42,7 +42,7 @@ fn cutover_runner_sets_the_cutover_and_reports_on_the_deployment() {
     );
 
     let report = |deployment: &Deployment| {
-        let ran = deployment.cutover(&["report", "--to", "5.0.0"], true);
+        let ran = deployment.cutover(&["report", "--to", "6.0.0"], true);
         assert!(
             ran.status.success(),
             "{}",
@@ -52,11 +52,11 @@ fn cutover_runner_sets_the_cutover_and_reports_on_the_deployment() {
     };
     let first = report(&deployment);
     assert!(
-        first.starts_with("cutover report: 0 of 0 providers not at 5.0.0\n"),
+        first.starts_with("cutover report: 0 of 0 providers not at 6.0.0\n"),
         "{first}"
     );
     assert!(
-        first.contains(&format!("in force: 4.0.0 until {date}")),
+        first.contains(&format!("in force: 5.0.0 until {date}")),
         "{first}"
     );
 
@@ -74,9 +74,9 @@ fn cutover_runner_sets_the_cutover_and_reports_on_the_deployment() {
             "set",
             &silent.to_string_lossy(),
             "--to",
-            "6.0.0",
+            "7.0.0",
             "--from",
-            "5.0.0",
+            "6.0.0",
             "--cutover",
             date,
         ],
@@ -89,9 +89,9 @@ fn cutover_runner_sets_the_cutover_and_reports_on_the_deployment() {
         String::from_utf8_lossy(&refused.stderr)
     );
     let second = report(&deployment);
-    assert!(!second.contains("in force: 5.0.0"), "nothing set: {second}");
+    assert!(!second.contains("in force: 6.0.0"), "nothing set: {second}");
     assert!(
-        second.contains(&format!("in force: 4.0.0 until {date}")),
+        second.contains(&format!("in force: 5.0.0 until {date}")),
         "{second}"
     );
 }

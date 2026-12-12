@@ -62,4 +62,4 @@ pub use validate::{
 };
 
 /// The contract's version: the first heading of `contracts/module-interface/CHANGELOG.md`.
-pub const VERSION: &str = "7.0.0";
+pub const VERSION: &str = "8.0.0";

@@ -1,5 +1,8 @@
 # intake changelog
 
+## 3.0.0
+- Breaking, forced by provider-role 6.0.0, module-interface 8.0.0 and router-api 7.0.0 (`T-030-21`; the contract guard's major rule): its schemas reference, and its Rust module uses, their shapes, so its shapes changed with their majors. No shape, type or rule of its own changed. `VERSION` is `3.0.0`. (DEC-4, DEC-20, T-030-21)
+
 ## 2.0.0
 - Breaking, forced by module-interface 7.0.0 (`T-031-11`; the contract guard's major rule): its schemas reference module-interface's URNs and its Rust module uses `crate::module_interface`, so its shapes changed with module-interface's major (the declaration's required
   `response_cap_bytes`, `sensitive_response_headers` and `state`, the outbound call record's `response` and

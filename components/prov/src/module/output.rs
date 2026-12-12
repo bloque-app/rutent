@@ -17,8 +17,9 @@ use serde_json::{Value, json};
 /// The provider-role contract's schemas, which the result schema refers to by their `$id`. The contract crate
 /// carries no schema text (it builds for `no_std`), so the files are read from `contracts/provider-role/schemas/`
 /// at build time.
-const SCHEMAS: [&str; 12] = [
+const SCHEMAS: [&str; 13] = [
     include_str!("../../../../contracts/provider-role/schemas/advertisement.schema.json"),
+    include_str!("../../../../contracts/provider-role/schemas/arrival-notice.schema.json"),
     include_str!("../../../../contracts/provider-role/schemas/common.schema.json"),
     include_str!("../../../../contracts/provider-role/schemas/declarations.schema.json"),
     include_str!("../../../../contracts/provider-role/schemas/hold.schema.json"),

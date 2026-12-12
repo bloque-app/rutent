@@ -1713,7 +1713,7 @@
       }
     },
     "status_outcome": {
-      "description": "Where the transaction asked about stands: the provider's own result for it, whole; not known; or a refusal.",
+      "description": "Where the transaction asked about stands: the provider's own result for it, whole; the reserve's notice that its value arrived; its word that it failed; not known; or a refusal.",
       "type": "object",
       "required": [
         "status"
@@ -1722,6 +1722,8 @@
         "status": {
           "enum": [
             "answered",
+            "arrived",
+            "failed",
             "not_known",
             "refused"
           ]
@@ -1741,6 +1743,36 @@
           },
           "then": {
             "$ref": "#/$defs/status_answered"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "arrived"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/status_arrived"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/status_failed"
           }
         },
         {
@@ -1789,6 +1821,36 @@
         "result": {
           "description": "The provider's own signed result for the transaction asked about, whole, made by the answer's maker: a result of that transaction's own operation, never a status answer or a hold.",
           "$ref": "urn:rutent:provider-role:result"
+        }
+      }
+    },
+    "status_arrived": {
+      "description": "The reserve's own signed arrival notice of the value, whole and unchanged, made by the answer's maker: the notice Core takes as it takes one the reserve sends of its own accord (REQ-ORD-40, T-030-21).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "notice"
+      ],
+      "properties": {
+        "status": {
+          "const": "arrived"
+        },
+        "notice": {
+          "$ref": "urn:rutent:provider-role:arrival-notice"
+        }
+      }
+    },
+    "status_failed": {
+      "description": "The reserve's signed word that the transaction asked about failed and will not arrive. It says nothing else.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "const": "failed"
         }
       }
     },

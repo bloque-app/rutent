@@ -224,8 +224,10 @@ or with the accepted one's `statements` key (which `next` must then list for `ad
     (`REQ-CAT-9`, `REQ-CAT-15`, ADR-0008); or the operator's `status_query`, `hold` and `inner_segments_query` (4.0.0).
   - A status query (4.0.0) is asked of a provider that declares `status_query` tracking, under a transaction of its
     own, naming the transaction it is `about`. Its result names both, and is `answered` (the provider's own result for
-    `about`, whole), `not_known` or `refused`; `check_status_answer` takes both signed statements, so the answer is the
-    provider asked's (`AnsweredByAnotherProvider`). It changes nothing (`REQ-ORD-1`).
+    `about`, whole), `arrived` (the provider's own signed arrival notice for the withdrawal, whole), `failed` (the
+    provider says the transaction failed, with no detail), `not_known` or `refused`; `check_status_answer` takes both
+    signed statements, so the answer is the provider asked's (`AnsweredByAnotherProvider`), and a carried notice or
+    result of another maker is refused (`NestedMaker`). It changes nothing (`REQ-ORD-1`).
   - An inner-segments query (4.0.0, `T-020-58`) is the operator's question, of a provider that handles it, for the record
     of the segments that ran inside a private node: its own transaction, the `provider` asked and the `node`. Its result
     names the transaction and the node, and is `answered` (the provider's own `inner-segments` statement for the node,

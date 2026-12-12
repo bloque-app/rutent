@@ -31,6 +31,16 @@ pub fn ramp_advertisement() -> Advertisement {
 
 /// The reserve provider that starts routes on automatic deposits.
 pub fn reserve_advertisement() -> Advertisement {
+    let mut ad = untracked_reserve_advertisement();
+    // A reserve starts a route only if it declares a status query (`T-030-21`).
+    ad.declarations
+        .tracking
+        .push(rutent_contracts::provider_role::Tracking::StatusQuery);
+    ad
+}
+
+/// [`reserve_advertisement`] declaring no status query: it tracks by identifier alone.
+pub fn untracked_reserve_advertisement() -> Advertisement {
     advertisement("advertisement-reserve-starting-routes-on-automatic-deposits")
 }
 

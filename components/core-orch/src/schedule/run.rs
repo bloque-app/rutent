@@ -496,7 +496,7 @@ impl Jobs<'_> {
         {
             ran.ran = Some(self.run_route(order, started, &placed.part, &route));
             ran.asked
-                .extend(self.ask_unknown(order, &placed.part, &route.segments));
+                .extend(self.ask_unknown(order, started, placed, &route.segments));
         } else if !ran.reversed.iter().any(ReversalRan::completed)
             && self.failed(order, &placed.part, &route)
         {
@@ -520,6 +520,50 @@ impl Jobs<'_> {
             ran.recalculated = Some(recalculated);
         }
         ran
+    }
+
+    /// Acts on the proof of a withdrawal a reserve's status answer carried (`T-030-21`, `REQ-ORD-40`): its signed
+    /// arrival notice goes to `Arrivals::arrive` unchanged, so all of `arrive`'s checks are the only judge of it; its
+    /// signed failure cancels the withdrawal, which only a first withdrawal still waiting for its proof, with nothing
+    /// moved, allows. Pending, silence and the rest never reach here: they are recorded as asked and cancel nothing.
+    pub(super) fn act_on_proof(
+        &mut self,
+        order: &Id,
+        started: &Started,
+        placed: &Placed,
+        segment: &Id,
+        provider: &Id,
+        proof: &crate::reversal::Proof,
+    ) -> Option<super::ProofActed> {
+        use crate::reversal::Proof;
+        match proof {
+            Proof::Arrival(notice) => {
+                let report = crate::arrival::Report {
+                    reserve: provider.clone(),
+                    notice: notice.clone(),
+                };
+                Some(super::ProofActed::Arrival(self.ports_mut().arrive(&report)))
+            }
+            Proof::Failed => {
+                let Some(route) = self.route_now(order, started, placed) else {
+                    return Some(super::ProofActed::Cancelled(Err(
+                        "the route the part runs on now isn't held".to_owned(),
+                    )));
+                };
+                let actors = self.ports().actors();
+                let history = self.ports().history();
+                let entry = record_entry(&history, &route.record);
+                let live = route.live(order, &placed.part, started, &actors, entry.as_ref());
+                let mut cancelled = Err("the segments weren't lent".to_owned());
+                self.ports_mut().with_segments(&mut |segments, parts| {
+                    cancelled = segments
+                        .cancel_withdrawal(parts, &live, segment)
+                        .map_err(|why| format!("{why:?}"));
+                });
+                self.ports_mut().fed();
+                Some(super::ProofActed::Cancelled(cancelled))
+            }
+        }
     }
 
     /// Runs `route` of `part` through the segments, the one way a part runs.
@@ -687,16 +731,33 @@ impl Jobs<'_> {
 
     /// Asks where each of `segments` stands that the run left unknown, once, at a provider that declares a status
     /// query (`REQ-ORD-1`, `T-020-47`); the schedule asks again at its provider's cadence.
-    fn ask_unknown(&mut self, order: &Id, part: &Id, segments: &[Id]) -> Vec<StatusTried> {
+    fn ask_unknown(
+        &mut self,
+        order: &Id,
+        started: &Started,
+        placed: &Placed,
+        segments: &[Id],
+    ) -> Vec<StatusTried> {
+        let part = &placed.part;
         let mut asked = Vec::new();
         for segment in segments {
-            let Some(moved) = self.ports().segments().unknown_move(order, segment) else {
+            let Some(provider) = self
+                .ports()
+                .segments()
+                .unknown_move(order, segment)
+                .map(|moved| moved.provider)
+                .or_else(|| {
+                    self.ports()
+                        .segments()
+                        .awaiting_withdrawal_proof(order, segment)
+                })
+            else {
                 continue;
             };
             let unknown = Unknown {
                 order: order.clone(),
                 segment: segment.clone(),
-                provider: moved.provider.as_str().to_owned(),
+                provider: provider.as_str().to_owned(),
             };
             let history = self.ports().history();
             let mut tried: Result<Option<crate::reversal::StatusAsked>, String> =
@@ -719,17 +780,24 @@ impl Jobs<'_> {
             self.ports_mut().fed();
             match tried {
                 Ok(None) => {}
-                Ok(Some(status)) => asked.push(StatusTried {
-                    unknown,
-                    asked: Ok(status.effect.clone()),
-                    kept: status.answer.clone(),
-                    status: Some(status),
-                }),
+                Ok(Some(status)) => {
+                    let proof = status.proof.clone().and_then(|proof| {
+                        self.act_on_proof(order, started, placed, segment, &provider, &proof)
+                    });
+                    asked.push(StatusTried {
+                        unknown,
+                        asked: Ok(status.effect.clone()),
+                        kept: status.answer.clone(),
+                        status: Some(status),
+                        proof,
+                    });
+                }
                 Err(why) => asked.push(StatusTried {
                     unknown,
                     asked: Err(why),
                     kept: None,
                     status: None,
+                    proof: None,
                 }),
             }
         }
