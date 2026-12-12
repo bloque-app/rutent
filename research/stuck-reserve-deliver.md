@@ -483,10 +483,13 @@ check, `REQ-AUD-15`, and an unanswered one is raised, never guessed.
 ## 8. Shape A: detail for implementation
 
 This section is on paper, for the owner's ruling and for Shape A's own security review. That review is still needed: the
-review on #627 cleared Shape B only. References are to `m4` at `64f2c1be` and to #628 at `72afd54b`.
+review on #627 cleared Shape B only. References are to `m4` at `64f2c1be` and to #628 at `72afd54b`. The scope change
+of section 8.1a (a public node whose holding account is a reserve's own) was checked against `m4` at `a59e4ab5`.
 
 Shape A builds on section 6.3 (option 2: the reserve's own statement) and on section 7.3 (a reserve is never listed in
-`holding_accounts`). A stuck part's value rests at inner node `N` in reserve `Q`'s books. The operator hands it on to a
+`holding_accounts`, the wallet register; section 8.1a gives it a register of its own). A stuck part's value rests at
+inner node `N` in reserve `Q`'s books: at a private node of `Q`'s publisher, or in `Q`'s own account registered as a
+public node's holding account. The operator hands it on to a
 linked order `L` that the customer accepted. `L`'s route starts at `N` with `Q`'s own tuple. Its start is proven by two
 things, and both are required: Core's own records place the value at `N` with `Q`, and `Q`'s own signed record says it
 holds that value for the stuck order `O`, and now for `L`.
@@ -498,9 +501,10 @@ reserve that #628 delivers from only to the end's own outer node.
 
 | Where the value rests (Core's records) | Path |
 | --- | --- |
-| A held public node: the register names a holder at `N`, or the catalogue's holding entry at `N` has source `Operator` | The wallet's hand-on (`T-020-17`). Shape A refuses (guard G5), as #628 does for a deliver. |
+| An operator-held public node: the wallet register (`holding_accounts`) names a holder at `N`, or the catalogue's holding entry at `N` has source `Operator` | The wallet's hand-on (`T-020-17`) only. Shape A refuses (G5), as #628 does for a deliver. |
 | A private node whose publisher is `Q`'s publisher, with the value handed to `Q` there (**Next** or **Brought**, as in #628) | Shape A. Shape B also applies, if the end is `Q`'s outer node and the destination is unchanged. |
-| A public node with no operator holding account, where a reserve's receiving account would be the holder (section 7.3, answer 2) | Not in this change. Shape A refuses (G6) until the owner rules (open question QA3). |
+| A public node whose holding account is registered as reserve `Q`'s own (section 8.1a; catalogue source `Reserve { owner: Q }`) | Shape A by `Q` only (G6, G13, G14). Shape B by `Q` only (section 8.1a, rule 6). The wallet's hand-on refuses: no wallet module is ever lent for it. Any other provider is refused. |
+| A public node with no holding account | Not routable (`snapshot.rs:172`), so no value rests there. Shape A refuses (G6). |
 | Value in motion: a segment handed over, an outcome unknown, or a resolution in motion | Refused at decide time (`within`, `idle`, `in_motion`), and again by G2. |
 
 ### 8.1 Spec amendment text
@@ -513,8 +517,9 @@ numbers are at `64f2c1be`.
 - Before: "A route handed on under `REQ-ORD-43` starts instead from the holding account where the value sits, which
   counts as its origin reserve."
 - After: "A route handed on under `REQ-ORD-43` starts instead where the value sits, with no withdrawal: from that
-  node's holding account, or, at a private node, from the reserve of that node's publisher to which Core's records
-  hand the value there, whose own tuple is then the route's first segment. Either counts as its origin reserve."
+  node's holding account, or from the reserve to which Core's records hand the value there, at a private node of that
+  reserve's publisher or in that reserve's own holding account at a public node (`REQ-CAT-23`), whose own tuple is
+  then the route's first segment. Either counts as its origin reserve."
 - Why: today the only start of a route handed on is a holding account. Shape A's start is a reserve, and its first
   segment is that reserve's own tuple, so no other provider takes the value out of the reserve's books on the start's
   word.
@@ -527,7 +532,8 @@ numbers are at `64f2c1be`.
   holding account's record of its withdrawal, or the resting reserve's record that it holds the value of the order
   handed on, now for the new order. Before that record is asked for, Core's own records MUST show the value resting
   at that node, with that reserve: the segment that brought it there settled, and nothing has moved it since. A
-  balance read MUST NOT stand in for either. At a private node, the record is its publisher's word, labelled as such."
+  balance read MUST NOT stand in for either. At a private node, the record is its publisher's word, and at a
+  reserve's own holding account that reserve's word, labelled as such."
 - Why: this names the second record kind. It keeps option 1 of section 6.1 (Core's word alone) out. It makes the
   reviewer's constraint normative: no holding-balance read.
 
@@ -536,7 +542,7 @@ numbers are at `64f2c1be`.
 - Before: "or the value MAY be handed on to a new order that starts from that node's holding account as its origin
   reserve."
 - After: "or the value MAY be handed on to a new order that starts where the value sits, from that node's holding
-  account or, at a private node, from the reserve holding it there (`REQ-ORD-16`), as its origin reserve."
+  account or from the reserve holding it there (`REQ-ORD-16`), as its origin reserve."
 - Why: this keeps `REQ-ORD-43` in step with `REQ-ORD-16`. The customer's acceptance, the operator's right under
   `REQ-AUZ-4`, and the records pointing to each other are unchanged.
 
@@ -545,18 +551,54 @@ numbers are at `64f2c1be`.
 - Before: "A holding account standing as origin reserve for a route handed on (`REQ-ORD-16`) is the one reserve at an
   inner node."
 - After: "Two things stand as a reserve at an inner node, and only as origin reserve for a route handed on
-  (`REQ-ORD-16`): a holding account, or, at a private node, the reserve of that node's publisher that holds the value
-  there."
+  (`REQ-ORD-16`): a holding account, or the reserve that holds the value there: at a private node, a reserve of that
+  node's publisher; at a public node, the reserve that owns the node's holding account (`REQ-CAT-23`)."
 - Why: the sentence's "the one reserve" excludes Shape A in so many words.
+
+**`REQ-CAT-23`** (`SPEC.md:171`), second sentence.
+
+- Before: "For a public node the operator MUST register it, by default a plain wallet, as a module outside the core."
+- After: "For a public node the operator MUST register it: by default a plain wallet, as a module outside the core; or
+  a reserve's own account at that node, which the operator registers as that reserve's and the reserve declares as its
+  own. Value MUST leave such an account only by that reserve's own tuples, and no wallet module MAY act on it. A
+  provider's declaration alone MUST NOT make, move or widen a node's holding account."
+- Why: a deployment's public node may hold value in a reserve's own account. Today that has no holding-account kind,
+  and value resting there has no exit (sections 7.1 and 8.1a).
+
+**`REQ-AUD-15`** (`SPEC.md:265`).
+
+- Before: "rutent MUST be able to verify, for each holding account, that its balance equals the sum of the value held
+  there for each order. A difference MUST raise to the operator, and only detects (as `REQ-ORD-9`). At a private node
+  the balance is its publisher's word, labelled as such."
+- After: "rutent MUST be able to verify, for each holding account, that its balance equals the sum of the value held
+  there for each order, or, for a holding account a reserve owns (`REQ-CAT-23`), which may also hold value outside
+  rutent, that its balance covers that sum. A difference MUST raise to the operator, and only detects (as
+  `REQ-ORD-9`). An account that can't be read MUST be raised as not read, never taken as empty, and MUST NOT change
+  routing or what moves. At a private node the balance is its publisher's word, and at a reserve's own account that
+  reserve's word, labelled as such."
+- Why: a reserve's own account holds others' value too, so "equals" would raise forever. "Not read is not zero" is the
+  reviewer's routing condition (section 8.1a, S4).
+
+**`INV-1`** (`SPEC.md:383`), second sentence.
+
+- Before: "Across all orders, value evidenced at a node MUST equal its holding account's balance, and a difference MUST
+  be raised under `REQ-AUD-15`."
+- After: "Across all orders, value evidenced at a node MUST equal its holding account's balance, or, for a holding
+  account a reserve owns, be covered by it, and a difference MUST be raised under `REQ-AUD-15`."
+
+**`AC-39`** (`SPEC.md:438`), one sentence added at the end: "For a holding account a reserve owns, a balance that
+covers the sum raises nothing, a short one raises, and one not read is raised as not read. Nothing else changes, and
+routing through the node goes on."
 
 **`INV-5`** (`SPEC.md:387`), first sentence.
 
 - Before: "rutent MUST hold no customer value, and so every route MUST start and end at a reserve, a holding account
   counting as one for a route handed on (`REQ-ORD-16`)."
 - After: "rutent MUST hold no customer value, and so every route MUST start and end at a reserve, a holding account or
-  a private node's resting reserve counting as one for a route handed on (`REQ-ORD-16`)."
+  the reserve holding the value at the node (`REQ-CAT-17`) counting as one for a route handed on (`REQ-ORD-16`)."
 - The second sentence stays as it is. At a private node, the holding account is the publisher's record of funds
-  (`REQ-CAT-23`), and `Q`'s reserve is in those books.
+  (`REQ-CAT-23`), and `Q`'s reserve is in those books. At a public node with a reserve-owned holding account, that
+  account is the node's holding account under the amended `REQ-CAT-23`.
 - Why: the invariant names the start kinds. rutent still holds nothing: the value never leaves `Q`'s books on the start.
 
 **`AC-40`** (`SPEC.md:439`).
@@ -564,21 +606,25 @@ numbers are at `64f2c1be`.
 - Before: "when the value is handed on instead, a new order starts from that node's holding account, and the two
   records point to each other."
 - After: "when the value is handed on instead, a new order starts where the value sits, from that node's holding
-  account or, at a private node, from the reserve holding it, whose own record proves the start, and the two records
-  point to each other."
+  account or from the reserve holding it there, whose own record proves the start, and the two records point to each
+  other."
 
 **The table of requirements that go further than a ruling** (`SPEC.md:371`).
 
 - The row "Adds to `REQ-ORD-40`" changes. Before: "A holding account's own record proves a handed-on withdrawal".
-  After: "A holding account's own record, or at a private node the resting reserve's own record, proves a handed-on
-  start, after Core's records place the value there. A balance read never does."
-- One new row: "Adds to `REQ-CAT-17`: at a private node, the reserve holding the value may stand as a handed-on route's
-  origin reserve. Reason: `PS-168` leaves the start to the node's holder, and a private node's holder is its
-  publisher's books."
+  After: "A holding account's own record, or the resting reserve's own record, proves a handed-on start, after
+  Core's records place the value there. A balance read never does."
+- New row: "Adds to `REQ-CAT-17`: the reserve holding the value at a private node, or owning a public node's holding
+  account, may stand as a handed-on route's origin reserve. Reason: `PS-168` leaves the start to the node's holder."
+- New row: "Adds to `REQ-CAT-23`: a public node's holding account may be a reserve's own account, registered by the
+  operator and declared by the reserve, which only its own tuples move value from. Reason: a deployment holds value in
+  such accounts, and a wallet module over a reserve would give a new party authority over it."
+- New row: "Adds to `REQ-AUD-15`: a reserve's own account is checked to cover, not equal, and an unread account is
+  never read as empty. Reason: the account holds value outside rutent."
 
 **A new threat row, `THR-137`.**
 
-- Who: "Resting reserve at a private node".
+- Who: "Resting reserve at a private node, or owning a public node's holding account".
 - What: "States that it holds a stuck order's value for a linked order when it doesn't, or uses that value twice".
 - Impact: "The linked order's first segment is refused or its outcome is unknown, and the linked order is stuck in that
   reserve. Customer, operator."
@@ -586,17 +632,99 @@ numbers are at `64f2c1be`.
   first. The start is the reserve's own signed word, labelled. One record starts one route. Its first segment is its
   own."
 
+**A second new threat row, `THR-138`.**
+
+- Who: "Provider, or whoever controls its advertisement".
+- What: "Claims a public node's holding account as its own reserve's, or widens its claim to another node, address or
+  asset, so that value resting there moves on its tuples".
+- Impact: "Value resting at the node is moved by a party that doesn't hold it. Customers, operator."
+- Mitigation: "Mitigated (prevents): `REQ-CAT-23`. Only the operator's reviewed register names a reserve-owned account.
+  The reserve's declaration must match it and can't create or widen it. Only the owner's tuples leave the node."
+
 **Unchanged, and why.**
 
-- `REQ-CAT-23`: v1 is limited to private nodes, so the public-node wording stays. Section 6.4's open point stays open as
-  question QA3.
-- `INV-1`: the hand-on re-attributes value within `Q`'s books and moves none, so the node's evidenced total is
-  unchanged.
+- `INV-1`'s first sentence: the hand-on re-attributes value within `Q`'s books and moves none, so the node's evidenced
+  total is unchanged.
 - `REQ-ORD-12` and `REQ-ORD-13`: the first order still ends `handed_on`. The linked order keeps the customer as
   requester, and records the operator acting under `REQ-AUZ-4`.
 - `REQ-AUZ-4`: the decide and move rules are unchanged, and `core-authz` is untouched.
 - `REQ-CAT-3` and `INV-9`: kept by construction. Shape A asks no balance verification (section 8.2.5).
 - `INV-7` and `INV-8`: the question enters the log before the send, and the send happens once.
+- `REQ-CAT-22`: a public node stays on the operator's public list. A reserve-owned holding account doesn't make it
+  private.
+
+### 8.1a The register kind: a public node's holding account owned by a reserve
+
+This is the case a deployment needs first. The deployment's settings name, as a public node's holding account, an
+account that is a reserve provider's own. Value rests there after a segment settles into the node. Today it has no
+exit:
+
+- Shape B refuses it, because the node is held (#628).
+- The wallet's hand-on can't run, because no plain-wallet module may ever be lent over a reserve (section 7.1, paths 3
+  and 4).
+- Listed in `holding_accounts`, it would make the operator the reserve's publisher (section 7.1, the `host.rs:910`
+  hypothesis).
+
+#### 8.1a.1 Its rules
+
+1. **A register of its own.** The deployment's registers gain `reserve_holding_accounts` (`core-host/src/settings.rs`,
+   beside `holding_accounts` at `:834`). Each entry is `{ node, reserve, address, asset, decimals }`, where `reserve`
+   is the owning reserve provider. It is a separate list, so nothing that reads `holding_accounts` ever sees it:
+   - `Holdings::reopen_account` (`host.rs:508`), which would lend a wallet module;
+   - `publish_operator_module` and `register_public_holding` (`host.rs:906-917`);
+   - policy's `Source::HoldingAccount` (`policy.rs:193`, `:483`);
+   - the holding check's `public_accounts` (`ports.rs:301`).
+2. **Who may write it: the operator only.** It lives in the deployment's reviewed settings, as `holding_accounts`
+   does. It is loaded once at start (`Registers::from_settings`, `policy.rs:193`), and no transport call writes it:
+   `set_setting` has no kind for it (`SettingKind`, `core_internal/types.rs:622`). A provider's advertisement, grant or
+   declaration never creates, moves or widens an entry (S1).
+3. **It must equal the reserve's own declared account.** The reserve's accepted advertisement declares, in its
+   `ReserveDeclaration` (`provider_role/types.rs:628`), a new optional list `holding_accounts: [{ node, address, asset }]`.
+   This is a later optional field, which 4.0.0 readers admit. It is recorded once and attributable, and a change is a
+   new declaration (`REQ-CAT-6`). The catalogue takes the register's entry only where the entry's `reserve` has an
+   accepted advertisement declaring that exact `(node, address, asset)`. Addresses are compared in canonical form
+   (`canonical_address`, `nodes.rs:69`). It is refused otherwise:
+   - with no matching declaration;
+   - where the declaration names another address, node or asset;
+   - where the reserve's advertisement is withdrawn or replaced by one that drops it.
+
+   Start-up refuses the register outright if two entries, or an entry here and one in `holding_accounts`, name one
+   node or one address (as `policy.rs:193-222` does today). A declaration with no register entry is inert (S1).
+4. **No wallet module, ever.** The entry is never given to `Holdings`, so these all answer none or false: the wallet
+   register's `holder(N)`, `Landings::holds(N)` (nothing is landed into it), and `Wallets::withdraw` (no wallet
+   hand-on). `T-016-04` stays true: no provider's module is registered as a node's holding account. The entry names the
+   reserve as its owner, and no module is published for it (S2).
+5. **Routing reads it, and the node stays routable (S4).**
+   - The catalogue gains a third `HoldingSource` (`nodes.rs:45`): `Reserve { owner }`. Its `address` is the entry's,
+     so the into-segment closes on the public movement to that address, as for an operator account (`T-031-09`).
+   - The snapshot's check (`snapshot.rs:172`) passes: the node has a holding account.
+   - One new rule: a tuple that **starts** at such a node is left out of the snapshot unless its provider is the owner
+     (a new `LeftOutReason::NotTheHoldersTuple`). Tuples into the node, of any provider, stay. Only the owner's tuples
+     take value out (S2).
+   - The holding check asks `holding_balance` of the owner's module under the owner's id, as the reserve's word, and
+     compares "covers" (`REQ-AUD-15` amended).
+   - An unanswered, refused or not-handled reading is raised once a spell as `holding_not_read` (`jobs.rs:1176`). It is
+     never recorded as zero, never removes the catalogue's entry, and never changes routing or a move (S3, S4).
+   - The register-to-catalogue drift check (`T-020-63`) learns the kind, so a reserve-owned node isn't raised as
+     `NotRegistered`.
+6. **Who moves value from it: the owner, by its own tuples.**
+   - **Shape A:** the hand-on's `by` must be the owner (G6(b), G13, G14).
+   - **Shape B (#628):** the held guard reads `Reserve { owner }` as held for every provider but the owner. For the
+     owner, the deliver goes ahead under #628's other guards: the end's reserve, the tied basis and its own tuple. At
+     such a node, the into-segment paid the owner's own address, so the owner's deposit pays from where the value is.
+     This is #628's own reasoning about a held node, applied to an account that is the reserve's.
+   - **The wallet's hand-on:** refused, since `holder(N)` is none.
+   - **Policy:** unchanged. The owner stands for the order by the log (a provider on its route, `holder_of_the_order`),
+     never by the register.
+
+#### 8.1a.2 The reviewer's binding conditions, and the test that holds each
+
+| # | Condition | How it is met | Test |
+| --- | --- | --- | --- |
+| S1 | Only an operator writes the reserve-owned entry: the operator role, in reviewed settings, naming the node and the reserve. A provider's advertisement never claims or widens it. | Rules 2 and 3. The declaration only has to match. It never creates, and a mismatch drops the entry (fail closed, raised). | `reserve_owned_holding_account_comes_only_from_the_operators_register`: (a) a declaration with no entry gives no holding entry, and Shape A and B by that reserve are refused; (b) an entry whose reserve declares another address, node or asset is left out and raised; (c) a re-advertisement that widens its list changes nothing; (d) `set_setting` and every transport call can't write it (operator-transport catalogue fixture). |
+| S2 | Value leaves only by the owner's own tuple. Never a wallet module, and never another provider's tuple. | Rules 4, 5 and 6, and G6(b) with G13 | `wallet_hand_on_from_a_reserve_owned_holding_account_is_refused` (nothing is asked and nothing is written). `only_the_owner_moves_value_from_its_reserve_owned_holding_account`: Shape A and Shape B by another provider are refused before the question, and by the owner are done. `routing_out_of_a_reserve_owned_node_admits_only_its_owners_tuples`. |
+| S3 | No holding read decides what moves. The amount comes from Core's log or the reserve's signed record. A missing or unanswered read never blocks or widens a move. | Section 8.2.5, and rule 5 | `reserve_hand_on_reads_no_holding_balance`, run at both node kinds. `an_unanswered_or_larger_holding_read_neither_blocks_nor_widens_a_move_from_a_reserve_owned_account`: the read is unanswered, then over-reported; the move is done both times, for the log's amount exactly. |
+| S4 | The node stays routable. Its holding read is answered by the reserve's own module, or treated as not read, never as zero-and-drop. | Rule 5 | `reserve_owned_node_stays_routable_when_its_holding_read_is_unanswered`: `holding_not_read` is raised, no zero is recorded, the snapshot still holds the owner's tuples through the node, and a new order routes through it. `reserve_owned_holding_read_is_asked_of_its_owner_and_checked_to_cover`. |
 
 ### 8.2 The Core start record
 
@@ -615,14 +743,16 @@ What::ReserveStart {
     into: Receipt,         // Core's log basis: O's taken segment_settled input of the segment that brought the value to N
     effect: Receipt,       // the resolve_stuck effect (HandOn { by: Q, linked_order: L }) whose result is done
     record: Receipt,       // Q's own record: its stated entry, the signed hand_on_start result (section 8.4)
-    publisher: Id,         // N's publisher, whose word the record is; required, since v1 is private nodes only
+    publisher: Id,         // whose word the record is: N's publisher at a private node, the owner's publisher at a
+                           // reserve-owned public node
+    account: Option<String>, // at a reserve-owned public node, the registered account's address; absent at a private node
 }
 ```
 
 `Resolution::HandOn` keeps its shape. Only the doc of its `by` changes: "the provider whose holding account holds the
-value, or, at a private node, the reserve that holds it there". The mover picks the arm from Core's records. If the
-node is held, it takes the wallet's arm. If the node is a private node with no holder, it takes the reserve's arm. G5
-makes the two arms exclusive.
+value, or the reserve that holds it there". The mover picks the arm from Core's records. If the node is
+operator-held, it takes the wallet's arm. If the node is a private node with no holder, or a public node whose holding
+account is reserve-owned, it takes the reserve's arm. G5 and G6 make the two arms exclusive.
 
 #### 8.2.2 Who signs what
 
@@ -671,7 +801,9 @@ question, and the log rows check before the start is kept.
   inputs, the same reading policy and the mover use. `into` is the taken `segment_settled` of `O`'s segment whose
   plan's `to` is `Inner(N)`, and no later input of the part settled or began a segment. The operation Core signed for
   that segment took the value to `N`: the mover's `sent` check, as in `resting_from` on #628. Core's accepted plan ties
-  `Q` to the value: `Q` provides the segment out of `N` (**Next**), or the one that brought it in (**Brought**).
+  `Q` to the value: `Q` provides the segment out of `N` (**Next**), or the one that brought it in (**Brought**). At
+  a reserve-owned public node, the into-segment closed on the public movement to the registered account's address
+  (G14), which places the value in `Q`'s own account.
 - **The reserve's own signed record.** `Q`'s `ReserveRecord` (section 8.4) names `N`, the asset, the amount, `O`,
   `into`'s transaction and `L`. It is made by `Q`, under the question's transaction, and labelled as `N`'s publisher's
   word.
@@ -692,12 +824,15 @@ section 7.1, `Holdings::restarted`/`restore` in `Wallets::withdraw` (`handing.rs
    a module.
 2. **No guard or record takes a balance as input.** The amount comes from the admitted effect, which `within` held to
    Core's exposure. `Q`'s record must equal it. Where the value is comes from section 8.2.4. The holding check
-   (`REQ-AUD-15`, path 1) stays an audit job, off the hand-on's path, and an unanswered reading blocks nothing here.
+   (`REQ-AUD-15`, path 1) stays an audit job, off the hand-on's path. A missing, unanswered or over-reported reading
+   neither blocks a move nor widens it (S3). At a reserve-owned public node, the holding check's question goes to the
+   same owner's module, but on its own schedule, never from the reserve arm.
 3. **A test holds it**, with a rule-off:
    - **`reserve_hand_on_reads_no_holding_balance`** (`conformance/scenarios/tests/stuck_hand_on.rs`). `Q`'s module
      records every operation it is handed. It refuses `holding_balance` and `balance_verification` as not handled. The
      publisher's holding-account module in `publisher_accounts` is unreachable, so the holding check raises
-     `holding_not_read` during the run.
+     `holding_not_read` during the run. The test runs in two worlds: a private node, and a public node whose holding
+     account is `Q`'s own.
    - The test asserts that the hand-on is `Done`, and that `ReserveStart` is recorded once.
    - It asserts that, from the effect's admission to the start, the platform handed every module exactly one operation:
      `Q`'s `hand_on_start`. It also asserts there is no `holding_balance` or `balance_verification` statement under
@@ -787,14 +922,16 @@ no question, no hand-over and no reliance. This is #628's `refused_before_the_qu
 | G2 | `value_at` of the followed part is `Inner(N)`, in the decided asset, and the part holds exactly the decided amount (`hand_on::resting`). | Core's segments |
 | G3 | **Next** or **Brought** ties `by` to `N`. The into-segment settled to `N`, and the operation Core signed for it (`sent`) took the value there. | Core's plan and its operations |
 | G4 | `into` has a taken `segment_settled` in the log, and no later taken input settles or begins a segment of the part. This is the log-side twin of G2 and G3. | the log |
-| G5 | `N` is not held. The register names no holder at `N`, the catalogue's holding entry at `N` isn't `Operator`, and no landing of the into-segment is recorded. This is read whether or not a hand is lent. | register, catalogue, segments |
-| G6 | `N` is a declared private node (`publisher_of_node` is `Some(p)`). `Catalogue::publisher(by)` is `Party(p)`, and `by`'s accepted advertisement declares `N`. A public node is refused. | catalogue |
+| G5 | `N` is not operator-held. The wallet register names no holder at `N`, the catalogue's holding entry at `N` isn't `Operator`, and no landing of the into-segment is recorded. An operator or plain-wallet holding account refuses: those take the wallet's hand-on only. This is read whether or not a hand is lent. | wallet register, catalogue, segments |
+| G6 | `N` is one of two kinds, and nothing else. (a) A declared private node (`publisher_of_node` is `Some(p)`), where `Catalogue::publisher(by)` is `Party(p)` and `by`'s accepted advertisement declares `N`. (b) A public node whose catalogue holding entry is `Reserve { owner }` with `owner == by`. A public node with another source, or with none, is refused. | catalogue |
 | G7 | Core doesn't follow `L` yet. Core's register of linked routes holds `L`'s accepted route, of one part. | segments, `Linked` |
 | G8 | `L`'s first segment isn't a withdrawal, starts at `at` (node, asset and unit), and is run by `by`. `by`'s accepted advertisement has that tuple. | `Linked`, catalogue |
 | G9 | The customer accepted `L` in the log: `requester_of`, then `linked_accepted` (decision record, acceptance, plan within the acceptance). | the log |
 | G10 | `by`'s admitted release lists `hand_on_start` in `handles`. | the platform's admission record |
 | G11 | No `ReserveStart` or `HoldingWithdrawal` of `L`, and none from `into`, is in the log. | the log |
 | G12 | Every field of the operation can be built from the sources above. A field that can't is refused. | section 8.4.2 |
+| G13 | Kind (b) only: the operator's `reserve_holding_accounts` entry at `N` names `by`, and `by`'s accepted declaration names that entry's `(node, address, asset)` now. It is read again at plan time, since the advertisement may have changed. | register, catalogue |
+| G14 | Kind (b) only: the into-segment settled on the public movement to the entry's address. This is Core's closing record of the reader's answer for that segment. Hypothesis to check in PR A5: if Core's segment record doesn't keep the address the reader was asked about, A5 adds it, and until then G14 refuses. | Core's closing record |
 
 G2, G5 and G6 also hold the wallet arm's exclusivity. Only one of the two arms can ever plan a given effect.
 
@@ -845,6 +982,7 @@ Operation::HandOnStart(HandOnStart {
     into: String,          // the transaction of the operation Core signed for the segment that brought the value to N
     to_order: String,      // L
     first_segment: String, // L's first segment id: Q's own tuple from N
+    account: Option<String>, // at a reserve-owned public node, the registered account's address; absent otherwise
 })                         // never a dry run, and it moves no value out of Q's books
 
 ResultBody::HandOnStart(HandOnStartResult {
@@ -853,7 +991,7 @@ ResultBody::HandOnStart(HandOnStartResult {
 })
 
 ReserveRecord {            // Q's own word, signed with its statements key
-    transaction, provider, node, asset, amount, from_order, into, to_order,
+    transaction, provider, node, asset, amount, from_order, into, to_order, account,
     reference: String,     // Q's own reference for the re-attribution; one reference starts one route
 }
 ```
@@ -874,6 +1012,7 @@ answer)` returns a `Vec<HandOnStartMismatch>`. The mismatches are `NotAHandOnSta
 | `into` | the transaction of `Segments::sent(O, into-segment)`, an operation Core signed | G3, G4 |
 | `to_order` | the effect's `HandOn.linked_order` | G7, G9 |
 | `first_segment` | `L`'s accepted route in Core's register | G7, G8 |
+| `account` | the operator's `reserve_holding_accounts` entry at `N`, equal to `by`'s declaration | G13 |
 
 The operator's request body names none of these. Who and what come from the permits and the effect. The rest come from
 Core's records and the log.
@@ -913,7 +1052,8 @@ Each test is first committed red, for the reason given, and then made green. Sce
 `core.admitted(...)`.
 
 **PR A1: the spec amendment.** No tests of its own. The `records` check must stay green. Its acceptance text is what
-A2 to A4 cite in `// verifies:` tags: `REQ-ORD-16`, `REQ-ORD-40`, `REQ-ORD-43`, `REQ-CAT-17`, `INV-5` and `AC-40`.
+A2 to A5 cite in `// verifies:` tags: `REQ-ORD-16`, `REQ-ORD-40`, `REQ-ORD-43`, `REQ-CAT-17`, `REQ-CAT-23`,
+`REQ-AUD-15`, `INV-1`, `INV-5`, `AC-39` and `AC-40`.
 
 **PR A2: the Core start record and the state machine.**
 
@@ -959,10 +1099,35 @@ A2 to A4 cite in `// verifies:` tags: `REQ-ORD-16`, `REQ-ORD-40`, `REQ-ORD-43`, 
     balance;
   - the `ReserveStarts` implementation shows the statement before it hands it over, and a no hands nothing.
 
-**PR A4: conformance scenarios** (`stuck_hand_on.rs`, `assembly_stuck.rs`, `assembly_hand_on.rs`). They run in a world
-with one reserve at its own private ledger. That reserve withdraws into `N` and fails its final deposit, which is the
-single-reserve case. Where a world with two providers of one publisher at one private node exists, the **Next** case
-runs there too. Otherwise the gap is recorded in the F-020 notes, as #628's review asks.
+**PR A5: the reserve-owned holding account** (section 8.1a).
+
+- `core-host` settings and policy tests:
+  - an entry in both registers at one node, or one address in both, is refused at start-up;
+  - an entry with a non-canonical address is refused;
+  - the entry never reaches `Holdings`, `publish_operator_module` or `Source::HoldingAccount`. This is a unit test over
+    the three readers, red until the lists are separate.
+- Catalogue tests:
+  - an entry with no matching declaration, or a mismatched one, is left out;
+  - a declaration with no entry is inert;
+  - `HoldingSource::Reserve { owner }` carries the entry's address;
+  - the snapshot keeps tuples into the node and the owner's tuples out of it, and leaves out other providers' tuples
+    out of it (`NotTheHoldersTuple`).
+- The holding-check job: the owner's module is asked, `covers` is compared, and an unanswered read is raised as not
+  read, with no zero recorded and routing unchanged. The drift check knows the kind.
+- #628's mover: the held guard's owner exception, with unit tests: owner done, other provider refused.
+- The provider-role `ReserveDeclaration.holding_accounts` field is A3's (one contract, one major). A5's declaration
+  match codes against it and rebases on A3's contract commit.
+
+**PR A4: conformance scenarios** (`stuck_hand_on.rs`, `stuck_mover.rs`, `assembly_stuck.rs`, `assembly_hand_on.rs`).
+There are two worlds:
+
+- **Private:** one reserve at its own private ledger. That reserve withdraws into `N` and fails its final deposit,
+  which is the single-reserve case. Where a world with two providers of one publisher at one private node exists, the
+  **Next** case runs there too. Otherwise the gap is recorded in the F-020 notes, as #628's review asks.
+- **Reserve-owned public:** a public node whose holding account the operator's register names as reserve `Q`'s own,
+  which `Q` declares. A ramp `P` settles into `N`, paying `Q`'s address. A second reserve `R` has a tuple from `N` too,
+  admitted only in the rule-off of the routing rule. An operator-held public node `M` sits beside it, with its plain
+  wallet.
 
 | Test | What it pins | Red today because |
 | --- | --- | --- |
@@ -972,8 +1137,16 @@ runs there too. Otherwise the gap is recorded in the F-020 notes, as #628's revi
 | **no double resolution**: `a_reserve_hand_on_left_unknown_keeps_any_second_resolution_from_moving_the_value_even_after_a_restart` | With the first hand-on `Unknown`, a second hand-on by `Q` to `L2`, a deliver by `Q` (Shape B) and a wallet hand-on are each refused at decide time, before and after `Stuck::reopened`. At most one is in motion. | no reserve arm |
 | `reserve_hand_on_is_carried_out_once_across_a_restart` | A cut at each row of section 8.2.6: `Q` is asked once, and there is one `ReserveStart` | no reserve arm |
 | `a_reserves_refusal_or_silence_frees_nothing_it_shouldnt` | An attributed refusal gives `Failed`, and a new decision may follow. Silence, or a mismatched record, gives `Unknown` and the part held. | no reserve arm |
-| `reserve_hand_on_at_a_held_node_is_refused_before_the_question` | G5: a register holder, a catalogue `Operator` source, or a landing owed, unconfirmed or placed | refused today, but by the wrong check: rule-off G5 turns it red once the arm exists |
-| `reserve_hand_on_at_a_public_node_is_refused_before_the_question` | G6 | as above |
+| `reserve_hand_on_at_an_operator_held_public_node_is_refused_before_the_question` | G5: a wallet-register holder, a catalogue `Operator` source, or a landing owed, unconfirmed or placed. Node `M` takes the wallet's hand-on only. | refused today, but by the wrong check: rule-off G5 turns it red once the arm exists |
+| `reserve_hand_on_at_a_node_of_neither_kind_is_refused_before_the_question` | G6: a public node with no holding entry, another publisher's private node, or a reserve-owned node by a non-owner | as above |
+| `operators_hand_on_from_a_reserve_owned_public_holding_account_starts_the_linked_route_on_its_owners_record` | The whole path at the reserve-owned public node, by `Q`: done, `ReserveStart` with `account` set | the catalogue has no such kind, so routing leaves `N` out |
+| `only_the_owner_moves_value_from_its_reserve_owned_holding_account` (S2) | At the reserve-owned node: Shape A by `Q` done and by `R` refused; Shape B deliver by `Q` done and by `R` refused. Each refusal is before the question, with the log unchanged. | no such kind; #628 refuses every held node |
+| `wallet_hand_on_from_a_reserve_owned_holding_account_is_refused` (S2) | A decided hand-on naming a wallet at `N` asks nothing and writes nothing: `holder(N)` is none | the register would lend a wallet if `Q` were listed in `holding_accounts` |
+| `routing_out_of_a_reserve_owned_node_admits_only_its_owners_tuples` (S2) | The snapshot holds `P`'s tuple into `N` and `Q`'s out of it, never `R`'s out of it | no such kind |
+| `reserve_owned_holding_account_comes_only_from_the_operators_register` (S1) | Section 8.1a.2, items (a) to (d) | no such kind |
+| `an_unanswered_or_larger_holding_read_neither_blocks_nor_widens_a_move_from_a_reserve_owned_account` (S3) | The move is done for the log's amount, with the read unanswered and then over-reported | no such kind |
+| `reserve_owned_node_stays_routable_when_its_holding_read_is_unanswered` (S4) | `holding_not_read` is raised, no zero is recorded, and a new order routes through `N` | no such kind |
+| `reserve_owned_holding_read_is_asked_of_its_owner_and_checked_to_cover` (S4) | `holding_balance` goes to `Q`'s module under `Q`'s id. A covering balance raises nothing, and a short one raises. | no such kind |
 | `reserve_hand_on_whose_first_segment_is_another_providers_is_refused_before_the_question` | G8 | no reserve arm |
 | `reserve_hand_on_is_not_taken_back_after_the_reserves_start` | Section 8.3.5, and question QA6 | no reserve arm |
 | `wallet_hand_on_is_unchanged` | The existing `stuck_hand_on.rs` tests (`:538`, `:942`, `:1036`, `:1107`, `:1482`), rerun unchanged | green, kept green |
@@ -986,8 +1159,11 @@ runs there too. Otherwise the gap is recorded in the F-020 notes, as #628's revi
 | G2 (`value_at`) | unit `reserve_hand_on_of_value_moved_on_fails` (H1's twin) |
 | G3 (**Next**/**Brought** and `sent`) | `reserve_hand_on_by_a_reserve_the_value_was_not_handed_to_is_refused` |
 | G4 (the log's `into`) | unit `reserve_hand_on_without_a_settled_into_segment_in_the_log_fails` |
-| G5 (held node, read without a hand) | `reserve_hand_on_at_a_held_node_is_refused_before_the_question` |
-| G6 (private node, publisher) | `reserve_hand_on_at_a_public_node_is_refused_before_the_question` |
+| G5 (operator-held node, read without a hand) | `reserve_hand_on_at_an_operator_held_public_node_is_refused_before_the_question` |
+| G6(a) (private node, publisher) | `reserve_hand_on_at_a_node_of_neither_kind_is_refused_before_the_question` |
+| G6(b) (reserve-owned node, `owner == by`) | `only_the_owner_moves_value_from_its_reserve_owned_holding_account` (Shape A by `R`) |
+| G13 (entry and declaration agree now) | `reserve_owned_holding_account_comes_only_from_the_operators_register` (c), and unit `reserve_hand_on_after_the_owner_drops_its_declaration_fails` |
+| G14 (the into-segment closed on the entry's address) | unit `reserve_hand_on_whose_into_segment_closed_elsewhere_fails` |
 | G7 (`L` not followed, accepted route) | unit, modelled on `stuck_hand_on.rs:1378` |
 | G8 (first segment is `Q`'s) | `reserve_hand_on_whose_first_segment_is_another_providers_is_refused_before_the_question` |
 | G9 (the customer's acceptance) | unit, modelled on `stuck_hand_on.rs:1312` |
@@ -996,30 +1172,39 @@ runs there too. Otherwise the gap is recorded in the F-020 notes, as #628's revi
 | The arm's sole operation (section 8.2.5) | `reserve_hand_on_reads_no_holding_balance` |
 | The take-back field | `reserve_hand_on_is_not_taken_back_after_the_reserves_start` |
 | `idle` across a restart | `a_reserve_hand_on_left_unknown_keeps_any_second_resolution_from_moving_the_value_even_after_a_restart` |
+| Rule 1: separate registers (feed the entry to `Holdings` too) | `wallet_hand_on_from_a_reserve_owned_holding_account_is_refused` |
+| Rule 3: declaration match (take the entry without it) | `reserve_owned_holding_account_comes_only_from_the_operators_register` (b) |
+| Rule 5: `NotTheHoldersTuple` | `routing_out_of_a_reserve_owned_node_admits_only_its_owners_tuples` |
+| Rule 5: not read is not zero (record zero, or drop the entry, on no answer) | `reserve_owned_node_stays_routable_when_its_holding_read_is_unanswered` |
+| Rule 5: covers, not equals | `reserve_owned_holding_read_is_asked_of_its_owner_and_checked_to_cover` |
+| Rule 6: Shape B's owner exception (drop the owner test) | `only_the_owner_moves_value_from_its_reserve_owned_holding_account` (Shape B by `R`) |
 
-### 8.6 PR split: four PRs, red-first in parallel
+### 8.6 PR split: five PRs, red-first in parallel
 
 | PR | Content | DEC-20 paths | Depends on |
 | --- | --- | --- | --- |
-| **A1 spec amendment** | `SPEC.md` text of section 8.1, the F-020 notes' reading | none (`SPEC.md` is edited only on a task that says so) | the owner's ruling on QA2 and QA3 of section 8.7 |
+| **A1 spec amendment** | `SPEC.md` text of section 8.1 (`REQ-CAT-23`, `REQ-AUD-15`, `INV-1` and `AC-39` included), the F-020 and F-016 notes' reading | none (`SPEC.md` is edited only on a task that says so) | the owner's ruling on QA2 and QA3 of section 8.7 |
 | **A2 Core start record and state machine** | core-internal: `What::ReserveStart`, its rows and the widened ones, `holder_of_the_order`, the schema, fixtures, CHANGELOG and a major. core-orch: the mover's reserve arm and flight, G1 to G12, the `ReserveStarts` trait (section 8.4.4) with a fake, `prove_reserve_start`, `recover_starts`, `reserve_started_in_the_log`, Core's run learning the kind, the take-back guard | `contracts/` | none to start, since the trait is frozen in section 8.4.4. It merges after A1. |
-| **A3 transport call** | provider-role: `HandOnStart`, the result, `ReserveRecord`, `check_hand_on_start_answer`, schemas, fixtures, CHANGELOG and a major. module-interface: the `handles` kind. prov: dispatch, the kit reserve's handler, and `ReserveStarts` over the platform. core-host: lending it. | `contracts/`, and `components/prov/src/module/platform.rs` if dispatch touches it | none to start. It shares only the frozen trait with A2. |
-| **A4 conformance** | The scenario tests and rule-off table of section 8.5, and the F-020 notes | none | written in parallel, red. Green only once A2 and A3 are in. It merges last. |
+| **A3 transport call** | provider-role: `HandOnStart` (with `account`), the result, `ReserveRecord`, `check_hand_on_start_answer`, the optional `ReserveDeclaration.holding_accounts` (its own first commit, so A5 can rebase on it), schemas, fixtures, CHANGELOG and a major. module-interface: the `handles` kind. prov: dispatch, the kit reserve's handler, and `ReserveStarts` over the platform. core-host: lending it. | `contracts/`, and `components/prov/src/module/platform.rs` if dispatch touches it | none to start. It shares only the frozen trait with A2. |
+| **A5 reserve-owned holding account** | core-host: `reserve_holding_accounts` in settings and `Registers::from_settings`, kept apart from `holding_accounts` and its three readers; the holding check's reading and "covers"; the drift check. prov catalogue: `HoldingSource::Reserve { owner }`, the declaration match, the snapshot's `NotTheHoldersTuple`. core-orch: #628's held guard's owner exception (Shape B), and the into-segment's address in Core's closing record if G14 needs it | none of its own. `components/prov/src/catalogue/signature.rs` only if the declaration match touches it (it shouldn't: the match reads the accepted advertisement) | the declaration field from A3's first commit; otherwise none. It merges before A4. |
+| **A4 conformance** | The scenario tests and rule-off table of section 8.5, in both worlds, and the F-020 notes | none | written in parallel, red. Green only once A2, A3 and A5 are in. It merges last. |
 
-Every PR is red first: the tests are committed failing, then made green. A2 and A3 run in parallel. Each owns one
-contract's major, and the contract guard forces the majors of the contracts that reference it. Merge order: A1, then A2
-and A3 in either order, then A4. All four land on `develop`. The DEC-20 paths of A2 and A3 reach `main` only with
-Shape A's own security review and the owner's click on the release.
+Every PR is red first: the tests are committed failing, then made green. A2, A3 and A5 run in parallel. A2 and A3 each
+own one contract's major, and the contract guard forces the majors of the contracts that reference it. A5 changes no
+contract: it reads A3's declaration field, landed as A3's first commit. Merge order: A1, then A2, A3 and A5 (A5 after
+A3's first commit), then A4. All five land on `develop`. The DEC-20 paths of A2 and A3 reach `main` only with Shape A's
+own security review, which covers section 8.1a, and the owner's click on the release.
 
 Estimate:
 
 | PR | Hours |
 | --- | --- |
-| A1 | 4-6 |
-| A2 | 24-30 |
-| A3 | 16-20 |
-| A4 | 14-18 |
-| **Total** | **about 58-74** |
+| A1 | 6-8 |
+| A2 | 26-32 (G13 and G14, the `account` field and the two node kinds in the rows) |
+| A3 | 18-22 (the declaration field) |
+| A5 | 24-30 (section 7.3's estimate, plus Shape B's owner exception) |
+| A4 | 22-26 (the second world and the S1 to S4 tests) |
+| **Total** | **about 96-118** |
 
 On top of that come the security review and the owner's rulings.
 
@@ -1030,11 +1215,12 @@ sections.
 
 | # | Question | Recommended default |
 | --- | --- | --- |
-| QA1 | Release. Ship the core-internal major, the provider-role major and the guard's forced majors together in one release into `main`? | Yes: one release, listing its DEC-20 paths, after Shape A's own security review. No feature switch, since the arm refuses everything outside a private node of the reserve's publisher. |
-| QA2 | Accept the spec wording of section 8.1, limited to private nodes? | Yes, as drafted. |
-| QA3 | Public nodes (sections 6.4 and 7.3, answer 2): may a reserve's own account at a public node be where a handed-on route starts? | Not in this change. Shape A refuses at public nodes (G6). Take it up only with the register kind of section 7.3 and its own review. |
+| QA1 | Release. Ship the core-internal major, the provider-role major and the guard's forced majors together in one release into `main`? | Yes: one release, listing its DEC-20 paths, after Shape A's own security review (section 8.1a included). No feature switch: the arm refuses everything outside the two node kinds of G6, and a reserve-owned account exists only where the operator's register names it. |
+| QA2 | Accept the spec wording of section 8.1, for private nodes and reserve-owned public holding accounts, `REQ-CAT-23`, `REQ-AUD-15`, `INV-1` and `AC-39` included? | Yes, as drafted. |
+| QA3 | May Shape A start at a public node whose holding account is registered as the resting reserve's own? | **Yes, in this change**, by that reserve only, under section 8.1a's rules and S1 to S4. Public nodes with operator holding accounts stay out: their value goes by the wallet's hand-on only (G5). |
 | QA4 | Should the Core start record be a new kind (`ReserveStart`), or `HoldingWithdrawal` widened with `holder = Q`? | A new kind. It carries Core's log basis (`into`, `effect`), which `HoldingWithdrawal` lacks, so the log can hold it. It leaves the wallet's released rows as they are, and it matches the spec's wording of two start kinds. |
 | QA5 | Should `Q`'s attributed refusal of `hand_on_start` be `Failed` or `Unknown`? | `Failed`. The operation moves no value, and no start can rest on a refusal. Silence and mismatches stay `Unknown`. |
 | QA6 | Take-back once `Q`'s `started` answer is in the log? | Refused. The part stays handed on, the case is raised to the operator, and `route_chosen` is retried. Never taken back while `Q`'s word ties the value to `L`. |
 | QA7 | Must `L`'s first segment be `Q`'s own tuple, or may it be another provider of the same publisher (`T-020-33`'s reading for wallets)? | `Q`'s own. One party's word then covers the start and the first move, and no value changes hands inside the private node on a start Core can't see. |
-| QA8 | Must every reserve that can hold value at a private node implement `hand_on_start`? | No, it is optional. A reserve whose release doesn't list it is never asked (G10). Its stuck value moves by Shape B, or by the customer's choice of another destination. |
+| QA8 | Must every reserve that can hold value at a private node, or own a public node's holding account, implement `hand_on_start`? | No, it is optional. A reserve whose release doesn't list it is never asked (G10). Its stuck value moves by Shape B (by the owner, at a reserve-owned node), or by the customer's choice of another destination. |
+| QA9 | At a reserve-owned public node, may Shape B deliver by the owner (section 8.1a, rule 6)? | Yes. The into-segment paid the owner's own address, so its deposit pays from where the value is. Every other provider stays refused, as on #628. |
