@@ -370,3 +370,112 @@ The test models for Option 2 are the ones Shape A already lists in section 3.3. 
 - **Every reserve that can hold value between segments must implement the operation.** A reserve that answers it
   "not handled" fails closed, and the platform refuses the operation before anything passes out
   (`nothing_passed_out`). Its stuck value then stays deliverable only by Shape B.
+
+## 7. A node whose registered holding account is a provider's own reserve (on paper only)
+
+The case: the register of holding accounts (`registers.holding_accounts`, `core-host/src/settings.rs:783-800`, `:827`)
+names, at node `N`, an account that is reserve `Q`'s own. `Q` must never get a plain-wallet module: that would give a
+new party authority over `Q`'s reserve. So the reads Core makes of `N`'s holding account have no module to answer
+them. This section lists those reads, says what each does unanswered, and says what shapes A and B read instead.
+
+All references are at `33a6030a`.
+
+### 7.1 What reads the holding account today, and what an unanswered read does
+
+| # | Path | What it reads or asks | Unanswered or absent |
+| --- | --- | --- | --- |
+| 1 | The holding check: `schedule/jobs.rs:548-660` (`read_accounts`), `:752-815` (`read_balance`), `segments/balances.rs:53-130` (`read_holding_balance`) | `holding_balance`, the operator's question to the account's module (`provider_role/operation.rs:179-188`); public accounts from the register (`core-host/src/ports.rs:301-320`), private ones from `publisher_accounts` | Fails closed. Raised to the operator once a spell as `holding_not_read` (`jobs.rs:1136-1199`): not permitted, not answered, another answer, or refused. Nothing is compared, nothing moves, routing is untouched. A node the catalogue or Core's segments hold that the register doesn't name is raised as `NotRegistered` (`jobs.rs:665-694`). |
+| 2 | Restoring an order's value after the account's module restarted: `prov/src/holding/wallet.rs:232-276` (`held_by_wallet`), `:283-300` (`restore`); called from `core-host/src/holding.rs:142` (`Landings::restore`, run by `segments/mod.rs:1238` `reconcile_landings` on reopening) and from `stuck/handing.rs:226-265` (`Wallets::withdraw`, before a hand-on's withdrawal) | `balance_verification`, a binary search over the amount, with `account` = the order and `session` = a transaction of Core's (the plain wallet's own convention) | Fails closed. The landing is left `Unconfirmed` (nothing is landed blind), and the hand-on starts nothing, so the part stays held. |
+| 3 | Landing and releasing: `segments/mod.rs:1063` (`land_settled`), `core-host/src/holding.rs:99-140`, `prov/src/holding/wallet.rs:400-475` (`movement`), `:582-597` | Not a read: the account's module is handed a `deposit` (landing) or a `withdrawal` (release), each carrying only the order as input | A landing it can't take now is asked again; one refused or unknown is never asked again, and is counted (`segments/landing.rs:1-24`). The segment and the route go on. |
+| 4 | The hand-on's holder: `stuck/mover.rs:1074` (`plan_hand`), `stuck/handing.rs:220-224` (`Wallets::holder`), `prov/src/holding/wallet/handed_on.rs:146-185` (`start_handed_on`) | The provider the register names at the node, then a wallet `withdrawal` from that provider's outer node into `N` | No holder named: the hand-on is refused before anything is asked. |
+| 5 | Policy's holder check: `core-host/src/policy.rs:482-486` (`Source::HoldingAccount`), `core-authz/src/stuck/mod.rs:509-535` (`holder_check`) | Whether the register's provider at the node the part rests at is the decision's `by`, where the log ties `by` to nothing | Fails closed: `Missing` refuses the decision. |
+| 6 | The catalogue's holding entry, built from the register (`core-host/src/host.rs:906-925`; private nodes `core-host/src/grants.rs:146-160`): routing `prov/src/catalogue/snapshot.rs:166-174`, admission `closing/mod.rs:542-559`, reversals `reversal/judge.rs:320-326`, `reversal/mod.rs:1533`, `:2815-2832` | Whether `N` has a holding account at all | **Blocks routing.** A tuple with an inner end at a node with no holding account is left out of the snapshot (`NoHoldingAccount`), a segment into one is not admitted, and a reversal there stays owed and held. |
+
+Two more facts change the picture before any read is made:
+
+- **The catalogue already refuses a provider's module as a public node's holding account** (`T-016-04`):
+  `register_public_holding` takes only a module the operator publishes (`prov/src/catalogue/mod.rs:365-377`,
+  `nodes.rs:131-133`).
+- **Listing a reserve in the register would make it the operator's module.** On start and on reopening, the holding
+  accounts are listed before any advertisement (`schedule/reopen.rs:8-10`, `:282-283`). `host.rs:910` calls
+  `publish_operator_module(Q)` first. That succeeds while no advertisement stands behind `Q`
+  (`prov/src/catalogue/publisher.rs:99-111`). From then on, the catalogue names the operator as `Q`'s publisher, and
+  "no advertisement may name it" (`catalogue/operator.rs:16-22`). `Q`'s own publisher's advertisement would be
+  refused, `Q`'s tuples would leave the catalogue, and admission would take `Q`'s releases only on the operator's
+  signature. This is a hypothesis from reading the code; no test was run. If it holds, a reserve in
+  `holding_accounts` is worse than unanswered reads: it is exactly the new authority the rule forbids, taken through
+  the catalogue instead of a wallet module. Paths 3 and 4 would also hand `Q`'s own module wallet-shaped deposits and
+  withdrawals with only an order as input.
+
+### 7.2 What shapes A and B read
+
+**Shape B** (built on `m-stuck-deliver-by-reserve`) reads no balance.
+
+- *Where the value rests* comes from Core's own records: `stuck/mover.rs::resting_from` uses `value_at`, the
+  operation Core signed for the segment into `N`, and no landing of it.
+- *How much* is the decided amount, which the log holds to the resolution. `Q`'s deposit is the check. A refusal
+  before anything passes out answers `Failed`. `Q` stating "failed" answers `Unknown`, which frees nothing on `Q`'s
+  word.
+- Its one dependence on the holding account is the no-landing condition (path 3). That is only sound if nothing tries
+  to land the value at `N` into `Q`. Section 7.3's register kind guarantees it.
+
+**Shape A** (paper only) reads no balance in either option of section 6.
+
+- Option 2's `HandOnStart` record is `Q`'s own signed word for the amount, the node and the order.
+- Option 1 reads Core's records, as shape B does.
+- What shape A must avoid is path 4. Today, a register naming `Q` at `N` would let `plan_hand` take `Q` as a wallet.
+  `Wallets::withdraw` would then send `Q` a wallet `withdrawal` from `Q`'s outer node into `N`, which for a reserve
+  means value entering `N`. After a restart, it would first run path 2's search with `account` = the order. So
+  `Withdrawals::holder` must never answer a reserve; section 6's holder arm takes its place.
+
+**The suggested reading, `Q`'s own `balance_verification` under its tuple, in its own module, doesn't fit.**
+
+- That operation is a customer's question: `session` and `account` are the account holder's at the reserve
+  (`provider_role/operation.rs:158-171`, `REQ-CAT-3`). It answers yes or no (`INV-9`), only once the catalogue's
+  check lets it, and it counts against the account's bound.
+- Its one honest use today is the arrival confirmation (`arrival/confirm.rs:1-13`, `:110-140`): the order's own
+  account, in the order's session.
+- A stuck move is the operator's action, with no customer session. "Does `Q` hold this order's value at `N`" names no
+  account of `Q`'s, and a per-order search would spend the customer's bound on the operator's question.
+- It can corroborate only where `Q` keeps the value in an account of the order's own holder. That is not the general
+  case.
+- For "how much is at `N`", the fit is `holding_balance` asked of `Q`'s own module, under `Q`'s own provider id. That
+  operation already exists (no `provider-role` change). It is the operator's question, carries no session, and changes
+  nothing. `Q`'s module would have to implement it.
+
+### 7.3 Recommendation: answer (2), the register does not list a reserve as a holding account
+
+The register's `holding_accounts` must not list a provider's reserve: `T-016-04` already says so, and 7.1 shows the
+listing hands `Q`'s module to the operator. What Core uses instead depends on the node:
+
+1. **`N` is inside `Q`'s publisher's books, and only that publisher's providers route through it.** This is a
+   private node, and the register already has its kind: `publisher_accounts` (`settings.rs:801-814`, `:829`).
+   - The catalogue takes it from `Q`'s publisher's advertisement (`grants.rs:146-160`). Routing admits only that
+     publisher's providers there (`snapshot.rs:166-170`).
+   - The holding check asks `holding_balance` of the module the register names, as the publisher's word
+     (`jobs.rs:634-650`). Until that module answers, path 1 raises it once a spell and nothing else is blocked.
+   - Shape B's private-node guard applies here (`by` must be a provider of `N`'s publisher declaring `N`).
+   - Section 6's Option 2 needs no SPEC change at such a node.
+   - **Nothing to build in Core.** `Q`'s module answers `holding_balance`.
+2. **`N` is a public node, and another publisher's reserve hands value straight into `Q`'s reserve there, with no
+   operator wallet in between.** Today's code has no shape for this. Without a holding account, path 6 leaves every
+   route through `N` out, which is the safe default today. Allowing it is the owner's ruling already open in section
+   6.4 (`INV-5`, `REQ-CAT-23`). If the owner allows it, the proposal is a separate register kind, "a reserve's
+   receiving account at a public node" (`node`, `reserve`, `address`, `asset`, `decimals`):
+   - **Routing.** It gives `N` a catalogue holding entry whose source is the reserve (a third `HoldingSource`, beside
+     `Operator` and `Publisher`), so path 6 routes through it. It is never `publish_operator_module`.
+   - **No landing, no wallet hand-on.** `Landings::holds(N)` is false, so nothing is landed in it (path 3). This keeps
+     shape B's no-landing condition true. `Withdrawals::holder(N)` is none (paths 2 and 4).
+   - **No standing from the register.** `Source::HoldingAccount` doesn't answer for it (path 5). `Q` stands for an
+     order only by the log (`holder_of_the_order`: its segment on the route).
+   - **The holding check** asks `Q`'s module for `holding_balance` under `Q`'s id, as the reserve's word. It compares
+     "covers what Core's segments rest at `N`" rather than "equals", since `Q`'s books hold others' value too.
+     Unanswered, it is raised once a spell, like path 1.
+   - **Shape B** could add one guard: where the register names a reserve's receiving account at `N`, `by` must be
+     that reserve.
+   - **Estimate.** About 24-32 hours: settings and policy, the catalogue's holding source, the landing and hand-on
+     skips, the holding check's reading, and tests. That is on top of the SPEC wording, which the owner rules first.
+
+Under both answers, nothing reads a balance to decide where stuck value rests or how much may move. Those stay with
+Core's log (shape B) or `Q`'s own signed record (shape A, Option 2). A balance read serves only the operator's audit
+check, `REQ-AUD-15`, and an unanswered one is raised, never guessed.
