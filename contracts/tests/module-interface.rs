@@ -1646,6 +1646,48 @@ fn widening_lists_every_widening_and_no_narrowing() {
             serde_json::json!([{ "kind": "addresses", "destination": "bank_files" }]),
         ),
         (
+            "public narrowed to the operator's loopback name widens: it reaches what public never did",
+            Box::new(unchanged),
+            Box::new(|d: &mut Value| {
+                d["outside"]["destinations"][0]["addresses"] =
+                    serde_json::json!({ "loopback": "ledger" })
+            }),
+            serde_json::json!([{ "kind": "addresses", "destination": "bank_api" }]),
+        ),
+        (
+            "blocks swapped for a loopback name widen",
+            Box::new(unchanged),
+            Box::new(|d: &mut Value| {
+                d["outside"]["destinations"][1]["addresses"] =
+                    serde_json::json!({ "loopback": "ledger" })
+            }),
+            serde_json::json!([{ "kind": "addresses", "destination": "bank_files" }]),
+        ),
+        (
+            "the same loopback name kept is no widening",
+            Box::new(|d: &mut Value| {
+                d["outside"]["destinations"][0]["addresses"] =
+                    serde_json::json!({ "loopback": "ledger" })
+            }),
+            Box::new(|d: &mut Value| {
+                d["outside"]["destinations"][0]["addresses"] =
+                    serde_json::json!({ "loopback": "ledger" })
+            }),
+            serde_json::json!([]),
+        ),
+        (
+            "another loopback name widens",
+            Box::new(|d: &mut Value| {
+                d["outside"]["destinations"][0]["addresses"] =
+                    serde_json::json!({ "loopback": "ledger" })
+            }),
+            Box::new(|d: &mut Value| {
+                d["outside"]["destinations"][0]["addresses"] =
+                    serde_json::json!({ "loopback": "vault" })
+            }),
+            serde_json::json!([{ "kind": "addresses", "destination": "bank_api" }]),
+        ),
+        (
             "a block no old block contains",
             Box::new(unchanged),
             Box::new(with_blocks(1, &["185.12.65.16/28", "185.12.70.0/24"])),
