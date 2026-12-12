@@ -5,9 +5,13 @@
 //! permitted both the decision and the move, by two actors, and the log has held the effect to the decision. It takes
 //! everything it moves from that effect's action: the provider (`resolution.by`), the destination (`to`), the asset,
 //! the amount and the transaction, which the decide step named and the log holds to be the resolution's own. Nothing
-//! comes from the caller. Where the value rests, the inner node of the provider's that Core's own record of the part
-//! says it went to, is read from Core's record of the operation it signed for the part's withdrawal
-//! ([`crate::segments::Segments::sent`]), never from the call.
+//! comes from the caller. Where the value rests is read from Core's own records, never from the call
+//! ([`resting_from`]): the state machine's reading of the part as Core follows it, held to the operation Core signed
+//! for the segment that brought the value in ([`crate::segments::Segments::sent`]) and to no landing of it in a
+//! node's holding account. The provider moves it only where those records tie the value there to it: the reserve
+//! the accepted route handed the value to at that node (the value rests in that reserve, and only it can move it), or
+//! the provider whose segment brought it in. The provider is the reserve the destination names, since its deposit
+//! lands at its own outer node; and at a private node, a provider of that node's publisher declaring it.
 //!
 //! **What it does, in this order, each step once** ([`Delivering::resolve`]):
 //! 1. writes the operation, a deposit from that node to the destination's outer node at the amount decided, with the
@@ -28,7 +32,8 @@
 //! where it stopped: the question, the begin and the hand-over are each done once, and what the provider answered is
 //! kept, never asked for again (`INV-8`).
 //!
-//! **Fail closed, before anything is asked.** No node of the provider's holds the part's value, the provider
+//! **Fail closed, before anything is asked.** Core's records tie no node the part's value rests at to the provider, the
+//! provider isn't the reserve of the end it delivers to, the provider
 //! advertises no deposit tuple from that node to the destination's outer node, the tuple needs inputs no account
 //! can fill, or the asset or its unit differs from the tuple's: the move answers `Failed`, and the platform is
 //! handed nothing.
@@ -420,8 +425,20 @@ fn resting_node(
     )
 }
 
-/// The inner node of `provider`'s the value of `part` rests at, from `sent`, Core's record of what it signed for each
-/// of the part's settled segments: the destination of the latest one of `provider`'s that took the value into a node.
+/// The inner node `provider` may move the value of `part` from, read only from Core's own records: `None` where they
+/// don't tie the value, resting there now, to `provider`.
+///
+/// - **Where it rests.** The state machine's own reading, [`value_at`](rutent_contracts::state_machine::value_at),
+///   the one the log's `resting_node` and policy read: the start of the part's first segment that hasn't settled,
+///   where that segment never moved the value (it is pending, its reversal completed, or it is a deposit that failed).
+///   A segment begun, or whose outcome is unknown, leaves it resting nowhere, so nothing is moved while it may move.
+/// - **How it got there.** The segment before it settled to that node, in `asset`, and `sent`, the operation Core
+///   signed for it, took the value there: Core's own word that the value went into the node.
+/// - **Not in a holding account.** The value that segment brought didn't land in the node's holding account
+///   (`landed`): value a wallet holds is the wallet's, handed on only through the wallet's own withdrawal.
+/// - **Whose it is.** `provider` runs the segment out of the node, which Core's accepted route handed the value to
+///   there (the value rests in that provider's reserve: the reserve the value was handed to), or runs the segment that
+///   brought it in (`T-020-16`'s reading, held to where the value is now).
 fn resting_from(
     part: &StmPart,
     provider: &Id,
@@ -429,27 +446,36 @@ fn resting_from(
     sent: &dyn Fn(&Id) -> Option<ProviderOperation>,
     landed: &dyn Fn(&Id) -> bool,
 ) -> Option<String> {
-    let _ = landed;
-    let mut node = None;
-    for segment in &part.segments {
-        if segment.provider.as_str() != provider.as_str() || segment.state != SegmentState::Settled
-        {
-            continue;
-        }
-        let Some(id) = Id::new(segment.segment_id.as_str()) else {
-            continue;
-        };
-        let Some(operation) = sent(&id) else {
-            continue;
-        };
-        node = match operation {
-            ProviderOperation::Withdrawal(w) if w.asset == asset => Some(w.destination),
-            ProviderOperation::Transfer(t) if t.asset == asset => Some(t.destination),
-            ProviderOperation::Conversion(c) if c.to == asset => Some(c.node),
-            _ => node,
-        };
+    let at = rutent_contracts::state_machine::value_at(part)?;
+    let NodeRef::Inner(node) = &at.node else {
+        return None;
+    };
+    if at.asset.id != asset {
+        return None;
     }
-    node
+    let index = part
+        .segments
+        .iter()
+        .position(|s| s.state != SegmentState::Settled)?;
+    let out = part.segments.get(index)?;
+    let into = index
+        .checked_sub(1)
+        .and_then(|i| part.segments.get(i))
+        .filter(|s| s.state == SegmentState::Settled && s.to == *at)?;
+    let into_id = Id::new(into.segment_id.as_str())?;
+    let signed_to = match sent(&into_id)? {
+        ProviderOperation::Withdrawal(w) if w.asset == asset => w.destination,
+        ProviderOperation::Transfer(t) if t.asset == asset => t.destination,
+        ProviderOperation::Conversion(c) if c.to == asset => c.node,
+        _ => return None,
+    };
+    if signed_to != *node || landed(&into_id) {
+        return None;
+    }
+    let tied = [out, into]
+        .iter()
+        .any(|s| s.provider.as_str() == provider.as_str());
+    tied.then(|| node.clone())
 }
 
 impl Delivering<'_> {
@@ -586,9 +612,26 @@ impl Delivering<'_> {
             // A hand-on is the hand-on's (`T-020-17`): this mover moves nothing of it.
             return Ok(None);
         };
+        // The provider moves the value to its own outer node: only the reserve an end names delivers to that end.
+        if to.reserve != *by {
+            return Ok(None);
+        }
         let Some(node) = resting_node(parts, carrying.order, carrying.part, by, &asset.id) else {
             return Ok(None);
         };
+        // A private node's value is its publisher's: only a provider of that publisher declaring the node moves it.
+        if self
+            .ports
+            .catalogue
+            .publishers()
+            .publisher_of_node(&node)
+            .is_some()
+            && !crate::closing::publishers::serving(self.ports.catalogue, &node)
+                .iter()
+                .any(|p| p == by.as_str())
+        {
+            return Ok(None);
+        }
         let tuple = self
             .ports
             .catalogue
