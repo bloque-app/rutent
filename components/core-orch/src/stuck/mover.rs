@@ -7,8 +7,10 @@
 //! the amount and the transaction, which the decide step named and the log holds to be the resolution's own. Nothing
 //! comes from the caller. Where the value rests is read from Core's own records, never from the call
 //! ([`resting_from`]): the state machine's reading of the part as Core follows it, held to the operation Core signed
-//! for the segment that brought the value in ([`crate::segments::Segments::sent`]) and to no landing of it in a
-//! node's holding account. The provider moves it only where those records tie the value there to it: the reserve
+//! for the segment that brought the value in ([`crate::segments::Segments::sent`]), at a node no registered holding
+//! account holds: value at a held node is the account's, whatever Core's record of its landing says, and only the
+//! account's own withdrawal (a hand-on) moves it. The amount isn't read again: the decide step's `within` held it to
+//! what the part holds. The provider moves it only where those records tie the value there to it: the reserve
 //! the accepted route handed the value to at that node (the value rests in that reserve, and only it can move it), or
 //! the provider whose segment brought it in. The provider is the reserve the destination names, since its deposit
 //! lands at its own outer node; and at a private node, a provider of that node's publisher declaring it.
@@ -32,8 +34,8 @@
 //! where it stopped: the question, the begin and the hand-over are each done once, and what the provider answered is
 //! kept, never asked for again (`INV-8`).
 //!
-//! **Fail closed, before anything is asked.** Core's records tie no node the part's value rests at to the provider, the
-//! provider isn't the reserve of the end it delivers to, the provider
+//! **Fail closed, before anything is asked.** Core's records tie no node the part's value rests at to the provider, a
+//! registered holding account holds that node, the provider isn't the reserve of the end it delivers to, the provider
 //! advertises no deposit tuple from that node to the destination's outer node, the tuple needs inputs no account
 //! can fill, or the asset or its unit differs from the tuple's: the move answers `Failed`, and the platform is
 //! handed nothing.
@@ -436,11 +438,17 @@ fn resting_node(
 ///   A segment begun, or whose outcome is unknown, leaves it resting nowhere, so nothing is moved while it may move.
 /// - **How it got there.** The segment before it settled to that node, in `asset`, and `sent`, the operation Core
 ///   signed for it, took the value there: Core's own word that the value went into the node.
-/// - **Not in a holding account.** The value that segment brought didn't land in the node's holding account
-///   (`landed`): value a wallet holds is the wallet's, handed on only through the wallet's own withdrawal.
+/// - **Not in a holding account.** No registered holding account holds the node (`held`). A segment into a held node
+///   takes the value to the account's address, so the value is the account's whatever Core's record of its landing
+///   says: owed (the landing job hasn't run, or the wallet couldn't take it now), unconfirmed, or placed. Only the
+///   account's own withdrawal, a hand-on, moves it; a deliver by a reserve could take it a second time. A landing Core
+///   recorded (`landed`) is refused too.
 /// - **Whose it is.** `provider` runs the segment out of the node, which Core's accepted route handed the value to
 ///   there (the value rests in that provider's reserve: the reserve the value was handed to), or runs the segment that
 ///   brought it in (`T-020-16`'s reading, held to where the value is now).
+///
+/// It doesn't read the amount again: the decide step's `within` held the decided amount to what the part holds, and
+/// the provider's deposit is its own check of what it can pay out.
 fn resting_from(
     part: &StmPart,
     provider: &Id,
@@ -449,7 +457,6 @@ fn resting_from(
     landed: &dyn Fn(&Id) -> bool,
     held: &dyn Fn(&str) -> bool,
 ) -> Option<String> {
-    let _ = held;
     let at = rutent_contracts::state_machine::value_at(part)?;
     let NodeRef::Inner(node) = &at.node else {
         return None;
@@ -473,7 +480,7 @@ fn resting_from(
         ProviderOperation::Conversion(c) if c.to == asset => c.node,
         _ => return None,
     };
-    if signed_to != *node || landed(&into_id) {
+    if signed_to != *node || held(node) || landed(&into_id) {
         return None;
     }
     let tied = [out, into]
@@ -620,6 +627,9 @@ impl Delivering<'_> {
         if to.reserve != *by {
             return Ok(None);
         }
+        // The deployment's registered holding accounts, as the mover is lent them: a node one holds is the account's.
+        // A mover lent none (as no deployment's is: the host's and the assembly's stuck commands lend them) can hand
+        // nothing on either, so no wallet's withdrawal can take what it delivers.
         let hand = self.hand.as_ref();
         let held = |node: &str| hand.is_some_and(|h| h.withdrawals.holder(node).is_some());
         let Some(node) = resting_node(parts, carrying.order, carrying.part, by, &asset.id, &held)
