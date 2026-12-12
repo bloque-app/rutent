@@ -405,6 +405,7 @@ fn resting_node(
     part: &Id,
     provider: &Id,
     asset: &str,
+    held: &dyn Fn(&str) -> bool,
 ) -> Option<String> {
     let followed = parts.segments.order(order)?;
     let part = followed
@@ -422,6 +423,7 @@ fn resting_node(
                 .map(|(_, operation)| operation.clone())
         },
         &|segment| parts.segments.landed(order, segment),
+        held,
     )
 }
 
@@ -445,7 +447,9 @@ fn resting_from(
     asset: &str,
     sent: &dyn Fn(&Id) -> Option<ProviderOperation>,
     landed: &dyn Fn(&Id) -> bool,
+    held: &dyn Fn(&str) -> bool,
 ) -> Option<String> {
+    let _ = held;
     let at = rutent_contracts::state_machine::value_at(part)?;
     let NodeRef::Inner(node) = &at.node else {
         return None;
@@ -616,7 +620,10 @@ impl Delivering<'_> {
         if to.reserve != *by {
             return Ok(None);
         }
-        let Some(node) = resting_node(parts, carrying.order, carrying.part, by, &asset.id) else {
+        let hand = self.hand.as_ref();
+        let held = |node: &str| hand.is_some_and(|h| h.withdrawals.holder(node).is_some());
+        let Some(node) = resting_node(parts, carrying.order, carrying.part, by, &asset.id, &held)
+        else {
             return Ok(None);
         };
         // A private node's value is its publisher's: only a provider of that publisher declaring the node moves it.
@@ -1784,12 +1791,18 @@ mod tests {
         }
 
         fn at(part: &StmPart, by: &str, landed: &[&str]) -> Option<String> {
+            at_held(part, by, landed, &[])
+        }
+
+        /// [`at`], where a registered holding account holds each of `held`.
+        fn at_held(part: &StmPart, by: &str, landed: &[&str], held: &[&str]) -> Option<String> {
             resting_from(
                 part,
                 &Id::new(by).unwrap(),
                 "COP",
                 &|segment| signed(part, segment),
                 &|segment| landed.contains(&segment.as_str()),
+                &|node| held.contains(&node),
             )
         }
 
@@ -1889,6 +1902,35 @@ mod tests {
             assert_eq!(at(&part, OUT, &["s1"]), None);
         }
 
+        /// Value settled at a node a registered holding account holds, its landing still owed (the landing job hasn't
+        /// run yet, or the wallet couldn't take it now): the value went to the account's address, whatever Core's
+        /// record of the landing says, so it is the account's, and no reserve moves it by a deliver.
+        // verifies: INV-5, REQ-AUZ-4
+        #[test]
+        fn value_owed_a_landing_at_a_node_a_holding_account_holds_is_moved_by_no_reserve() {
+            let part = two_reserves(SegmentState::Pending);
+            assert_eq!(at_held(&part, IN, &[], &["ledger"]), None);
+            assert_eq!(at_held(&part, OUT, &[], &["ledger"]), None);
+        }
+
+        /// Value whose landing in the node's holding account the wallet never confirmed (unconfirmed, never asked
+        /// again): Core's record says nothing landed, but the value may be in the account, so no reserve moves it by a
+        /// deliver. To `resting_from` this is the owed case's input: not landed, at a held node; the scenarios tell
+        /// the two apart through the segments' own landing record.
+        // verifies: INV-5, REQ-AUZ-4
+        #[test]
+        fn value_whose_landing_is_unconfirmed_at_a_node_a_holding_account_holds_is_moved_by_no_reserve()
+         {
+            let part = two_reserves(SegmentState::FailedReversalOwed);
+            assert_eq!(at_held(&part, OUT, &[], &["ledger"]), None);
+            assert_eq!(at_held(&part, IN, &[], &["ledger"]), None);
+            assert_eq!(
+                at_held(&part, OUT, &[], &["another-node"]).as_deref(),
+                Some("ledger"),
+                "only the node the value rests at counts"
+            );
+        }
+
         /// While the deposit from the node may have moved the value (begun, or its outcome unknown), the value rests
         /// nowhere a reserve may move it from: a second move could pay it twice.
         // verifies: INV-8, REQ-AUZ-4
@@ -1906,7 +1948,14 @@ mod tests {
         #[test]
         fn a_node_core_signed_nothing_into_is_no_resting_node() {
             let part = two_reserves(SegmentState::Pending);
-            let none = resting_from(&part, &Id::new(OUT).unwrap(), "COP", &|_| None, &|_| false);
+            let none = resting_from(
+                &part,
+                &Id::new(OUT).unwrap(),
+                "COP",
+                &|_| None,
+                &|_| false,
+                &|_| false,
+            );
             assert_eq!(none, None);
         }
     }
