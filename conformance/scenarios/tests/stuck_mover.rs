@@ -343,8 +343,21 @@ fn deliver_lent_holding(
     }
 }
 
-/// The move failed before anything was handed over, and the part is still stuck.
-fn failed_with_nothing_handed_over(delivered: &Delivered, stuck: &Stuck) {
+/// The move failed in `write`, before the operator's question entered the log: no question or answer under the
+/// decided transaction, no hand-over, no reliance (`INV-7`), nothing handed over, and the part still stuck.
+fn refused_before_the_question(
+    core: &Core,
+    hand_overs: usize,
+    delivered: &Delivered,
+    stuck: &Stuck,
+) {
+    let transaction = decided_transaction(core);
+    assert!(
+        stated_under(core, &transaction).is_empty(),
+        "no question entered the log"
+    );
+    assert_eq!(count(core, is_hand_over), hand_overs, "no hand-over");
+    assert!(reliances(core).is_empty(), "no reliance");
     assert!(delivered.carried.is_empty(), "nothing was handed over");
     assert!(
         matches!(
@@ -1989,6 +2002,7 @@ fn delivery_to_an_end_by_a_reserve_that_is_not_the_ends_fails_before_anything_is
         amount: PositiveAmount::new(AMOUNT).unwrap(),
     };
     let permitted = decide(&mut core, &mut stuck, &mut policy, &alice, &resolution).expect("asked");
+    let hand_overs = count(&core, is_hand_over);
     let delivered = deliver(
         &mut core,
         &mut world,
@@ -1998,19 +2012,7 @@ fn delivery_to_an_end_by_a_reserve_that_is_not_the_ends_fails_before_anything_is
         &decided(&permitted),
         &bob,
     );
-    assert!(delivered.carried.is_empty(), "nothing was handed over");
-    assert!(
-        matches!(
-            delivered.moved,
-            Ok(Moved::CarriedOut {
-                resolved: Resolved::Failed,
-                ..
-            })
-        ),
-        "{:?}",
-        delivered.moved
-    );
-    assert!(stuck.is_stuck(&id(ORDER), &id(PART)));
+    refused_before_the_question(&core, hand_overs, &delivered, &stuck);
 }
 
 /// The ledger the value rests at has a registered holding account, and the value's landing in it is still owed (the
@@ -2031,6 +2033,7 @@ fn delivery_from_a_node_a_holding_account_holds_fails_while_the_landing_is_owed(
         0,
         "nothing landed yet"
     );
+    let hand_overs = count(&core, is_hand_over);
     let delivered = deliver_lent_holding(
         &mut core,
         &mut world,
@@ -2041,7 +2044,7 @@ fn delivery_from_a_node_a_holding_account_holds_fails_while_the_landing_is_owed(
         &bob,
         &format!("{}-ledger", origin_reserve()),
     );
-    failed_with_nothing_handed_over(&delivered, &stuck);
+    refused_before_the_question(&core, hand_overs, &delivered, &stuck);
 }
 
 /// As [`delivery_from_a_node_a_holding_account_holds_fails_while_the_landing_is_owed`], the landing asked and never
@@ -2064,6 +2067,7 @@ fn delivery_from_a_node_a_holding_account_holds_fails_when_the_landing_is_unconf
     let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
     let resolution = to_destination(&core, AMOUNT);
     let permitted = decide(&mut core, &mut stuck, &mut policy, &alice, &resolution).expect("asked");
+    let hand_overs = count(&core, is_hand_over);
     let delivered = deliver_lent_holding(
         &mut core,
         &mut world,
@@ -2074,7 +2078,7 @@ fn delivery_from_a_node_a_holding_account_holds_fails_when_the_landing_is_unconf
         &bob,
         &ledger,
     );
-    failed_with_nothing_handed_over(&delivered, &stuck);
+    refused_before_the_question(&core, hand_overs, &delivered, &stuck);
 }
 
 /// Two reserves on one bank network: the value was handed to the last reserve at the shared ledger, and that reserve
@@ -2105,6 +2109,7 @@ fn delivery_to_an_end_on_its_network_by_a_reserve_that_is_not_the_ends_fails_bef
         amount: PositiveAmount::new(AMOUNT).unwrap(),
     };
     let permitted = decide(&mut core, &mut stuck, &mut policy, &alice, &resolution).expect("asked");
+    let hand_overs = count(&core, is_hand_over);
     let delivered = deliver(
         &mut core,
         &mut world,
@@ -2114,7 +2119,76 @@ fn delivery_to_an_end_on_its_network_by_a_reserve_that_is_not_the_ends_fails_bef
         &decided(&permitted),
         &bob,
     );
-    failed_with_nothing_handed_over(&delivered, &stuck);
+    refused_before_the_question(&core, hand_overs, &delivered, &stuck);
+}
+
+/// Two providers at one node, the value in motion: a delivery back to the origin by the reserve that brought the value
+/// in is left unknown (its deposit may have paid), and a delivery on to the destination by the reserve the value was
+/// handed to, from the same ledger, is then refused, so the value can't be paid twice; and again after a restart, Core's
+/// stuck record rebuilt from the log and a fresh mover, the second provider still delivers nothing.
+// verifies: INV-8, REQ-AUZ-4
+#[test]
+fn a_delivery_left_unknown_keeps_a_second_provider_from_delivering_the_same_value_even_after_a_restart()
+ {
+    let (mut world, mut core, mut stuck) = stuck_by_no_route();
+    let mut mover = Mover::new();
+    let mut policy = PermitsEveryStep::new(&core.log);
+    let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+    world
+        .fleet
+        .world()
+        .script_for(origin_reserve(), "deposit", Behaviour::act(Act::Refuse));
+    let back = to_origin(AMOUNT);
+    let permitted = decide(&mut core, &mut stuck, &mut policy, &alice, &back).expect("asked");
+    let first = deliver(
+        &mut core,
+        &mut world,
+        &mut stuck,
+        &mut mover,
+        &mut policy,
+        &decided(&permitted),
+        &bob,
+    );
+    assert!(
+        matches!(
+            first.moved,
+            Ok(Moved::CarriedOut {
+                resolved: Resolved::Unknown,
+                ..
+            })
+        ),
+        "{:?}",
+        first.moved
+    );
+    assert_eq!(
+        first.carried.len(),
+        1,
+        "the first provider was handed it once"
+    );
+    let last_handled = world.fleet.platform.operations_received(last_reserve());
+    let onward = to_destination(&core, AMOUNT);
+    assert_eq!(
+        decide(&mut core, &mut stuck, &mut policy, &alice, &onward).map(|_| ()),
+        Err(ResolveError::OutcomeUnknown),
+        "the value may be moving"
+    );
+    // A restart: Core's stuck record rebuilt from the log, and a mover with no memory.
+    let history = segments_support::handing::recorded_with_receipts(&core);
+    let mut stuck = Stuck::reopened(&core.segments, &*core.clock, &history, &mut core.exposures);
+    let _ = follow(&core, &mut stuck);
+    assert!(stuck.is_stuck(&id(ORDER), &id(PART)));
+    assert_eq!(
+        decide(&mut core, &mut stuck, &mut policy, &alice, &onward).map(|_| ()),
+        Err(ResolveError::OutcomeUnknown),
+        "still, after a restart"
+    );
+    assert_eq!(
+        world.fleet.platform.operations_received(last_reserve()),
+        last_handled,
+        "the second provider is handed nothing"
+    );
+    core.admitted(&world.catalogue)
+        .expect("the log admits every entry");
 }
 
 /// The reserve the value was handed to says, of the delivery it was handed, that it failed: its word alone frees
