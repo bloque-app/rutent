@@ -87,6 +87,7 @@ fn unframed() -> Vec<u8> {
 
 /// Requirement 1: a body framed by one valid `Content-Length`, or chunked to its last chunk, stands whether or not the
 /// peer sent `close_notify`; an unframed body stands only with it.
+// verifies: REQ-MDL-7, THR-79
 #[test]
 fn a_framed_body_stands_without_close_notify_and_an_unframed_one_needs_it() {
     for clean in [true, false] {
@@ -109,6 +110,7 @@ fn a_framed_body_stands_without_close_notify_and_an_unframed_one_needs_it() {
 /// whole one. A framed answer cut anywhere before its end is refused; an unframed one cut without `close_notify` is
 /// refused. (An unframed one closed cleanly at a cut is indistinguishable from a whole one by design: that is why
 /// the platform now asks for a frame.)
+// verifies: REQ-MDL-7, THR-79
 #[test]
 fn a_cut_at_every_boundary_is_never_taken_for_the_whole_body() {
     for (name, whole) in [("length", by_length()), ("chunked", chunked())] {
@@ -134,6 +136,7 @@ fn a_cut_at_every_boundary_is_never_taken_for_the_whole_body() {
 }
 
 /// Requirement 2: a frame that could be read two ways is refused, never guessed at.
+// verifies: REQ-MDL-7, THR-79
 #[test]
 fn conflicting_or_foreign_frames_are_refused() {
     let head = |fields: &str| {
@@ -207,6 +210,7 @@ fn conflicting_or_foreign_frames_are_refused() {
 
 /// Requirement 2: a chunk size that is not hex, overflows, or is followed by anything but CRLF after its data is
 /// refused.
+// verifies: REQ-MDL-7, THR-79
 #[test]
 fn bad_chunks_and_size_overflow_are_refused() {
     let with = |chunks: &str| {
@@ -241,6 +245,7 @@ fn bad_chunks_and_size_overflow_are_refused() {
 
 /// Requirement 3: the cap holds the whole answer as it arrives, head and chunk overhead included, so a body under the
 /// cap whose chunking pushes the answer over it is refused, and so is one whose decoded size is over it.
+// verifies: REQ-MDL-11, THR-57
 #[test]
 fn the_cap_holds_the_body_and_the_chunk_overhead() {
     let body = "x".repeat(1000);
@@ -269,6 +274,7 @@ fn the_cap_holds_the_body_and_the_chunk_overhead() {
 
 /// Requirement 4: an interim `1xx` is refused (no request asks for one: `Expect` is a framing header no request may
 /// set), and nothing read after the frame's end is taken as part of the body or as a second answer.
+// verifies: REQ-MDL-7, THR-79
 #[test]
 fn interim_answers_are_refused_and_nothing_follows_the_frame() {
     for status in ["100 Continue", "101 Switching Protocols", "103 Early Hints"] {
