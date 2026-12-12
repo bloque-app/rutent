@@ -3264,8 +3264,9 @@ impl<W: World> Platform<W> {
     ///
     /// The question moves nothing: it is no operation carried out (it is no repeat of itself nor of `about`), no
     /// record is kept of it, and the transaction asked about is left as it was, its segment in flight on the version
-    /// it runs on, which answers; the provider's module is asked only if its release lists `status_query` in
-    /// `handles`, and is `NotHandled` otherwise, never run. Refused as `DuplicateTransaction` where `asking` is the
+    /// it runs on. The version that answers is the one the transaction is on, or the one in force where that one
+    /// lists no `status_query` in `handles` and the one in force does; the module is asked only if the release
+    /// chosen lists `status_query`, and is `NotHandled` otherwise, never run. Refused as `DuplicateTransaction` where `asking` is the
     /// transaction asked about or one the platform holds a record of, a segment of or ended: a question has a
     /// transaction of its own. Refused as `Unavailable`, nothing run, where the platform carried nothing out under
     /// `about` at this provider. As for any operation, a version declared exploited answers nothing.
@@ -3315,6 +3316,11 @@ impl<W: World> Platform<W> {
         {
             return Handled::Refused(PlatformRefusal::DuplicateTransaction);
         }
+        // Where the version the transaction is on lists no `status_query`, the version in force is asked if it does:
+        // a question moves nothing, so a newer release may answer it, and the platform's record of the run names it.
+        let version = self
+            .status_fallback(provider, &asked_about, in_a_segment, version.as_deref())
+            .or(version);
         let mut question = about.clone();
         question.statement = Operation::StatusQuery(StatusQuery {
             transaction: own.to_owned(),
@@ -3329,6 +3335,42 @@ impl<W: World> Platform<W> {
         let handled = self.handle_in(provider, &question, Some(&asked_about), false);
         self.status_run = None;
         handled
+    }
+
+    /// The version in force, where a status question about `transaction` should be put to it and not to the version the
+    /// transaction is on (`REQ-ORD-1`, `T-013-11`): `recorded` is the version that carried it out where no segment holds
+    /// it, and the segment's own otherwise. Only where that version lists no `status_query` in `handles` and the one in
+    /// force does. A version declared exploited is never put aside for another, and nothing here runs an operation: no
+    /// repeat takes the place of a question.
+    fn status_fallback(
+        &self,
+        provider: &str,
+        transaction: &str,
+        in_a_segment: bool,
+        recorded: Option<&str>,
+    ) -> Option<String> {
+        let own = if in_a_segment {
+            self.lifecycle
+                .version_for(provider, Some(transaction))
+                .ok()?
+        } else {
+            recorded?.to_owned()
+        };
+        if matches!(
+            self.lifecycle.mark(provider, &own),
+            Some(lifecycle::Mark::Exploited)
+        ) || self.handles_status(provider, &own)
+        {
+            return None;
+        }
+        let in_force = self.lifecycle.version_for(provider, None).ok()?;
+        (in_force != own && self.handles_status(provider, &in_force)).then_some(in_force)
+    }
+
+    /// Whether the provider's release of `version` lists `status_query` in its sandboxed `handles`.
+    fn handles_status(&self, provider: &str, version: &str) -> bool {
+        self.declaration_of(provider, version)
+            .is_some_and(|d| d.sandboxed.handles.contains(&OperationKind::StatusQuery))
     }
 
     /// The operator's confirmation, by `by` at the caller's clock `at`, of the provider's releases as the platform's
@@ -3390,7 +3432,8 @@ impl<W: World> Platform<W> {
         if self.unconfirmed.contains(provider) {
             return Handled::Refused(PlatformRefusal::Unavailable);
         }
-        // A status question about a transaction no segment holds runs on the version that carried it out.
+        // A status question about a transaction no segment holds runs on the version that carried it out, or on the
+        // version in force where that one lists no `status_query` and the one in force does (`status_fallback`).
         let carried_on = match (&operation.statement, called) {
             (Operation::StatusQuery(_), false) => {
                 self.status_run.as_ref().and_then(|run| run.version.clone())
