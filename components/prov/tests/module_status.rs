@@ -546,3 +546,30 @@ fn a_status_question_about_an_unsegmented_transaction_whose_version_handles_none
     ));
     assert_eq!(s.platform.operations_run_on(RESERVE, "2.0.0"), 1);
 }
+
+// verifies: REQ-ORD-1, T-013-11
+#[test]
+fn an_exploited_version_that_carried_out_an_unsegmented_transaction_is_not_put_aside_for_the_one_in_force() {
+    let mut s = Signed::new();
+    admit(&mut s, RESERVE, "1.0.0", &["withdrawal"]);
+    let about = withdrawal(RESERVE, 1);
+    assert!(matches!(
+        s.platform.handle(RESERVE, &about),
+        Handled::Answered(_)
+    ));
+    admit(&mut s, RESERVE, "2.0.0", &["withdrawal", "status_query"]);
+    assert_eq!(s.platform.active_version(RESERVE).as_deref(), Some("2.0.0"));
+    s.platform
+        .declare_exploited(RESERVE, "1.0.0", "test-operator", AT)
+        .expect("declared");
+    let run = s.platform.operations_run_on(RESERVE, "2.0.0");
+    assert_eq!(
+        s.platform.status(RESERVE, &id("status-question-1"), &about),
+        Handled::Refused(PlatformRefusal::VersionExploited)
+    );
+    assert_eq!(
+        s.platform.operations_run_on(RESERVE, "2.0.0"),
+        run,
+        "nothing was run on the version in force"
+    );
+}
