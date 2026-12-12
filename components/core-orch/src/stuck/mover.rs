@@ -56,7 +56,7 @@ use rutent_contracts::provider_role::{
 };
 use rutent_contracts::router_api::{Id, PolicyBounds, PositiveAmount, Timestamp};
 use rutent_contracts::state_machine::{OperationKind, Part as StmPart, SegmentState};
-use rutent_prov::catalogue::Catalogue;
+use rutent_prov::catalogue::{Catalogue, Publisher};
 use rutent_prov::holding::wallet::{
     HandedOnStart, StartError, WalletError, WithdrawalRecord, proof_of_withdrawal,
 };
@@ -489,6 +489,18 @@ fn resting_from(
     tied.then(|| node.clone())
 }
 
+/// Whether who publishes `node` and the provider lets the provider move value resting there. At a private node (its
+/// publisher `Some`), only a provider the catalogue names as that same publisher's (`Publisher::Party`, never the
+/// operator's own module, never a provider of no publisher on record) whose accepted advertisement declares the node
+/// (`declares`): no "none equals none". A public node (`None`) is the operator's list's, no publisher's; there the
+/// end's-reserve rule, the holding accounts and the provider's own tuple decide.
+fn publisher_lets(node: Option<&str>, provider: Option<&Publisher>, declares: bool) -> bool {
+    match node {
+        None => true,
+        Some(owner) => declares && matches!(provider, Some(Publisher::Party(p)) if p == owner),
+    }
+}
+
 impl Delivering<'_> {
     /// Takes a provider's statement about the transaction a move went under as evidence of its outcome
     /// (`REQ-ORD-1`): the real outcome of a move left unknown, which a reporter reports and another actor confirms,
@@ -637,16 +649,17 @@ impl Delivering<'_> {
             return Ok(None);
         };
         // A private node's value is its publisher's: only a provider of that publisher declaring the node moves it.
-        if self
+        let publishers = self.ports.catalogue.publishers();
+        let declares = self
             .ports
             .catalogue
-            .publishers()
-            .publisher_of_node(&node)
-            .is_some()
-            && !crate::closing::publishers::serving(self.ports.catalogue, &node)
-                .iter()
-                .any(|p| p == by.as_str())
-        {
+            .accepted_advertisement(by.as_str())
+            .is_some_and(|ad| ad.statement.private_nodes.contains(&node));
+        if !publisher_lets(
+            publishers.publisher_of_node(&node),
+            publishers.publisher(by.as_str()).as_ref(),
+            declares,
+        ) {
             return Ok(None);
         }
         let tuple = self
@@ -1676,6 +1689,37 @@ mod tests {
         assert_eq!(
             inputs_for(&["a".to_owned(), "b".to_owned()], &account),
             None
+        );
+    }
+
+    /// At a private node only a provider of its own publisher, declaring the node, moves the value: the operator's
+    /// own module, a provider of no publisher on record, another publisher's provider, or one that doesn't declare the
+    /// node, moves nothing; a provider with no publisher is never taken as the node's because both are none.
+    // verifies: REQ-AUZ-4, REQ-CAT-23
+    #[test]
+    fn at_a_private_node_only_a_provider_of_its_own_publisher_declaring_it_moves_the_value() {
+        let own = Publisher::Party("pub-a".to_owned());
+        let other = Publisher::Party("pub-b".to_owned());
+        assert!(publisher_lets(Some("pub-a"), Some(&own), true));
+        assert!(
+            !publisher_lets(Some("pub-a"), Some(&own), false),
+            "doesn't declare it"
+        );
+        assert!(
+            !publisher_lets(Some("pub-a"), Some(&other), true),
+            "another publisher's"
+        );
+        assert!(
+            !publisher_lets(Some("pub-a"), Some(&Publisher::Operator), true),
+            "the operator's"
+        );
+        assert!(
+            !publisher_lets(Some("pub-a"), None, true),
+            "no publisher on record"
+        );
+        assert!(
+            publisher_lets(None, None, false),
+            "a public node is no publisher's"
         );
     }
 
