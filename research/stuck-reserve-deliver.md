@@ -358,7 +358,9 @@ Estimates:
 The test models for Option 2 are the ones Shape A already lists in section 3.3. Two new tests:
 
 - a record whose `by` is not `Q`, or that is about another order, proves nothing, and the part stays held;
-- `Q`'s "failed" frees nothing until another party confirms it.
+- `Q`'s attributed refusal of `hand_on_start` is `Failed` (section 8.3.4, QA5), since the operation moves no value. A
+  later `started` under the same transaction is never taken as a known outcome after it. Any other failure, silence
+  included, frees nothing until another party confirms it.
 
 ### 6.4 What stays open
 
@@ -484,7 +486,8 @@ check, `REQ-AUD-15`, and an unanswered one is raised, never guessed.
 
 This section is on paper, for the owner's ruling and for Shape A's own security review. That review is still needed: the
 review on #627 cleared Shape B only. References are to `m4` at `64f2c1be` and to #628 at `72afd54b`. The scope change
-of section 8.1a (a public node whose holding account is a reserve's own) was checked against `m4` at `a59e4ab5`.
+of section 8.1a (a public node whose holding account is a reserve's own) was checked against `m4` at `a59e4ab5`. The
+fixes for the clean security review of `4bc33bbf` (#627, findings 1 to 10) are marked F1 to F10 where they land.
 
 Shape A builds on section 6.3 (option 2: the reserve's own statement) and on section 7.3 (a reserve is never listed in
 `holding_accounts`, the wallet register; section 8.1a gives it a register of its own). A stuck part's value rests at
@@ -503,8 +506,9 @@ reserve that #628 delivers from only to the end's own outer node.
 | --- | --- |
 | An operator-held public node: the wallet register (`holding_accounts`) names a holder at `N`, or the catalogue's holding entry at `N` has source `Operator` | The wallet's hand-on (`T-020-17`) only. Shape A refuses (G5), as #628 does for a deliver. |
 | A private node whose publisher is `Q`'s publisher, with the value handed to `Q` there (**Next** or **Brought**, as in #628) | Shape A. Shape B also applies, if the end is `Q`'s outer node and the destination is unchanged. |
-| A public node whose holding account is registered as reserve `Q`'s own (section 8.1a; catalogue source `Reserve { owner: Q }`) | Shape A by `Q` only (G6, G13, G14). Shape B by `Q` only (section 8.1a, rule 6). The wallet's hand-on refuses: no wallet module is ever lent for it. Any other provider is refused. |
-| A public node with no holding account | Not routable (`snapshot.rs:172`), so no value rests there. Shape A refuses (G6). |
+| A public node whose holding account is registered as reserve `Q`'s own, and the into-segment's **kept holder** (section 8.1a.3) is `Reserve { owner: Q }` | Shape A by `Q` only (G6, G13, G14). Shape B by `Q` only (section 8.1a, rule 6). The wallet's hand-on refuses: no wallet module is ever lent for it. Any other provider is refused, at the mover and at the segments' start gate (rule 8). |
+| A public node where value rests but the live entry was dropped or changed since the into-segment settled (F2) | The kept holder governs, never the live entry. Every arm refuses, and it is raised, until the live entry equals the kept one again. Then only the kept owner may move the value (rule 7). |
+| A public node with no holding account and no kept holder | Not routable (`snapshot.rs:172`), so no value rests there. Shape A refuses (G6). |
 | Value in motion: a segment handed over, an outcome unknown, or a resolution in motion | Refused at decide time (`within`, `idle`, `in_motion`), and again by G2. |
 
 ### 8.1 Spec amendment text
@@ -690,13 +694,19 @@ exit:
 
    Start-up refuses the register outright if two entries, or an entry here and one in `holding_accounts`, name one
    node or one address (as `policy.rs:193-222` does today). A declaration with no register entry is inert (S1).
+
+   **The address is the owner's alone (F7).** The catalogue also leaves the entry out, and raises it, where its address
+   (canonical) is declared by any other provider's accepted advertisement, or is in `holding_accounts`. Otherwise the
+   operator could register `N` with owner `R` but `Q`'s address, `R` could declare `Q`'s address, and the two-sided
+   match would pass. G13 makes the same check again at plan time.
 4. **No wallet module, ever.** The entry is never given to `Holdings`, so these all answer none or false: the wallet
    register's `holder(N)`, `Landings::holds(N)` (nothing is landed into it), and `Wallets::withdraw` (no wallet
    hand-on). `T-016-04` stays true: no provider's module is registered as a node's holding account. The entry names the
    reserve as its owner, and no module is published for it (S2).
 5. **Routing reads it, and the node stays routable (S4).**
-   - The catalogue gains a third `HoldingSource` (`nodes.rs:45`): `Reserve { owner }`. Its `address` is the entry's,
-     so the into-segment closes on the public movement to that address, as for an operator account (`T-031-09`).
+   - The catalogue gains a third `HoldingSource` (`nodes.rs:45`): `Reserve { owner, publisher }`. Its `address` is the
+     entry's. Today, Core asks the reader about it and keeps nothing (F1, section 8.1a.3). For a segment into such a
+     node, closing compares the movement's destination with the address and keeps the result in the log.
    - The snapshot's check (`snapshot.rs:172`) passes: the node has a holding account.
    - One new rule: a tuple that **starts** at such a node is left out of the snapshot unless its provider is the owner
      (a new `LeftOutReason::NotTheHoldersTuple`). Tuples into the node, of any provider, stay. Only the owner's tuples
@@ -709,22 +719,94 @@ exit:
      `NotRegistered`.
 6. **Who moves value from it: the owner, by its own tuples.**
    - **Shape A:** the hand-on's `by` must be the owner (G6(b), G13, G14).
-   - **Shape B (#628):** the held guard reads `Reserve { owner }` as held for every provider but the owner. For the
-     owner, the deliver goes ahead under #628's other guards: the end's reserve, the tied basis and its own tuple. At
-     such a node, the into-segment paid the owner's own address, so the owner's deposit pays from where the value is.
-     This is #628's own reasoning about a held node, applied to an account that is the reserve's.
-   - **The wallet's hand-on:** refused, since `holder(N)` is none.
+   - **Shape B (#628):** the held guard reads the into-segment's **kept holder** (section 8.1a.3), never the live
+     catalogue, and whether or not a hand is lent. A kept `Reserve { owner }` is held for every provider but the owner.
+     The owner's deliver goes ahead only where the kept holder carries a Core-checked address equal to the live entry's
+     (the same checks as G13 and G14), and under #628's other guards: the end's reserve, the tied basis and its own
+     tuple. Only then is it shown, not asserted, that the into-segment paid the owner's address, so the owner's deposit
+     pays from where the value is. A kept holder that is absent, statement-only or different refuses (F1).
+   - **The wallet's hand-on:** refused, since `holder(N)` is none. It is also refused wherever the kept holder is
+     `Reserve`, even if the wallet register now names a holder at `N` (F2). Otherwise a restore (section 7.1, path 2)
+     would credit a wallet with value that sits in the reserve's account.
    - **Policy:** unchanged. The owner stands for the order by the log (a provider on its route, `holder_of_the_order`),
      never by the register.
+7. **What the into-segment paid governs, not the live register (F2).** For value resting at `N`, every reader that
+   decides who may move it reads the into-segment's kept holder:
+   - Shape A's G5, G6(b), G13 and G14;
+   - Shape B's held guard;
+   - the wallet arm's `plan_hand`;
+   - the segments' start gate (rule 8).
+
+   If the live entry was dropped, reassigned, or changed in address since that settlement, the case is raised to the
+   operator (`reserve_holding_changed_under_resting_value`, once a spell), and every arm refuses. Once the live entry
+   equals the kept one again, only the kept owner may move the value. This holds across a restart: the kept holder is
+   in the log.
+8. **The segments' start gate refuses a non-owner's segment out of the node (F3).** The snapshot rule (rule 5) only
+   keeps new routes clean. A route chosen before the entry existed, for example while `N` was operator-held, is
+   refused at the gate. So is any route not built from the current snapshot: recalculated, linked or resumed. The gate
+   (`segments/mod.rs:2314`, beside `StartUnproven`) refuses to begin a segment whose `from` is `Inner(N)` while the
+   value it would move rests there under a kept `Reserve { owner }` whose owner isn't the segment's provider. It
+   raises the case (`out_of_a_reserve_owned_node_by_another`), and nothing is handed over.
+9. **Reversals back into a reserve-owned node (F9).**
+   - Today `later_confirmer` (`reversal/mod.rs:2819-2833`) needs only `holding(node)`. It would name the deliverer,
+     for example the ramp, as the confirmer of a reversal back into the owner's account.
+   - `judge.rs:317-325` counts only a `Publisher` source.
+   - The ruling: a reversal back into a node under a `Reserve` holding source is confirmed only by the public read of
+     a movement to the kept address, compared by Core as in section 8.1a.3, or by the owner's own statement. Never by
+     the deliverer. `later_confirmer` answers the owner there, or none, so the reversal stays owed and held (`INV-2`).
+   - The judge counts `Reserve { owner }` only for the owner.
+   - Test: `reversal_back_into_a_reserve_owned_node_is_confirmed_only_by_its_public_read_or_its_owner`.
 
 #### 8.1a.2 The reviewer's binding conditions, and the test that holds each
 
 | # | Condition | How it is met | Test |
 | --- | --- | --- | --- |
-| S1 | Only an operator writes the reserve-owned entry: the operator role, in reviewed settings, naming the node and the reserve. A provider's advertisement never claims or widens it. | Rules 2 and 3. The declaration only has to match. It never creates, and a mismatch drops the entry (fail closed, raised). | `reserve_owned_holding_account_comes_only_from_the_operators_register`: (a) a declaration with no entry gives no holding entry, and Shape A and B by that reserve are refused; (b) an entry whose reserve declares another address, node or asset is left out and raised; (c) a re-advertisement that widens its list changes nothing; (d) `set_setting` and every transport call can't write it (operator-transport catalogue fixture). |
-| S2 | Value leaves only by the owner's own tuple. Never a wallet module, and never another provider's tuple. | Rules 4, 5 and 6, and G6(b) with G13 | `wallet_hand_on_from_a_reserve_owned_holding_account_is_refused` (nothing is asked and nothing is written). `only_the_owner_moves_value_from_its_reserve_owned_holding_account`: Shape A and Shape B by another provider are refused before the question, and by the owner are done. `routing_out_of_a_reserve_owned_node_admits_only_its_owners_tuples`. |
+| S1 | Only an operator writes the reserve-owned entry: the operator role, in reviewed settings, naming the node and the reserve. A provider's advertisement never claims or widens it. | Rules 2 and 3. The declaration only has to match. It never creates, and a mismatch drops the entry (fail closed, raised). | `reserve_owned_holding_account_comes_only_from_the_operators_register`: (a) a declaration with no entry gives no holding entry, and Shape A and B by that reserve are refused; (b) an entry whose reserve declares another address, node or asset is left out and raised; (c) a re-advertisement that widens its list changes nothing; (d) `set_setting` and every transport call can't write it (operator-transport catalogue fixture); (e) an entry whose address another provider declares, or `holding_accounts` holds, is left out and raised (F7). |
+| S2 | Value leaves only by the owner's own tuple. Never a wallet module, and never another provider's tuple. | Rules 4 to 8, and G6(b), G13 and G14, all reading the kept holder | `wallet_hand_on_from_a_reserve_owned_holding_account_is_refused` (nothing is asked and nothing is written). `only_the_owner_moves_value_from_its_reserve_owned_holding_account`: Shape A and Shape B by another provider are refused before the question, and by the owner are done. `routing_out_of_a_reserve_owned_node_admits_only_its_owners_tuples`. `a_route_chosen_before_the_register_switch_is_refused_at_its_out_segment` (F3). `a_reserve_owned_entry_dropped_or_reassigned_while_value_rests_lets_no_other_provider_move_it` (F2): Shape A, Shape B and the wallet arm, before and after a restart. |
 | S3 | No holding read decides what moves. The amount comes from Core's log or the reserve's signed record. A missing or unanswered read never blocks or widens a move. | Section 8.2.5, and rule 5 | `reserve_hand_on_reads_no_holding_balance`, run at both node kinds. `an_unanswered_or_larger_holding_read_neither_blocks_nor_widens_a_move_from_a_reserve_owned_account`: the read is unanswered, then over-reported; the move is done both times, for the log's amount exactly. |
 | S4 | The node stays routable. Its holding read is answered by the reserve's own module, or treated as not read, never as zero-and-drop. | Rule 5 | `reserve_owned_node_stays_routable_when_its_holding_read_is_unanswered`: `holding_not_read` is raised, no zero is recorded, the snapshot still holds the owner's tuples through the node, and a new order routes through it. `reserve_owned_holding_read_is_asked_of_its_owner_and_checked_to_cover`. |
+
+#### 8.1a.3 What the into-segment paid: the kept holder (log contract, DEC-20; F1, F2)
+
+**On `m4` (F1), Core keeps no address.**
+- `Matching` is built at grading time from the live catalogue entry (`closing/mod.rs:854-889`), and nothing keeps it.
+- `PublicMovement` (`core_internal/types.rs:2673-2692`) keeps only the network, the id, the private node and the
+  reader.
+- For a non-final segment, the expected destination is the reader's own (`closing/mod.rs:941-945`), so it is compared
+  with itself. Such a segment also settles on its provider's word (`:959-962`).
+
+So no guard can tell, from the log, where the into-segment's value went. Section 8's earlier G14 hypothesis was false.
+The fix is a new field in the log contract (DEC-20):
+
+```text
+PublicMovement {                     // core_internal/types.rs:2673, the movement kept on What::Evidence
+    ...existing fields...,
+    held: Option<HeldAt>,            // new, optional; absent unless Core made the comparison below
+}
+HeldAt {
+    node: Id,                        // the inner node the segment went into: its plan's `to`
+    address: String,                 // canonical: the registered holding account's address Core compared the movement's destination with
+    holder: Holder,                  // Operator { reference: String } | Reserve { owner: Id, publisher: Id }
+}
+```
+
+**Written only when Core itself made the comparison.** Closing writes `held` for a segment into a public node with a
+registered holding account only where all of these hold:
+- the evidence grades as a public record, not a statement;
+- the reader's answer names the movement's destination (`to`);
+- Core compared that destination, in canonical form, with the registered address at grading time, and they are equal.
+
+A non-final segment into a held node therefore needs a `to` from the reader. Where the answer has none
+(`reader/types.rs:400-415`), or the destinations differ, `held` is absent. The segment settles as it does today, but
+nothing downstream will let a reserve move the value. A new log row, `held-at-names-the-segments-node`, holds
+`held.node` to the segment's plan `to`. The register isn't in the log, so the comparison itself is Core's word, kept in
+Core's own verified entry.
+
+**Who reads it.**
+- G14, Shape B's owner exception, the wallet arm, and the segments' gate read `held` from the log.
+- In memory, they read it from the segments' copy, which `Segments::reopened` rebuilds from the log.
+- None of them reads the live catalogue for it.
+- Absent, statement-only or different means refuse, before the question.
 
 ### 8.2 The Core start record
 
@@ -743,8 +825,8 @@ What::ReserveStart {
     into: Receipt,         // Core's log basis: O's taken segment_settled input of the segment that brought the value to N
     effect: Receipt,       // the resolve_stuck effect (HandOn { by: Q, linked_order: L }) whose result is done
     record: Receipt,       // Q's own record: its stated entry, the signed hand_on_start result (section 8.4)
-    publisher: Id,         // whose word the record is: N's publisher at a private node, the owner's publisher at a
-                           // reserve-owned public node
+    publisher: Id,         // whose word the record is: N's publisher at a private node; at a reserve-owned public
+                           // node, p where Catalogue::publisher(by) == Party(p), the kept holder's publisher (F10)
     account: Option<String>, // at a reserve-owned public node, the registered account's address; absent at a private node
 }
 ```
@@ -776,7 +858,8 @@ The order relative to the operator's decision and the send:
    amount to what the part still holds.
 2. `stuck_move` is permitted, by another actor.
 3. The `resolve_stuck` effect is admitted to the log.
-4. The mover runs guards G1 to G12 (section 8.3.3). A refusal answers `Failed` and writes nothing.
+4. The mover runs guards G1 to G14 (section 8.3.3), all of them before step 5. A refusal answers `Failed` and writes
+   nothing (F5).
 5. The operator's question is appended, attributed. One that is unattributed hands nothing over (as `mover.rs:1229`'s
    model test pins).
 6. The question is handed to `Q`'s module once (section 8.4). This is the send.
@@ -850,12 +933,17 @@ section 7.1, `Holdings::restarted`/`restore` in `Wallets::withdraw` (`handing.rs
 | After the effect, before the question | the effect | The mover's existing rule (`mover.rs`, `Kept::Lost`): with no memory of an acted-on effect, the result is `Unknown`, and `Q` is never asked. The part stays held until another party's confirmation. |
 | After the question, before `Q`'s answer is kept | the effect and the question | The same: `Unknown`, and `Q` is never asked again (`INV-8`). The known-outcome path (`T-020-26`): `Q`'s report under `T` (maker = `by`, `outcome-report-rests-on-its-move`), confirmed by another party. |
 | After the answer, before the result | the above, and `Q`'s stated answer | `Unknown`, as above. The answer is already in the log, as the report's evidence. |
-| After the done result, before `handed_on`, `route_chosen` or the start | a done result | Core's run rebuilds from the log, through a new `reserve_started_in_the_log`, the analogue of `withdrawn_in_the_log` (`hand_on/withdrawn.rs`). It finds the question bound to `L` after the effect, and `Q`'s stated answer under that transaction. It checks them again (`check_hand_on_start_answer` and section 8.2.4), then records what is missing, each once. `HandOn::reopened` already rebuilds a half-done `handed_on`. |
-| After `route_chosen`, before the start | the above, and `route_chosen` | Core's run treats the hand-on as not proven unless a `ReserveStart` or a `HoldingWithdrawal` of `L` is in the log. Today's check, `run.rs:~990`, reads only `HoldingWithdrawal`, and must learn the new kind. It then writes the start once. |
+| After the done result, before `handed_on`, `route_chosen` or the start | a done result | Core's run rebuilds from the log alone, through a new `reserve_started_in_the_log` (F4). (1) It takes the done effect, and the operator's question bound to `L` after that effect and before its result. Its transaction `T` is read as `about_the_linked_order` reads it (`relations.rs:6659`). (2) It takes `Q`'s stated answer about `{order: L, transaction: T}`: that transaction only, never the first answer about `L`. (3) It checks the answer against the logged question with `check_hand_on_start_answer`. It reads Core's basis from the log (`into`, the kept holder, `publisher` from the answer's attributed maker). It reads no live state: no G10, no live register or catalogue, no live publisher. (4) It records what is missing, each once. A rebuild that still fails is raised to the operator, never re-asked, and never taken back. `HandOn::reopened` already rebuilds a half-done `handed_on`. |
+| After `route_chosen`, before the start | the above, and `route_chosen` | Core's run treats the hand-on as not proven unless a `ReserveStart` or a `HoldingWithdrawal` of `L` is in the log. Today's check, `run.rs:~990`, reads only `HoldingWithdrawal`, and must learn the new kind. It then writes the start once, from the log alone, as in the row above. |
 | After the start | `ReserveStart` | `HandOn::recover_starts` (`hand_on/mod.rs:1520`, called at `schedule/reopen.rs:374`) learns the kind and proves `L`'s start in the segments. It reads only Core's own observed entry, for an `L` opened by a `route_chosen` naming `O`, with an `O` `handed_on` naming `L`, at the node the record names, where the done effect's `by` = `reserve` = `L`'s first provider, once per order. |
 
 `Stuck::reopened` rebuilds the part's in-motion state from the log, as #628's condition-4 test pins for a deliver.
 Every append is retried as built, and the log's `NoneOther` rows refuse a second start, whichever kind it is.
+
+**Follow-up, outside this change (F4).** The wallet's own rebuild on `m4`, `withdrawn_in_the_log`
+(`hand_on/withdrawn.rs:117-129`), has the same first-match pattern: it takes the first stated result by the holder
+about the linked order, with no transaction check. That deserves a ticket of its own, binding it by the question's
+transaction. It is not part of Shape A's PRs.
 
 #### 8.2.7 Log rows: core-internal relations (DEC-20)
 
@@ -899,7 +987,7 @@ A new kept kind, `Kept::Reserve(ReserveFlight)`, sits beside `Kept::Hand`. Its s
 
 | State | Entered when | Next |
 | --- | --- | --- |
-| `Planned` | G1 to G12 all hold (section 8.3.3) | `Questioned`, or `Failed` if the question isn't recorded attributed |
+| `Planned` | G1 to G14 all hold (section 8.3.3) | `Questioned`, or `Failed` if the question isn't recorded attributed |
 | `Questioned` | the operator's `hand_on_start` statement is in the log, attributed | `Sent` |
 | `Sent` | handed to `Q`'s module once (`asked = true` before the platform is called) | `Answered`; or `Unknown` if the call stopped |
 | `Answered` | the drains, and `Q`'s answer kept as its stated entry | a verdict (section 8.3.4) |
@@ -922,16 +1010,16 @@ no question, no hand-over and no reliance. This is #628's `refused_before_the_qu
 | G2 | `value_at` of the followed part is `Inner(N)`, in the decided asset, and the part holds exactly the decided amount (`hand_on::resting`). | Core's segments |
 | G3 | **Next** or **Brought** ties `by` to `N`. The into-segment settled to `N`, and the operation Core signed for it (`sent`) took the value there. | Core's plan and its operations |
 | G4 | `into` has a taken `segment_settled` in the log, and no later taken input settles or begins a segment of the part. This is the log-side twin of G2 and G3. | the log |
-| G5 | `N` is not operator-held. The wallet register names no holder at `N`, the catalogue's holding entry at `N` isn't `Operator`, and no landing of the into-segment is recorded. An operator or plain-wallet holding account refuses: those take the wallet's hand-on only. This is read whether or not a hand is lent. | wallet register, catalogue, segments |
-| G6 | `N` is one of two kinds, and nothing else. (a) A declared private node (`publisher_of_node` is `Some(p)`), where `Catalogue::publisher(by)` is `Party(p)` and `by`'s accepted advertisement declares `N`. (b) A public node whose catalogue holding entry is `Reserve { owner }` with `owner == by`. A public node with another source, or with none, is refused. | catalogue |
+| G5 | `N` is not operator-held. The wallet register names no holder at `N`, the catalogue's holding entry at `N` isn't `Operator`, and the into-segment's kept holder isn't `Operator`. The into-segment has **no landing at all: not owed, not unconfirmed (`NotNow` or unknown) and not placed (F8)**. `landed()` alone reads only `is_placed` (`segments/mod.rs:1479-1482`), so G5 reads the landing's full state, as `reconcile_landings` rebuilds it on reopening (`segments/mod.rs:1238`); a state that can't be rebuilt counts as in doubt and refuses. An operator or plain-wallet holding account refuses: those take the wallet's hand-on only. This is read whether or not a hand is lent. | wallet register, catalogue, the log's kept holder, segments |
+| G6 | `N` is one of two kinds, and nothing else. (a) A declared private node (`publisher_of_node` is `Some(p)`), where `Catalogue::publisher(by)` is `Party(p)` and `by`'s accepted advertisement declares `N`. (b) A public node where the into-segment's kept holder is `Reserve { owner, publisher: p }` with `owner == by`, the live catalogue entry is the same `Reserve { owner: by }`, and `Catalogue::publisher(by)` is `Party(p)` (F10; an operator module carries no advertisement, `catalogue/operator.rs:16-20`). The start's `publisher` is `p`. Anything else is refused. | the log's kept holder, catalogue |
 | G7 | Core doesn't follow `L` yet. Core's register of linked routes holds `L`'s accepted route, of one part. | segments, `Linked` |
 | G8 | `L`'s first segment isn't a withdrawal, starts at `at` (node, asset and unit), and is run by `by`. `by`'s accepted advertisement has that tuple. | `Linked`, catalogue |
 | G9 | The customer accepted `L` in the log: `requester_of`, then `linked_accepted` (decision record, acceptance, plan within the acceptance). | the log |
 | G10 | `by`'s admitted release lists `hand_on_start` in `handles`. | the platform's admission record |
 | G11 | No `ReserveStart` or `HoldingWithdrawal` of `L`, and none from `into`, is in the log. | the log |
 | G12 | Every field of the operation can be built from the sources above. A field that can't is refused. | section 8.4.2 |
-| G13 | Kind (b) only: the operator's `reserve_holding_accounts` entry at `N` names `by`, and `by`'s accepted declaration names that entry's `(node, address, asset)` now. It is read again at plan time, since the advertisement may have changed. | register, catalogue |
-| G14 | Kind (b) only: the into-segment settled on the public movement to the entry's address. This is Core's closing record of the reader's answer for that segment. Hypothesis to check in PR A5: if Core's segment record doesn't keep the address the reader was asked about, A5 adds it, and until then G14 refuses. | Core's closing record |
+| G13 | Kind (b) only: the operator's `reserve_holding_accounts` entry at `N` names `by`, and `by`'s accepted declaration names that entry's `(node, address, asset)` now. Its address is declared by no other provider and is in no `holding_accounts` entry (F7). It is read again at plan time, since the advertisement may have changed. | register, catalogue |
+| G14 | Kind (b) only: **refuse unless the log holds a Core-checked address** for the into-segment (F1). Its evidence entry grades as a public record, and its `movement.held` (section 8.1a.3) names `N`, holder `Reserve { owner: by }`, and an address equal (canonical form) to the live entry's. A `held` that is absent, statement-only, of another owner, or of another address refuses. So does a live entry that changed since the settlement, which is also raised (rule 7). | the log (`What::Evidence`) |
 
 G2, G5 and G6 also hold the wallet arm's exclusivity. Only one of the two arms can ever plan a given effect.
 
@@ -943,7 +1031,17 @@ G2, G5 and G6 also hold the wallet arm's exclusivity. Only one of the two arms c
 | `Q` answers an attributed `refused` under `T`, made by `Q` | `Failed`. `hand_on_start` moves no value, and no start can rest on a refusal (`reserve-start-rests-on-its-record`). Question QA5 asks whether to map it to `Unknown` instead. |
 | The platform refuses in a way that proves nothing passed out (`nothing_passed_out`, `mover.rs:340`) | `Failed` |
 | The log couldn't take the question now | `AppendFailure::Unavailable`, retried. Nothing was handed over. |
-| Anything else: no answer, an answer that doesn't parse, an unattributed answer, a maker other than `Q`, a record that differs from the question, or an answer Core can't keep | `Unknown`. The part is held, and only the known-outcome path frees it. |
+| Anything else: no answer, an answer that doesn't parse, an unattributed answer, a maker other than `Q`, a record that differs from the question, an inner record not made and signed by `Q` (F6), or an answer Core can't keep | `Unknown`. The part is held, and only the known-outcome path frees it. |
+
+**The known outcome, for the reserve arm.** The analogue of `hand_statement` (`mover.rs:1382-1408`) is a statement
+that counts as the hand-on's known outcome. It is `Done` only for a `started` answer that passes
+`check_hand_on_start_answer` against the logged question, with its inner record's signature verified as section 8.4.1
+says. After a `Failed` (`Q`'s attributed refusal), a later `started` under the same transaction is never taken as a known
+outcome. The effect's result stays failed, and `reserve-start-follows-its-done-hand-on` refuses a start on it.
+
+**A silent reserve stalls nothing else.** The platform call carries the platform's own deadline. A reserve that never
+answers leaves its own part `Unknown` and held by `idle`. That is today's stuck state, and no worse. The mover goes on
+with other parts.
 
 #### 8.3.5 The start gate and the hand-on's records
 
@@ -997,9 +1095,21 @@ ReserveRecord {            // Q's own word, signed with its statements key
 ```
 
 The module interface's `handles` gains the kind `hand_on_start` (DEC-20). `check_hand_on_start_answer(question,
-answer)` returns a `Vec<HandOnStartMismatch>`. The mismatches are `NotAHandOnStart`, `OfAnotherReserve` (maker ≠
-`provider`), `AnswersAnotherQuestion` (transaction), `RecordsAnotherStart` (any record field ≠ the question's) and
-`NoReference`.
+answer)` returns a `Vec<HandOnStartMismatch>`. The mismatches are:
+- `NotAHandOnStart`;
+- `OfAnotherReserve`: the outer answer's maker ≠ `provider`;
+- `RecordOfAnotherProvider`: the inner `Statement<ReserveRecord>`'s maker ≠ `provider` (F6);
+- `RecordOutOfContext`: the inner record fails `check_as_nested` (`provider_role/envelope.rs:272-286`): another
+  deployment, protocol version or shape than the answer's (F6);
+- `AnswersAnotherQuestion`: the transaction;
+- `RecordsAnotherStart`: any record field ≠ the question's;
+- `NoReference`.
+
+`check_hold_answer`, the model, checks only the outer maker (`outcome.rs:963`). The inner record's **signature** is
+verified outside the pure check. Both the `ReserveStarts` implementation (A3) and the known-outcome analogue
+(section 8.3.4) verify it under `Q`'s statements key in force at the question's time, read from the flight's versions,
+as `hand_statement` does (`stuck/mover.rs:1382-1408`). One that doesn't verify is `Unknown`. The fixture is "another
+provider's record inside the reserve's answer".
 
 #### 8.4.2 Where every field comes from: nothing from the caller
 
@@ -1019,7 +1129,7 @@ Core's records and the log.
 
 #### 8.4.3 Refusals
 
-- **Before the call**: G1 to G12 answer `Failed`, and nothing is written.
+- **Before the call**: G1 to G14 answer `Failed`, and nothing is written (F5).
 - **By the caller's own showing**: as for the wallet (`handing.rs`, `Asking`), the statement is shown first. If the
   showing answers no, which happens when the question was unattributed or the log refused it, nothing is handed to
   `Q`.
@@ -1076,7 +1186,9 @@ A2 to A5 cite in `// verifies:` tags: `REQ-ORD-16`, `REQ-ORD-40`, `REQ-ORD-43`, 
   - a take-back after `Q`'s `started` answer;
   - the first move run by another provider.
 - `stuck::mover` unit tests, with a fake `ReserveStarts`:
-  - one test per guard, G1 to G12, each refused with the log unchanged;
+  - one test per guard, G1 to G14, each refused with the log unchanged (F5). G13 and G14 run against the frozen
+    `HeldAt` shape of section 8.1a.3. G14 covers three cases: no public movement kept, a movement to another address,
+    and the entry changed after the settlement (F1);
   - the flight asks `Q` once, and a retried call never asks again;
   - `Lost` gives `Unknown`;
   - the verdict table of section 8.3.4, row by row;
@@ -1085,13 +1197,21 @@ A2 to A5 cite in `// verifies:` tags: `REQ-ORD-16`, `REQ-ORD-40`, `REQ-ORD-43`, 
   - `prove_reserve_start` holds each field;
   - `recover_starts` proves a `ReserveStart` once, and refuses one that isn't Core's, isn't observed, or names another
     node or another reserve;
-  - `reserve_started_in_the_log` rebuilds the start after a done result.
+  - `reserve_started_in_the_log` rebuilds the start after a done result, from the log alone (F4). Two further tests,
+    each writing one start: `refused_then_started_on_the_same_linked_order_rebuilds_from_the_bound_answer` (effect 1
+    refused, effect 2 done, a restart before the start), and
+    `a_cut_after_done_with_the_owners_declaration_dropped_still_writes_the_start`.
+  - The known-outcome analogue: a `started` after `Failed` under the same transaction is not taken. A `started` whose
+    inner record is another provider's, or isn't signed by `Q`, gives `Unknown` (F6).
 
 **PR A3: the transport call.**
 
 - provider-role schema fixtures: a valid `hand_on_start` and a valid answer; one invalid fixture per field, a dry run
   included (refused).
-- `check_hand_on_start_answer`: one test per mismatch.
+- `check_hand_on_start_answer`: one test per mismatch, `RecordOfAnotherProvider` and `RecordOutOfContext` included, and
+  the fixture "another provider's record inside the reserve's answer" (F6).
+- The `ReserveStarts` implementation: an inner record signed with a key not in force at the question's time gives
+  `Unknown` (F6).
 - module-interface: a `handles` fixture with `hand_on_start`.
 - `prov`:
   - a module whose release doesn't list the kind is refused by the platform, with nothing passed out;
@@ -1114,7 +1234,20 @@ A2 to A5 cite in `// verifies:` tags: `REQ-ORD-16`, `REQ-ORD-40`, `REQ-ORD-43`, 
     out of it (`NotTheHoldersTuple`).
 - The holding-check job: the owner's module is asked, `covers` is compared, and an unanswered read is raised as not
   read, with no zero recorded and routing unchanged. The drift check knows the kind.
-- #628's mover: the held guard's owner exception, with unit tests: owner done, other provider refused.
+- #628's mover: the held guard reads the kept holder (F2), with unit tests: owner done (with a Core-checked address),
+  owner refused (address absent, statement-only or different, F1), other provider refused. Each runs with and without
+  a hand lent.
+- The log contract (A5's first commit, F1): valid and invalid fixtures for `PublicMovement.held`, and the row
+  `held-at-names-the-segments-node`.
+- Closing: `held` is written only for a public record whose reader's `to` equals the registered address in canonical
+  form. It is absent for a statement, a missing `to`, or another address.
+- The kept holder rebuilt by `Segments::reopened`.
+- The wallet arm refused under a kept `Reserve`, even with a wallet now registered at `N` (F2).
+- The segments' gate (rule 8, F3): a non-owner's segment out of `N` is refused and raised, with nothing handed over.
+- Uniqueness (F7): an entry whose address another provider declares, or `holding_accounts` holds, is left out and
+  raised.
+- Reversals (F9): `later_confirmer` answers the owner or none under a `Reserve` source, and the judge counts it only
+  for the owner.
 - The provider-role `ReserveDeclaration.holding_accounts` field is A3's (one contract, one major). A5's declaration
   match codes against it and rebases on A3's contract commit.
 
@@ -1147,6 +1280,12 @@ There are two worlds:
 | `an_unanswered_or_larger_holding_read_neither_blocks_nor_widens_a_move_from_a_reserve_owned_account` (S3) | The move is done for the log's amount, with the read unanswered and then over-reported | no such kind |
 | `reserve_owned_node_stays_routable_when_its_holding_read_is_unanswered` (S4) | `holding_not_read` is raised, no zero is recorded, and a new order routes through `N` | no such kind |
 | `reserve_owned_holding_read_is_asked_of_its_owner_and_checked_to_cover` (S4) | `holding_balance` goes to `Q`'s module under `Q`'s id. A covering balance raises nothing, and a short one raises. | no such kind |
+| `a_reserve_owned_entry_dropped_or_reassigned_while_value_rests_lets_no_other_provider_move_it` (F2) | The entry is dropped, then reassigned to `R`, then switched to a wallet, while value rests at `N`. Shape A by `R`, Shape B by `R` and the wallet arm are each refused, and raised, before and after a restart. Once the entry is restored, `Q` alone is done. | no kept holder |
+| `a_route_chosen_before_the_register_switch_is_refused_at_its_out_segment` (F3) | A route through `N` with `R`'s segment out of it, chosen while `N` was operator-held, is refused at the gate once value rests there under `Q`, with nothing handed over | no gate rule |
+| `reserve_hand_on_whose_into_segment_closed_elsewhere_fails` (F1), in the world | The reader's `to` is another address, or there is no public movement: Shape A and Shape B by `Q` are refused before the question | G14 has nothing to read |
+| `refused_then_started_on_the_same_linked_order_rebuilds_from_the_bound_answer` (F4), in the world | Across a restart, one start is written, from effect 2's answer | no reserve arm |
+| `reserve_start_at_a_reserve_owned_node_is_labelled_with_the_owners_publisher` (F10) | The start's `publisher` is `Q`'s publisher, not the public node's `None` | no reserve arm |
+| `reversal_back_into_a_reserve_owned_node_is_confirmed_only_by_its_public_read_or_its_owner` (F9) | A reversal back into `N`, confirmed by the ramp's word, stays owed and held. Confirmed by the public read at the kept address, or by `Q`, it counts. | `later_confirmer` names the ramp |
 | `reserve_hand_on_whose_first_segment_is_another_providers_is_refused_before_the_question` | G8 | no reserve arm |
 | `reserve_hand_on_is_not_taken_back_after_the_reserves_start` | Section 8.3.5, and question QA6 | no reserve arm |
 | `wallet_hand_on_is_unchanged` | The existing `stuck_hand_on.rs` tests (`:538`, `:942`, `:1036`, `:1107`, `:1482`), rerun unchanged | green, kept green |
@@ -1163,7 +1302,8 @@ There are two worlds:
 | G6(a) (private node, publisher) | `reserve_hand_on_at_a_node_of_neither_kind_is_refused_before_the_question` |
 | G6(b) (reserve-owned node, `owner == by`) | `only_the_owner_moves_value_from_its_reserve_owned_holding_account` (Shape A by `R`) |
 | G13 (entry and declaration agree now) | `reserve_owned_holding_account_comes_only_from_the_operators_register` (c), and unit `reserve_hand_on_after_the_owner_drops_its_declaration_fails` |
-| G14 (the into-segment closed on the entry's address) | unit `reserve_hand_on_whose_into_segment_closed_elsewhere_fails` |
+| G14 (a Core-checked address in the log) | unit and scenario `reserve_hand_on_whose_into_segment_closed_elsewhere_fails` |
+| G13's uniqueness (F7) | `reserve_owned_holding_account_comes_only_from_the_operators_register` (e) |
 | G7 (`L` not followed, accepted route) | unit, modelled on `stuck_hand_on.rs:1378` |
 | G8 (first segment is `Q`'s) | `reserve_hand_on_whose_first_segment_is_another_providers_is_refused_before_the_question` |
 | G9 (the customer's acceptance) | unit, modelled on `stuck_hand_on.rs:1312` |
@@ -1178,33 +1318,58 @@ There are two worlds:
 | Rule 5: not read is not zero (record zero, or drop the entry, on no answer) | `reserve_owned_node_stays_routable_when_its_holding_read_is_unanswered` |
 | Rule 5: covers, not equals | `reserve_owned_holding_read_is_asked_of_its_owner_and_checked_to_cover` |
 | Rule 6: Shape B's owner exception (drop the owner test) | `only_the_owner_moves_value_from_its_reserve_owned_holding_account` (Shape B by `R`) |
+| Rule 6: Shape B's checked-address condition | `reserve_hand_on_whose_into_segment_closed_elsewhere_fails` (the Shape B case) |
+| Rule 7: the kept holder (read the live entry instead) | `a_reserve_owned_entry_dropped_or_reassigned_while_value_rests_lets_no_other_provider_move_it` |
+| Rule 8: the segments' gate | `a_route_chosen_before_the_register_switch_is_refused_at_its_out_segment` |
+| Rule 9: the reversal confirmer | `reversal_back_into_a_reserve_owned_node_is_confirmed_only_by_its_public_read_or_its_owner` |
+| Closing's comparison (write `held` without comparing) | `reserve_hand_on_whose_into_segment_closed_elsewhere_fails` (another address) |
+| The rebuild's binding by transaction (take the first match) | `refused_then_started_on_the_same_linked_order_rebuilds_from_the_bound_answer` |
+| The inner record's maker and signature | unit `a_started_answer_carrying_another_providers_record_is_unknown` |
 
 ### 8.6 PR split: five PRs, red-first in parallel
 
 | PR | Content | DEC-20 paths | Depends on |
 | --- | --- | --- | --- |
 | **A1 spec amendment** | `SPEC.md` text of section 8.1 (`REQ-CAT-23`, `REQ-AUD-15`, `INV-1` and `AC-39` included), the F-020 and F-016 notes' reading | none (`SPEC.md` is edited only on a task that says so) | the owner's ruling on QA2 and QA3 of section 8.7 |
-| **A2 Core start record and state machine** | core-internal: `What::ReserveStart`, its rows and the widened ones, `holder_of_the_order`, the schema, fixtures, CHANGELOG and a major. core-orch: the mover's reserve arm and flight, G1 to G12, the `ReserveStarts` trait (section 8.4.4) with a fake, `prove_reserve_start`, `recover_starts`, `reserve_started_in_the_log`, Core's run learning the kind, the take-back guard | `contracts/` | none to start, since the trait is frozen in section 8.4.4. It merges after A1. |
+| **A2 Core start record and state machine** | core-internal: `What::ReserveStart`, its rows and the widened ones, `holder_of_the_order`, the schema, fixtures, CHANGELOG and a major. core-orch: the mover's reserve arm and flight, G1 to G14 (G13 and G14 against the frozen `HeldAt`), the `ReserveStarts` trait (section 8.4.4) with a fake, `prove_reserve_start`, `recover_starts`, `reserve_started_in_the_log`, Core's run learning the kind, the take-back guard | `contracts/` | none to start, since the trait (section 8.4.4) and `HeldAt` (section 8.1a.3) are frozen. It merges after A1 and after A5's first commit. |
 | **A3 transport call** | provider-role: `HandOnStart` (with `account`), the result, `ReserveRecord`, `check_hand_on_start_answer`, the optional `ReserveDeclaration.holding_accounts` (its own first commit, so A5 can rebase on it), schemas, fixtures, CHANGELOG and a major. module-interface: the `handles` kind. prov: dispatch, the kit reserve's handler, and `ReserveStarts` over the platform. core-host: lending it. | `contracts/`, and `components/prov/src/module/platform.rs` if dispatch touches it | none to start. It shares only the frozen trait with A2. |
-| **A5 reserve-owned holding account** | core-host: `reserve_holding_accounts` in settings and `Registers::from_settings`, kept apart from `holding_accounts` and its three readers; the holding check's reading and "covers"; the drift check. prov catalogue: `HoldingSource::Reserve { owner }`, the declaration match, the snapshot's `NotTheHoldersTuple`. core-orch: #628's held guard's owner exception (Shape B), and the into-segment's address in Core's closing record if G14 needs it | none of its own. `components/prov/src/catalogue/signature.rs` only if the declaration match touches it (it shouldn't: the match reads the accepted advertisement) | the declaration field from A3's first commit; otherwise none. It merges before A4. |
+| **A5 reserve-owned holding account** | **First commit, log contract (F1):** `PublicMovement.held` (`HeldAt`, section 8.1a.3), its schema, fixtures, the row `held-at-names-the-segments-node` and the CHANGELOG. Then core-host: `reserve_holding_accounts` in settings and `Registers::from_settings`, kept apart from `holding_accounts` and its three readers; the holding check's reading and "covers"; the drift check and the kept-versus-live raise (rule 7). prov catalogue: `HoldingSource::Reserve { owner, publisher }`, the declaration match and the address uniqueness (F7), the snapshot's `NotTheHoldersTuple`. core-orch: closing's comparison and `held` (F1); the kept holder in `Segments` and its rebuild; the segments' gate (rule 8, F3); #628's held guard on the kept holder, with its owner exception (F1, F2); the wallet arm refusing under a kept `Reserve` (F2); `later_confirmer` and the judge for a `Reserve` source (F9) | **`contracts/` (core-internal, F1)**. `components/prov/src/catalogue/signature.rs` only if the declaration match touches it (it shouldn't: the match reads the accepted advertisement) | the declaration field from A3's first commit, for its catalogue part only. Its contract commit goes first, since A2 rebases on it. It merges before A4. |
 | **A4 conformance** | The scenario tests and rule-off table of section 8.5, in both worlds, and the F-020 notes | none | written in parallel, red. Green only once A2, A3 and A5 are in. It merges last. |
 
-Every PR is red first: the tests are committed failing, then made green. A2, A3 and A5 run in parallel. A2 and A3 each
-own one contract's major, and the contract guard forces the majors of the contracts that reference it. A5 changes no
-contract: it reads A3's declaration field, landed as A3's first commit. Merge order: A1, then A2, A3 and A5 (A5 after
-A3's first commit), then A4. All five land on `develop`. The DEC-20 paths of A2 and A3 reach `main` only with Shape A's
-own security review, which covers section 8.1a, and the owner's click on the release.
+Every PR is red first: the tests are committed failing, then made green. A2, A3 and A5 run in parallel. A3 owns the
+provider-role major. A2 and A5 both change core-internal, so they share **one** core-internal major:
+- A5's first commit (`HeldAt`) opens it;
+- A2 adds `ReserveStart` to the same version's CHANGELOG entry;
+- if the contract guard demands a bump for each merge into `develop`, A2 takes the next major, and both ship in QA1's
+  one release.
+
+The contract guard forces the majors of the contracts that reference these. Merge order:
+1. A1;
+2. A5's contract commit and A3's declaration commit;
+3. A2, A3 and A5 in any order;
+4. A4.
+
+All five land on `develop`. The DEC-20 paths of A2, A3 and A5 reach `main` only with Shape A's own security review,
+which covers section 8.1a and the log contract's `HeldAt`, and the owner's click on the release.
+
+**Critical path.**
+1. The owner's ruling on QA1 to QA3.
+2. A5's contract commit (`HeldAt`, about 4-6 hours).
+3. A5's remainder, the longest PR (about 34-42 hours).
+4. A4's last tests go green on A5 (about 6-8 hours after A5).
+
+That is about 44-56 hours of serial work. A2, A3 and A4's writing run alongside it.
 
 Estimate:
 
 | PR | Hours |
 | --- | --- |
 | A1 | 6-8 |
-| A2 | 26-32 (G13 and G14, the `account` field and the two node kinds in the rows) |
-| A3 | 18-22 (the declaration field) |
-| A5 | 24-30 (section 7.3's estimate, plus Shape B's owner exception) |
-| A4 | 22-26 (the second world and the S1 to S4 tests) |
-| **Total** | **about 96-118** |
+| A2 | 28-36 (G13 and G14 on `HeldAt`, the log-only rebuild bound by transaction, the known-outcome analogue) |
+| A3 | 20-24 (the declaration field, the inner record's maker and signature) |
+| A5 | 38-48 (the `HeldAt` contract commit 4-6, closing's comparison, the kept holder and its rebuild, the segments' gate, Shape B and the wallet arm on the kept holder, reversals, uniqueness, and section 7.3's register work) |
+| A4 | 28-34 (the second world, S1 to S4, and the F1 to F4, F9 and F10 scenarios) |
+| **Total** | **about 120-150** |
 
 On top of that come the security review and the owner's rulings.
 
@@ -1215,7 +1380,7 @@ sections.
 
 | # | Question | Recommended default |
 | --- | --- | --- |
-| QA1 | Release. Ship the core-internal major, the provider-role major and the guard's forced majors together in one release into `main`? | Yes: one release, listing its DEC-20 paths, after Shape A's own security review (section 8.1a included). No feature switch: the arm refuses everything outside the two node kinds of G6, and a reserve-owned account exists only where the operator's register names it. |
+| QA1 | Release. Ship the core-internal major (A2's `ReserveStart` and A5's `HeldAt`), the provider-role major and the guard's forced majors together in one release into `main`? | Yes: one release, listing its DEC-20 paths (A2, A3 and A5), after Shape A's own security review (section 8.1a and `HeldAt` included). No feature switch: the arm refuses everything outside the two node kinds of G6, and a reserve-owned account exists only where the operator's register names it. |
 | QA2 | Accept the spec wording of section 8.1, for private nodes and reserve-owned public holding accounts, `REQ-CAT-23`, `REQ-AUD-15`, `INV-1` and `AC-39` included? | Yes, as drafted. |
 | QA3 | May Shape A start at a public node whose holding account is registered as the resting reserve's own? | **Yes, in this change**, by that reserve only, under section 8.1a's rules and S1 to S4. Public nodes with operator holding accounts stay out: their value goes by the wallet's hand-on only (G5). |
 | QA4 | Should the Core start record be a new kind (`ReserveStart`), or `HoldingWithdrawal` widened with `holder = Q`? | A new kind. It carries Core's log basis (`into`, `effect`), which `HoldingWithdrawal` lacks, so the log can hold it. It leaves the wallet's released rows as they are, and it matches the spec's wording of two start kinds. |
@@ -1223,4 +1388,5 @@ sections.
 | QA6 | Take-back once `Q`'s `started` answer is in the log? | Refused. The part stays handed on, the case is raised to the operator, and `route_chosen` is retried. Never taken back while `Q`'s word ties the value to `L`. |
 | QA7 | Must `L`'s first segment be `Q`'s own tuple, or may it be another provider of the same publisher (`T-020-33`'s reading for wallets)? | `Q`'s own. One party's word then covers the start and the first move, and no value changes hands inside the private node on a start Core can't see. |
 | QA8 | Must every reserve that can hold value at a private node, or own a public node's holding account, implement `hand_on_start`? | No, it is optional. A reserve whose release doesn't list it is never asked (G10). Its stuck value moves by Shape B (by the owner, at a reserve-owned node), or by the customer's choice of another destination. |
-| QA9 | At a reserve-owned public node, may Shape B deliver by the owner (section 8.1a, rule 6)? | Yes. The into-segment paid the owner's own address, so its deposit pays from where the value is. Every other provider stays refused, as on #628. |
+| QA9 | At a reserve-owned public node, may Shape B deliver by the owner (section 8.1a, rule 6)? | Yes, but only where the log holds a Core-checked address for the into-segment (G14's check): only then does Core know the value is in the owner's account. Every other provider stays refused, as on #628. |
+| QA10 | A non-final segment into a reserve-owned or operator-held public node whose reader gives no `to`, or another address: should it still settle on its provider's word (as on `m4`, `closing/mod.rs:959-962`), with `held` absent? | Yes, in this change. Nothing downstream lets a reserve move value without `held`, so it fails closed. Whether such a segment should settle at all is a separate ruling on closing. |
