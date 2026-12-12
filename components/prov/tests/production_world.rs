@@ -448,7 +448,7 @@ fn running_platform_resolves_a_destination_once_and_dials_only_the_checked_addre
     );
     assert!(
         checked.requests()[0]
-            .starts_with(&format!("POST / HTTP/1.0\r\nHost: {}\r\n", api(RESERVE))),
+            .starts_with(&format!("POST / HTTP/1.1\r\nHost: {}\r\n", api(RESERVE))),
         "{}",
         checked.requests()[0]
     );
