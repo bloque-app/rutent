@@ -18,15 +18,17 @@ use rutent_contracts::provider_role::{Denomination, Operation as ProviderOperati
 use rutent_contracts::router_api::{Id, PositiveAmount};
 use rutent_contracts::state_machine::{Observed, OrderState, ResolvedTo};
 use rutent_core_orch::recalc::Recalculation;
-use rutent_core_orch::segments::SegmentOutcome;
+use rutent_core_orch::segments::{Landed, Landings, NoProxy, SegmentOutcome};
 use rutent_core_orch::snapshot::Clock;
 use rutent_core_orch::stuck::{
-    Confirming, Deciding, Declining, Moved, Mover, Moving, NoRouteLeft, NotTaken, ResolveError,
-    Resolved, Stated, Stuck,
+    AcceptedRoute, Confirming, Deciding, Declining, HandingOn, LinkedRoutes, LogRead, Moved, Mover,
+    Moving, NoRouteLeft, NotTaken, ResolveError, Resolved, Show, Stated, Stuck, Withdrawals,
 };
+use rutent_prov::holding::wallet::{HandedOnStart, StartError};
 use segments_support::rerouting::Rerouting;
 use segments_support::resolving::{
-    PermitsEveryStep, destination, follow, on_parts, on_platform, origin, staff,
+    PermitsEveryStep, destination, follow, on_parts, on_platform, on_platform_handing, origin,
+    staff,
 };
 use segments_support::*;
 
@@ -69,7 +71,13 @@ fn stuck_by_no_route_at_one_reserve() -> (World, Core, Stuck) {
 }
 
 /// The kit's order stuck by no route, in `world`.
-fn stuck_by_no_route_in(mut world: World) -> (World, Core, Stuck) {
+fn stuck_by_no_route_in(world: World) -> (World, Core, Stuck) {
+    stuck_by_no_route_refusing(world, &[last_reserve()])
+}
+
+/// [`stuck_by_no_route_in`], each of `refusing` refusing every dry run of its deposit, so the recalculation finds no
+/// reserve to deposit from the ledger.
+fn stuck_by_no_route_refusing(mut world: World, refusing: &[&str]) -> (World, Core, Stuck) {
     let mut core = Core::over(&mut world);
     // The log attributes each statement, as the real one does: its receipt is of the entry it recorded.
     core.log.borrow_mut().attribute_from_now();
@@ -82,10 +90,12 @@ fn stuck_by_no_route_in(mut world: World) -> (World, Core, Stuck) {
     };
     assert!(matches!(done[0].outcome, SegmentOutcome::Settled { .. }));
     assert!(matches!(done[1].outcome, SegmentOutcome::NotHandedOver(_)));
-    world
-        .fleet
-        .world()
-        .script_dry_run(last_reserve(), "deposit", Behaviour::act(Act::Refuse));
+    for reserve in refusing {
+        world
+            .fleet
+            .world()
+            .script_dry_run(reserve, "deposit", Behaviour::act(Act::Refuse));
+    }
     let mut rerouting = Rerouting::of(&core);
     let outcome = rerouting
         .recalculate(&mut core, &mut world)
@@ -215,6 +225,139 @@ fn deliver(
         moved,
         carried: watched.carried.clone(),
     }
+}
+
+/// A holding account registered at one node, as the deployment's holding accounts answer the mover: it names the
+/// node's wallet and withdraws nothing.
+struct HeldAt(String);
+
+impl Withdrawals for HeldAt {
+    fn holder(&self, node: &str) -> Option<String> {
+        (node == self.0).then(|| "operator-wallet".to_owned())
+    }
+
+    fn withdraw(
+        &mut self,
+        _: &[rutent_contracts::state_machine::SegmentPlan],
+        _: &str,
+        _: &str,
+        _: &mut Show<'_>,
+    ) -> Result<HandedOnStart, StartError> {
+        Err(StartError::NotHandedOn)
+    }
+}
+
+/// No linked order's accepted route.
+struct NoRoutes;
+
+impl LinkedRoutes for NoRoutes {
+    fn accepted(&self, _: &Id) -> Option<AcceptedRoute> {
+        None
+    }
+}
+
+/// The log's entries, none of them a hand-on's.
+struct NoEntries;
+
+impl LogRead for NoEntries {
+    fn entries(&self) -> Vec<Entry> {
+        Vec::new()
+    }
+}
+
+/// A holding account at `node` whose wallet confirms no landing: each is unconfirmed, never asked again.
+struct Unconfirming(String);
+
+impl Landings for Unconfirming {
+    fn holds(&self, node: &str) -> bool {
+        node == self.0
+    }
+
+    fn land(
+        &mut self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &rutent_contracts::router_api::Amount,
+    ) -> Landed {
+        Landed::Unconfirmed
+    }
+
+    fn release(
+        &mut self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &rutent_contracts::router_api::Amount,
+    ) -> Landed {
+        Landed::Unconfirmed
+    }
+}
+
+/// [`deliver`], the mover lent the deployment's holding accounts, one registered at `held`, as every deployment lends
+/// them.
+#[allow(clippy::too_many_arguments)]
+fn deliver_lent_holding(
+    core: &mut Core,
+    world: &mut World,
+    stuck: &mut Stuck,
+    mover: &mut Mover,
+    policy: &mut dyn StuckOrders,
+    carries_out: &Decided,
+    by: &rutent_contracts::core_internal::Actor,
+    held: &str,
+) -> Delivered {
+    let order = id(&core.named.order);
+    let actor = segments_support::core();
+    let mut watched = Watched::new(&mut world.fleet.platform);
+    let mut wallets = HeldAt(held.to_owned());
+    let mut no_proxy = NoProxy;
+    let moved = on_platform_handing(
+        core,
+        &world.catalogue,
+        &mut watched,
+        mover,
+        HandingOn {
+            withdrawals: &mut wallets,
+            routes: &NoRoutes,
+            log: &NoEntries,
+        },
+        &mut no_proxy,
+        |parts, delivering| {
+            stuck.carry_out(
+                parts,
+                policy,
+                delivering,
+                Moving {
+                    order: &order,
+                    carries_out,
+                    mover: by,
+                    core: &actor,
+                },
+            )
+        },
+    );
+    Delivered {
+        moved,
+        carried: watched.carried.clone(),
+    }
+}
+
+/// The move failed before anything was handed over, and the part is still stuck.
+fn failed_with_nothing_handed_over(delivered: &Delivered, stuck: &Stuck) {
+    assert!(delivered.carried.is_empty(), "nothing was handed over");
+    assert!(
+        matches!(
+            delivered.moved,
+            Ok(Moved::CarriedOut {
+                resolved: Resolved::Failed,
+                ..
+            })
+        ),
+        "{:?}",
+        delivered.moved
+    );
+    assert!(stuck.is_stuck(&id(ORDER), &id(PART)));
 }
 
 /// The transaction the kit's stuck decision named.
@@ -1868,6 +2011,110 @@ fn delivery_to_an_end_by_a_reserve_that_is_not_the_ends_fails_before_anything_is
         delivered.moved
     );
     assert!(stuck.is_stuck(&id(ORDER), &id(PART)));
+}
+
+/// The ledger the value rests at has a registered holding account, and the value's landing in it is still owed (the
+/// landing job hasn't run): the withdrawal took the value to the account's address, whatever Core's record of the
+/// landing says, so the value is the account's. Only the account's own withdrawal (a hand-on) moves it: a delivery by
+/// the reserve it was handed to fails before anything is handed over, so the two can't both take it.
+// verifies: INV-5, REQ-AUZ-4
+#[test]
+fn delivery_from_a_node_a_holding_account_holds_fails_while_the_landing_is_owed() {
+    let (mut world, mut core, mut stuck) = stuck_by_no_route();
+    let mut mover = Mover::new();
+    let mut policy = PermitsEveryStep::new(&core.log);
+    let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+    let resolution = to_destination(&core, AMOUNT);
+    let permitted = decide(&mut core, &mut stuck, &mut policy, &alice, &resolution).expect("asked");
+    assert_eq!(
+        core.segments.landings_unconfirmed(),
+        0,
+        "nothing landed yet"
+    );
+    let delivered = deliver_lent_holding(
+        &mut core,
+        &mut world,
+        &mut stuck,
+        &mut mover,
+        &mut policy,
+        &decided(&permitted),
+        &bob,
+        &format!("{}-ledger", origin_reserve()),
+    );
+    failed_with_nothing_handed_over(&delivered, &stuck);
+}
+
+/// As [`delivery_from_a_node_a_holding_account_holds_fails_while_the_landing_is_owed`], the landing asked and never
+/// confirmed by the wallet (unconfirmed, never asked again): the value may be in the account, so no reserve delivers
+/// it.
+// verifies: INV-5, REQ-AUZ-4
+#[test]
+fn delivery_from_a_node_a_holding_account_holds_fails_when_the_landing_is_unconfirmed() {
+    let (mut world, mut core, mut stuck) = stuck_by_no_route();
+    let ledger = format!("{}-ledger", origin_reserve());
+    core.segments
+        .land_settled(&mut Unconfirming(ledger.clone()));
+    assert_eq!(
+        core.segments.landings_unconfirmed(),
+        1,
+        "asked, never confirmed"
+    );
+    let mut mover = Mover::new();
+    let mut policy = PermitsEveryStep::new(&core.log);
+    let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+    let resolution = to_destination(&core, AMOUNT);
+    let permitted = decide(&mut core, &mut stuck, &mut policy, &alice, &resolution).expect("asked");
+    let delivered = deliver_lent_holding(
+        &mut core,
+        &mut world,
+        &mut stuck,
+        &mut mover,
+        &mut policy,
+        &decided(&permitted),
+        &bob,
+        &ledger,
+    );
+    failed_with_nothing_handed_over(&delivered, &stuck);
+}
+
+/// Two reserves on one bank network: the value was handed to the last reserve at the shared ledger, and that reserve
+/// advertises a deposit from there to the origin's own bank network. A delivery back to the origin account by it
+/// still fails before anything is handed over: the origin end is the origin reserve's, and a deposit lands at its own
+/// provider's outer node, so only the end's reserve delivers to that end. Only that rule tells this apart: the
+/// reserve is tied to the value and its tuple reaches the end's network.
+// verifies: REQ-AUZ-4, REQ-AUZ-3
+#[test]
+fn delivery_to_an_end_on_its_network_by_a_reserve_that_is_not_the_ends_fails_before_anything_is_handed_over()
+ {
+    let (mut world, mut core, mut stuck) = stuck_by_no_route_refusing(
+        World::two_parties_on_one_bank(),
+        &[last_reserve(), origin_reserve()],
+    );
+    assert_eq!(
+        bank_network(last_reserve()),
+        bank_network(origin_reserve()),
+        "one network"
+    );
+    let mut mover = Mover::new();
+    let mut policy = PermitsEveryStep::new(&core.log);
+    let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+    let resolution = Resolution::Deliver {
+        by: id(last_reserve()),
+        to: origin(),
+        asset: cop_unit(),
+        amount: PositiveAmount::new(AMOUNT).unwrap(),
+    };
+    let permitted = decide(&mut core, &mut stuck, &mut policy, &alice, &resolution).expect("asked");
+    let delivered = deliver(
+        &mut core,
+        &mut world,
+        &mut stuck,
+        &mut mover,
+        &mut policy,
+        &decided(&permitted),
+        &bob,
+    );
+    failed_with_nothing_handed_over(&delivered, &stuck);
 }
 
 /// The reserve the value was handed to says, of the delivery it was handed, that it failed: its word alone frees

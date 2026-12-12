@@ -42,7 +42,7 @@ pub fn origin() -> Destination {
     Destination {
         reserve: id(super::origin_reserve()),
         node: OuterNode {
-            network: format!("{}-bank", super::origin_reserve()),
+            network: super::bank_network(super::origin_reserve()),
         },
         account: id("acct-1"),
     }

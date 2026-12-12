@@ -81,6 +81,9 @@ pub const TWO_PARTY_ORIGIN: &str = "sim-duo-in";
 /// The deposit's provider of the two-party world: another publisher's reserve on [`TWO_PARTY_ORIGIN`]'s ledger, with a
 /// bank of its own, so the order's route runs through two providers of two parties.
 pub const TWO_PARTY_LAST: &str = "sim-duo-out";
+/// A deposit's provider like [`TWO_PARTY_LAST`], of a third publisher, whose deposit goes out to [`TWO_PARTY_ORIGIN`]'s
+/// own bank network: two reserves on one network ([`World::two_parties_on_one_bank`]).
+pub const SAME_BANK_LAST: &str = "sim-duo-out-same-bank";
 
 thread_local! {
     /// The reserves the current world's route starts and ends at: [`RESERVE`] twice, unless [`World::two_parties`]
@@ -868,6 +871,15 @@ impl World {
         )
     }
 
+    /// [`World::two_parties`], its last reserve [`SAME_BANK_LAST`], whose deposit goes out to the origin reserve's own
+    /// bank network: the order's two ends are on one network, each its own reserve's.
+    pub fn two_parties_on_one_bank() -> Self {
+        Self::built(
+            &[TWO_PARTY_ORIGIN, SAME_BANK_LAST],
+            (TWO_PARTY_ORIGIN, SAME_BANK_LAST),
+        )
+    }
+
     pub fn of(reserves: &[&str]) -> Self {
         let first: &'static str = match reserves.first() {
             Some(&r) if r == RESERVE => RESERVE,
@@ -956,14 +968,27 @@ impl World {
 
 // The route --------------------------------------------------------------------------------------------------------
 
+/// `reserve`'s bank network, its outer node, as the simulated world gives it: `{reserve}-bank`, unless its shape names
+/// another ([`SAME_BANK_LAST`]'s).
+pub fn bank_network(reserve: &str) -> String {
+    Spec::of(SimRole::Reserve, reserve).bank()
+}
+
+/// `reserve`'s bank network ([`bank_network`]) as an endpoint, in COP.
+pub fn reserve_bank(reserve: &str) -> Value {
+    let mut end = bank(reserve);
+    end["node"]["network"] = Value::from(bank_network(reserve));
+    end
+}
+
 /// The route the router chooses for [`AMOUNT`] from `reserve`'s bank network back to it, through its ledger: its
 /// withdrawal and its deposit, confirmed by the reserve's own dry runs.
 pub fn chosen_route(world: &mut World, clock: &TestClock) -> DecisionRecord {
     let context = world.context();
     let bounds = bounds(&context);
     let (first, last) = (origin_reserve(), last_reserve());
-    let withdrawal = tuple(first, bank(first), ledger(first));
-    let deposit = tuple(last, ledger(first), bank(last));
+    let withdrawal = tuple(first, reserve_bank(first), ledger(first));
+    let deposit = tuple(last, ledger(first), reserve_bank(last));
     let prices = [price(withdrawal.clone()), price(deposit.clone())];
     let exposures = Exposures::new();
     let releases = Releases::new();
@@ -972,8 +997,8 @@ pub fn chosen_route(world: &mut World, clock: &TestClock) -> DecisionRecord {
         serde_json::from_value(json!({
             "request_id": request_id,
             "round": round,
-            "from": bank(first),
-            "to": bank(last),
+            "from": reserve_bank(first),
+            "to": reserve_bank(last),
             "amount": AMOUNT,
             "objective": { "kind": "lowest_total_cost" },
         }))
@@ -1032,7 +1057,13 @@ pub fn chosen_route(world: &mut World, clock: &TestClock) -> DecisionRecord {
                 )
                 .unwrap(),
             },
-            bytes: dry(world, "withdrawal", "tx-dry-w", bank(first), ledger(first)),
+            bytes: dry(
+                world,
+                "withdrawal",
+                "tx-dry-w",
+                reserve_bank(first),
+                ledger(first),
+            ),
         },
         Received {
             tuple: deposit.clone(),
@@ -1042,7 +1073,13 @@ pub fn chosen_route(world: &mut World, clock: &TestClock) -> DecisionRecord {
                 )
                 .unwrap(),
             },
-            bytes: dry(world, "deposit", "tx-dry-d", ledger(first), bank(last)),
+            bytes: dry(
+                world,
+                "deposit",
+                "tx-dry-d",
+                ledger(first),
+                reserve_bank(last),
+            ),
         },
     ];
     let _ = world.fleet.platform.take_events();
@@ -1097,7 +1134,7 @@ pub fn route_end() -> RouteEnd {
         destination: Destination {
             reserve: id(last_reserve()),
             node: OuterNode {
-                network: format!("{}-bank", last_reserve()),
+                network: bank_network(last_reserve()),
             },
             account: id("acct-2"),
         },
