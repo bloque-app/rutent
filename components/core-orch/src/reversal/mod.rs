@@ -110,7 +110,7 @@ use rutent_contracts::state_machine::{
     self as stm, Observed, OperationKind, OrderState, RecordedInput, SegmentState, Source,
     SourceKind, Standing, StateMachine, Subject,
 };
-use rutent_prov::catalogue::{Catalogue, Observation, OwedError};
+use rutent_prov::catalogue::{Catalogue, HoldingSource, Observation, OwedError};
 use rutent_stm::Stm;
 
 use crate::intake::Actors;
@@ -2826,13 +2826,26 @@ fn later_confirmer(
     failed: &Id,
 ) -> Option<Id> {
     let node = inner_node(segment)?;
-    catalogue.nodes().holding(&node)?;
+    let account = catalogue.nodes().holding(&node)?;
     let delivered = part
         .segments
         .iter()
         .find(|s| s.segment_id != segment.segment_id && s.to == segment.from)
-        .and_then(|s| Id::new(s.provider.as_str()))?;
-    (delivered != *failed).then_some(delivered)
+        .and_then(|s| Id::new(s.provider.as_str()));
+    confirmer_under(&account.source, delivered, failed)
+}
+
+/// Who confirms a reversal back into a node whose holding account is of `source`, `delivered` being the provider of the
+/// segment that delivered the value there and `failed` the one that failed. Under an operator's or a publisher's account,
+/// the deliverer, unless it is the one that failed. Under a reserve's own account, never the deliverer: the owner, unless
+/// it is the one that failed, and nobody otherwise, so the reversal stays owed and held (F9, `INV-2`).
+fn confirmer_under(source: &HoldingSource, delivered: Option<Id>, failed: &Id) -> Option<Id> {
+    match source {
+        HoldingSource::Reserve { owner, .. } => {
+            Id::new(owner.as_str()).filter(|owner| owner != failed)
+        }
+        _ => delivered.filter(|delivered| delivered != failed),
+    }
 }
 
 /// The body of a statement in its envelope, which is what it says: the envelope's time and signature aside.

@@ -95,6 +95,13 @@ impl Segments {
         self.kept.get(&(order.to_owned(), node.to_owned()))
     }
 
+    /// Whether the value of `order` at `node` was kept as a reserve's: no wallet is lent over it, whatever the register
+    /// names there now (F2), since the wallet arm moves value out by a wallet's module and never by a reserve's.
+    pub fn holds_kept_reserve(&self, order: &str, node: &str) -> bool {
+        self.kept_holder(order, node)
+            .is_some_and(|kept| matches!(kept.held.holder, Holder::Reserve { .. }))
+    }
+
     /// Takes what the log's `entries` keep as holders, and the evidence each segment's entry is: the entries a settling
     /// segment appended, or all the log's, as a Core that reopens reads them.
     pub(super) fn note_kept<'e>(
@@ -390,6 +397,12 @@ mod tests {
         let found = segments.kept_holder("ord-17", "ledger-in").expect("kept");
         assert_eq!(found.evidence, receipt(2));
         assert!(matches!(found.held.holder, Holder::Reserve { .. }));
+        // The wallet arm asks this: a kept reserve lends no wallet, whatever the register says now (F2).
+        assert!(segments.holds_kept_reserve("ord-17", "ledger-in"));
+        assert!(!segments.holds_kept_reserve("ord-17", "elsewhere"));
+        let mut operator = Segments::new();
+        operator.note_kept([(&plain, &receipt(1))].into_iter());
+        assert!(!operator.holds_kept_reserve("ord-17", "ledger-in"));
         assert!(segments.kept_holder("ord-17", "elsewhere").is_none());
         assert!(segments.kept_holder("ord-18", "ledger-in").is_none());
         // Reopened, from the same log: the same.

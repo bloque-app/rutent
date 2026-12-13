@@ -276,6 +276,21 @@ pub(super) fn judge(
     })
 }
 
+/// Whether the node a holding account of `source` is at is held by `provider`'s own `publisher`, so that its answer
+/// about a reversal into the node is that publisher's word: a private node its publisher gave, or a public node a reserve
+/// owns, which counts only for the owner (F9). The operator's own account never counts.
+fn holds_for(source: &HoldingSource, provider: &str, publisher: &str) -> bool {
+    match source {
+        HoldingSource::Publisher(held_by) => held_by == publisher,
+        HoldingSource::Reserve {
+            owner,
+            publisher: owners,
+            ..
+        } => owner == provider && owners == publisher,
+        HoldingSource::Operator => false,
+    }
+}
+
 /// Judges `received`, the failed provider's answer to Core's reversal under `question`, about `reversed`: it counts
 /// only inside a private node, the segment's start, that the provider's own publisher holds (it gave the node's
 /// holding account, `register_private_holding`) and that the log binds as that publisher's (`bound`, read from the
@@ -330,7 +345,7 @@ pub(super) fn judge_reversal(
     let holds = reversed
         .node
         .and_then(|node| catalogue.nodes().holding(node))
-        .is_some_and(|h| matches!(&h.source, HoldingSource::Publisher(p) if *p == publisher));
+        .is_some_and(|h| holds_for(&h.source, reversed.provider.as_str(), publisher.as_str()));
     if !holds || bound != Some(publisher.as_str()) {
         return Err(NotCounted::FailedProvidersOwn);
     }
