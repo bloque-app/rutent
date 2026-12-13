@@ -1878,7 +1878,7 @@ fn a_reserves_own_balance_is_met_where_it_covers_and_raised_short_where_it_does_
         .unwrap();
     assert_eq!(
         desk.raised().len(),
-        1,
-        "a checked balance over is still raised"
+        2,
+        "the short one, and a checked balance over, which is still raised"
     );
 }
