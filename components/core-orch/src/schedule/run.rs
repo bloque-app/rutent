@@ -16,7 +16,8 @@
 //!    segment begun before Core stopped is carried on first ([`Segments::carry_on`](crate::segments::Segments::carry_on),
 //!    item 8). A part with work left ([`Segments::work_left`](crate::segments::Segments::work_left)) is run, and each
 //!    segment it left unknown is asked where it stands, once, at a provider that declares a status query (`T-020-47`);
-//!    the schedule asks again at its cadence.
+//!    the schedule asks again at its cadence. An answer that says the move settled, and grades at or above its tuple's
+//!    floor, settles the segment while its part isn't stuck (#634), and the part runs on at the next tick.
 //! 3. **Recalculation** (`REQ-ORD-22`: automatic, at the user's cost; `REQ-ORD-4`: bounded): a part with nothing left to
 //!    run whose route failed where its value is evidenced is recalculated from there, and the new route runs on the next
 //!    tick: one step of a part a tick, so what each step recorded is in the log before the next is taken. A part whose
@@ -719,17 +720,27 @@ impl Jobs<'_> {
             self.ports_mut().fed();
             match tried {
                 Ok(None) => {}
-                Ok(Some(status)) => asked.push(StatusTried {
-                    unknown,
-                    asked: Ok(status.effect.clone()),
-                    kept: status.answer.clone(),
-                    status: Some(status),
-                }),
+                Ok(Some(status)) => {
+                    // An answer that says the move settled settles it here, where it grades and the part isn't stuck
+                    // (#634).
+                    let settled = status
+                        .answer
+                        .as_ref()
+                        .and_then(|answer| self.settle_on_answer(&unknown, answer));
+                    asked.push(StatusTried {
+                        unknown,
+                        asked: Ok(status.effect.clone()),
+                        kept: status.answer.clone(),
+                        status: Some(status),
+                        settled,
+                    });
+                }
                 Err(why) => asked.push(StatusTried {
                     unknown,
                     asked: Err(why),
                     kept: None,
                     status: None,
+                    settled: None,
                 }),
             }
         }

@@ -397,7 +397,13 @@ pub struct Faults {
     /// How many seconds after the question a provider answers the question of a private node's record, and Core gets the
     /// answer: the answer is made, and Core's clock stands, that long after the question was put (`T-020-67`).
     pub record_answered_after: u64,
+    /// Each answer to Core's status question is changed by this before Core takes it: a provider answering about
+    /// another transaction, or as another provider, or stating other amounts (#634).
+    pub status_answer: Option<StatusAnswerChange>,
 }
+
+/// How a planted fault changes the bytes of an answer to Core's status question, with the world to sign them anew.
+pub type StatusAnswerChange = fn(&SimWorld, Vec<u8>) -> Vec<u8>;
 
 /// The platform, as the segments carry an operation out: at Core's clock, with the faults planted at it.
 struct Running<'a> {
@@ -490,7 +496,15 @@ impl Modules for Running<'_> {
         about: &Statement<Operation>,
     ) -> rutent_core_orch::segments::Answered {
         self.platform.world.set_clock(self.clock.instant());
-        Modules::status(self.platform, effect, provider, asking, about)
+        match Modules::status(self.platform, effect, provider, asking, about) {
+            rutent_core_orch::segments::Answered::Bytes(bytes) => {
+                rutent_core_orch::segments::Answered::Bytes(match self.faults.status_answer {
+                    Some(change) => change(&self.platform.world, bytes),
+                    None => bytes,
+                })
+            }
+            other => other,
+        }
     }
 
     fn ask_for_record(

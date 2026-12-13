@@ -816,6 +816,7 @@ impl Segments {
             steps,
             evidence: None,
             graded: None,
+            graded_on: None,
             kept: None,
             fees: None,
             ended: outcome.as_ref().is_some_and(is_final),

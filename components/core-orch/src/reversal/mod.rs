@@ -1295,7 +1295,9 @@ impl Reversals {
     /// query among its ways of tracking an operation (`REQ-ORD-1`, `T-020-47`). Nothing is asked of a segment whose
     /// outcome is known, of a provider that declares none, or of one asked about already: asking again, at the
     /// provider's cadence, is Core's schedule's ([`Reversals::ask_status`]). `None` where nothing was asked. What the
-    /// provider answers is kept as its statement and moves nothing (`INV-4`).
+    /// provider answers is kept as its statement and moves nothing by itself (`INV-4`); where it is the provider's
+    /// answer that its operation settled, and it grades, Core's run and schedule take it as the segment's settlement
+    /// while the part isn't stuck ([`crate::segments::Segments::answer_settles`], #634).
     ///
     /// # Errors
     ///
@@ -1312,7 +1314,7 @@ impl Reversals {
     /// [`Reversals::ask_unknown_status`] for a segment already asked: Core's schedule asks it again at its provider's
     /// cadence while it stays unknown (`REQ-ORD-1`, `T-020-48`), under a fresh transaction. What the provider answers
     /// is kept as before: the same result held is the same entry, a differing one a further statement, and nothing
-    /// moves.
+    /// moves here (a settled answer that grades is the schedule's to settle on, #634).
     ///
     /// # Errors
     ///

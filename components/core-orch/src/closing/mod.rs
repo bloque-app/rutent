@@ -559,7 +559,7 @@ pub fn admits(catalogue: &Catalogue, operation: &Operation, last: bool) -> Resul
 }
 
 /// The catalogue's key for the tuple `operation` runs through.
-fn tuple_of(operation: &Operation) -> TupleKey {
+pub(crate) fn tuple_of(operation: &Operation) -> TupleKey {
     let category = match operation.kind {
         OperationKind::Withdrawal | OperationKind::Deposit => Category::Reserve,
         OperationKind::Exchange => Category::Exchange,

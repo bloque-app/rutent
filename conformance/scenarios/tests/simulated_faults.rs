@@ -1014,7 +1014,9 @@ fn segment_its_provider_says_failed_is_reported_to_the_stuck_mover_through_the_s
 
 /// What a provider says of a stuck move, kept, reaches the move's mover whichever way it says it went: a kept answer that
 /// says the move settled is reported as done, as one that says it failed is reported as failed (`REQ-ORD-1`, `AC-6`,
-/// `T-020-48`). Nothing is settled by it until another actor confirms it.
+/// `T-020-48`). Nothing is settled by it until another actor confirms it: once the part is stuck, Core's own status
+/// question settles nothing by itself, however it grades (#634's ruling: only a part that isn't stuck settles on its
+/// graded answer).
 // verifies: REQ-ORD-1, AC-6
 #[test]
 fn segment_its_provider_says_settled_is_reported_to_the_stuck_mover_through_the_schedule() {
@@ -1025,15 +1027,16 @@ fn segment_its_provider_says_settled_is_reported_to_the_stuck_mover_through_the_
     );
     core.world()
         .script_for(RESERVE, "deposit", Behaviour::late());
+    // The run's own question goes unanswered, and the schedule asks again only after the part is stuck.
+    core.world()
+        .script_for(RESERVE, "status_query", Behaviour::act(Act::Refuse));
+    core.set_status_cadence(RESERVE, 3 * kit::DECLARED);
     let ran = core.ran_on_tick(&order).expect("the order ran");
     let deposit = segments_of(&ran)[1].segment.clone();
     assert!(core.is_unknown(&order, &deposit));
-    // The reserve's own word that the deposit settled, its answer to Core's status question, as Core kept it.
-    let kept = core.kept_result(&order, &deposit).expect("kept");
-    let word: serde_json::Value = serde_json::from_slice(&kept).expect("JSON");
-    assert_eq!(
-        word["statement"]["outcome"]["status"], "succeeded",
-        "{word}"
+    assert!(
+        core.kept_result(&order, &deposit).is_none(),
+        "nothing kept yet"
     );
     let outcomes = |core: &Core| -> Vec<rutent_contracts::core_internal::MoveOutcome> {
         entries(core)
@@ -1044,10 +1047,28 @@ fn segment_its_provider_says_settled_is_reported_to_the_stuck_mover_through_the_
             })
             .collect()
     };
-    assert!(outcomes(&core).is_empty());
-    // Past its time the tick declares it stuck and reports what the reserve said.
+    // Past its time the tick declares it stuck, the provider not asked again yet.
     core.clock.advance(2 * kit::DECLARED + 5);
     let round = core.tick();
+    assert!(round.statuses.is_empty(), "{:?}", round.statuses);
+    assert_eq!(state(&mut core, &order), OrderState::Stuck);
+    assert!(outcomes(&core).is_empty());
+    // Asked at its cadence, the reserve says the deposit settled: the stuck part's move is reported as done, and settled
+    // by nothing yet.
+    core.clock.advance(kit::DECLARED);
+    let round = core.tick();
+    let asked = round
+        .statuses
+        .iter()
+        .find(|s| s.unknown.segment == deposit)
+        .expect("asked again");
+    assert!(asked.kept.is_some(), "{asked:?}");
+    let word: serde_json::Value =
+        serde_json::from_slice(&core.kept_result(&order, &deposit).expect("kept")).expect("JSON");
+    assert_eq!(
+        word["statement"]["outcome"]["status"], "succeeded",
+        "{word}"
+    );
     assert!(
         round.reported.iter().any(|r| r.taken.is_ok()),
         "{:?}",
@@ -1059,6 +1080,549 @@ fn segment_its_provider_says_settled_is_reported_to_the_stuck_mover_through_the_
         "reported as done"
     );
     assert!(core.is_unknown(&order, &deposit), "settled by nothing yet");
+    assert_eq!(state(&mut core, &order), OrderState::Stuck);
+    assert_eq!(
+        settled_inputs(&core, &deposit),
+        0,
+        "no segment_settled without the confirmation"
+    );
+    admitted(&core);
+}
+
+/// How many `segment_settled` inputs of `segment` the log holds.
+fn settled_inputs(core: &Core, segment: &Id) -> usize {
+    entries(core)
+        .iter()
+        .filter(|v| {
+            matches!(&v.what, What::Input { input }
+                if input.subject.segment.as_ref().map(|s| s.as_str()) == Some(segment.as_str())
+                    && matches!(input.observed, rutent_contracts::state_machine::Observed::SegmentSettled { .. }))
+        })
+        .count()
+}
+
+/// Whether the log holds a stuck declaration of `order` or the figures of a stuck call on it.
+fn declared_stuck(core: &Core, order: &Id) -> bool {
+    entries(core).iter().any(|v| match &v.what {
+        What::Input { input } => {
+            input.subject.order.as_str() == order.as_str()
+                && matches!(
+                    input.observed,
+                    rutent_contracts::state_machine::Observed::StuckDeclared { .. }
+                )
+        }
+        What::StuckCall { order: o, .. } => o == order,
+        _ => false,
+    })
+}
+
+/// How many results, `done`, the log holds of the move of `segment`: its effect's final result.
+fn done_moves(core: &Core, segment: &Id) -> usize {
+    let moves: Vec<_> = core
+        .log()
+        .entries()
+        .iter()
+        .filter(|(_, e)| {
+            matches!(e, rutent_contracts::core_internal::Entry::Verified(v)
+                if matches!(&v.what, What::Effect { action: Action::MoveValue { segment: s, .. }, .. } if s == segment))
+        })
+        .map(|(r, _)| r.clone())
+        .collect();
+    entries(core)
+        .iter()
+        .filter(|v| {
+            v.outcome == rutent_contracts::core_internal::Outcome::Done {}
+                && matches!(&v.what, What::Result { effect } if moves.contains(effect))
+        })
+        .count()
+}
+
+/// The order across the joined providers, its ramp's transfer answered outcome unknown, and the ramp's answer to the
+/// question the run puts right after refused: nothing kept, so the schedule's question at its cadence is the first the
+/// ramp answers. The ramp declares a status query, and its answer, when it gives one, is that the transfer settled.
+fn ramp_unknown_then_answering(name: &str, behaviour: Behaviour) -> Failed {
+    let (mut core, session) = core_with("AC-5", &[IN, EXCHANGE, QUICK, OUT]);
+    core.world().script_for(QUICK, "transfer", behaviour);
+    core.world()
+        .script_for(QUICK, "status_query", Behaviour::act(Act::Refuse));
+    let (order, ran) = run(&mut core, across(name, &session));
+    let segments = segments_of(&ran);
+    assert!(
+        matches!(segments[2].outcome, SegmentOutcome::Unknown(_)),
+        "the ramp's outcome is not known: {segments:?}"
+    );
+    assert_eq!(segments.len(), 3, "nothing is handed over after it yet");
+    let ramp = segments[2].segment.clone();
+    let asked = core
+        .status_asked(&order, &ramp)
+        .cloned()
+        .expect("the run asked")
+        .expect("the question was put");
+    assert!(asked.answer.is_none(), "the run's question kept nothing");
+    core.set_status_cadence(QUICK, 10);
+    Failed {
+        core,
+        session,
+        order,
+        ramp,
+    }
+}
+
+/// Core's schedule asks the ramp again at its cadence, on the first tick it is due, and takes what it answers on the
+/// segment's own path.
+fn asked_again(core: &mut Core, ramp: &Id) -> rutent_core_orch::schedule::StatusTried {
+    for _ in 0..6 {
+        core.clock.advance(10);
+        if let Some(tried) = core
+            .tick()
+            .statuses
+            .into_iter()
+            .find(|s| &s.unknown.segment == ramp)
+        {
+            return tried;
+        }
+    }
+    panic!("the ramp was asked again")
+}
+
+/// A segment its provider answered outcome unknown, and then, to Core's own status question, settled, with evidence at
+/// its tuple's floor, settles on that answer, as a settlement on the provider's result does: `segment_settled` and the
+/// move's final result, `done`, with no report and no second actor; the order goes on to its next segment by itself,
+/// and the stuck clock declares nothing (#634). It fails at the base commit: there the answer was only kept, and the
+/// part went stuck.
+// verifies: REQ-ORD-1, REQ-ORD-33, INV-4
+#[test]
+fn segment_its_provider_says_settled_to_cores_status_question_settles_and_the_order_goes_on() {
+    let Failed {
+        mut core,
+        order,
+        ramp,
+        ..
+    } = ramp_unknown_then_answering("req-answer-settles", Behaviour::act(Act::Unknown));
+    assert_eq!(effects(&core), 3);
+    let tried = asked_again(&mut core, &ramp);
+    assert!(tried.kept.is_some(), "{tried:?}");
+    assert!(
+        !core.is_unknown(&order, &ramp),
+        "settled on the answer: {tried:?}"
+    );
+    assert_eq!(segment_state(&core, &order, &ramp), SegmentState::Settled);
+    assert_eq!(settled_inputs(&core, &ramp), 1);
+    assert_eq!(done_moves(&core, &ramp), 1, "the move's final result");
+    assert!(
+        !entries(&core).iter().any(|v| matches!(
+            v.what,
+            What::ReportOutcome { .. } | What::ConfirmOutcome { .. }
+        )),
+        "no report and no confirmation"
+    );
+    // The order goes on by itself: the next tick hands the deposit over.
+    core.tick();
+    assert_eq!(effects(&core), 4, "the deposit was handed over");
+    // Past twice the declared time, nothing is stuck.
+    core.clock.advance(2 * kit::DECLARED + 5);
+    core.tick();
+    assert!(
+        !declared_stuck(&core, &order),
+        "no stuck call or declaration"
+    );
+    assert_ne!(state(&mut core, &order), OrderState::Stuck);
+    assert_eq!(settled_inputs(&core, &ramp), 1, "settled once");
+    admitted(&core);
+}
+
+/// An answer to Core's status question that says the move settled, but grades below the evidence floor the operator set on
+/// the segment's tuple, settles nothing: the segment stays unknown, and its part goes stuck past its time, as before
+/// (#634).
+// verifies: REQ-ORD-1, REQ-ORD-39, INV-4
+#[test]
+fn status_answer_below_its_tuples_evidence_floor_settles_nothing_and_the_part_goes_stuck() {
+    use rutent_contracts::provider_role::EvidenceGrade;
+    let Failed {
+        mut core,
+        order,
+        ramp,
+        ..
+    } = ramp_unknown_then_answering(
+        "req-answer-below-floor",
+        Behaviour {
+            act: Act::Unknown,
+            unrecorded: true,
+            ..Behaviour::default()
+        },
+    );
+    // The operator raises the floor on the ramp's tuples once its segment was handed over: its word alone is below it.
+    floor_on_the_ramp(&mut core, EvidenceGrade::PublicRecord);
+    let tried = asked_again(&mut core, &ramp);
+    assert!(tried.kept.is_some(), "{tried:?}");
+    let word: serde_json::Value =
+        serde_json::from_slice(&core.kept_result(&order, &ramp).expect("kept")).expect("JSON");
+    assert_eq!(
+        word["statement"]["outcome"]["status"], "succeeded",
+        "{word}"
+    );
+    assert!(
+        core.is_unknown(&order, &ramp),
+        "it settled nothing: {tried:?}"
+    );
+    assert_eq!(settled_inputs(&core, &ramp), 0);
+    assert_eq!(done_moves(&core, &ramp), 0);
+    assert_eq!(effects(&core), 3, "nothing more is handed over");
+    // Past its time, the part goes stuck as before.
+    core.clock.advance(2 * kit::DECLARED + 5);
+    core.tick();
+    assert_eq!(state(&mut core, &order), OrderState::Stuck);
+    assert!(declared_stuck(&core, &order));
+    assert!(core.is_unknown(&order, &ramp));
+    admitted(&core);
+}
+
+/// Core restarts between the provider's unknown answer and its settled answer to Core's status question: the reopened
+/// Core asks at the cadence the log holds, settles the segment on the answer once, and the order goes on; later ticks
+/// settle nothing again (#634, `NFR-6`).
+// verifies: REQ-ORD-1, NFR-6, INV-4
+#[test]
+fn segment_settles_on_its_status_answer_after_core_reopens_exactly_once() {
+    let Failed {
+        core, order, ramp, ..
+    } = ramp_unknown_then_answering("req-answer-after-reopen", Behaviour::act(Act::Unknown));
+    let given = execution_support::given(&[IN, EXCHANGE, QUICK, OUT]);
+    let mut core = Scenario::new("execution", "AC-5", given).reopen(core, 1, &mut Reference);
+    core.set_status_cadence(QUICK, 10);
+    assert!(
+        core.is_unknown(&order, &ramp),
+        "still unknown after the restart"
+    );
+    let tried = asked_again(&mut core, &ramp);
+    assert!(
+        !core.is_unknown(&order, &ramp),
+        "settled on the answer after the restart: {tried:?}"
+    );
+    for _ in 0..3 {
+        core.clock.advance(10);
+        let round = core.tick();
+        assert!(
+            round.statuses.iter().all(|s| s.unknown.segment != ramp),
+            "a settled segment is asked no more"
+        );
+    }
+    assert_eq!(settled_inputs(&core, &ramp), 1, "settled once");
+    assert_eq!(done_moves(&core, &ramp), 1, "one final result");
+    assert_eq!(effects(&core), 4, "the deposit was handed over once");
+    core.clock.advance(2 * kit::DECLARED + 5);
+    core.tick();
+    assert!(!declared_stuck(&core, &order));
+    admitted(&core);
+}
+
+/// The operator's evidence floor on each of the ramp's tuples, set to `grade`.
+fn floor_on_the_ramp(core: &mut Core, grade: rutent_contracts::provider_role::EvidenceGrade) {
+    let tuples: Vec<_> = core
+        .installed
+        .iter()
+        .filter(|one| one.advertisement.statement().statement.provider == QUICK)
+        .flat_map(|one| rutent_prov::catalogue::tuples_of(&one.advertisement.statement().statement))
+        .collect();
+    assert!(!tuples.is_empty());
+    for tuple in tuples {
+        core.set_evidence_floor(tuple, grade);
+    }
+}
+
+/// Puts on the public network the movements `provider`'s operation, the last it left unrecorded
+/// ([`Behaviour::unrecorded`]), says it made: its proof reaches the network after its answer, as an indexer catching up
+/// would show it.
+fn movement_made_public(core: &mut Core, provider: &str, order: &Id, segment: &Id) {
+    let word: serde_json::Value =
+        serde_json::from_slice(&core.kept_result(order, segment).expect("kept")).expect("JSON");
+    let operation = core
+        .world()
+        .journal(provider)
+        .iter()
+        .rev()
+        .find(|e| e.behaviour.unrecorded)
+        .expect("the operation in its books")
+        .operation
+        .statement
+        .clone();
+    let advertisement = core
+        .installed
+        .iter()
+        .find(|one| one.advertisement.statement().statement.provider == provider)
+        .expect("installed")
+        .advertisement
+        .statement()
+        .statement
+        .clone();
+    let movements = rutent_conformance::sim::movements_made(
+        &operation,
+        &word["statement"],
+        Some(&advertisement),
+    );
+    assert!(!movements.is_empty(), "{word}");
+    for movement in &movements {
+        assert_eq!(core.world().record_movement(movement), None);
+    }
+}
+
+/// The reserve's deposit, outcome unknown, its movement not on the public network yet; the run's own status question
+/// refused, so the schedule's at its cadence is the first it answers; the floor on the reserve's tuples a public record.
+fn deposit_unknown_its_proof_not_public(name: &str) -> (Core, Id, Id) {
+    use rutent_contracts::provider_role::EvidenceGrade;
+    let (mut core, session) = core_with("AC-5", &[RESERVE]);
+    let order = accepted(&mut core, within(name, &session, AMOUNT, RESERVE, OTHER));
+    core.world().script_for(
+        RESERVE,
+        "deposit",
+        Behaviour {
+            act: Act::Unknown,
+            unrecorded: true,
+            ..Behaviour::default()
+        },
+    );
+    core.world()
+        .script_for(RESERVE, "status_query", Behaviour::act(Act::Refuse));
+    let ran = core.ran_on_tick(&order).expect("the order ran");
+    let segments = segments_of(&ran);
+    assert!(
+        matches!(segments[1].outcome, SegmentOutcome::Unknown(_)),
+        "{segments:?}"
+    );
+    let deposit = segments[1].segment.clone();
+    let tuples: Vec<_> = core
+        .installed
+        .iter()
+        .filter(|one| one.advertisement.statement().statement.provider == RESERVE)
+        .flat_map(|one| rutent_prov::catalogue::tuples_of(&one.advertisement.statement().statement))
+        .collect();
+    for tuple in tuples {
+        core.set_evidence_floor(tuple, EvidenceGrade::PublicRecord);
+    }
+    core.set_status_cadence(RESERVE, 10);
+    (core, order, deposit)
+}
+
+/// An answer to Core's status question that says settled, whose public record isn't on the network yet, has its grading
+/// deferred: it settles nothing and waits, held in flight; asked again once its movement is public, it grades at the
+/// floor and the segment settles on it, once (#634, `REQ-ORD-33`, #637's review, items 2 and 4).
+// verifies: REQ-ORD-1, REQ-ORD-33, REQ-ORD-39
+#[test]
+fn status_answer_whose_proof_is_not_public_yet_waits_then_settles_once_it_is() {
+    let (mut core, order, deposit) = deposit_unknown_its_proof_not_public("req-proof-later");
+    let first = asked_again(&mut core, &deposit);
+    assert!(first.kept.is_some(), "{first:?}");
+    assert!(
+        matches!(&first.settled, Some(Err(why)) if why.starts_with("Waits")),
+        "{first:?}"
+    );
+    assert!(core.is_unknown(&order, &deposit));
+    assert_eq!(settled_inputs(&core, &deposit), 0);
+    movement_made_public(&mut core, RESERVE, &order, &deposit);
+    let second = asked_again(&mut core, &deposit);
+    assert!(matches!(second.settled, Some(Ok(_))), "{second:?}");
+    assert!(!core.is_unknown(&order, &deposit));
+    assert_eq!(settled_inputs(&core, &deposit), 1);
+    assert_eq!(done_moves(&core, &deposit), 1);
+    core.clock.advance(2 * kit::DECLARED + 5);
+    core.tick();
+    assert!(!declared_stuck(&core, &order));
+    assert_eq!(settled_inputs(&core, &deposit), 1, "settled once");
+    admitted(&core);
+}
+
+/// An answer that says the move failed settles nothing on this path: it is kept, and the segment stays unknown until
+/// its part goes stuck and the move is reported and confirmed, as before (#634).
+// verifies: REQ-ORD-1, AC-6
+#[test]
+fn status_answer_saying_failed_settles_nothing() {
+    let Failed {
+        mut core,
+        order,
+        ramp,
+        ..
+    } = ramp_unknown_then_answering("req-answer-says-failed", Behaviour::unknown_that_failed());
+    let tried = asked_again(&mut core, &ramp);
+    assert!(tried.kept.is_some(), "{tried:?}");
+    let word: serde_json::Value =
+        serde_json::from_slice(&core.kept_result(&order, &ramp).expect("kept")).expect("JSON");
+    assert_eq!(word["statement"]["outcome"]["status"], "failed", "{word}");
+    assert_eq!(tried.settled, None, "{tried:?}");
+    assert!(core.is_unknown(&order, &ramp));
+    assert_eq!(settled_inputs(&core, &ramp), 0);
+    assert_eq!(effects(&core), 3, "nothing more is handed over");
+    core.clock.advance(2 * kit::DECLARED + 5);
+    core.tick();
+    assert_eq!(state(&mut core, &order), OrderState::Stuck);
+    admitted(&core);
+}
+
+/// The nested result of each answer to Core's status question changed by `change` and signed anew by `signer`, and the
+/// answer signed anew by the ramp.
+fn nested_changed(
+    world: &rutent_scenarios::sim::SimWorld,
+    bytes: Vec<u8>,
+    signer: &str,
+    change: impl FnOnce(&mut serde_json::Value),
+) -> Vec<u8> {
+    let mut answer: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
+    let nested = &mut answer["statement"]["outcome"]["result"];
+    assert!(nested.is_object(), "{answer}");
+    change(nested);
+    assert!(world.sign_as(signer, nested));
+    assert!(world.sign_as(QUICK, &mut answer));
+    serde_json::to_vec(&answer).expect("JSON")
+}
+
+fn of_another_transaction(world: &rutent_scenarios::sim::SimWorld, bytes: Vec<u8>) -> Vec<u8> {
+    nested_changed(world, bytes, QUICK, |r| {
+        r["statement"]["transaction"] = "tx-of-another-segment".into();
+    })
+}
+
+fn of_another_provider(world: &rutent_scenarios::sim::SimWorld, bytes: Vec<u8>) -> Vec<u8> {
+    nested_changed(world, bytes, OUT, |r| r["maker"] = OUT.into())
+}
+
+fn giving_out_more_than_it_took_in(
+    world: &rutent_scenarios::sim::SimWorld,
+    bytes: Vec<u8>,
+) -> Vec<u8> {
+    nested_changed(world, bytes, QUICK, |r| {
+        let took = r["statement"]["outcome"]["amount_in"]
+            .as_str()
+            .expect("an amount in")
+            .to_owned();
+        r["statement"]["outcome"]["amount_out"] = format!("{took}0").into();
+    })
+}
+
+fn charging_in_another_asset(world: &rutent_scenarios::sim::SimWorld, bytes: Vec<u8>) -> Vec<u8> {
+    nested_changed(world, bytes, QUICK, |r| {
+        r["statement"]["outcome"]["fee"]["asset"] = "EUR".into();
+    })
+}
+
+/// An answer to Core's status question that says settled, but about another transaction, as another provider, or with
+/// amounts or an asset that don't check, settles nothing: the segment stays unknown, with no `segment_settled` and no
+/// final result (#634, `REQ-ORD-1`).
+// verifies: REQ-ORD-1, INV-4
+#[test]
+fn status_answer_of_another_transaction_provider_amount_or_asset_settles_nothing() {
+    let changes: [(&str, rutent_scenarios::assembly::StatusAnswerChange); 4] = [
+        ("another-transaction", of_another_transaction),
+        ("another-provider", of_another_provider),
+        ("more-out-than-in", giving_out_more_than_it_took_in),
+        ("another-asset", charging_in_another_asset),
+    ];
+    for (name, change) in changes {
+        let Failed {
+            mut core,
+            order,
+            ramp,
+            ..
+        } = ramp_unknown_then_answering(&format!("req-{name}"), Behaviour::act(Act::Unknown));
+        core.faults.status_answer = Some(change);
+        let tried = asked_again(&mut core, &ramp);
+        assert!(tried.asked.is_ok(), "{name}: {tried:?}");
+        // Each stops at its own check: an answer about another transaction isn't kept for the segment; another
+        // provider's word is kept and says nothing of it; amounts or an asset that don't check aren't counted.
+        let stopped = match name {
+            "another-transaction" => tried.kept.is_none() && tried.settled.is_none(),
+            "another-provider" => tried.kept.is_some() && tried.settled.is_none(),
+            _ => {
+                tried.kept.is_some()
+                    && matches!(&tried.settled, Some(Err(why)) if why.contains("NotCounted"))
+            }
+        };
+        assert!(stopped, "{name}: {tried:?}");
+        assert!(core.is_unknown(&order, &ramp), "{name}: {tried:?}");
+        assert_eq!(settled_inputs(&core, &ramp), 0, "{name}");
+        assert_eq!(done_moves(&core, &ramp), 0, "{name}");
+        assert_eq!(effects(&core), 3, "{name}: nothing more is handed over");
+        admitted(&core);
+    }
+}
+
+/// The run's own status question, put right after the provider answered outcome unknown, settles the segment where its
+/// answer says settled and grades: the run's question is the first path to it, before any the schedule asks (#634).
+// verifies: REQ-ORD-1, REQ-ORD-33
+#[test]
+fn status_answer_to_the_runs_own_question_settles_the_segment() {
+    let (mut core, session) = core_with("AC-5", &[IN, EXCHANGE, QUICK, OUT]);
+    core.world()
+        .script_for(QUICK, "transfer", Behaviour::act(Act::Unknown));
+    let (order, ran) = run(&mut core, across("req-run-asks", &session));
+    let segments = segments_of(&ran);
+    assert!(
+        matches!(segments[2].outcome, SegmentOutcome::Unknown(_)),
+        "the transfer answered outcome unknown: {segments:?}"
+    );
+    let ramp = segments[2].segment.clone();
+    let asked = core
+        .status_asked(&order, &ramp)
+        .cloned()
+        .expect("the run asked")
+        .expect("the question was put");
+    assert!(asked.answer.is_some(), "the run's question was answered");
+    assert!(
+        !core.is_unknown(&order, &ramp),
+        "settled on the run's own question"
+    );
+    assert_eq!(settled_inputs(&core, &ramp), 1);
+    assert_eq!(done_moves(&core, &ramp), 1);
+    core.tick();
+    assert_eq!(effects(&core), 4, "the deposit was handed over");
+    admitted(&core);
+}
+
+/// Core stops right after it recorded `segment_settled` on the provider's answer to its status question, before the
+/// move's final result: the reopened Core reads the segment settled, settles nothing a second time, appends no second
+/// final result, and the order goes on, never stuck (#634, `NFR-6`, #637's review, item 4).
+// verifies: REQ-ORD-1, NFR-6, INV-4
+#[test]
+fn segment_settled_on_its_status_answer_then_stopped_before_its_final_result_ends_once_after_reopen()
+ {
+    let Failed {
+        mut core,
+        order,
+        ramp,
+        ..
+    } = ramp_unknown_then_answering("req-stopped-before-done", Behaviour::act(Act::Unknown));
+    rutent_scenarios::harness::plant(
+        &mut core,
+        &rutent_scenarios::harness::Fault::CrashAfterRecord {
+            call: "input",
+            nth: 0,
+        },
+    );
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        asked_again(&mut core, &ramp)
+    }));
+    assert!(crashed.is_err(), "the crash stopped Core");
+    let given = execution_support::given(&[IN, EXCHANGE, QUICK, OUT]);
+    let mut core = Scenario::new("execution", "AC-5", given).reopen(core, 1, &mut Reference);
+    // What the stopped Core's log store took is what the reopened one reads.
+    assert_eq!(
+        settled_inputs(&core, &ramp),
+        1,
+        "segment_settled is in the log"
+    );
+    assert_eq!(done_moves(&core, &ramp), 0, "its final result is not");
+    core.set_status_cadence(QUICK, 10);
+    for _ in 0..6 {
+        core.clock.advance(10);
+        core.tick();
+    }
+    assert_eq!(settled_inputs(&core, &ramp), 1, "settled once");
+    // Never a second final result. The reopened Core reads the segment settled from the log and doesn't append the
+    // move's `done` (nor its fee records) that the stopped Core never got to: the gap any settlement stopped between
+    // its `segment_settled` and its result shares (`settle_on`'s order of appends), not this path's own.
+    assert!(done_moves(&core, &ramp) <= 1, "never a second final result");
+    assert!(!core.is_unknown(&order, &ramp));
+    assert_eq!(effects(&core), 4, "the deposit was handed over once");
+    core.clock.advance(2 * kit::DECLARED + 5);
+    core.tick();
+    assert!(!declared_stuck(&core, &order));
     admitted(&core);
 }
 

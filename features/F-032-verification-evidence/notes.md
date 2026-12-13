@@ -33,11 +33,11 @@ The `M3` originals each start from an accepted order; on the deployment they sta
 
 ### `M3`'s scenarios not run yet, by file
 
-642 scenarios in 61 files: the three above, run here partly, and 639 that don't run through the transport alone
-today. Of those 639, 25 need an order run end to end, 418 need simulated providers, readers, faults or a clock set up
-from outside, and 196 read or tamper with Core's internals (`assembly_policy.rs`'s other 15 among them). The table
+652 scenarios in 61 files: the three above, run here partly, and 649 that don't run through the transport alone
+today. Of those 649, 25 need an order run end to end, 426 need simulated providers, readers, faults or a clock set up
+from outside, and 198 read or tamper with Core's internals (`assembly_policy.rs`'s other 15 among them). The table
 gives each file's scenarios by what they need, one row per need, so `assembly_policy.rs`'s 18 include the three run
-here, and its "Needs" totals come to 642. The suite's named test holds the table to the files: every file listed, its
+here, and its "Needs" totals come to 652. The suite's named test holds the table to the files: every file listed, its
 rows together holding as many scenarios as it does, and each internal one of a file that also has another row named
 below. `T-032-05` makes the simulated ones runnable from outside; the order ones run once `T-030-16`'s later parts and
 `T-030-02`'s end-to-end order land; the internal ones stay in-process, where `M3` runs them.
@@ -114,9 +114,9 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `sim_chain_reader.rs` | 1 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `sim_providers.rs` | 16 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `sim_readers.rs` | 12 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `simulated_faults.rs` | 28 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `simulated_faults.rs` | 36 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `stuck.rs` | 40 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `stuck.rs` | 10 | internal | the 10 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
+| `stuck.rs` | 12 | internal | the 12 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `stuck_hand_on.rs` | 21 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `stuck_hand_on.rs` | 1 | internal | the one named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `stuck_mover.rs` | 23 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`); `decide_stuck` and `move_stuck` need a stuck part first |
@@ -143,7 +143,7 @@ tampering with Core's internals, or none of Core at all: all of `closing.rs`, `r
 - `reopened.rs`: `in_flight_segment_whose_decision_record_is_unreadable_is_held_at_its_stated_value`, `stuck_parts_kept_decision_and_move_are_rebuilt_from_the_log`, `done_move_is_counted_as_moved_after_a_restart`, `transactions_the_log_names_are_held_as_used_after_a_restart`, `order_whose_inputs_statement_names_another_order_is_held_on_reopening`
 - `report_pairs.rs`: `reports_differing_by_less_than_one_increment_on_the_running_platform_raise_nothing`, `reports_differing_by_one_increment_or_more_on_the_running_platform_raise_the_difference`, `pair_that_cant_be_built_leaves_the_segment_settled_and_the_part_running_to_its_end`, `pairs_a_restart_dropped_are_surfaced_unbuilt_after_core_reopens`
 - `reversing.rs`: `core_reopened_through_its_own_entry_point_holds_what_the_core_that_ran_held`, `reversal_state_dropped_from_memory_is_rebuilt_by_cores_reopen_and_nothing_is_asked_again`
-- `stuck.rs`: `resolution_ends_come_from_cores_records`, `restart_keeps_a_stuck_part_from_moving`, `ends_followed_at_take_up_survive_a_recalculation`, `real_logs_receipt_passes_the_receipt_rule`, `a_parts_new_destination_replaces_its_ends_and_keeps_the_others`, `decision_made_before_its_parts_ends_were_replaced_moves_nothing`, `stalled_move_taken_on_after_its_parts_ends_were_replaced_moves_nothing`, `stuck_decision_needs_one_digest_naming_a_verified_statement_by_a_party_to_the_order`, `second_world_with_other_ends_is_refused_while_the_first_lives`, `worlds_of_the_same_ends_live_together_and_others_follow_once_dropped`
+- `stuck.rs`: `resolution_ends_come_from_cores_records`, `restart_keeps_a_stuck_part_from_moving`, `ends_followed_at_take_up_survive_a_recalculation`, `real_logs_receipt_passes_the_receipt_rule`, `a_parts_new_destination_replaces_its_ends_and_keeps_the_others`, `decision_made_before_its_parts_ends_were_replaced_moves_nothing`, `stalled_move_taken_on_after_its_parts_ends_were_replaced_moves_nothing`, `stuck_decision_needs_one_digest_naming_a_verified_statement_by_a_party_to_the_order`, `second_world_with_other_ends_is_refused_while_the_first_lives`, `worlds_of_the_same_ends_live_together_and_others_follow_once_dropped`, `answer_graded_below_the_floor_is_graded_again_and_settles_once_it_grades_at_it`, `segment_graded_on_one_statement_settles_on_another_graded_anew`
 - `stuck_hand_on.rs`: `a_mover_without_the_hand_on_ports_fails_a_hand_on`
 - `stuck_mover.rs`: `stalled_move_before_any_hand_over_is_dropped_when_the_customer_replaced_the_destination`, `stuck_delivery_of_an_input_resting_on_a_judgement_leaves_a_reliance_before_the_send`, `stuck_delivery_whose_reliance_the_log_refuses_sends_nothing`, `stuck_resolved_cites_an_evidence_entry_the_log_holds`
 
