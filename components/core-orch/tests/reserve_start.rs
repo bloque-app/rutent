@@ -522,11 +522,17 @@ fn holding(history: &[Value], held: Value) -> Vec<Value> {
     history
 }
 
+/// The publisher of the reserve `owner`: its own id, never the owner's, so a check that compares the holder's owner
+/// where it means its publisher is caught.
+fn publisher_of(owner: &str) -> String {
+    format!("{owner}-group")
+}
+
 fn held(node: &str, address: &str, owner: &str) -> Value {
     json!({
         "node": node,
         "address": address,
-        "holder": { "kind": "reserve", "owner": owner, "publisher": owner },
+        "holder": { "kind": "reserve", "owner": owner, "publisher": publisher_of(owner) },
     })
 }
 
@@ -619,11 +625,12 @@ mod through_jobs {
     use rutent_contracts::core_internal::calls::{Authorisations, Comparisons, Measures};
     use rutent_contracts::core_internal::{Actor, ActorKind, Authorisation, Entry, Receipt, Role};
     use rutent_contracts::module_interface::Digest;
+    use rutent_contracts::provider_role::Advertisement;
     use rutent_contracts::router_api::{DECISION_RECORD_SHAPE, DecisionRecord, PolicyBounds};
     use rutent_contracts::state_machine::PartPlan;
     use rutent_core_orch::arrival::{Arrivals, FiledOrders};
     use rutent_core_orch::closing::PriceDesk;
-    use rutent_core_orch::hand_on::{HandOn, Parts as HandParts};
+    use rutent_core_orch::hand_on::{HandOn, Parts as HandParts, withdrawn_in_the_log};
     use rutent_core_orch::intake::{Desk, Intake};
     use rutent_core_orch::notice::{NoticeKey, Notices, Transport};
     use rutent_core_orch::reversal::{Moving, Parts as ReversalParts, Reversals};
@@ -634,10 +641,13 @@ mod through_jobs {
     use rutent_core_orch::segments::{Landings, Parts as SegmentParts, Segments};
     use rutent_core_orch::snapshot::Clock;
     use rutent_core_orch::stuck::{Linked, Mover, Stuck};
-    use rutent_prov::catalogue::Catalogue;
+    use rutent_prov::catalogue::{Catalogue, Instant};
     use serde_json::{Value, json};
 
-    use super::snapshot_support::{TestClock, catalogue_with, no_ceilings};
+    use super::snapshot_support::{
+        JOINED_AT, TestClock, advertisement_bytes, catalogue_with, keys_of, no_ceilings,
+        statements_key,
+    };
     use super::{ADDRESS, Store, answered, held, holding, question_at, read, started_for, store};
 
     type Rid = rutent_contracts::router_api::Id;
@@ -699,6 +709,8 @@ mod through_jobs {
         reversals: Reversals,
         catalogue: Catalogue,
         next: u32,
+        /// How many times a hand-on was lent: the reserve's arm and the wallet's both end there.
+        lent: u32,
     }
 
     impl Ports for Deployed {
@@ -776,7 +788,9 @@ mod through_jobs {
         }
         fn with_linked(&mut self, _: &mut dyn FnMut(&mut Linked)) {}
         fn with_recalculations(&mut self, _: &mut RecalculationsLent<'_>) {}
-        fn with_hand_on(&mut self, _: &mut dyn FnMut(&mut HandOn, &mut HandParts<'_>)) {}
+        fn with_hand_on(&mut self, _: &mut dyn FnMut(&mut HandOn, &mut HandParts<'_>)) {
+            self.lent += 1;
+        }
         fn with_mover(&mut self, _: &mut MoverLent<'_>) {}
         fn with_segments(&mut self, _: &mut dyn FnMut(&mut Segments, &mut SegmentParts<'_>)) {}
         fn with_reversals(
@@ -801,29 +815,62 @@ mod through_jobs {
         }
     }
 
-    /// Why Core's run says the hand-on of `ord-1` to `ord-2` isn't carried on, once the log holds `question` answered
-    /// `started`, the first order's part held at the node `held_at` names where there is one, and the catalogue
-    /// `private_nodes` and `publisher` describe for the reserve `us-bank`. The reason is the run's own: the reserve's
-    /// start is taken up only where the rebuild's checks pass, and then the hand-on reaches the lending, which this
-    /// deployment doesn't make; where they fail, the run looks for a wallet's withdrawal, which the log doesn't hold.
-    fn the_run_of(
-        question: &Value,
-        held_at: Option<Value>,
-        publisher: &str,
-        private_nodes: &[&str],
-    ) -> String {
+    /// Which way Core's run took the hand-on of `ord-1` to `ord-2`.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Went {
+        /// On to the reserve's start: every check of the rebuild passed, and the hand-on reached the lending (which
+        /// this deployment doesn't make, so it ends there).
+        OnToTheReservesStart,
+        /// To a wallet's withdrawal, which the log doesn't hold: a check failed, and the lending was never reached.
+        ToTheWalletsWithdrawal,
+    }
+
+    /// A catalogue of the reserves `(provider, publisher, private nodes)`.
+    fn catalogue_of(reserves: &[(&str, &str, &[&str])]) -> Catalogue {
+        let pairs: Vec<(&str, &str)> = reserves.iter().map(|(p, u, _)| (*p, *u)).collect();
+        catalogue_with(&pairs, 5_000_000_000, |ad| {
+            let mut value = serde_json::to_value(&*ad).expect("json");
+            let provider = value["provider"].as_str().unwrap_or_default().to_owned();
+            let nodes = reserves
+                .iter()
+                .find(|(p, _, _)| *p == provider)
+                .map(|(_, _, nodes)| nodes.to_vec())
+                .unwrap_or_default();
+            value["private_nodes"] = json!(nodes);
+            *ad = serde_json::from_value(value).expect("an advertisement");
+        })
+    }
+
+    /// `provider` advertises again, as it was accepted but declaring no private node: the catalogue's last accepted
+    /// advertisement is the one the rebuild reads.
+    fn re_advertised_without_its_private_nodes(catalogue: &mut Catalogue, provider: &str) {
+        let accepted = catalogue
+            .accepted_advertisement(provider)
+            .expect("an accepted advertisement");
+        let mut value = serde_json::to_value(&accepted.statement).expect("json");
+        value["private_nodes"] = json!(Vec::<String>::new());
+        let ad: Advertisement = serde_json::from_value(value).expect("an advertisement");
+        let keys = keys_of(provider, &[&statements_key(provider, 1)]);
+        catalogue
+            .join(
+                &advertisement_bytes(&ad, keys, JOINED_AT),
+                Instant(JOINED_AT),
+            )
+            .expect("the later advertisement is accepted");
+    }
+
+    /// Which way Core's run takes the hand-on once the log holds `question` answered `started`, the first order's
+    /// part held at the node `held_at` names where there is one, and `catalogue` as it stands. The two ways end
+    /// differently, and the test asserts both ends: a rebuild that passes reaches the lending once (and the log holds
+    /// no wallet withdrawal, which is checked here, so only the reserve's arm can reach it); one that fails never
+    /// does, and the run looks for the wallet's withdrawal.
+    fn the_run_of(question: &Value, held_at: Option<Value>, catalogue: Catalogue) -> Went {
         let mut kept = store(question, &started_for(question));
         let history = match held_at {
             Some(held) => holding(&answered(), held),
             None => answered(),
         };
         let (history, record) = with_the_linked_orders_route(history, &mut kept);
-        let nodes = private_nodes.to_vec();
-        let catalogue = catalogue_with(&[("us-bank", publisher)], 5_000_000_000, |ad| {
-            let mut value = serde_json::to_value(&*ad).expect("json");
-            value["private_nodes"] = json!(nodes);
-            *ad = serde_json::from_value(value).expect("an advertisement");
-        });
         let mut intake = Intake::new();
         intake.hold_started(
             &Rid::new("ord-1").expect("an id"),
@@ -846,8 +893,15 @@ mod through_jobs {
                 floor: None,
             },
         );
+        let read = read(&history);
+        let effect = hand_on_effect(&read);
+        let mut keeper = Store(kept.0.clone());
+        assert!(
+            withdrawn_in_the_log(&read, &mut |d| keeper.kept(d), &effect).is_none(),
+            "the log holds no wallet withdrawal for the hand-on: only the reserve's arm can reach the lending"
+        );
         let mut deployed = Deployed {
-            history: read(&history),
+            history: read,
             kept,
             clock: TestClock::at(1_764_000_000),
             intake,
@@ -858,60 +912,130 @@ mod through_jobs {
             reversals: Reversals::new(),
             catalogue,
             next: 0,
+            lent: 0,
         };
         let round = Schedule::new().tick(1_764_000_000, &mut Jobs::new(&mut deployed));
         let handed = &round.runs.handed_on;
         assert_eq!(handed.len(), 1, "one hand-on to carry on: {handed:?}");
-        handed[0]
+        let why = handed[0]
             .handed
             .clone()
-            .expect_err("nothing is lent, so it never completes")
+            .expect_err("nothing is lent, so it never completes");
+        match (why.as_str(), deployed.lent) {
+            ("the hand-ons weren't lent", 1) => Went::OnToTheReservesStart,
+            ("no withdrawal is done for the hand-on", 0) => Went::ToTheWalletsWithdrawal,
+            other => panic!("neither arm's own end: {other:?}"),
+        }
     }
 
-    const REACHED_THE_LENDING: &str = "the hand-ons weren't lent";
-    const LOOKED_FOR_A_WITHDRAWAL: &str = "no withdrawal is done for the hand-on";
-
     /// At a public node, where the question carries the account, the start by the reserve's record is taken up only
-    /// where the log's holder is held by the publisher the reserve's own advertisement names; a holder of another
-    /// publisher's leaves it to a wallet's withdrawal, which the log doesn't hold (`INV-5`, #651's follow-up).
+    /// where the log's holder is held by the publisher the reserve's own advertisement names. A holder of another
+    /// publisher's, and one whose publisher is the reserve's own id (the owner compared where the publisher is meant),
+    /// leave it to a wallet's withdrawal, which the log doesn't hold (`INV-5`, #651's follow-up).
     // verifies: REQ-ORD-40, INV-5
     #[test]
     fn a_rebuild_at_a_public_node_goes_on_only_where_the_holders_publisher_is_the_reserves() {
         let q = question_at("ledger-in", Some(ADDRESS));
         let holder = || Some(held("ledger-in", ADDRESS, "us-bank"));
+        let publisher = publisher_of("us-bank");
         assert_eq!(
-            the_run_of(&q, holder(), "us-bank", &[]),
-            REACHED_THE_LENDING,
+            the_run_of(&q, holder(), catalogue_of(&[("us-bank", &publisher, &[])])),
+            Went::OnToTheReservesStart,
             "the holder's publisher is the reserve's: the check passes"
         );
         assert_eq!(
-            the_run_of(&q, holder(), "acme", &[]),
-            LOOKED_FOR_A_WITHDRAWAL,
+            the_run_of(&q, holder(), catalogue_of(&[("us-bank", "acme", &[])])),
+            Went::ToTheWalletsWithdrawal,
             "the reserve's publisher isn't the holder's"
+        );
+        assert_eq!(
+            the_run_of(&q, holder(), catalogue_of(&[("us-bank", "us-bank", &[])])),
+            Went::ToTheWalletsWithdrawal,
+            "the reserve's publisher is the holder's owner, not its publisher"
         );
     }
 
     /// At a private node, where the question carries no account, the start is taken up only where the node is one the
-    /// reserve's own publisher declares for it (`private_to`); with none declared, or declared by none, the run looks
-    /// for a wallet's withdrawal instead.
+    /// reserve's own publisher declares for it (`private_to`): with none declared, with another node declared, with
+    /// the node declared by a reserve of another publisher, and with the node declared by a sibling of the same
+    /// publisher, the run looks for a wallet's withdrawal instead. (A reserve that declares the node while another
+    /// publisher holds it can't be made: the catalogue refuses the second publisher's declaration.)
     // verifies: REQ-ORD-40, INV-5
     #[test]
     fn a_rebuild_at_a_private_node_goes_on_only_where_the_reserves_publisher_declares_it() {
         let q = question_at("ledger-in", None);
+        let at = |reserves: &[(&str, &str, &[&str])]| the_run_of(&q, None, catalogue_of(reserves));
         assert_eq!(
-            the_run_of(&q, None, "acme", &["ledger-in"]),
-            REACHED_THE_LENDING,
+            at(&[("us-bank", "acme", &["ledger-in"])]),
+            Went::OnToTheReservesStart,
             "the node is the reserve's publisher's own: the check passes"
         );
         assert_eq!(
-            the_run_of(&q, None, "acme", &[]),
-            LOOKED_FOR_A_WITHDRAWAL,
+            at(&[("us-bank", "acme", &[])]),
+            Went::ToTheWalletsWithdrawal,
             "no private node is declared for the reserve"
         );
         assert_eq!(
-            the_run_of(&q, None, "acme", &["another-node"]),
-            LOOKED_FOR_A_WITHDRAWAL,
+            at(&[("us-bank", "acme", &["another-node"])]),
+            Went::ToTheWalletsWithdrawal,
             "the node asked at isn't among those declared"
+        );
+        assert_eq!(
+            at(&[
+                ("us-bank", "acme", &[]),
+                ("other-bank", "other-group", &["ledger-in"]),
+            ]),
+            Went::ToTheWalletsWithdrawal,
+            "another publisher's reserve declares the node"
+        );
+        assert_eq!(
+            at(&[
+                ("us-bank", "acme", &[]),
+                ("sibling-bank", "acme", &["ledger-in"]),
+            ]),
+            Went::ToTheWalletsWithdrawal,
+            "the node is the publisher's, but the reserve itself doesn't declare it"
+        );
+    }
+
+    /// The reserve advertises again after it started, declaring no private node: the rebuild reads the catalogue as it
+    /// stands, so it fails closed and the hand-on the reserve already started is not proved from the log. The same
+    /// catalogue before the later advertisement passes, so the failure is the withdrawal and not a world that was
+    /// never valid.
+    // verifies: REQ-ORD-40, INV-5
+    #[test]
+    fn a_reserve_that_withdraws_its_private_node_after_it_started_is_not_proved_again() {
+        let q = question_at("ledger-in", None);
+        let mut catalogue = catalogue_of(&[("us-bank", "acme", &["ledger-in"])]);
+        let before = the_run_of(&q, None, catalogue.clone());
+        assert_eq!(before, Went::OnToTheReservesStart, "declared, it passes");
+        re_advertised_without_its_private_nodes(&mut catalogue, "us-bank");
+        assert_eq!(
+            the_run_of(&q, None, catalogue),
+            Went::ToTheWalletsWithdrawal,
+            "no longer declared, the rebuild fails closed"
+        );
+    }
+
+    /// The label a rebuilt start carries is the answer's party, and the live path's is the catalogue's publisher of the
+    /// reserve: where the answer's party is the reserve's publisher, as the reserve states it, the two are the same
+    /// (the review of #648, LOW 1).
+    // verifies: REQ-ORD-40, INV-5
+    #[test]
+    fn a_rebuilt_start_carries_the_publisher_the_catalogue_names_for_the_reserve() {
+        let q = question_at("ledger-in", Some(ADDRESS));
+        let publisher = publisher_of("us-bank");
+        let mut history = holding(&answered(), held("ledger-in", ADDRESS, "us-bank"));
+        let answer = history
+            .iter()
+            .position(|i| i["receipt"]["index"] == 430)
+            .expect("the answer");
+        history[answer]["entry"]["attribution"]["who"]["party"] = json!(publisher);
+        let rebuilt = rebuilt_from(&history, &q, &started_for(&q)).expect("rebuilt");
+        let catalogue = catalogue_of(&[("us-bank", &publisher, &[])]);
+        assert_eq!(
+            Some(rebuilt.publisher.as_str()),
+            catalogue.publishers().publisher_of_provider("us-bank")
         );
     }
 }
