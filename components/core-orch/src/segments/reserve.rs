@@ -385,6 +385,21 @@ mod tests {
         .unwrap()
     }
 
+    /// QA10: a segment that settles into a node whose live entry is a reserve's with no holder kept is raised; an
+    /// operator's node, or no entry, never is (C1).
+    // verifies: REQ-CAT-23
+    #[test]
+    fn a_segment_settled_into_a_reserve_node_with_no_kept_holder_is_the_one_to_raise() {
+        let live = reserve_live("q", ADDRESS);
+        assert!(settled_without_holder(Some(&live), None));
+        assert!(!settled_without_holder(
+            Some(&live),
+            Some(&kept_reserve("q", ADDRESS))
+        ));
+        assert!(!settled_without_holder(Some(&operator_live()), None));
+        assert!(!settled_without_holder(None, None));
+    }
+
     /// The kept holder is what the log's evidence entry keeps, taken the same way as a settling segment appends it and
     /// as a Core that reopens reads the log: by order and node, with the entry that keeps it (F1).
     // verifies: REQ-CAT-23
