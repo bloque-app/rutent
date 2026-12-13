@@ -5,7 +5,7 @@
 #   (on branch feat/storage-reorg-and-quadlet-migration, not on main on 2026-12-03). Para 2281 on ksmcc3, ss58 prefix 2,
 #   no lightSyncState (a parachain needs none: its heads come from the relay chain).
 # kusama-light.json: the relay chain's spec with a checkpoint (`lightSyncState`), taken at finalised block 36501034, hash
-#   0xb629779c13d33465005c6c3d2a79e24932dc1e0b836a81bb05a56645a2cad54, at 2026-12-13T18:15:48Z, the block and hash agreed by
+#   0xb629779c13d33465005c6c3d2a79e24932dc1e0b836a81bb05a56645a2cad54a, at 2026-12-13T18:15:48Z, the block and hash agreed by
 #   two independent public Kusama RPC operators. Base: the published known-chains package 0.12.4's spec (pinned at
 #   0a6e64743fab1462e8c5705e1fc1552d147fbca65de998b2524a40a02042c298); only lightSyncState is replaced. The checkpoint
 #   may not be seven days old (`MAX_CHECKPOINT_AGE_SECONDS`, Kusama's unbonding), so it is re-taken weekly.
