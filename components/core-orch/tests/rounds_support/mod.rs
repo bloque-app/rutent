@@ -228,6 +228,8 @@ pub struct Sim {
     pub gross: BTreeSet<String>,
     /// Providers that refuse, finally.
     pub refuse: BTreeSet<String>,
+    /// Providers whose accepted answers are valid only up to the moment they were made: already lapsed on arrival.
+    pub expired: BTreeSet<String>,
     /// Providers that answer nothing.
     pub silent: BTreeSet<String>,
     /// Providers that sign with a key their advertisement doesn't list.
@@ -253,6 +255,7 @@ impl Sim {
             terms: BTreeMap::new(),
             gross: BTreeSet::new(),
             refuse: BTreeSet::new(),
+            expired: BTreeSet::new(),
             silent: BTreeSet::new(),
             wrong_key: BTreeSet::new(),
             answer_as: BTreeMap::new(),
@@ -375,6 +378,11 @@ impl Providers for Sim {
             self.refuse.contains(&provider),
         );
         let mut value = value;
+        if self.expired.contains(&provider)
+            && value["statement"]["outcome"]["status"] == "dry_run_accepted"
+        {
+            value["statement"]["outcome"]["valid_until"] = Instant(now).rfc3339().unwrap().into();
+        }
         if let Some(terms) = self.terms.get(&provider)
             && value["statement"]["outcome"]["status"] == "dry_run_accepted"
         {
