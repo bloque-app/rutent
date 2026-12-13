@@ -101,7 +101,7 @@ pub enum RefusalClass {
 pub enum ReserveStartError {
     /// The question was never shown, so nothing was handed over.
     NotShown,
-    /// The platform refused in a way that may prove nothing passed out ([`nothing_passed_out`] decides).
+    /// The platform refused in a way that may prove nothing passed out (`nothing_passed_out` decides).
     NothingPassedOut(PlatformRefusal),
     /// The reserve answered `refused`, attributed, under the question's transaction, made by itself.
     Refused {
@@ -1196,6 +1196,7 @@ mod tests {
         assert_eq!(facts.plan(), Err(guard));
     }
 
+    // verifies: REQ-ORD-40
     #[test]
     fn every_guard_holds_for_a_good_hand_on_at_either_kind_of_node() {
         assert_eq!(private().plan(), Ok(Kind::Private));
@@ -1502,6 +1503,7 @@ mod tests {
     }
 
     /// Guards G13 and G14 are the public node's alone: a private node's hand-on holds with neither.
+    // verifies: REQ-ORD-40
     #[test]
     fn a_private_node_needs_neither_the_live_entry_nor_the_logged_address() {
         let facts = Facts {
