@@ -171,15 +171,15 @@ pub(crate) fn hold_private_nodes(
     // owner that isn't a provider). Each is the operator's alone; the advertisement only has to declare it, and the
     // snapshot leaves the entry out where it doesn't (`REQ-CAT-6`, `REQ-CAT-23`).
     for account in registers.reserve_holding_accounts.values() {
-        if account.reserve == ad.statement.provider {
-            if let Err(why) = catalogue.register_reserve_holding(
+        if account.reserve == ad.statement.provider
+            && let Err(why) = catalogue.register_reserve_holding(
                 &account.node,
                 &account.reserve,
                 &account.address,
                 &account.asset,
-            ) {
-                refused.push((account.node.clone(), format!("{why:?}")));
-            }
+            )
+        {
+            refused.push((account.node.clone(), format!("{why:?}")));
         }
     }
     refused

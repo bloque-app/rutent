@@ -439,7 +439,7 @@ const SCHEMA_RULES: [SchemaRule; 188] = [
     (
         "verified-entry-of-evidence-held-at-a-node-with-an-address-past-the-cap",
         &[("/what/movement/held/address", "maxLength")],
-        "a held node's address is at most 256 characters, as provider-role's is",
+        "a held node's address and an operator holder's reference are 1 to 256 characters",
     ),
     (
         "verified-entry-of-evidence-held-at-a-node-with-a-field-of-its-own-more",
