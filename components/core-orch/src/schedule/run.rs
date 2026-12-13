@@ -723,16 +723,18 @@ impl Jobs<'_> {
                 Ok(Some(status)) => {
                     // An answer that says the move settled settles it here, where it grades and the part isn't stuck
                     // (#634).
-                    let settled = status
+                    let (settled, graded) = status
                         .answer
                         .as_ref()
-                        .and_then(|answer| self.settle_on_answer(&unknown, answer));
+                        .and_then(|answer| self.settle_on_answer(&unknown, answer))
+                        .unzip();
                     asked.push(StatusTried {
                         unknown,
                         asked: Ok(status.effect.clone()),
                         kept: status.answer.clone(),
                         status: Some(status),
                         settled,
+                        graded,
                     });
                 }
                 Err(why) => asked.push(StatusTried {
@@ -741,6 +743,7 @@ impl Jobs<'_> {
                     kept: None,
                     status: None,
                     settled: None,
+                    graded: None,
                 }),
             }
         }

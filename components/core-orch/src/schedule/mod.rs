@@ -321,6 +321,9 @@ pub struct StatusTried {
     /// move's final result, `done`, where the segment settled on it, its part not stuck and the answer graded at or
     /// above its tuple's evidence floor; why it settled nothing, else. `None` where the answer said nothing of the kind.
     pub settled: Option<Result<Receipt, String>>,
+    /// The same outcome in the operator's tokens, which the core host writes as its grading line
+    /// ([`crate::segments::GradingOutcome`]): present exactly where `settled` is.
+    pub graded: Option<crate::segments::GradingOutcome>,
 }
 
 /// An order Core closed, or tried to: its price reported, or why it wasn't (`REQ-QTE-7`).
@@ -840,6 +843,7 @@ mod tests {
                 kept: None,
                 status: None,
                 settled: None,
+                graded: None,
             }
         }
         fn watch(&mut self) -> Vec<Watched> {

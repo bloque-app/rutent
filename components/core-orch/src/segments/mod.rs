@@ -488,6 +488,74 @@ pub enum AnswerUnsettled {
     Unrecorded(SegmentsError),
 }
 
+/// One segment's grading outcome as the operator greps it (the operator's ruling on #639): what it came to and why, in
+/// stable tokens, with the network and route asset where the reason names them. The core host writes it as
+/// `rutent-core-host: grading order=… segment=… network=… asset=… by=… outcome=… reason=…`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GradingOutcome {
+    /// `settled`, `waits`, `below_floor`, `not_settled` or `unrecorded`.
+    pub outcome: &'static str,
+    /// Why, as one token: `settled` for a settlement; for a wait, its [`Short`]'s ([`GradingOutcome::of_short`]);
+    /// `below_floor`; `stuck`, `not_settled` or `not_counted` for an answer that settled nothing; `unrecorded`.
+    pub reason: &'static str,
+    /// The network the reason names, where it names one (`no_spelling`).
+    pub network: Option<String>,
+    /// The route asset the reason names, where it names one (`no_spelling`).
+    pub asset: Option<String>,
+}
+
+impl GradingOutcome {
+    fn plain(outcome: &'static str, reason: &'static str) -> Self {
+        GradingOutcome {
+            outcome,
+            reason,
+            network: None,
+            asset: None,
+        }
+    }
+
+    /// A settlement.
+    pub fn settled() -> Self {
+        Self::plain("settled", "settled")
+    }
+
+    /// A status answer Core couldn't take as the segment's own provider's result ([`Segments::late_kept`]).
+    pub fn not_counted() -> Self {
+        Self::plain("not_settled", "not_counted")
+    }
+
+    /// A segment whose evidence doesn't settle it yet: it waits, for `short`'s reason.
+    pub fn of_short(short: &Short) -> Self {
+        let reason = match short {
+            Short::NoPublicRecord(_) => "no_public_record",
+            Short::MovementShared => "movement_shared",
+            Short::Unreadable => "result_unreadable",
+            Short::Refused(_) => "evidence_refused",
+            Short::ReaderUnreadable(_) => "reader_unreadable",
+            Short::NoSpelling { network, asset } => {
+                return GradingOutcome {
+                    outcome: "waits",
+                    reason: "no_spelling",
+                    network: Some(network.clone()),
+                    asset: Some(asset.clone()),
+                };
+            }
+        };
+        Self::plain("waits", reason)
+    }
+
+    /// A status answer that settled nothing, for `why` ([`Segments::answer_settles`]).
+    pub fn of_answer(why: &AnswerUnsettled) -> Self {
+        match why {
+            AnswerUnsettled::Waits(short) => Self::of_short(short),
+            AnswerUnsettled::BelowFloor => Self::plain("below_floor", "below_floor"),
+            AnswerUnsettled::Stuck => Self::plain("not_settled", "stuck"),
+            AnswerUnsettled::NotSettled => Self::plain("not_settled", "not_settled"),
+            AnswerUnsettled::Unrecorded(_) => Self::plain("unrecorded", "unrecorded"),
+        }
+    }
+}
+
 /// Why a late result didn't grade ([`Segments::grade_late`]).
 enum Ungraded {
     /// Core took no such result of the segment's own provider, or it doesn't say settled.

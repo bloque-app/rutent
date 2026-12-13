@@ -326,3 +326,44 @@ fn listings_with_and_without_spellings_reopen_as_listed() {
         "listed, spelling nothing"
     );
 }
+
+/// A listing names exactly one identity, a chain id or a genesis hash (the operator's ruling on #639): the identity's
+/// type makes both, or neither, unrepresentable, and a body that tries is refused as it is read, before anything is
+/// asked or recorded. Tried three ways: one identity naming a chain id and a genesis hash, a listing naming `identity`
+/// twice (a chain id, then a genesis hash, which a reading into a map would collapse to the last), and a listing naming
+/// none.
+// verifies: DEC-28
+#[test]
+fn a_listing_with_both_identities_or_neither_is_refused_as_it_is_read() {
+    let deployment = deployment("networks-identities");
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    let mut body = json!({ "role": "operator" });
+    body["network"] = listed();
+    let once = body.to_string();
+    let chain_id = r#""identity":{"id":"424242","kind":"chain_id"}"#;
+    assert!(once.contains(chain_id), "{once}");
+    let hash = format!("0x{}", "c7".repeat(32));
+    let both_in_one = once.replace(
+        chain_id,
+        &format!(r#""identity":{{"id":"424242","hash":"{hash}","kind":"chain_id"}}"#),
+    );
+    let named_twice = once.replace(
+        chain_id,
+        &format!(r#"{chain_id},"identity":{{"hash":"{hash}","kind":"genesis_hash"}}"#),
+    );
+    let neither = once.replace(&format!("{chain_id},"), "");
+    for (what, raw) in [
+        ("both in one", &both_in_one),
+        ("named twice", &named_twice),
+        ("neither", &neither),
+    ] {
+        assert_ne!(raw, &once, "{what}");
+        let (status, answer) = host.answer("operator-login", "list_public_network", raw.as_bytes());
+        assert_eq!(status, 400, "{what}: {}", String::from_utf8_lossy(&answer));
+    }
+    assert!(changes(&host).is_empty(), "nothing recorded");
+    // The same body, one identity: listed.
+    let (status, answer) = host.answer("operator-login", "list_public_network", once.as_bytes());
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&answer));
+    assert_eq!(changes(&host), [CatalogueChange::ListPublicNetwork]);
+}

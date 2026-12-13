@@ -128,8 +128,11 @@ pub fn errors(round: &Round) -> Vec<String> {
     errors
 }
 
-/// Where a segment's grading stands as the operator reads it: a status question's answer, or the segment's evidence
-/// from its run.
+/// The prefix of every grading line the core host writes ([`Grading::line`]): what an operator greps the journal for.
+pub const GRADING_PREFIX: &str = "rutent-core-host: grading ";
+
+/// What a grading line is about: a status question's answer (`by=status`), or the segment's evidence from its run
+/// (`by=evidence`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum GradedBy {
     /// Its own provider's answer to Core's status question (#634): what it came to, settled or why not.
@@ -138,7 +141,17 @@ pub enum GradedBy {
     Evidence,
 }
 
-/// One segment's grading outcome in a round, as the operator reads it ([`gradings`]).
+impl GradedBy {
+    /// Its `by=` token.
+    pub fn token(self) -> &'static str {
+        match self {
+            GradedBy::StatusAnswer => "status",
+            GradedBy::Evidence => "evidence",
+        }
+    }
+}
+
+/// One segment's grading outcome in a round, as the operator greps it ([`gradings`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grading {
     /// The order.
@@ -147,31 +160,46 @@ pub struct Grading {
     pub segment: String,
     /// What was graded.
     pub by: GradedBy,
-    /// What it came to: settled, or why it settled nothing (`Waits` with its reason, `BelowFloor`, `NotSettled`,
-    /// `Unrecorded`, or the evidence's `Short`).
-    pub outcome: String,
+    /// What it came to, in stable tokens, with the network and route asset its reason names.
+    pub outcome: rutent_core_orch::segments::GradingOutcome,
 }
 
 impl Grading {
-    /// The line the host writes for it.
+    /// The line the host writes for it, one stable prefix ([`GRADING_PREFIX`]) and `key=value` fields, in this order:
+    ///
+    /// `rutent-core-host: grading order=<id> segment=<id> network=<id|-> asset=<route asset id|-> by=<status|evidence>
+    /// outcome=<settled|waits|below_floor|not_settled|unrecorded> reason=<token>`
+    ///
+    /// `network` and `asset` are `-` where the reason names neither. The reasons: `settled`; for `waits`, the
+    /// evidence's `no_spelling` (the network's listing spells no such asset, `network` and `asset` filled in),
+    /// `reader_unreadable`, `no_public_record`, `movement_shared`, `result_unreadable` or `evidence_refused`;
+    /// `below_floor`; for `not_settled`, `stuck`, `not_settled` or `not_counted`; `unrecorded`. Every value is an
+    /// identifier or a token, with no space.
     pub fn line(&self) -> String {
-        let what = match self.by {
-            GradedBy::StatusAnswer => "its provider's answer to Core's status question",
-            GradedBy::Evidence => "its result's evidence",
-        };
+        format!("{GRADING_PREFIX}{}", self.fields())
+    }
+
+    /// The line's fields, after its prefix.
+    fn fields(&self) -> String {
+        let dash = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".to_owned());
         format!(
-            "order {} segment {}: {what}: {}",
-            self.order, self.segment, self.outcome
+            "order={} segment={} network={} asset={} by={} outcome={} reason={}",
+            self.order,
+            self.segment,
+            dash(&self.outcome.network),
+            dash(&self.outcome.asset),
+            self.by.token(),
+            self.outcome.outcome,
+            self.outcome.reason
         )
     }
 }
 
 /// Every grading outcome of `round`, per segment, where the operator reads it (the engineer's ruling on the status
-/// answers' silent waits): each status question's answer that said the move settled, what it came to (settled on its
-/// receipt, or why not: `Waits` with its reason, `BelowFloor`, `NotSettled`, `Unrecorded`), whether the schedule or a
-/// part's run asked it; and each segment whose result counted but whose evidence doesn't settle it yet, with its reason
-/// (a reader unreadable, an asset its network's listing doesn't spell, no public record). None is an error of the
-/// tick's ([`errors`]): each is its segment's, graded again on its own cadence.
+/// answers' silent waits): each status question's answer that said the move settled, what it came to (settled, or
+/// why not), whether the schedule or a part's run asked it; and each segment whose result counted but whose evidence
+/// doesn't settle it yet, with its reason (a reader unreadable, an asset its network's listing doesn't spell, no public
+/// record). None is an error of the tick's ([`errors`]): each is its segment's, graded again on its own cadence.
 pub fn gradings(round: &Round) -> Vec<Grading> {
     let mut found = Vec::new();
     let asked = round
@@ -179,18 +207,12 @@ pub fn gradings(round: &Round) -> Vec<Grading> {
         .iter()
         .chain(round.runs.parts.iter().flat_map(|part| part.asked.iter()));
     for tried in asked {
-        if let Some(settled) = &tried.settled {
+        if let Some(graded) = &tried.graded {
             found.push(Grading {
                 order: tried.unknown.order.as_str().to_owned(),
                 segment: tried.unknown.segment.as_str().to_owned(),
                 by: GradedBy::StatusAnswer,
-                outcome: match settled {
-                    Ok(done) => format!(
-                        "settled, its final result at entry {} of the log",
-                        done.index.get()
-                    ),
-                    Err(why) => format!("settled nothing: {why}"),
-                },
+                outcome: graded.clone(),
             });
         }
     }
@@ -205,7 +227,7 @@ pub fn gradings(round: &Round) -> Vec<Grading> {
                     order: part.order.as_str().to_owned(),
                     segment: one.segment.as_str().to_owned(),
                     by: GradedBy::Evidence,
-                    outcome: format!("doesn't settle yet: {short:?}"),
+                    outcome: rutent_core_orch::segments::GradingOutcome::of_short(short),
                 });
             }
         }
@@ -251,7 +273,7 @@ pub struct Timer {
     last: Option<Ticked>,
     signals: Signals,
     running: RunningTick,
-    /// The last grading outcome written for each segment, by what was graded ([`gradings`]).
+    /// The last grading line written for each segment, by what was graded ([`gradings`]).
     told: BTreeMap<(String, String, GradedBy), String>,
 }
 
@@ -387,9 +409,10 @@ impl Timer {
         let mut told = Vec::new();
         for graded in gradings(&round) {
             let key = (graded.order.clone(), graded.segment.clone(), graded.by);
-            if self.told.get(&key) != Some(&graded.outcome) {
-                eprintln!("rutent-core-host: tick {}: {}", self.ticks, graded.line());
-                self.told.insert(key, graded.outcome.clone());
+            let line = graded.line();
+            if self.told.get(&key) != Some(&line) {
+                eprintln!("{line}");
+                self.told.insert(key, line);
                 told.push(graded);
             }
         }
