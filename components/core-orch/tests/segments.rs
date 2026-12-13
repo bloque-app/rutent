@@ -1515,17 +1515,24 @@ fn an_operator_held_node_re_declared_as_a_reserves_at_an_address_it_never_declar
         );
         assert_eq!(
             modules.judged.len(),
-            1,
-            "{case}: only the withdrawal was handed over"
+            leg,
+            "{case}: nothing is handed over past the leg refused"
         );
-        assert_eq!(
-            reserve_raises_citing(&log),
-            vec![(
-                ReserveHolding::KeptNotLive,
-                vec![receipt(evidence_index(&log, "p1-s1"))]
-            )],
-            "{case}: raised once, citing the evidence that kept the holder"
-        );
+        // A holder kept by a graded segment is raised once, citing its evidence; where the refusal is at the first leg,
+        // no segment kept one and none is raised.
+        let raised = reserve_raises_citing(&log);
+        if leg == 0 {
+            assert!(raised.is_empty(), "{case}: {raised:?}");
+        } else {
+            assert_eq!(
+                raised,
+                vec![(
+                    ReserveHolding::KeptNotLive,
+                    vec![receipt(evidence_index(&log, "p1-s1"))]
+                )],
+                "{case}: raised once, citing the evidence that kept the holder"
+            );
+        }
     }
 }
 
