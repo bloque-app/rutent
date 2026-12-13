@@ -1620,6 +1620,103 @@ fn holdings_and_accepted_routes_of_a_reopened_order_are_rebuilt_from_the_log() {
     );
 }
 
+/// A WALLET hand-on cut short by a crash right after the linked order's `route_chosen` reached the log, which is after
+/// the first order's `handed_on` and before the holding account's record of the start. The reopened Core holds no
+/// mover's record of the withdrawal, and the log holds the wallet's own answer to Core's question about the linked
+/// order: the hand-on, asked again, writes the holding account's record of the start (`T-020-46`'s path) and no
+/// `reserve_start`, which rests on a reserve's own `hand_on_start` answer the wallet never gave.
+// verifies: REQ-ORD-43, REQ-ORD-40, INV-5
+#[test]
+fn a_wallet_hand_on_cut_after_the_linked_route_is_started_by_the_holding_record_not_a_reserve_start()
+ {
+    let names = [CHAIN_IN, RAMP_B, OUT_B];
+    let mut stuck = stuck_at_the_public_node();
+    let wallet = stuck.wallet.clone();
+    let linked = stuck
+        .core
+        .accept_linked(&linked_order(&stuck))
+        .expect("the linked order is accepted");
+    let (bob, decision) = operator_decides(&mut stuck, &linked, &wallet.provider);
+    let decision = decision.expect("asked");
+    let decided = Decided {
+        request: decision.request.clone(),
+        decision: decision.decision.clone(),
+    };
+    let moved = stuck
+        .core
+        .move_stuck_in_core(&stuck.order, &decided, &bob)
+        .expect("moved");
+    let Moved::CarriedOut {
+        effect: _,
+        resolved: Resolved::Done,
+        ..
+    } = moved
+    else {
+        panic!("the move is done: {moved:?}")
+    };
+    // The hand-on records the first order's `handed_on` (the first input), then the linked order's `route_chosen` (the
+    // second): the crash falls right after the second, before the start.
+    rutent_scenarios::harness::plant(
+        &mut stuck.core,
+        &rutent_scenarios::harness::Fault::CrashAfterRecord {
+            call: "input",
+            nth: 1,
+        },
+    );
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stuck.core.handed_on_on_tick(&stuck.order)
+    }));
+    assert!(crashed.is_err(), "the crash stopped Core");
+    stuck.core =
+        Scenario::new("execution", "AC-6", given(&names)).reopen(stuck.core, 1, &mut Reference);
+    let handed_on = |o: &rutent_contracts::state_machine::Observed| {
+        matches!(
+            o,
+            rutent_contracts::state_machine::Observed::HandedOn { .. }
+        )
+    };
+    let chosen = |o: &rutent_contracts::state_machine::Observed| {
+        matches!(
+            o,
+            rutent_contracts::state_machine::Observed::RouteChosen { .. }
+        )
+    };
+    assert_eq!(inputs_of(&stuck.core, &stuck.order, handed_on), 1);
+    assert_eq!(
+        inputs_of(&stuck.core, &linked.order, chosen),
+        1,
+        "the linked route_chosen is in the log, and the start is not"
+    );
+    let starts_of = |core: &Core| {
+        core.verified_whats()
+            .iter()
+            .filter(
+                |w| matches!(w, What::HoldingWithdrawal { order, .. } if *order == linked.order),
+            )
+            .count()
+    };
+    assert_eq!(starts_of(&stuck.core), 0, "no start before the reopen");
+    stuck
+        .core
+        .handed_on_on_tick(&stuck.order)
+        .expect("the hand-on, rebuilt from the log, completes");
+    assert_eq!(
+        starts_of(&stuck.core),
+        1,
+        "the holding account's record starts the linked order once"
+    );
+    assert_eq!(
+        stuck
+            .core
+            .verified_whats()
+            .iter()
+            .filter(|w| matches!(w, What::ReserveStart { .. }))
+            .count(),
+        0,
+        "no reserve_start rests on a wallet's answer"
+    );
+}
+
 /// What the real wallet answers a withdrawal is its own signed statement, which the platform passes on and the host
 /// keeps re-serialised as the holder's stated entry (`T-020-26`): the bytes kept still verify under the key the
 /// wallet's release publishes, are the wallet's by that key for the operator's party once the log accepted the

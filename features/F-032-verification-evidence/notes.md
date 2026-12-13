@@ -51,7 +51,7 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `assembly_hand_on.rs` | 2 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `assembly_intake.rs` | 8 | order | an order quoted and run end to end (`T-030-16`'s later parts, then `T-030-02`'s end-to-end order); its three intake refusals need a customer login the deployment's registers don't list |
 | `assembly_policy.rs` | 18 | internal | 15 start from an accepted order and call policy beside the engine; 3 run here partly (above) |
-| `assembly_real_wallet.rs` | 37 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `assembly_real_wallet.rs` | 38 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `assembly_real_wallet.rs` | 7 | internal | the 7 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `assembly_stuck.rs` | 4 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `assembly_stuck_parties.rs` | 2 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
