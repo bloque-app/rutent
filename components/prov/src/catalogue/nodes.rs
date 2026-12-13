@@ -57,6 +57,8 @@ pub enum HoldingSource {
         owner: String,
         /// The owner's publisher.
         publisher: String,
+        /// The asset the operator's register names for the account, which the owner's declaration must name too.
+        asset: String,
     },
 }
 
@@ -162,8 +164,9 @@ impl NodeBook {
         owner: &str,
         publisher: Option<&str>,
         address: &str,
+        asset: &str,
     ) -> Result<(), NodeError> {
-        if node.trim().is_empty() || owner.trim().is_empty() {
+        if node.trim().is_empty() || owner.trim().is_empty() || asset.trim().is_empty() {
             return Err(NodeError::Blank);
         }
         if address.trim().is_empty() {
@@ -191,6 +194,7 @@ impl NodeBook {
                 source: HoldingSource::Reserve {
                     owner: owner.to_owned(),
                     publisher: publisher.to_owned(),
+                    asset: asset.to_owned(),
                 },
                 address: Some(address),
             },

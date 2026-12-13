@@ -387,9 +387,11 @@ impl Catalogue {
         node: &str,
         owner: &str,
         address: &str,
+        asset: &str,
     ) -> Result<(), NodeError> {
         let publisher = self.publishers.publisher_of_provider(owner);
-        self.nodes.hold_reserve(node, owner, publisher, address)
+        self.nodes
+            .hold_reserve(node, owner, publisher, address, asset)
     }
 
     /// Records the way a private node's publisher gave the operator to its holding account (`REQ-CAT-23`).
