@@ -7,7 +7,9 @@
 //! advertises whose dry run needs neither a session nor an input (a reserve's deposit, a ramp's transfer, an exchange's
 //! conversion, whose terms require no input). A withdrawal's dry run carries the holder's session, and a tuple whose
 //! terms require inputs is asked with an order's own: both are priced at the quote, for that routing alone
-//! (`Run::price_at_quote`, the engineer's ruling items 8 and 12(2)). The refresh asks:
+//! (`Run::price_at_quote`, the engineer's ruling items 8 and 12(2)). A tuple the refresh does ask is priced at the quote
+//! too, wherever the book holds no price of it in force (never refreshed, or lapsed): a routing doesn't wait for the
+//! next refresh, and the refresh stays the only source of a standing price (the ruling of 2026-12-13). The refresh asks:
 //!
 //! - each question its own transaction, drawn fresh and never one Core asked under, at the tuple's smallest band;
 //! - signed with the operator key and appended about that transaction alone, no order (the ruling's (b)), before it is
@@ -88,6 +90,20 @@ impl PriceBook {
         let until = valid_until
             .unix_nanos()
             .min(price.stated_at.unix_nanos().saturating_add(window));
+        // The price carries the end the book holds it to, so a caller that is handed it can see when it lapses: the
+        // answer's own where that is the earlier, else the window's, to the second below it, never over it. Where
+        // that can't be written, the price's own statement time, already past: lapsed, failing closed.
+        let mut price = price;
+        price.valid_until = Some(if valid_until.unix_nanos() <= until {
+            valid_until.clone()
+        } else {
+            u64::try_from(until.div_euclid(1_000_000_000))
+                .ok()
+                .and_then(|seconds| {
+                    Timestamp::new(rutent_prov::catalogue::Instant(seconds).rfc3339()?)
+                })
+                .unwrap_or_else(|| price.stated_at.clone())
+        });
         self.held.retain(|held| held.price.tuple != price.tuple);
         self.held.push(Held { price, until });
     }
@@ -266,6 +282,106 @@ pub(super) fn sessionless(snapshot: &CatalogueSnapshot) -> Vec<Sessionless> {
         .collect()
 }
 
+/// The two ends of a tuple figure, whichever its category and its direction: a reserve's deposit or withdrawal, a
+/// ramp's transfer, an exchange's conversion. `None` for a figure that isn't a tuple.
+fn ends_of(value: &FigureValue) -> Option<(Endpoint, Endpoint)> {
+    let unit = |id: &str, decimals: u8| Denomination {
+        id: id.to_owned(),
+        decimals,
+    };
+    let at = |node: NodeRef, asset| Endpoint { node, asset };
+    Some(match value {
+        FigureValue::ReserveTuple { tuple } => (
+            at(
+                tuple.origin.clone(),
+                unit(&tuple.asset, tuple.decimals.origin),
+            ),
+            at(
+                tuple.destination.clone(),
+                unit(&tuple.asset, tuple.decimals.destination),
+            ),
+        ),
+        FigureValue::RampTuple { tuple } => (
+            at(
+                NodeRef::Inner(tuple.origin.clone()),
+                unit(&tuple.asset, tuple.decimals.origin),
+            ),
+            at(
+                NodeRef::Inner(tuple.destination.clone()),
+                unit(&tuple.asset, tuple.decimals.destination),
+            ),
+        ),
+        FigureValue::ExchangeTuple { tuple } => (
+            at(NodeRef::Inner(tuple.node.clone()), tuple.from.clone()),
+            at(NodeRef::Inner(tuple.node.clone()), tuple.to.clone()),
+        ),
+        _ => return None,
+    })
+}
+
+/// The tuples of `snapshot` that lie on some path of at most `max_hops` segments from `from` to `to`: the space the
+/// router's own search walks (each tuple at most once in a path), taken over every tuple the snapshot advertises, the
+/// priced and the unpriced alike, since an unpriced one is what the quote is about to price. A tuple whose origin is no
+/// nearer `from`, and whose destination no nearer `to`, than `max_hops` allows is on none, so no route could use it
+/// and no price of it is worth a question. Hop distances are the shortest ones, never more than a path's own, so the
+/// set is a superset of the tuples a route can use (a tuple on a loop through the route may be in it).
+pub(super) fn on_a_path(
+    snapshot: &CatalogueSnapshot,
+    from: &Endpoint,
+    to: &Endpoint,
+    max_hops: u8,
+) -> Vec<TupleKey> {
+    let edges: Vec<(TupleKey, Endpoint, Endpoint)> = snapshot
+        .figures
+        .iter()
+        .filter_map(|figure| {
+            let provider = figure.origin.provider()?.clone();
+            let (a, b) = ends_of(&figure.value)?;
+            let key = TupleKey {
+                provider,
+                from: a.clone(),
+                to: b.clone(),
+            };
+            Some((key, a, b))
+        })
+        .collect();
+    // Shortest hops from `start`, walking the edges forward (from the origin) or backward (from the destination).
+    let distances = |start: &Endpoint, forward: bool| -> Vec<(Endpoint, u8)> {
+        let mut seen = vec![(start.clone(), 0u8)];
+        for hops in 0..max_hops {
+            let level: Vec<Endpoint> = seen
+                .iter()
+                .filter(|(_, d)| *d == hops)
+                .map(|(e, _)| e.clone())
+                .collect();
+            for (_, a, b) in &edges {
+                let (near, far) = if forward { (a, b) } else { (b, a) };
+                if level.contains(near) && !seen.iter().any(|(e, _)| e == far) {
+                    seen.push((far.clone(), hops + 1));
+                }
+            }
+        }
+        seen
+    };
+    let from_origin = distances(from, true);
+    let to_destination = distances(to, false);
+    let nearest = |seen: &[(Endpoint, u8)], end: &Endpoint| {
+        seen.iter()
+            .find(|(e, _)| e == end)
+            .map(|(_, d)| u32::from(*d))
+    };
+    edges
+        .into_iter()
+        .filter(|(_, a, b)| {
+            matches!(
+                (nearest(&from_origin, a), nearest(&to_destination, b)),
+                (Some(x), Some(y)) if x + 1 + y <= u32::from(max_hops)
+            )
+        })
+        .map(|(key, _, _)| key)
+        .collect()
+}
+
 /// The kind, ends and terms of a tuple whose dry run takes no session; `None` for a withdrawal, or a figure that isn't
 /// a tuple.
 fn sessionless_tuple(value: &FigureValue) -> Option<(OperationKind, Endpoint, Endpoint, &Terms)> {
@@ -413,6 +529,7 @@ pub(super) fn price_of(
             fee,
             rate,
             settlement_seconds: accepted.settlement_seconds,
+            valid_until: Some(valid_until.clone()),
         },
         valid_until,
     ))

@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use intake_support::*;
 use rounds_support::{Sim, customer, signed_terms};
 use rutent_contracts::core_internal::OrderRefusalClass;
+use rutent_contracts::module_interface::Digest;
 use rutent_core_orch::intake::{OrderRequest, Status, Told};
 use serde_json::Value;
 use snapshot_support::{RESERVE, catalogue_with, deposit_tuple};
@@ -126,4 +127,86 @@ fn tuple_whose_inputs_the_order_lacks_stays_unpriced() {
         "{told:?}"
     );
     assert!(deposits(&sim).is_empty(), "the deposit never asked");
+}
+
+/// The statements the evidence store keeps, read back as a Core that reopens reads them.
+struct Kept(Vec<Vec<u8>>);
+
+impl rutent_core_orch::segments::Reopening for Kept {
+    fn record(
+        &self,
+        _: &rutent_contracts::router_api::Id,
+    ) -> Option<rutent_contracts::router_api::DecisionRecord> {
+        None
+    }
+
+    fn kept(&mut self, commitment: &Digest) -> Option<Vec<u8>> {
+        self.0
+            .iter()
+            .enumerate()
+            .find(|(place, bytes)| &intake_support::commitment(*place, bytes) == commitment)
+            .map(|(_, bytes)| bytes.clone())
+    }
+}
+
+/// Accepting a quote asks no provider anything and takes no price from anywhere: the quote shown is redeemed by its
+/// digest, and what priced the route at the quote (an answer to the order's own question) was never kept, so there is
+/// nothing for the acceptance to take it from, and nothing to re-price.
+// verifies: REQ-QTE-1, REQ-ORD-10
+#[test]
+fn accepting_a_quote_priced_at_the_quote_asks_no_provider_and_takes_no_price() {
+    let mut env = unpriced();
+    let mut sim = with_terms(&mut env);
+    let (order, digest) = env.quoted(&mut sim, &with_memo("client-req-1"));
+    let asked = sim.received.len();
+    let told = env.accept(&mut sim, &order, &customer(), &digest).unwrap();
+    assert!(
+        matches!(told_status(&told), Status::Accepted { .. }),
+        "{told:?}"
+    );
+    assert_eq!(
+        sim.received.len(),
+        asked,
+        "no provider asked at the acceptance"
+    );
+    assert!(env.prices.is_empty(), "no price stands for the deposit");
+    if let Err((place, why)) = env.admitted() {
+        panic!("the log refuses entry {place}: {why}");
+    }
+}
+
+/// A Core that reopens from its log holds no price a quote was priced from: the order is quoted again, and the deposit is
+/// asked again at the quote, then after the shortlist, as for any order. Nothing the reopened Core quotes from was read
+/// out of a book or the log.
+// verifies: REQ-QTE-1, NFR-6
+#[test]
+fn an_order_reopened_from_the_log_is_priced_at_the_quote_again() {
+    let mut env = unpriced();
+    let mut sim = with_terms(&mut env);
+    let (order, _) = env.quoted(&mut sim, &with_memo("client-req-1"));
+    assert_eq!(
+        deposits(&sim).len(),
+        2,
+        "priced, then asked after the shortlist"
+    );
+    let statements = env.store.borrow().kept.clone();
+    env.intake = rutent_core_orch::intake::Intake::reopened(&env.history(), &mut Kept(statements));
+    let told = env.quote(&mut sim, &order).unwrap();
+    assert!(
+        matches!(told_status(&told), Status::Quoted { .. }),
+        "{told:?}"
+    );
+    assert_eq!(
+        deposits(&sim).len(),
+        4,
+        "asked again at the quote and after it"
+    );
+    assert!(env.prices.is_empty());
+}
+
+fn told_status(told: &Told) -> &Status {
+    let Told::Exists { status, .. } = told else {
+        panic!("not an order: {told:?}");
+    };
+    status
 }

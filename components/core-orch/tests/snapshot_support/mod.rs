@@ -324,6 +324,7 @@ pub fn free_price(tuple: TupleKey) -> Price {
         .unwrap(),
         rate: None,
         settlement_seconds: SafeInteger::try_from(60).unwrap(),
+        valid_until: None,
     }
 }
 
