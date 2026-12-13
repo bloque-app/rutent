@@ -224,6 +224,29 @@ pub enum Kind {
     PublicReserveOwned,
 }
 
+/// Whether a node is a declared private node of the reserve's own publisher (G6's private arm): its publisher is the
+/// reserve's, and the reserve's accepted advertisement declares it.
+pub fn owns_private(
+    publisher_of_node: Option<&str>,
+    publisher_of_by: Option<&str>,
+    by_declares_node: bool,
+) -> bool {
+    publisher_of_node.is_some() && publisher_of_node == publisher_of_by && by_declares_node
+}
+
+/// [`owns_private`], read from the catalogue: whether `node` is a declared private node of `by`'s publisher.
+pub fn private_to(catalogue: &rutent_prov::catalogue::Catalogue, by: &str, node: &str) -> bool {
+    let publishers = catalogue.publishers();
+    let declares = catalogue
+        .accepted_advertisement(by)
+        .is_some_and(|ad| ad.statement.private_nodes.iter().any(|p| p == node));
+    owns_private(
+        publishers.publisher_of_node(node),
+        publishers.publisher_of_provider(by),
+        declares,
+    )
+}
+
 /// The facts the guards read, each from Core's records.
 #[derive(Debug, Clone, Default)]
 pub struct Facts {
@@ -308,7 +331,11 @@ impl Facts {
         }
         let kind = match &self.publisher_of_node {
             Some(p) => {
-                if self.publisher_of_by.as_deref() == Some(p.as_str()) && self.by_declares_node {
+                if owns_private(
+                    Some(p.as_str()),
+                    self.publisher_of_by.as_deref(),
+                    self.by_declares_node,
+                ) {
                     Kind::Private
                 } else {
                     return Err(Guard::G6);

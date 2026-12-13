@@ -151,7 +151,7 @@ use journal::{NO_TIME, Step};
 pub use mover::{
     Delivering, Facts, Guard, HandOnStartAsk, Held, Holder, Kind, LiveEntry, Mover, NotTaken,
     Ports, RefusalClass, ReserveHanding, ReserveReads, ReserveStartError, ReserveStarted,
-    ReserveStarts, Reserved, ShowStart, Stated, Withdrawn,
+    ReserveStarts, Reserved, ShowStart, Stated, Withdrawn, owns_private, private_to,
 };
 pub use party::Recorded;
 pub use timing::{

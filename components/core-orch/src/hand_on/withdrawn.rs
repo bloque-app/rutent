@@ -2,7 +2,7 @@
 //! `T-020-61`): what a Core that reopened, holding no mover's record of the withdrawal, hands the part on from.
 
 use rutent_contracts::core_internal::{
-    Action, Attribution, Entry, Outcome, Receipt, Resolution, VerifiedEntry, What,
+    Action, Attribution, Entry, HeldAt, Holder, Outcome, Receipt, Resolution, VerifiedEntry, What,
 };
 use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::{
@@ -158,8 +158,8 @@ pub fn withdrawn_in_the_log(
     Some((linked, route, start, statement))
 }
 
-/// What the log alone holds of a start by the reserve's own record (`ReserveStart`): everything its entry names but
-/// the publisher label and the account, which the catalogue and the register say.
+/// What the log alone holds of a start by the reserve's own record (`ReserveStart`): everything its entry names, the
+/// account the checked question carried among it, held to the holder the log keeps for the into-segment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReserveStartInLog {
     /// The linked order.
@@ -180,6 +180,28 @@ pub struct ReserveStartInLog {
     pub record: Receipt,
     /// The party the answer's maker states for: whose word the record is.
     pub publisher: Id,
+    /// The account the checked question carried: at a public node whose holding account is the reserve's own, the
+    /// address the log's `HeldAt` holds for the into-segment; absent at a private node.
+    pub account: Option<String>,
+    /// The holder the log keeps for the into-segment, where it keeps one.
+    pub held: Option<HeldAt>,
+}
+
+/// The order, the segment and the holder an evidence entry's checked movement names, where it names one.
+fn holds(entry: &Entry) -> Option<(&Id, &Id, &HeldAt)> {
+    match entry {
+        Entry::Verified(VerifiedEntry {
+            what:
+                What::Evidence {
+                    order,
+                    segment,
+                    movement: Some(movement),
+                    ..
+                },
+            ..
+        }) => movement.held.as_deref().map(|held| (order, segment, held)),
+        _ => None,
+    }
 }
 
 /// Rebuilds, from the log alone, the start of the linked order the done hand-on `effect` handed value on to
@@ -298,7 +320,7 @@ pub fn reserve_started_in_the_log(
             }
             _ => None,
         })?;
-    let into = history[..at].iter().rev().find_map(|(r, e)| match e {
+    let (into, into_segment) = history[..at].iter().rev().find_map(|(r, e)| match e {
         Entry::Verified(VerifiedEntry {
             what: What::Input { input },
             ..
@@ -306,7 +328,7 @@ pub fn reserve_started_in_the_log(
             && input.subject.part.as_ref().map(|p| p.as_str()) == Some(part.as_str())
             && matches!(&input.observed, stm::Observed::SegmentSettled { .. }) =>
         {
-            Some(r.clone())
+            Some((r.clone(), input.subject.segment.clone()))
         }
         _ => None,
     })?;
@@ -326,6 +348,45 @@ pub fn reserve_started_in_the_log(
         },
         _ => None,
     })?;
+    // The question names the node the route starts at, and its account is held to what the log holds for the value's
+    // into-segment: a public node's start carries the account Core checked there, held by the reserve that answered; a
+    // private node's carries none, and no public holding is logged at it.
+    if asked_of.node != node.as_str() {
+        return None;
+    }
+    let held = history[..at].iter().rev().find_map(|(_, e)| {
+        holds(e)
+            .filter(|(o, segment, _)| {
+                *o == order
+                    && into_segment
+                        .as_ref()
+                        .is_some_and(|i| i.as_str() == segment.as_str())
+            })
+            .map(|(_, _, h)| h.clone())
+    });
+    match &asked_of.account {
+        Some(account) => {
+            let held = held.as_ref()?;
+            let Holder::Reserve { owner, .. } = &held.holder else {
+                return None;
+            };
+            if held.node.as_str() != node.as_str()
+                || held.address.as_str() != account.as_str()
+                || owner != by
+            {
+                return None;
+            }
+        }
+        None => {
+            if history
+                .iter()
+                .filter_map(|(_, e)| holds(e))
+                .any(|(_, _, h)| h.node.as_str() == node.as_str())
+            {
+                return None;
+            }
+        }
+    }
     Some(ReserveStartInLog {
         linked: linked_order.clone(),
         from: order.clone(),
@@ -336,5 +397,7 @@ pub fn reserve_started_in_the_log(
         effect: effect.clone(),
         record,
         publisher,
+        account: asked_of.account.clone(),
+        held,
     })
 }
