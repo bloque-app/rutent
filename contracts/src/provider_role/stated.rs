@@ -170,7 +170,7 @@ impl StatementShape for Hold {
 
 /// A reserve's own word that it holds value for a stuck order and now starts a linked order's route from it (`REQ-ORD-16`,
 /// `REQ-ORD-40`; 5.0.0): the body of a statement of shape [`RESERVE_RECORD_SHAPE`], made by the reserve asked and signed
-/// with its statements key. It repeats every field of the question it answers and adds the reserve's own reference
+/// with its statements key. It repeats every field of the question it answers but `first_segment` and adds the reserve's own reference
 /// for the re-attribution: one reference starts one route. Schema:
 /// `urn:rutent:provider-role:reserve-record#/$defs/record`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

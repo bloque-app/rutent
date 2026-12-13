@@ -10,7 +10,7 @@
     registered account's address at a public node whose holding account is the reserve's own, and absent otherwise.
   - `ResultBody::HandOnStart(HandOnStartResult {transaction, outcome})`: `started`, carrying the reserve's own
     `Statement<ReserveRecord>` (a new shape, `urn:rutent:provider-role:reserve-record`, `reserve-record.schema.json`,
-    `RESERVE_RECORD_SHAPE`: every field of the request and the reserve's own `reference`), or `refused` with a
+    `RESERVE_RECORD_SHAPE`: every field of the request but `first_segment` and the reserve's own `reference`), or `refused` with a
     `StartRefusal`: the three classes every refusal has, and `not_held`, `another_amount`, `already_started` and
     `not_now`.
   - `check_hand_on_start_answer(question, answer)` returns a `Vec<HandOnStartMismatch>`: `NotAHandOnStart`,

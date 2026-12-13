@@ -1334,8 +1334,11 @@ impl Simulated {
         })
     }
 
-    /// The answer to a hand-on start request: the reserve's own record of the start where it starts routes and is the
-    /// reserve asked, with a reference of its own for the transaction asked; `not_held` otherwise.
+    /// The answer to a hand-on start request: the reserve's own record of the start where it starts routes, is the
+    /// reserve asked, and holds the value the request names, with a reference of its own for the transaction asked;
+    /// `not_held` otherwise. The reserve keeps its books by the transaction of each operation it carried out (design
+    /// note 8.4.2), so it holds the value only where `into` is one it served: a request that names the segment's id,
+    /// or any transaction it never ran, is `not_held`. Nothing of the request is taken on trust.
     fn hand_on_start(
         &self,
         operation: &Statement<Operation>,
@@ -1343,7 +1346,8 @@ impl Simulated {
     ) -> Value {
         let starts = self.spec.role == Role::Reserve
             && shape_of(&self.spec.provider).starts
-            && request.provider == self.spec.provider;
+            && request.provider == self.spec.provider
+            && self.seen.contains(&request.into);
         let outcome = if starts {
             let mut record = serde_json::json!({
                 "transaction": request.transaction,

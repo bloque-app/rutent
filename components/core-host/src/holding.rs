@@ -8,19 +8,17 @@ use std::collections::BTreeMap;
 
 use rutent_contracts::core_internal::{Entry, Receipt, What};
 use rutent_contracts::module_interface::PlatformRefusal;
-use rutent_contracts::provider_role::{HandOnStart, Operation, StartRefusal};
 use rutent_contracts::router_api::PolicyBounds;
 use rutent_contracts::state_machine::SegmentPlan;
 use rutent_core_orch::segments::{Landed, Landings};
 use rutent_core_orch::snapshot::Clock;
 use rutent_core_orch::stuck::{
-    HandOnStartAsk, Held, LiveEntry, LogRead, OperatorSigns, RefusalClass, ReserveReads,
-    ReserveStartError, ReserveStarted, ReserveStarts, Show, ShowStart, Wallets, Withdrawals,
+    HandOnStartAsk, Held, LiveEntry, LogRead, OperatorSigns, ReserveReads, ReserveStartError,
+    ReserveStarted, ReserveStarts, Show, ShowStart, Wallets, Withdrawals, ask_the_reserve,
 };
 use rutent_prov::catalogue::{Catalogue, HoldingSource, canonical_address};
 use rutent_prov::holding::wallet::{HandedOnStart, Holdings, Operator, StartError, WalletError};
 use rutent_prov::module::platform::{Platform, World};
-use rutent_prov::reserve::start::{Asked, ask as ask_reserve};
 
 use crate::platform::Running;
 use crate::stores::CoreLog;
@@ -229,64 +227,11 @@ impl ReserveStarts for HeldReserves<'_, '_> {
                 PlatformRefusal::Unavailable,
             ));
         };
-        let question = OperatorSigns::new(&mut self.key, self.bounds, self.maker.clone(), made_at)
-            .statement(Operation::HandOnStart(HandOnStart {
-                transaction: ask.transaction.as_str().to_owned(),
-                provider: ask.provider.as_str().to_owned(),
-                node: ask.node.as_str().to_owned(),
-                asset: ask.asset.clone(),
-                amount: ask.amount.amount().as_str().to_owned(),
-                from_order: ask.from_order.as_str().to_owned(),
-                into: ask.into.as_str().to_owned(),
-                to_order: ask.to_order.as_str().to_owned(),
-                first_segment: ask.first_segment.clone(),
-                account: ask.account.clone(),
-            }));
-        // The reserve is handed nothing the caller wasn't shown first: a question its records didn't attribute, or the
-        // log refused, goes nowhere.
-        let bytes = serde_json::to_vec(&question).map_err(|_| ReserveStartError::NotShown)?;
-        if !shown(&ask.transaction, &bytes) {
-            return Err(ReserveStartError::NotShown);
-        }
         let at = now.floor();
         let verifies = |received: &[u8]| self.catalogue.verify_statement(received, at).is_ok();
+        let operator = OperatorSigns::new(&mut self.key, self.bounds, self.maker.clone(), made_at);
         let mut running = self.running.borrow_mut();
-        match ask_reserve(&mut *running.platform, &question, &verifies) {
-            Asked::Started(started) => Ok(ReserveStarted {
-                reserve: started.reserve,
-                node: started.node,
-                asset: started.asset,
-                amount: started.amount,
-                from_order: started.from_order,
-                into: started.into,
-                to_order: started.to_order,
-                reference: started.reference,
-                transaction: started.transaction,
-                answer: started.answer,
-            }),
-            Asked::Refused { class, answer } => Err(ReserveStartError::Refused {
-                class: refusal_class(&class),
-                answer,
-            }),
-            Asked::Unknown { answer } if answer.is_empty() => Err(ReserveStartError::NoAnswer),
-            Asked::Unknown { answer } => Err(ReserveStartError::Mismatch { answer }),
-            Asked::Platform(why) => Err(ReserveStartError::NothingPassedOut(why)),
-        }
-    }
-}
-
-/// A reserve's refusal as the mover knows it. The four classes of this question are each its own. The classes every
-/// refusal has say it is not now, since the question moves nothing and no start rests on a refusal: all are `Failed`,
-/// and none is asked again but through a new decision.
-fn refusal_class(refusal: &StartRefusal) -> RefusalClass {
-    match refusal {
-        StartRefusal::NotHeld(_) => RefusalClass::NotHeld,
-        StartRefusal::AnotherAmount(_) => RefusalClass::AnotherAmount,
-        StartRefusal::AlreadyStarted(_) => RefusalClass::AlreadyStarted,
-        StartRefusal::NotNow(_)
-        | StartRefusal::LiftsAtKnownTime(_)
-        | StartRefusal::WaitsOnPerson(_)
-        | StartRefusal::Final(_) => RefusalClass::NotNow,
+        ask_the_reserve(&mut *running.platform, &operator, ask, shown, &verifies)
     }
 }
 
@@ -428,6 +373,9 @@ impl<L: Entries> ReserveReads for ReserveBooks<'_, L> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rutent_contracts::provider_role::StartRefusal;
+    use rutent_core_orch::stuck::RefusalClass;
+    use rutent_core_orch::stuck::refusal_class;
 
     struct NoEntries;
 
