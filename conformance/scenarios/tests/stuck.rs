@@ -4905,3 +4905,142 @@ fn outcome_reported_before_core_reopens_is_confirmed_after_it() {
         "one report, one confirmation"
     );
 }
+
+/// A grading that firms up: the first time it grades a segment's evidence at the provider's bare statement, every time
+/// after as signed by the provider, as proof indexed later would grade (#637's review, item 2).
+#[derive(Default)]
+struct Firming {
+    graded: usize,
+}
+
+impl Grading for Firming {
+    fn grade(&mut self, settled: &ToGrade<'_>) -> Graded {
+        use rutent_contracts::provider_role::EvidenceGrade;
+        let grade = if self.graded == 0 {
+            EvidenceGrade::Statement
+        } else {
+            EvidenceGrade::SignedByProvider
+        };
+        self.graded += 1;
+        match rutent_core_orch::segments::ProvidersWord.grade(settled) {
+            Graded::Settles { cites, mut entries } => {
+                for entry in &mut entries {
+                    if let rutent_contracts::core_internal::Entry::Verified(v) = entry
+                        && let What::Evidence { grade: g, .. } = &mut v.what
+                    {
+                        *g = grade;
+                    }
+                }
+                Graded::Settles { cites, entries }
+            }
+            waits => waits,
+        }
+    }
+}
+
+/// The reserve's withdrawal of outcome unknown, the part not stuck: its later word taken as the segments take Core's
+/// status answers, and settled on it through [`rutent_core_orch::segments::Segments::answer_settles`].
+fn answer_settles(
+    world: &mut World,
+    core: &mut Core,
+    evidence: &Receipt,
+    grading: &mut dyn Grading,
+) -> Result<Receipt, rutent_core_orch::segments::AnswerUnsettled> {
+    let (order, part, segment) = (id(ORDER), id(PART), id(WITHDRAWAL));
+    on_settling(
+        core,
+        &world.catalogue,
+        &mut world.fleet.platform,
+        grading,
+        |parts, settling| {
+            let live = settling.live;
+            let mut segments_parts = rutent_core_orch::segments::Parts {
+                clock: parts.clock,
+                catalogue: settling.catalogue,
+                log: &mut *parts.log,
+                evidence: &mut *settling.evidence,
+                decisions: &mut *settling.decisions,
+                modules: &mut *settling.modules,
+                uses: &mut *settling.uses,
+                grading: &mut *settling.grading,
+                operator_key: &mut *settling.operator_key,
+                fresh: &mut *parts.fresh,
+                issued: parts.issued,
+                exposures: &mut *parts.exposures,
+                channel: &mut *settling.channel,
+            };
+            parts.segments.answer_settles(
+                &mut segments_parts,
+                live,
+                rutent_core_orch::segments::ConfirmedDone {
+                    order: &order,
+                    part: &part,
+                    segment: &segment,
+                    evidence,
+                },
+            )
+        },
+    )
+}
+
+/// An answer graded below its tuple's floor is graded again the next time Core takes it, never read back from the
+/// first grading: once its proof grades at the floor, the segment settles on it, once (#634, #637's review, item 2). It
+/// fails where the first grading is kept: the answer would stay below the floor however its proof firmed up.
+// verifies: REQ-ORD-1, REQ-ORD-33, REQ-ORD-39
+#[test]
+fn answer_graded_below_the_floor_is_graded_again_and_settles_once_it_grades_at_it() {
+    use rutent_contracts::provider_role::EvidenceGrade;
+    let mut world = World::two_parties();
+    let mut core = Core::over(&mut world);
+    world
+        .fleet
+        .world()
+        .script_for(origin_reserve(), "withdrawal", Behaviour::act(Act::Unknown));
+    let _ = core.run(&mut world);
+    let unknown = core
+        .segments
+        .unknown_move(&id(ORDER), &id(WITHDRAWAL))
+        .expect("the withdrawal's move is of unknown outcome");
+    let advertisement = world
+        .catalogue
+        .accepted_advertisement(origin_reserve())
+        .expect("the reserve's advertisement")
+        .statement
+        .clone();
+    for tuple in rutent_prov::catalogue::tuples_of(&advertisement) {
+        world
+            .catalogue
+            .set_evidence_floor(tuple, EvidenceGrade::SignedByProvider);
+    }
+    let bytes = later_word(
+        &core,
+        &unknown.transaction,
+        Some(settled_withdrawal_outcome()),
+    );
+    let late = core
+        .late_statement(&mut world, WITHDRAWAL, &bytes)
+        .expect("taken");
+    let mut grading = Firming::default();
+    assert_eq!(
+        answer_settles(&mut world, &mut core, &late.receipt, &mut grading),
+        Err(rutent_core_orch::segments::AnswerUnsettled::BelowFloor),
+        "its bare statement is below the floor"
+    );
+    let settled_inputs = |core: &Core| {
+        count(
+            core,
+            |w| matches!(w, What::Input { input } if matches!(input.observed, Observed::SegmentSettled { .. })),
+        )
+    };
+    assert_eq!(settled_inputs(&core), 0);
+    let settled = answer_settles(&mut world, &mut core, &late.receipt, &mut grading);
+    assert!(settled.is_ok(), "graded again, at the floor: {settled:?}");
+    assert_eq!(grading.graded, 2, "graded twice");
+    assert_eq!(settled_inputs(&core), 1);
+    assert!(
+        core.segments
+            .unknown_move(&id(ORDER), &id(WITHDRAWAL))
+            .is_none(),
+        "the move's outcome is final"
+    );
+}

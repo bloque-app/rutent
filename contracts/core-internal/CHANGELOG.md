@@ -32,15 +32,16 @@
 
 - Within 4.0.0, before it is released (#634): `unknown-outcome-settles-on-its-confirmation` is narrowed. A provider's
   answer to Core's own status question still moves nothing by itself. But a `move_value` whose result was `unanswered`
-  now also takes its final `done` without a confirmation where Core took that answer as the segment's settlement: the
-  log holds a `segment_settled` of the move's order and segment, of a part no `stuck_declared` input names, whose
-  evidence rests on a verified result the move's provider made about the segment, and Core's `ask_status` of the
-  segment, to that provider, with a `done` result. Grading the answer at or above its tuple's evidence floor is
+  now also takes its final `done` without a confirmation where Core took that answer as the segment's settlement. The
+  log holds, in this order after the `unanswered` result: Core's `ask_status` of the segment, to the move's provider;
+  a verified result that provider made about the segment, and the question's `done` result; then a `segment_settled`
+  of the move's order and segment, of a part no `stuck_declared` input names, whose evidence rests on that result. Grading the answer at or above its tuple's evidence floor is
   `CMP-EVIDENCE`'s, before the settlement; the log holds a commitment to the answer's bytes, not the bytes. A stuck
   part's move, a `failed`, and an outcome that doesn't grade still settle only on a permitted `confirm_outcome` by
   another actor. No shape changes. Fixtures: admitted
   `--a-move-settled-on-its-providers-answer-to-cores-status-question`; refused (`missing`)
-  `--a-stuck-parts-move-settled-on-its-status-answer` and `--a-move-settled-on-a-status-question-left-unanswered`.
+  `--a-stuck-parts-move-settled-on-its-status-answer`, `--a-move-settled-on-a-status-question-left-unanswered` and
+  `--a-move-settled-before-cores-status-question-was-answered`.
   (DEC-4, REQ-ORD-1, REQ-AUZ-4, AC-6)
 
 ## 3.0.0

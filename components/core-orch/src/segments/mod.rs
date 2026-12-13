@@ -484,8 +484,18 @@ pub enum AnswerUnsettled {
     Waits(Short),
     /// It grades below the evidence floor the operator set on the segment's tuple, or the tuple has none.
     BelowFloor,
-    /// The settlement couldn't be recorded.
+    /// The grading or the settlement stopped before it was recorded, an append refused say.
     Unrecorded(SegmentsError),
+}
+
+/// Why a late result didn't grade ([`Segments::grade_late`]).
+enum Ungraded {
+    /// Core took no such result of the segment's own provider, or it doesn't say settled.
+    NotSettled,
+    /// `CMP-EVIDENCE` has it wait.
+    Waits(Short),
+    /// The grading stopped: an append refused, say.
+    Stopped(SegmentsError),
 }
 
 /// What a settled result says, as the segment's settlement needs it.
@@ -653,6 +663,9 @@ struct InFlight {
     evidence: Option<(Id, Timestamp)>,
     /// What the grading settled it on, built once: the evidence `segment_settled` cites, and its entries.
     graded: Option<(Id, Vec<Step>)>,
+    /// The statement that grading graded: another one (a later answer to Core's status question, or the late result
+    /// a confirmation names) is graded anew while nothing of the grading is appended (#634).
+    graded_on: Option<Receipt>,
     /// The statements its grading asked to have kept, each under its key, built once and appended before the grading
     /// (`T-020-32`).
     kept: Option<Vec<(String, Step)>>,
@@ -2719,6 +2732,7 @@ impl Segments {
                 steps,
                 evidence: None,
                 graded: None,
+                graded_on: None,
                 kept: None,
                 fees: None,
                 ended: false,
@@ -3135,7 +3149,8 @@ impl Segments {
 
     /// Grades a settled result's evidence and, unless only the grading is asked for, settles the segment on it: the
     /// entries graded, the segment's `segment_settled`, the effect's `done` result, its fee records, its charge held to
-    /// the formula that bound it. Graded once however often it is tried; one that waits is graded again next time. A
+    /// the formula that bound it. Graded once per statement however often it is tried; one that waits is graded again
+    /// next time, and another statement is graded anew until a grading is appended (#634). A
     /// settlement carried out late ([`Segments::confirmed_done`]) records no settlement time (a time the confirmation
     /// stretched says nothing of the provider's p99) and keeps the segment's hold, which the stuck part's own
     /// resolution releases (the hold over-reports rather than drop a live one).
@@ -3174,6 +3189,24 @@ impl Segments {
             .cloned()
             .unwrap_or_default();
         let flight = self.flight_mut(at)?;
+        // A grading is the statement's it graded. Another statement is graded anew, on its own evidence id and time,
+        // so an answer that grades below the floor now and one with its proof later are each judged on their own, and
+        // a settlement never takes one statement's figures with another's grading (#634). Once any of a grading's
+        // entries is appended, the settlement is that statement's alone.
+        if flight.graded.is_some() && flight.graded_on.as_ref() != Some(on.stated) {
+            let appended = flight
+                .graded
+                .as_ref()
+                .is_some_and(|(_, steps)| steps.iter().any(|s| s.receipt.is_some()));
+            if appended {
+                return Err(SegmentsError::Plan(
+                    "a segment settles on the statement whose grading was appended",
+                ));
+            }
+            flight.graded = None;
+            flight.graded_on = None;
+            flight.evidence = None;
+        }
         let (evidence, graded_at) = match &flight.evidence {
             Some(graded) => graded.clone(),
             None => {
@@ -3221,7 +3254,9 @@ impl Segments {
                         .into_iter()
                         .map(kept_step)
                         .collect::<Result<Vec<_>, _>>()?;
-                    self.flight_mut(at)?.graded = Some((cites, steps));
+                    let flight = self.flight_mut(at)?;
+                    flight.graded = Some((cites, steps));
+                    flight.graded_on = Some(on.stated.clone());
                 }
                 Graded::Waits(short) => return Ok(Settle::Waits(short)),
             }
@@ -3461,7 +3496,8 @@ impl Segments {
 
     /// The late result the report named, as Core took it and judged it settled, and what grading it comes to
     /// (`T-020-09`): `Ok` where it grades, `Err(None)` where Core took no such result of the segment's own provider or
-    /// it doesn't say settled, `Err(Some(why))` where `CMP-EVIDENCE` has it wait. Records nothing.
+    /// it doesn't say settled, or the grading stopped, `Err(Some(why))` where `CMP-EVIDENCE` has it wait. Nothing of the
+    /// settlement is recorded; the statements the grading reads are kept in the log, as any grading keeps them.
     pub fn grade_late(
         &mut self,
         parts: &mut Parts<'_>,
@@ -3469,11 +3505,29 @@ impl Segments {
         segment: &Id,
         evidence: &Receipt,
     ) -> Result<(), Option<Short>> {
+        match self.grade_late_on(parts, live, segment, evidence) {
+            Ok(()) => Ok(()),
+            Err(Ungraded::Waits(short)) => Err(Some(short)),
+            Err(Ungraded::NotSettled | Ungraded::Stopped(_)) => Err(None),
+        }
+    }
+
+    /// [`Segments::grade_late`], saying apart a grading that stopped, an append refused say, from an answer that
+    /// doesn't settle.
+    fn grade_late_on(
+        &mut self,
+        parts: &mut Parts<'_>,
+        live: &Live<'_>,
+        segment: &Id,
+        evidence: &Receipt,
+    ) -> Result<(), Ungraded> {
         if self.unknown_move(live.order, segment).is_none() {
-            return Err(None);
+            return Err(Ungraded::NotSettled);
         }
         let at = (live.order.as_str().to_owned(), segment.as_str().to_owned());
-        let (stated, bytes, figures) = self.late_figures(&at, evidence).ok_or(None)?;
+        let (stated, bytes, figures) = self
+            .late_figures(&at, evidence)
+            .ok_or(Ungraded::NotSettled)?;
         let on = On {
             stated: &stated,
             bytes: &bytes,
@@ -3482,9 +3536,9 @@ impl Segments {
             grade_only: true,
         };
         match self.settle_on(parts, live, &at, on) {
-            Ok(Settle::Waits(short)) => Err(Some(short)),
+            Ok(Settle::Waits(short)) => Err(Ungraded::Waits(short)),
             Ok(_) => Ok(()),
-            Err(_) => Err(None),
+            Err(why) => Err(Ungraded::Stopped(why)),
         }
     }
 
@@ -3598,8 +3652,9 @@ impl Segments {
     ///
     /// # Errors
     ///
-    /// Why nothing settled; nothing is recorded but where [`AnswerUnsettled::Unrecorded`] says an append stopped,
-    /// which a later call takes on from where it stopped.
+    /// Why nothing settled. The grading keeps in the log the statements it reads, as any grading does, whatever it
+    /// comes to; nothing of the settlement is recorded but where [`AnswerUnsettled::Unrecorded`] says an append or the
+    /// grading stopped, which a later call takes on from where it stopped.
     pub fn answer_settles(
         &mut self,
         parts: &mut Parts<'_>,
@@ -3609,10 +3664,11 @@ impl Segments {
         if self.stuck(answered.order, answered.part) {
             return Err(AnswerUnsettled::Stuck);
         }
-        match self.grade_late(parts, live, answered.segment, answered.evidence) {
+        match self.grade_late_on(parts, live, answered.segment, answered.evidence) {
             Ok(()) => {}
-            Err(Some(short)) => return Err(AnswerUnsettled::Waits(short)),
-            Err(None) => return Err(AnswerUnsettled::NotSettled),
+            Err(Ungraded::Waits(short)) => return Err(AnswerUnsettled::Waits(short)),
+            Err(Ungraded::NotSettled) => return Err(AnswerUnsettled::NotSettled),
+            Err(Ungraded::Stopped(why)) => return Err(AnswerUnsettled::Unrecorded(why)),
         }
         let at = (
             answered.order.as_str().to_owned(),
@@ -3648,7 +3704,21 @@ impl Segments {
         match (graded, floor) {
             (Some(graded), Some(floor))
                 if !rutent_evidence::GradeExt::is_stronger_than(floor, graded) => {}
-            _ => return Err(AnswerUnsettled::BelowFloor),
+            _ => {
+                // A grading below the floor is kept for nothing: the next answer, or this one once its proof is
+                // public, is graded anew, so proof that firms up over time still settles (#634).
+                let flight = self.flight_mut(&at).map_err(AnswerUnsettled::Unrecorded)?;
+                let appended = flight
+                    .graded
+                    .as_ref()
+                    .is_some_and(|(_, steps)| steps.iter().any(|s| s.receipt.is_some()));
+                if !appended {
+                    flight.graded = None;
+                    flight.graded_on = None;
+                    flight.evidence = None;
+                }
+                return Err(AnswerUnsettled::BelowFloor);
+            }
         }
         self.confirmed_done(parts, live, answered)
             .map_err(AnswerUnsettled::Unrecorded)
