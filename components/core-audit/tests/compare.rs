@@ -1848,3 +1848,33 @@ fn item_amount(account: &str, amount: &str) -> Evidenced {
         evidence: stand_in(0),
     }
 }
+
+/// M2: a reserve-owned account's balance is the reserve's own word, read as it answered. Its books hold others' value
+/// too, so a balance that covers what is held is met, however much more it is; one short of it is raised short, under
+/// that word. A balance over what is held under any other word is still raised over.
+// verifies: AC-39, REQ-AUD-15
+#[test]
+fn a_reserves_own_balance_is_met_where_it_covers_and_raised_short_where_it_does_not() {
+    let log = bare();
+    let desk = Desk::new();
+    let mut compare = checks(&log, &desk);
+    let held = [("ord-17", "300"), ("ord-19", "400")];
+    for balance in ["700", "900"] {
+        compare
+            .holding_reading(&holding("hold-reserve", balance, &held, "reserve"))
+            .unwrap();
+    }
+    assert!(desk.raised().is_empty(), "{:?}", desk.raised());
+    compare
+        .holding_reading(&holding("hold-reserve", "699", &held, "reserve"))
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&desk.raised().pop().unwrap().difference).unwrap(),
+        json!({"kind": "holding", "account": "hold-reserve", "direction": "short",
+               "asset": asset("USDC", 6), "word": "reserve"})
+    );
+    compare
+        .holding_reading(&holding("hold-checked", "900", &held, "checked"))
+        .unwrap();
+    assert_eq!(desk.raised().len(), 1, "a checked balance over is still raised");
+}
