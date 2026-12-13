@@ -88,6 +88,13 @@ pub(super) fn gate(
     }
 }
 
+/// Whether a segment that settled into a node whose live entry is `live`, its evidence keeping `kept`, is one to raise: the
+/// live entry is a reserve's and no holder was kept (QA10). Never at an operator's node or one with no entry (C1).
+pub(super) fn settled_without_holder(live: Option<&HoldingAccount>, kept: Option<&HeldAt>) -> bool {
+    kept.is_none()
+        && live.is_some_and(|account| matches!(account.source, HoldingSource::Reserve { .. }))
+}
+
 impl Segments {
     /// What the log kept as the holder of `node` for the value of `order`, where the segment that paid into it kept one
     /// (F1).
@@ -129,6 +136,44 @@ impl Segments {
                 );
             }
         }
+    }
+
+    /// A segment that settled into an inner node a reserve owns, with no holder kept by its evidence, is raised once, citing
+    /// that evidence: nothing then leaves the node (the gate), and the operator learns why (QA10).
+    ///
+    /// # Errors
+    ///
+    /// The append the raise couldn't make.
+    pub(super) fn note_settled_into(
+        &mut self,
+        parts: &mut Parts<'_>,
+        live: &Live<'_>,
+        operation: &rutent_contracts::router_api::Operation,
+        evidence: Option<&Receipt>,
+    ) -> Result<(), SegmentsError> {
+        let NodeRef::Inner(node) = &operation.to.node else {
+            return Ok(());
+        };
+        let order = live.order.as_str();
+        let kept = self.kept_holder(order, node).map(|k| &k.held);
+        if !settled_without_holder(parts.catalogue.nodes().holding(node), kept) {
+            return Ok(());
+        }
+        let key = (order.to_owned(), node.clone(), ReserveHolding::HeldNotKept);
+        if let Some(cite) = evidence
+            && !self.reserve_raised.contains(&key)
+        {
+            self.raise_reserve(
+                parts,
+                live,
+                order,
+                node,
+                ReserveHolding::HeldNotKept,
+                cite.clone(),
+            )?;
+            self.reserve_raised.insert(key);
+        }
+        Ok(())
     }
 
     /// The gate on a segment's start, beside the route guard (rule 7 and rule 8): a segment that leaves an inner node a

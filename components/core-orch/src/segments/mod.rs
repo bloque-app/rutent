@@ -3408,6 +3408,7 @@ impl Segments {
             })
             .unwrap_or_default();
         self.note_kept(appended.iter().map(|(entry, receipt)| (entry, receipt)));
+        self.note_settled_into(parts, live, operation, receipts.first())?;
         let state_evidence = stm::Id::new(evidence.as_str())
             .ok_or(SegmentsError::Plan("an evidence id is an id"))?;
         self.input(
