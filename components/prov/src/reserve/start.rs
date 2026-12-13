@@ -1,7 +1,7 @@
 //! The hand-on start question, put to a reserve through the platform (`REQ-ORD-16`, `REQ-ORD-40`, `REQ-ORD-43`).
 //!
 //! The reserve that holds a stuck order's value at a node is asked, once, to start a linked order's route from that
-//! value. It answers with its own signed [`ReserveRecord`], which is its word that it holds the value for the stuck
+//! value. It answers with its own signed `ReserveRecord`, which is its word that it holds the value for the stuck
 //! order and now starts a route for the linked one, or it refuses. The question moves no value out of the reserve's
 //! books, so a refusal starts nothing, and it is never a dry run.
 //!
