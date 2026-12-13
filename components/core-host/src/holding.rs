@@ -290,12 +290,24 @@ fn refusal_class(refusal: &StartRefusal) -> RefusalClass {
     }
 }
 
+/// The log's entries with their receipts, read as the log stands then.
+pub trait Entries {
+    /// Every entry, in the log's order.
+    fn entries(&self) -> Vec<(Receipt, Entry)>;
+}
+
+impl Entries for LogHandle {
+    fn entries(&self) -> Vec<(Receipt, Entry)> {
+        self.0.borrow().entries().to_vec()
+    }
+}
+
 /// What the reserve arm of a hand-on reads beyond Core's segments (design note 8.3.3): the log as it stands, the
 /// operator's wallet register and the catalogue's holding entries, and each reserve's accepted declaration. Nothing of
 /// it asks an account what it holds.
-pub struct ReserveBooks<'a> {
-    /// The log's own handle.
-    pub log: LogHandle,
+pub struct ReserveBooks<'a, L: Entries = LogHandle> {
+    /// The log, as it stands each time it is read.
+    pub log: L,
     /// The operator's holding accounts, the wallet register.
     pub holdings: &'a RefCell<Holdings>,
     /// The catalogue: the holding entries and the accepted advertisements.
@@ -304,13 +316,11 @@ pub struct ReserveBooks<'a> {
     pub landings: std::collections::BTreeSet<(String, String)>,
 }
 
-impl ReserveBooks<'_> {
+impl<L: Entries> ReserveBooks<'_, L> {
     /// Where the log kept the value of segment `into` of `order`: the holder named on the public movement Core checked
     /// for that segment, the last one the log holds.
     fn logged(&self, order: &Id, into: &Id) -> Option<Held> {
         self.log
-            .0
-            .borrow()
             .entries()
             .iter()
             .rev()
@@ -329,9 +339,9 @@ impl ReserveBooks<'_> {
     }
 }
 
-impl ReserveReads for ReserveBooks<'_> {
+impl<L: Entries> ReserveReads for ReserveBooks<'_, L> {
     fn history(&self) -> Vec<(Receipt, Entry)> {
-        self.log.0.borrow().entries().to_vec()
+        self.log.entries()
     }
 
     fn wallet_holder(&self, node: &str) -> Option<String> {
@@ -412,5 +422,93 @@ impl ReserveReads for ReserveBooks<'_> {
 
     fn logged_held(&self, order: &Id, into: &Id) -> Option<Held> {
         self.logged(order, into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoEntries;
+
+    impl Entries for NoEntries {
+        fn entries(&self) -> Vec<(Receipt, Entry)> {
+            Vec::new()
+        }
+    }
+
+    fn id(text: &str) -> Id {
+        Id::new(text).expect("an id")
+    }
+
+    const ADDRESS: &str = "0x52908400098527886e0f7030069857d2e4169ee7";
+
+    fn catalogue_with_an_operator_entry() -> Catalogue {
+        let mut catalogue = Catalogue::new();
+        catalogue.add_public_node("polygon").expect("public");
+        catalogue
+            .publish_operator_module("operator-wallet")
+            .expect("the operator's module");
+        catalogue
+            .register_public_holding("polygon", "operator-wallet", ADDRESS)
+            .expect("the operator's entry");
+        catalogue
+    }
+
+    /// What the reserve arm reads of the books: the operator's own entry is the operator's (G5), it is nobody's reserve
+    /// entry (G6), its address is taken by another than a reserve (G13), the log holds no holder for a segment it
+    /// kept none for (G5, G14), and a landing is known only for the segments `Segments` named (G5).
+    // verifies: REQ-ORD-40, REQ-CAT-23
+    #[test]
+    fn the_books_name_the_operators_entry_the_address_taken_and_a_landing_known() {
+        let catalogue = catalogue_with_an_operator_entry();
+        let holdings = RefCell::new(Holdings::default());
+        let books = ReserveBooks {
+            log: NoEntries,
+            holdings: &holdings,
+            catalogue: &catalogue,
+            landings: std::iter::once(("ord-1".to_owned(), "seg-1".to_owned())).collect(),
+        };
+        assert!(books.catalogue_holding_is_operator("polygon"));
+        assert!(!books.catalogue_holding_is_operator("elsewhere"));
+        assert_eq!(books.live_entry("polygon"), None, "no reserve owns it");
+        assert_eq!(books.wallet_holder("polygon"), None);
+        assert!(books.address_elsewhere(ADDRESS, "a-reserve"));
+        assert!(
+            !books.address_elsewhere("0x0000000000000000000000000000000000000001", "a-reserve")
+        );
+        assert_eq!(books.declared("a-reserve", "polygon"), None);
+        assert_eq!(books.kept_holder(&id("ord-1"), &id("seg-1")), None);
+        assert_eq!(books.logged_held(&id("ord-1"), &id("seg-1")), None);
+        assert!(books.history().is_empty());
+        assert!(books.landing_known(&id("ord-1"), &id("seg-1")));
+        assert!(!books.landing_known(&id("ord-1"), &id("seg-2")));
+    }
+
+    /// The reserve's refusal as the mover knows it: its own four classes, and every other class is `NotNow`.
+    // verifies: REQ-ORD-40
+    #[test]
+    fn a_refusal_is_the_movers_class_and_any_other_is_not_now() {
+        use rutent_contracts::provider_role::NoDetail;
+        let none = || NoDetail {};
+        assert_eq!(
+            refusal_class(&StartRefusal::NotHeld(none())),
+            RefusalClass::NotHeld
+        );
+        assert_eq!(
+            refusal_class(&StartRefusal::AnotherAmount(none())),
+            RefusalClass::AnotherAmount
+        );
+        assert_eq!(
+            refusal_class(&StartRefusal::AlreadyStarted(none())),
+            RefusalClass::AlreadyStarted
+        );
+        for other in [
+            StartRefusal::NotNow(none()),
+            StartRefusal::WaitsOnPerson(none()),
+            StartRefusal::Final(none()),
+        ] {
+            assert_eq!(refusal_class(&other), RefusalClass::NotNow, "{other:?}");
+        }
     }
 }
