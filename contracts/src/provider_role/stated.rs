@@ -27,6 +27,9 @@ pub const TERMS_SHAPE: &str = "urn:rutent:provider-role:terms";
 /// The `shape` of a reserve's hold statement.
 pub const HOLD_SHAPE: &str = "urn:rutent:provider-role:hold";
 
+/// The `shape` of a reserve's record of a hand-on's start.
+pub const RESERVE_RECORD_SHAPE: &str = "urn:rutent:provider-role:reserve-record";
+
 /// A provider's terms for one tuple, as it states them (`REQ-QTE-5`, `REQ-QTE-6`): the body of a statement of shape
 /// [`TERMS_SHAPE`]. Schema: `urn:rutent:provider-role:terms#/$defs/terms`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,6 +166,45 @@ pub struct Hold {
 
 impl StatementShape for Hold {
     const SHAPE: &'static str = HOLD_SHAPE;
+}
+
+/// A reserve's own word that it holds value for a stuck order and now starts a linked order's route from it (`REQ-ORD-16`,
+/// `REQ-ORD-40`; 5.0.0): the body of a statement of shape [`RESERVE_RECORD_SHAPE`], made by the reserve asked and signed
+/// with its statements key. It repeats every field of the question it answers and adds the reserve's own reference
+/// for the re-attribution: one reference starts one route. Schema:
+/// `urn:rutent:provider-role:reserve-record#/$defs/record`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReserveRecord {
+    /// The transaction of the question it answers.
+    pub transaction: String,
+    /// The reserve: the record's maker.
+    pub provider: String,
+    /// The node the value rests at.
+    pub node: String,
+    /// The asset.
+    pub asset: String,
+    /// How much, in the asset's unit at the node.
+    pub amount: String,
+    /// The stuck order the value belongs to.
+    pub from_order: String,
+    /// The transaction of the operation that brought the value to the node.
+    pub into: String,
+    /// The linked order the value goes on to.
+    pub to_order: String,
+    /// At a reserve-owned public node, the account's address.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub account: Option<String>,
+    /// The reserve's own reference for the re-attribution; one reference starts one route.
+    pub reference: String,
+}
+
+impl StatementShape for ReserveRecord {
+    const SHAPE: &'static str = RESERVE_RECORD_SHAPE;
 }
 
 /// A decision record as a hold names it: the id and the digest Core's log names it by (core-internal's

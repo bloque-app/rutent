@@ -1,6 +1,10 @@
 # router-api changelog
 
 ## 6.0.0
+- `hand_on_start`, provider-role 5.0.0's request that a reserve start a linked order's route from value it holds
+  (`REQ-ORD-16`; Shape A, lane A3), joins the kinds no module may call for, in the schema's `call_kind` and in
+  `Operation::check` and the calls figure's check, with one invalid fixture, `operation-naming-a-call-for-a-hand-on-start`.
+  Ignorable: no. (DEC-4, DEC-20, REQ-ORD-16)
 - Breaking, forced by module-interface 7.0.0 (`T-031-11`; the contract guard's major rule): its schemas name module-interface's URNs and its Rust module uses `crate::module_interface`, so its shapes changed with module-interface's major (the declaration's required
   `response_cap_bytes`, `sensitive_response_headers` and `state`, the outbound call record's `response` and
   `state_writes`, the refusal reason `response_too_large`). No shape, type or rule of its own changed. `VERSION` is

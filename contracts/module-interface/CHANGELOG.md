@@ -1,6 +1,12 @@
 # module-interface changelog
 
 ## 7.0.0
+- `OperationKind` gains `HandOnStart` (`hand_on_start`), provider-role 5.0.0's request that a reserve start a linked
+  order's route from value it holds for a stuck order (`REQ-ORD-16`; Shape A, lane A3): a module whose `handles` lists
+  it is handed the operator's request and answers with its signed record of the start, moving no value. A new variant of
+  an exhaustive enum, in this unreleased major. A declaration's `calls` may not list it (`DeclaredCallOfAnOperatorsQuestion`),
+  as it may not list `status_query`, `hold` or `inner_segments_query`. One invalid fixture, `declaration-call-of-hand-on-start`.
+  Ignorable: no. (DEC-4, DEC-20, REQ-ORD-16)
 - Breaking (`T-031-11`, binding 0.3.0; the milestone reviewer, 2026-12-06): a module's outside part is handed what a
   destination answered, and keeps state of its own. The declaration gains what bounds both, all required so nothing
   is implied: each destination's `response_cap_bytes` (an integer of at least 1; **no default**, so a destination

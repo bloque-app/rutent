@@ -43,6 +43,9 @@ pub enum Operation {
     /// The operator's question to a private node's publisher's provider: its record of the segments that ran inside the
     /// node (`REQ-ORD-41`; 4.0.0).
     InnerSegmentsQuery(InnerSegmentsQuery),
+    /// The operator's request that the reserve holding a stuck order's value start a linked order's route from it
+    /// (`REQ-ORD-16`; 5.0.0, Shape A). Never a dry run, and it moves no value out of the reserve's books.
+    HandOnStart(HandOnStart),
 }
 
 impl StatementShape for Operation {
@@ -310,4 +313,42 @@ impl InnerSegmentsQuery {
                 .enumerate()
                 .all(|(i, t)| !self.about[..i].contains(t))
     }
+}
+
+/// The operator's request that a reserve start a linked order's route from value it holds for a stuck order
+/// (`hand_on_start`; `REQ-ORD-16`, `REQ-ORD-40`; 5.0.0). Sent as the operator's signed statement through the module
+/// platform, to the reserve whose module's `handles` lists it. The reserve answers with its own signed
+/// [`ReserveRecord`](super::ReserveRecord) of exactly these fields and a reference of its own, or refuses
+/// ([`check_hand_on_start_answer`](super::check_hand_on_start_answer)). Never a dry run, and it moves no value out of
+/// the reserve's books: the first segment of the linked order is a separate operation. Every field comes from Core's own
+/// records, never from the operator's caller.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandOnStart {
+    /// Core's fresh transaction for the question: its answer and the record it carries name it.
+    pub transaction: String,
+    /// The reserve asked, which holds the value.
+    pub provider: String,
+    /// The node the value rests at.
+    pub node: String,
+    /// The asset.
+    pub asset: String,
+    /// How much, in the asset's unit at the node (the origin unit).
+    pub amount: String,
+    /// The stuck order the value belongs to.
+    pub from_order: String,
+    /// The transaction of the operation Core signed for the segment that brought the value to the node.
+    pub into: String,
+    /// The linked order the value goes on to.
+    pub to_order: String,
+    /// The linked order's first segment: the reserve's own tuple from the node.
+    pub first_segment: String,
+    /// At a public node whose holding account is the reserve's own, the registered account's address. Absent
+    /// otherwise.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub account: Option<String>,
 }

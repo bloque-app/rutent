@@ -240,6 +240,10 @@ pub enum OperationKind {
     /// The question of a private node's record: a module whose `handles` lists it answers with its record of the
     /// segments that ran inside the node, moving nothing (`REQ-ORD-41`; provider-role 4.0.0, `T-020-58`).
     InnerSegmentsQuery,
+    /// The request that a reserve start a linked order's route from value it holds for a stuck order: a module whose
+    /// `handles` lists it answers with its signed record of the start, moving no value (`REQ-ORD-16`; provider-role
+    /// 5.0.0, Shape A).
+    HandOnStart,
 }
 
 impl OperationKind {
@@ -258,6 +262,7 @@ impl OperationKind {
             Operation::StatusQuery(_) => Self::StatusQuery,
             Operation::Hold(_) => Self::Hold,
             Operation::InnerSegmentsQuery(_) => Self::InnerSegmentsQuery,
+            Operation::HandOnStart(_) => Self::HandOnStart,
         }
     }
 }
@@ -772,6 +777,7 @@ impl CrossModuleCall {
             Operation::StatusQuery(o) => &o.provider,
             Operation::Hold(o) => &o.provider,
             Operation::InnerSegmentsQuery(o) => &o.provider,
+            Operation::HandOnStart(o) => &o.provider,
         }
     }
 
@@ -790,6 +796,7 @@ impl CrossModuleCall {
             Operation::StatusQuery(o) => Some(&o.transaction),
             Operation::Hold(o) => Some(&o.transaction),
             Operation::InnerSegmentsQuery(o) => Some(&o.transaction),
+            Operation::HandOnStart(o) => Some(&o.transaction),
         }
     }
 }
