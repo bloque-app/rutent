@@ -300,6 +300,27 @@ mod tests {
         assert_eq!(check_age(&only_parachain, made + 1000 * DAY), Ok(()));
     }
 
+    // verifies: DEC-28
+    #[test]
+    fn a_checkpoint_exactly_seven_days_old_is_refused_and_one_second_under_starts() {
+        // Seven days is Kusama's unbonding: a checkpoint that old could be a long-range one, so the gate is strictly
+        // under it, to the second.
+        let pins = parse(PINS).expect("the committed pins parse");
+        let made = pin_of(&pins, "kusama-light.json")
+            .unwrap()
+            .checkpoint_at
+            .expect("a checkpoint");
+        let seven_days = 7 * DAY;
+        assert_eq!(check_age(&pins, made + seven_days - 1), Ok(()));
+        assert!(
+            matches!(
+                check_age(&pins, made + seven_days),
+                Err(PinError::Stale { .. })
+            ),
+            "a checkpoint exactly seven days old must be refused"
+        );
+    }
+
     /// The check CI runs: the committed checkpoint is within the bound on the clock today. It fails on its own once the
     /// pinned checkpoint ages out, and the fix is a reviewed bump of `specs/`.
     // verifies: DEC-28
