@@ -1620,15 +1620,14 @@ fn holdings_and_accepted_routes_of_a_reopened_order_are_rebuilt_from_the_log() {
     );
 }
 
-/// A WALLET hand-on cut short by a crash right after the linked order's `route_chosen` reached the log, which is after
-/// the first order's `handed_on` and before the holding account's record of the start. The reopened Core holds no
+/// A WALLET hand-on cut short by a crash right after the first order's `handed_on` reached the log, before the
+/// linked order's `route_chosen` and the holding account's record of the start. The reopened Core holds no
 /// mover's record of the withdrawal, and the log holds the wallet's own answer to Core's question about the linked
 /// order: the hand-on, asked again, writes the holding account's record of the start (`T-020-46`'s path) and no
 /// `reserve_start`, which rests on a reserve's own `hand_on_start` answer the wallet never gave.
 // verifies: REQ-ORD-43, REQ-ORD-40, INV-5
 #[test]
-fn a_wallet_hand_on_cut_after_the_linked_route_is_started_by_the_holding_record_not_a_reserve_start()
- {
+fn a_wallet_hand_on_cut_after_its_handed_on_is_started_by_the_holding_record_not_a_reserve_start() {
     let names = [CHAIN_IN, RAMP_B, OUT_B];
     let mut stuck = stuck_at_the_public_node();
     let wallet = stuck.wallet.clone();
@@ -1654,13 +1653,14 @@ fn a_wallet_hand_on_cut_after_the_linked_route_is_started_by_the_holding_record_
     else {
         panic!("the move is done: {moved:?}")
     };
-    // The hand-on records the first order's `handed_on` (the first input), then the linked order's `route_chosen` (the
-    // second): the crash falls right after the second, before the start.
+    // The hand-on records the first order's `handed_on` (the first input), then the linked order's `route_chosen`: the
+    // crash falls right after the first. (Once both are in the log the part is handed on, and a hand-on job is
+    // refused as `NotWaiting`: the window where the job can run again is this one.)
     rutent_scenarios::harness::plant(
         &mut stuck.core,
         &rutent_scenarios::harness::Fault::CrashAfterRecord {
             call: "input",
-            nth: 1,
+            nth: 0,
         },
     );
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1684,8 +1684,8 @@ fn a_wallet_hand_on_cut_after_the_linked_route_is_started_by_the_holding_record_
     assert_eq!(inputs_of(&stuck.core, &stuck.order, handed_on), 1);
     assert_eq!(
         inputs_of(&stuck.core, &linked.order, chosen),
-        1,
-        "the linked route_chosen is in the log, and the start is not"
+        0,
+        "the linked route_chosen is not in the log yet"
     );
     let starts_of = |core: &Core| {
         core.verified_whats()
