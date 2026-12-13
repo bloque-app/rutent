@@ -107,10 +107,26 @@ fn join(
     grade: u8,
     nodes: &[&str],
 ) {
+    join_declaring(catalogue, n, (provider, publisher, grade, nodes), &[]);
+}
+
+/// [`join`], the provider's reserve offer declaring each `(node, address, asset)` of `declared` as its holding accounts.
+fn join_declaring(
+    catalogue: &mut Catalogue,
+    n: usize,
+    (provider, publisher, grade, nodes): (&str, &str, u8, &[&str]),
+    declared: &[(&str, &str, &str)],
+) {
     let ad = snapshot_support::reserve(provider, publisher);
     let mut value = serde_json::to_value(&ad).unwrap();
     value["declarations"]["evidence"]["grade"] = grade.into();
     value["private_nodes"] = json!(nodes);
+    if !declared.is_empty() {
+        value["offers"]["reserve"]["declaration"]["holding_accounts"] = declared
+            .iter()
+            .map(|(node, address, asset)| json!({ "node": node, "address": address, "asset": asset }))
+            .collect();
+    }
     let ad = serde_json::from_value(value).unwrap();
     let grant = format!("g-{n}");
     catalogue
@@ -926,6 +942,7 @@ fn moved(network: &str, movement: &str, node: Option<&str>) -> Option<PublicMove
         id: id(movement),
         node: node.map(id),
         read_by: read_by(network),
+        held: None,
     })
 }
 
@@ -4359,4 +4376,313 @@ fn customers_withdrawal_from_an_outside_network_is_asked_without_the_holding_add
         matching.asked().is_some(),
         "asked on the reported transaction alone"
     );
+}
+
+// ---- F-020 Shape A: what a segment into a held public node keeps in the log (section 8.1a.3, F1) ----
+
+/// The held node's account, in canonical form.
+const HELD_ADDRESS: &str = "0x00000000000000000000000000000000000a11ce";
+
+/// The fixture's route with `ledger-in` a public node, its holding account registered by `hold`, and the withdrawal's
+/// movement tied to `destination` on the node's own network, graded by `pieces`: the segment's evidence.
+fn into_a_held_node(
+    hold: impl Fn(&mut Catalogue),
+    destination: &str,
+    pieces: Value,
+) -> Vec<(
+    String,
+    String,
+    EvidenceGrade,
+    String,
+    Option<PublicMovement>,
+)> {
+    into_a_node_declared(
+        hold,
+        &[("ledger-in", HELD_ADDRESS, "COP")],
+        destination,
+        pieces,
+    )
+}
+
+/// [`into_a_held_node`], the reserve `reserve-wallet` declaring `declared` as its holding accounts.
+fn into_a_node_declared(
+    hold: impl Fn(&mut Catalogue),
+    declared: &[(&str, &str, &str)],
+    destination: &str,
+    pieces: Value,
+) -> Vec<(
+    String,
+    String,
+    EvidenceGrade,
+    String,
+    Option<PublicMovement>,
+)> {
+    let route = route(None);
+    let mut catalogue = Catalogue::new();
+    catalogue.set_context(
+        snapshot_support::deployment(),
+        rutent_contracts::provider_role::VERSION,
+    );
+    catalogue.add_public_node("polygon").unwrap();
+    join_declaring(
+        &mut catalogue,
+        0,
+        ("reserve-bank-co", "bank-co", 1, &[]),
+        &[],
+    );
+    join_declaring(
+        &mut catalogue,
+        1,
+        ("exchange-a", "exchange-co", 3, &[]),
+        &[],
+    );
+    join_declaring(
+        &mut catalogue,
+        2,
+        ("reserve-wallet", "wallet-co", 1, &[]),
+        declared,
+    );
+    catalogue.add_public_node("ledger-in").unwrap();
+    hold(&mut catalogue);
+    let mut nets = Networks::default();
+    nets.moved("co-ach", "tx-w", "ach-77", "bank-side", "COP", W.0);
+    nets.moved("ledger-in", "tx-w", "in-77", destination, "COP", W.1);
+    let books = Kept::default();
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("polygon", "acct-9", ("USDC", 6), D.1),
+        &log,
+    );
+    let mut closing = Closing::new();
+    let bytes = withdrawal("tx-w", pieces);
+    named(
+        &settles(part.grade(
+            &mut grading(&catalogue, &nets, &books, &mut closing),
+            0,
+            "reserve-bank-co",
+            "tx-w",
+            &bytes,
+            W.1,
+        ))
+        .1,
+    )
+}
+
+fn operator_held(catalogue: &mut Catalogue) {
+    catalogue.publish_operator_module("wallet-module").unwrap();
+    catalogue
+        .register_public_holding("ledger-in", "wallet-module", HELD_ADDRESS)
+        .unwrap();
+}
+
+fn reserve_held(catalogue: &mut Catalogue) {
+    catalogue
+        .register_reserve_holding("ledger-in", "reserve-wallet", HELD_ADDRESS, "COP")
+        .unwrap();
+}
+
+fn held_of(
+    entries: &[(
+        String,
+        String,
+        EvidenceGrade,
+        String,
+        Option<PublicMovement>,
+    )],
+) -> Option<rutent_contracts::core_internal::HeldAt> {
+    entries
+        .iter()
+        .filter_map(|(_, _, _, _, movement)| movement.as_ref())
+        .find_map(|m| m.held.as_deref().cloned())
+}
+
+fn on_the_record() -> Value {
+    json!([piece(1, "in-77", "ledger-in")])
+}
+
+/// Core compares the tied movement's own destination with the registered address, and keeps the holder where they are
+/// equal: an operator's module, or a reserve and its publisher (`REQ-CAT-23`, `REQ-ORD-33`).
+// verifies: REQ-CAT-23, REQ-ORD-33
+#[test]
+fn a_segment_into_a_held_node_keeps_the_holder_where_the_movements_own_destination_is_the_registered_address()
+ {
+    use rutent_contracts::core_internal::{HeldAt, Holder, RegisterText};
+    let held = held_of(&into_a_held_node(
+        operator_held,
+        HELD_ADDRESS,
+        on_the_record(),
+    ));
+    assert_eq!(
+        held,
+        Some(HeldAt {
+            node: id("ledger-in"),
+            address: RegisterText::new(HELD_ADDRESS).unwrap(),
+            holder: Holder::Operator {
+                reference: RegisterText::new("wallet-module").unwrap()
+            },
+        })
+    );
+    let held = held_of(&into_a_held_node(
+        reserve_held,
+        HELD_ADDRESS,
+        on_the_record(),
+    ));
+    assert_eq!(
+        held,
+        Some(HeldAt {
+            node: id("ledger-in"),
+            address: RegisterText::new(HELD_ADDRESS).unwrap(),
+            holder: Holder::Reserve {
+                owner: id("reserve-wallet"),
+                publisher: id("wallet-co")
+            },
+        })
+    );
+}
+
+/// R2-1: the reader's echo of the question's `to` is never compared. Here the reader answers a movement whose own
+/// destination is another address, and nothing is kept; nor where the evidence is no public record.
+// verifies: REQ-CAT-23, REQ-ORD-33
+#[test]
+fn a_movement_to_another_address_or_a_statement_keeps_no_holder() {
+    let elsewhere = "0x00000000000000000000000000000000000b0b00";
+    assert_eq!(
+        held_of(&into_a_held_node(reserve_held, elsewhere, on_the_record())),
+        None,
+        "a movement tied to another address"
+    );
+    assert_eq!(
+        held_of(&into_a_held_node(
+            reserve_held,
+            HELD_ADDRESS,
+            json!([piece(3, "book-w", "reserve-bank-co")])
+        )),
+        None,
+        "the provider's statement alone"
+    );
+}
+
+/// A node held by neither list keeps nothing: the held is written only where a registered account is compared (C1).
+// verifies: REQ-CAT-23
+#[test]
+fn a_segment_into_a_node_with_no_holding_account_keeps_no_holder() {
+    assert_eq!(
+        held_of(&into_a_held_node(|_| {}, HELD_ADDRESS, on_the_record())),
+        None
+    );
+}
+
+/// B1: the reviewer's scenario at closing. A node moved into the reserve register at an address its owner never
+/// declares (or declares for another node) is not a holding in force: the segment into it keeps no holder, so no
+/// `Reserve` is ever written for value the reserve doesn't have.
+// verifies: REQ-CAT-23, REQ-CAT-6
+#[test]
+fn a_reserve_entry_its_owner_does_not_declare_keeps_no_holder() {
+    for declared in [
+        &[][..],
+        &[("elsewhere", HELD_ADDRESS, "COP")][..],
+        &[(
+            "ledger-in",
+            "0x00000000000000000000000000000000000b0b00",
+            "COP",
+        )][..],
+        &[("ledger-in", HELD_ADDRESS, "EURC")][..],
+    ] {
+        assert_eq!(
+            held_of(&into_a_node_declared(
+                reserve_held,
+                declared,
+                HELD_ADDRESS,
+                on_the_record()
+            )),
+            None,
+            "{declared:?}"
+        );
+    }
+    // Declared exactly, it keeps the reserve as holder.
+    assert!(
+        held_of(&into_a_node_declared(
+            reserve_held,
+            &[("ledger-in", HELD_ADDRESS, "COP")],
+            HELD_ADDRESS,
+            on_the_record()
+        ))
+        .is_some()
+    );
+}
+
+/// One movement into the node, claimed by two orders' withdrawals: it backs the first alone (one movement evidences
+/// one segment), so the second is graded on its provider's word and keeps no holder, however the destination reads
+/// (`REQ-ORD-38`, `REQ-CAT-23`). The first keeps the reserve as holder.
+// verifies: REQ-CAT-23, REQ-ORD-38
+#[test]
+fn a_movement_another_order_took_backs_no_holder_for_the_second() {
+    let route = route(None);
+    let mut catalogue = Catalogue::new();
+    catalogue.set_context(
+        snapshot_support::deployment(),
+        rutent_contracts::provider_role::VERSION,
+    );
+    catalogue.add_public_node("polygon").unwrap();
+    join_declaring(
+        &mut catalogue,
+        0,
+        ("reserve-bank-co", "bank-co", 1, &[]),
+        &[],
+    );
+    join_declaring(
+        &mut catalogue,
+        1,
+        ("exchange-a", "exchange-co", 3, &[]),
+        &[],
+    );
+    join_declaring(
+        &mut catalogue,
+        2,
+        ("reserve-wallet", "wallet-co", 1, &[]),
+        &[("ledger-in", HELD_ADDRESS, "COP")],
+    );
+    catalogue.add_public_node("ledger-in").unwrap();
+    reserve_held(&mut catalogue);
+    let mut nets = Networks::default();
+    for tx in ["tx-w1", "tx-w2"] {
+        nets.moved("co-ach", tx, "ach-77", "bank-side", "COP", W.0);
+        nets.moved("ledger-in", tx, "in-77", HELD_ADDRESS, "COP", W.1);
+    }
+    let books = Kept::default();
+    let log = Log::default();
+    let mut closing = Closing::new();
+    let held: Vec<_> = [("ord-1", "tx-w1"), ("ord-2", "tx-w2")]
+        .into_iter()
+        .map(|(order, tx)| {
+            let part = Part::new(
+                order,
+                &route,
+                end("polygon", "acct-9", ("USDC", 6), D.1),
+                &log,
+            );
+            let bytes = withdrawal(tx, on_the_record());
+            held_of(&named(
+                &settles(part.grade(
+                    &mut grading(&catalogue, &nets, &books, &mut closing),
+                    0,
+                    "reserve-bank-co",
+                    tx,
+                    &bytes,
+                    W.1,
+                ))
+                .1,
+            ))
+        })
+        .collect();
+    assert!(
+        matches!(
+            held[0].as_ref().map(|h| &h.holder),
+            Some(rutent_contracts::core_internal::Holder::Reserve { .. })
+        ),
+        "{held:?}"
+    );
+    assert_eq!(held[1], None, "the second order's segment keeps no holder");
 }

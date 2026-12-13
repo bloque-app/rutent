@@ -574,6 +574,16 @@ pub fn reopen_segments_reading(
     records: Vec<DecisionRecord>,
 ) {
     let history = handing::recorded_with_receipts(core);
+    reopen_segments_over(core, catalogue, records, &history);
+}
+
+/// [`reopen_segments_reading`], over `history` as the log it reads back.
+pub fn reopen_segments_over(
+    core: &mut Core,
+    catalogue: &Catalogue,
+    records: Vec<DecisionRecord>,
+    history: &[(Receipt, Entry)],
+) {
     let mut reading = Reopened {
         records,
         store: &core.store,
@@ -582,7 +592,7 @@ pub fn reopen_segments_reading(
     core.segments = Segments::reopened(
         &*core.clock,
         catalogue,
-        &history,
+        history,
         &mut reading,
         &mut exposures,
     );
@@ -2677,6 +2687,7 @@ impl Grading for Recorded {
                 )
                 .expect("a version"),
             },
+            held: None,
         };
         Graded::Settles {
             cites: settled.evidence.clone(),

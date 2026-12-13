@@ -802,6 +802,25 @@ pub struct HoldingAccount {
     pub decimals: u8,
 }
 
+/// One public node's holding account that a reserve provider owns (`REQ-CAT-23`, F-020 Shape A): the reserve whose own
+/// account it is, its address on the node's network, its asset and the asset's decimals. It is the operator's reviewed
+/// word, and a list of its own: no wallet module is lent for it, and only the reserve's own tuples move value out of it.
+/// The reserve's accepted advertisement has to declare the same `(node, address, asset)`, which it never creates.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReserveHoldingAccount {
+    /// The node.
+    pub node: String,
+    /// The reserve provider that owns the account.
+    pub reserve: String,
+    /// The account's address on the node's network, in its canonical form.
+    pub address: String,
+    /// The asset it holds.
+    pub asset: String,
+    /// The asset's decimals.
+    pub decimals: u8,
+}
+
 /// One private node's account, as its publisher gave the operator the way to it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -832,6 +851,10 @@ pub struct Registers {
     pub accounts: BTreeMap<String, String>,
     /// The register of holding accounts at public nodes.
     pub holding_accounts: Vec<HoldingAccount>,
+    /// The register of holding accounts at public nodes that a reserve owns, apart from the list above: nothing that
+    /// reads that list ever sees these. Absent, none.
+    #[serde(default)]
+    pub reserve_holding_accounts: Vec<ReserveHoldingAccount>,
     /// The register's private nodes' accounts.
     pub publisher_accounts: Vec<PublisherAccount>,
 }

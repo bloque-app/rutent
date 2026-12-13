@@ -665,6 +665,7 @@ impl Reserve {
                         can_require_user_initiated_withdrawal: true,
                         starts_routes_on_automatic_deposits: automatic_deposits,
                         answers_hold_requests: None,
+                        holding_accounts: None,
                         maker: identity.provider.clone(),
                         declared_in_version: "0.1.0".to_owned(),
                     },

@@ -63,8 +63,8 @@ pub mod run;
 
 pub use jobs::{
     Actors, Jobs, MoverLent, NotConfirmed, Placed, Ports, PublicAccount, PublisherAccount,
-    RecalculationsLent, ReversalDesk, ReversalPlatform, ReversalsLent, Started, StuckLent,
-    StuckPolicy, confirm_reported_failure,
+    RecalculationsLent, ReserveAccount, ReversalDesk, ReversalPlatform, ReversalsLent, Started,
+    StuckLent, StuckPolicy, confirm_reported_failure,
 };
 pub use run::{HandedOnRan, PartRan, ReversalRan, Runs, resume};
 

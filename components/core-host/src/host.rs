@@ -340,6 +340,9 @@ pub struct CoreHost {
     metrics_failing: bool,
     /// Each listed advertisement the platform's world refused, by its maker, with why (`T-030-16`, part 4a).
     pub(crate) advertisements_refused: Vec<(String, String)>,
+    /// The reserve-owned register entries the catalogue refused as their owner's advertisement was listed, each by its
+    /// node with why: left out, so its node isn't routable, and told to the operator (L1).
+    pub(crate) reserve_refused: Rc<RefCell<Vec<(String, String)>>>,
 }
 
 impl CoreHost {
@@ -644,6 +647,7 @@ impl CoreHost {
             .map_err(|e| StartRefused::Releases(e.to_string()))?,
             releases_held: Vec::new(),
             advertisements_refused: Vec::new(),
+            reserve_refused: Rc::new(RefCell::new(Vec::new())),
             feed_stalled: None,
             checkpoints_pending: 0,
             checkpoints_unpublished_since: None,
@@ -895,8 +899,11 @@ impl CoreHost {
         // handed to the platform's world once the reopening is done (gap B).
         let mut listed_ads: Vec<Vec<u8>> = Vec::new();
         let private_registers = Rc::clone(&self.deployed.registers);
+        let reserve_refused = Rc::clone(&self.reserve_refused);
         let mut joined = |catalogue: &mut Catalogue, bytes: &[u8]| {
-            crate::grants::hold_private_nodes(catalogue, &private_registers.borrow(), bytes);
+            let refused =
+                crate::grants::hold_private_nodes(catalogue, &private_registers.borrow(), bytes);
+            reserve_refused.borrow_mut().extend(refused);
             listed_ads.push(bytes.to_vec());
         };
         let registers = Rc::clone(&self.deployed.registers);
@@ -913,6 +920,11 @@ impl CoreHost {
                 // each held once, so the catalogue refuses none of them for its address.
                 let _ =
                     catalogue.register_public_holding(node, &account.provider, &account.address);
+            }
+            // A reserve's own account is a public node of its own too; the account itself is registered as its owner's
+            // advertisement is listed ([`crate::grants::hold_private_nodes`]), never a wallet's.
+            for node in registers.reserve_holding_accounts.keys() {
+                let _ = catalogue.add_public_node(node);
             }
             for account in registers.publisher_accounts.values() {
                 let _ = catalogue.register_private_holding(

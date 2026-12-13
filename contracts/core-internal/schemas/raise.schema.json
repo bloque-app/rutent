@@ -53,7 +53,8 @@
             "holding_not_read",
             "reader_not_started",
             "reader_started",
-            "ambiguous_movement"
+            "ambiguous_movement",
+            "reserve_holding"
           ]
         }
       },
@@ -236,6 +237,21 @@
           },
           "then": {
             "$ref": "#/$defs/difference_ambiguous_movement"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "reserve_holding"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/difference_reserve_holding"
           }
         }
       ]
@@ -438,7 +454,8 @@
           "description": "Whose word the balance was.",
           "enum": [
             "checked",
-            "publisher"
+            "publisher",
+            "reserve"
           ]
         }
       }
@@ -464,7 +481,8 @@
           "description": "Whose word the balance was.",
           "enum": [
             "checked",
-            "publisher"
+            "publisher",
+            "reserve"
           ]
         },
         "asset": {
@@ -576,6 +594,38 @@
         "candidates": {
           "description": "The candidates, as the reader named them.",
           "$ref": "urn:rutent:reader:answer#/$defs/ambiguous"
+        }
+      }
+    },
+    "difference_reserve_holding": {
+      "description": "A public node whose holding account a reserve owns, where Core refused to let value move out of it, or found its records apart (REQ-CAT-23, F-020 Shape A): the node's kept holder (what the into-segment's closing kept) is missing, or is not the live register's entry, or a segment out of the node is another provider's. It moves nothing (ADR-0009). It cites the entry that shows it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "order",
+        "node",
+        "why"
+      ],
+      "properties": {
+        "kind": {
+          "const": "reserve_holding"
+        },
+        "order": {
+          "description": "The order whose value rests at the node.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "node": {
+          "description": "The public node.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "why": {
+          "description": "What Core found: no kept holder where the node's live entry is a reserve's (`held_not_kept`); a kept holder that is not the live entry, or a live entry that is not the kept holder (`kept_not_live`); a segment out of a reserve-owned node by a provider that is not its owner (`out_by_another`).",
+          "enum": [
+            "held_not_kept",
+            "kept_not_live",
+            "out_by_another"
+          ]
         }
       }
     },

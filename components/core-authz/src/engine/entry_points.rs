@@ -365,6 +365,11 @@ pub(super) const CARRIES_OUT_NOTHING: &[(&str, &str, &str)] = &[
         "a holding account's register",
     ),
     (
+        "register_reserve_holding",
+        "prov/src/catalogue/mod.rs",
+        "a holding account's register: the operator's reviewed list of reserve-owned accounts, loaded at start and as its owner's advertisement is listed, never written by a call",
+    ),
+    (
         "set_evidence_floor",
         "prov/src/catalogue/mod.rs",
         "a tuple's evidence floor, not a REQ-AUZ-6 permission",

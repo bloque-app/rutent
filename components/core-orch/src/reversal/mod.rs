@@ -110,7 +110,7 @@ use rutent_contracts::state_machine::{
     self as stm, Observed, OperationKind, OrderState, RecordedInput, SegmentState, Source,
     SourceKind, Standing, StateMachine, Subject,
 };
-use rutent_prov::catalogue::{Catalogue, Observation, OwedError};
+use rutent_prov::catalogue::{Catalogue, HoldingSource, Observation, OwedError};
 use rutent_stm::Stm;
 
 use crate::intake::Actors;
@@ -1532,7 +1532,7 @@ impl Reversals {
                 let address = target
                     .node
                     .as_deref()
-                    .and_then(|node| parts.catalogue.nodes().holding(node))
+                    .and_then(|node| parts.catalogue.holding_in_force(node))
                     .and_then(|account| account.address.as_deref())
                     .and_then(Id::new);
                 let returned =
@@ -2826,13 +2826,26 @@ fn later_confirmer(
     failed: &Id,
 ) -> Option<Id> {
     let node = inner_node(segment)?;
-    catalogue.nodes().holding(&node)?;
+    let account = catalogue.holding_in_force(&node)?;
     let delivered = part
         .segments
         .iter()
         .find(|s| s.segment_id != segment.segment_id && s.to == segment.from)
-        .and_then(|s| Id::new(s.provider.as_str()))?;
-    (delivered != *failed).then_some(delivered)
+        .and_then(|s| Id::new(s.provider.as_str()));
+    confirmer_under(&account.source, delivered, failed)
+}
+
+/// Who confirms a reversal back into a node whose holding account is of `source`, `delivered` being the provider of the
+/// segment that delivered the value there and `failed` the one that failed. Under an operator's or a publisher's account,
+/// the deliverer, unless it is the one that failed. Under a reserve's own account, never the deliverer: the owner, unless
+/// it is the one that failed, and nobody otherwise, so the reversal stays owed and held (F9, `INV-2`).
+fn confirmer_under(source: &HoldingSource, delivered: Option<Id>, failed: &Id) -> Option<Id> {
+    match source {
+        HoldingSource::Reserve { owner, .. } => {
+            Id::new(owner.as_str()).filter(|owner| owner != failed)
+        }
+        _ => delivered.filter(|delivered| delivered != failed),
+    }
 }
 
 /// The body of a statement in its envelope, which is what it says: the envelope's time and signature aside.
@@ -3058,6 +3071,7 @@ fn public_movement(returned: &Returned) -> Option<PublicMovement> {
         id: Id::new(returned.moved.id.as_str())?,
         node: None,
         read_by: returned.moved.read_by.clone(),
+        held: None,
     })
 }
 
@@ -3252,9 +3266,55 @@ fn key(order: &Id, segment: &Id) -> (String, String) {
 mod tests {
     use rutent_contracts::state_machine::{Segment, SegmentPlan, SegmentState};
 
-    use super::{held_to_its_question, starts_where_withdrawn};
+    use super::{confirmer_under, held_to_its_question, starts_where_withdrawn};
     use rutent_contracts::router_api::Id;
+    use rutent_prov::catalogue::HoldingSource;
     use serde_json::json;
+
+    fn reserve_source(owner: &str) -> HoldingSource {
+        HoldingSource::Reserve {
+            owner: owner.into(),
+            publisher: "acme".into(),
+            asset: "USDC".into(),
+        }
+    }
+
+    /// F9: a reversal back into a node a reserve owns is never confirmed by the provider that delivered the value there
+    /// (the ramp, say), and only the owner confirms it, when it isn't the provider that failed. At any other kind of node
+    /// the deliverer confirms as before (`REQ-ORD-3`, `DEC-24`, `INV-2`).
+    // verifies: REQ-ORD-3, REQ-CAT-23
+    #[test]
+    fn a_reversal_into_a_reserve_owned_node_is_confirmed_by_its_owner_and_never_by_the_deliverer() {
+        let id = |text: &str| Id::new(text).unwrap();
+        let (ramp, owner, failed_other) = (id("ramp"), id("owner"), id("someone"));
+        // The deliverer is the ramp: not it, the owner; and none where the owner is the failed provider.
+        assert_eq!(
+            confirmer_under(&reserve_source("owner"), Some(ramp.clone()), &failed_other),
+            Some(owner.clone())
+        );
+        assert_eq!(
+            confirmer_under(&reserve_source("owner"), Some(ramp.clone()), &owner),
+            None
+        );
+        // No deliverer at all changes nothing for a reserve's node: the owner still answers.
+        assert_eq!(
+            confirmer_under(&reserve_source("owner"), None, &failed_other),
+            Some(owner)
+        );
+        // Another kind of holding account: the deliverer, unless it is the failed one, as before.
+        assert_eq!(
+            confirmer_under(&HoldingSource::Operator, Some(ramp.clone()), &failed_other),
+            Some(ramp.clone())
+        );
+        assert_eq!(
+            confirmer_under(&HoldingSource::Operator, Some(ramp.clone()), &ramp),
+            None
+        );
+        assert_eq!(
+            confirmer_under(&HoldingSource::Operator, None, &failed_other),
+            None
+        );
+    }
 
     fn envelope(statement: serde_json::Value) -> serde_json::Value {
         let key = "A".repeat(43);

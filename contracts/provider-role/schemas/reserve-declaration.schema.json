@@ -24,6 +24,34 @@
       "description": "Whether the reserve answers the operator's hold requests (`hold`), holding a chosen quote for a new route before it starts (REQ-QTE-15, provider-role 4.0.0). Absent, it answers none, and the operator asks it for none.",
       "type": "boolean"
     },
+    "holding_accounts": {
+      "description": "The accounts the reserve declares as its own, each the holding account of one public node (provider-role 5.0.0). The operator's own register is matched against it and never created from it. Absent, the reserve declares none. A change is a new declaration (REQ-CAT-6).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "node",
+          "address",
+          "asset"
+        ],
+        "properties": {
+          "node": {
+            "description": "The public node the account is the holding account of.",
+            "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+          },
+          "address": {
+            "description": "The account's address, in the spelling its network uses.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "asset": {
+            "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+          }
+        }
+      }
+    },
     "maker": {
       "description": "The party the declaration is attributable to: the maker of the advertisement statement it sits in, which the Rust validation checks.",
       "$ref": "urn:rutent:provider-role:common#/$defs/identifier"

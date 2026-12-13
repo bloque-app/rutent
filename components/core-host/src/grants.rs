@@ -145,13 +145,18 @@ pub fn platform_terms(
 /// register's accounts are set as each advertisement is listed, live or reopened, never at start alone: before this, no
 /// tuple on a private node entered a snapshot on the core host (it was left out for want of a holding account). An
 /// account the catalogue refuses, another publisher's node among them, is left unregistered: its tuples stay out.
+///
+/// A reserve-owned entry the catalogue refuses (its address held already, its node not public, its owner not a provider)
+/// is left out, which fails closed, and is returned with the reason for the operator to read
+/// ([`CoreHost::reserve_registrations_refused`]).
 pub(crate) fn hold_private_nodes(
     catalogue: &mut rutent_prov::catalogue::Catalogue,
     registers: &crate::policy::Registers,
     bytes: &[u8],
-) {
+) -> Vec<(String, String)> {
+    let mut refused = Vec::new();
     let Ok(ad) = serde_json::from_slice::<Statement<Advertisement>>(bytes) else {
-        return;
+        return refused;
     };
     for node in &ad.statement.private_nodes {
         if let Some(account) = registers.publisher_accounts.get(node) {
@@ -162,6 +167,22 @@ pub(crate) fn hold_private_nodes(
             );
         }
     }
+    // The reserve-owned entries the register names for this provider, once it has joined (the catalogue refuses an
+    // owner that isn't a provider). Each is the operator's alone; the advertisement only has to declare it, and the
+    // snapshot leaves the entry out where it doesn't (`REQ-CAT-6`, `REQ-CAT-23`).
+    for account in registers.reserve_holding_accounts.values() {
+        if account.reserve == ad.statement.provider
+            && let Err(why) = catalogue.register_reserve_holding(
+                &account.node,
+                &account.reserve,
+                &account.address,
+                &account.asset,
+            )
+        {
+            refused.push((account.node.clone(), format!("{why:?}")));
+        }
+    }
+    refused
 }
 
 impl CoreHost {
@@ -178,6 +199,13 @@ impl CoreHost {
             self.advertisements_refused.push((maker, why.clone()));
             why
         })
+    }
+
+    /// Each reserve-owned register entry the catalogue refused as its owner's advertisement was listed, by its node, with
+    /// why. The node isn't routable for want of the entry, so this is how the operator learns it (L1).
+    #[must_use]
+    pub fn reserve_registrations_refused(&self) -> Vec<(String, String)> {
+        self.reserve_refused.borrow().clone()
     }
 
     /// Each listed advertisement the platform's world refused, by its maker, with why.
@@ -383,9 +411,11 @@ impl CoreHost {
         // The advertisement listed: the register's accounts at its private nodes set, and the advertisement handed to
         // the platform's world once Core is done with it (gap B).
         let registers = std::rc::Rc::clone(&self.deployed.registers);
+        let reserve_refused = std::rc::Rc::clone(&self.reserve_refused);
         let mut listed: Option<Vec<u8>> = None;
         let mut joined = |catalogue: &mut rutent_prov::catalogue::Catalogue, bytes: &[u8]| {
-            hold_private_nodes(catalogue, &registers.borrow(), bytes);
+            let refused = hold_private_nodes(catalogue, &registers.borrow(), bytes);
+            reserve_refused.borrow_mut().extend(refused);
             listed = Some(bytes.to_vec());
         };
         let advertised = advertise(

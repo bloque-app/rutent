@@ -377,6 +377,23 @@ impl Catalogue {
         self.nodes.hold_public(node, reference, address, operators)
     }
 
+    /// Registers a public node's holding account as `owner`'s own, a reserve provider's account at `address` on the
+    /// node's network (`REQ-CAT-23`, F-020 Shape A). Only the operator's reviewed register calls this. No module is
+    /// published for it, so no wallet is ever lent over it, and only the owner's tuples start at the node
+    /// ([`LeftOutReason::NotTheHoldersTuple`]). An owner that isn't a provider of this catalogue, a node off the public
+    /// list, no address and an address another account holds are refused.
+    pub fn register_reserve_holding(
+        &mut self,
+        node: &str,
+        owner: &str,
+        address: &str,
+        asset: &str,
+    ) -> Result<(), NodeError> {
+        let publisher = self.publishers.publisher_of_provider(owner);
+        self.nodes
+            .hold_reserve(node, owner, publisher, address, asset)
+    }
+
     /// Records the way a private node's publisher gave the operator to its holding account (`REQ-CAT-23`).
     pub fn register_private_holding(
         &mut self,
@@ -387,6 +404,25 @@ impl Catalogue {
         let recorded = self.publishers.publisher_of_node(node);
         self.nodes
             .hold_private(node, recorded, publisher, interface)
+    }
+
+    /// The holding account of `node` as it stands in force: an operator's or a publisher's as registered, and a
+    /// reserve-owned one only while its owner's accepted advertisement declares its exact `(node, address, asset)` and no
+    /// other provider's declares its address (`REQ-CAT-6`, F7). The register's raw entry stays whatever the owner
+    /// declares (`nodes().holding`); whoever acts on the account (Core's closing, its gate, its reversals) reads it
+    /// through this, so a dropped, reassigned or contested declaration never leaves a reserve as holder of value it
+    /// doesn't have.
+    #[must_use]
+    pub fn holding_in_force(&self, node: &str) -> Option<&HoldingAccount> {
+        let account = self.nodes.holding(node)?;
+        if let HoldingSource::Reserve { owner, asset, .. } = &account.source
+            && self
+                .check_reserve_entry(node, owner, asset, account.address.as_deref())
+                .is_err()
+        {
+            return None;
+        }
+        Some(account)
     }
 
     /// The public nodes and every node's holding account.

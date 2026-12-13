@@ -1069,6 +1069,14 @@ impl Delivering<'_> {
             &route.plan,
         )
         .ok()?;
+        // A node the into-segment's closing kept as a reserve's lends no wallet, whatever the register names there now:
+        // the value leaves only by its owner's own tuples (F2).
+        if parts
+            .segments
+            .holds_kept_reserve(carrying.order.as_str(), node)
+        {
+            return None;
+        }
         // The holder is the node's registered holding account, and no other provider: the decision names it, the
         // route's first provider runs the first move, and the account's own record proves the start (`REQ-ORD-40`).
         if hand.withdrawals.holder(node).as_deref() != Some(by.as_str()) {

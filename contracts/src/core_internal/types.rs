@@ -1,6 +1,6 @@
 //! The shapes that cross between Core's parts, each mirroring its schema under `contracts/core-internal/schemas/`.
 
-use alloc::{borrow::ToOwned, collections::BTreeMap, string::String, vec::Vec};
+use alloc::{borrow::ToOwned, boxed::Box, collections::BTreeMap, string::String, vec::Vec};
 use core::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -88,6 +88,14 @@ checked_text!(
     StateKey,
     |t| !t.is_empty() && t.chars().count() <= 256,
     "a state key is 1 to 256 characters"
+);
+
+checked_text!(
+    /// A holding account's address, or its register entry's reference, as a movement's `held` keeps them: not empty.
+    /// Schema: `urn:rutent:core-internal:verified-entry#/$defs/held_at`.
+    RegisterText,
+    |t| !t.is_empty() && t.chars().count() <= 256,
+    "a held node's address and an operator holder's reference are 1 to 256 characters"
 );
 
 checked_text!(
@@ -1882,6 +1890,9 @@ pub enum Word {
     Checked,
     /// The node's publisher's word, at a private node.
     Publisher,
+    /// The reserve's own word, at the account it owns at a public node: its books hold others' value too, so a balance
+    /// that covers what is held is met, however much more it is, and one short of it is raised short.
+    Reserve,
 }
 
 /// The value one order holds in a holding account. Schema: `urn:rutent:core-internal:holding-reading#/$defs/held`.
@@ -2437,6 +2448,17 @@ pub enum Difference {
         /// The candidates, as the reader named them: at most the reader contract's number, and whether there were more.
         candidates: crate::reader::Ambiguous,
     },
+    /// A public node whose holding account a reserve owns, where Core refused to let value move out of it or found its
+    /// records apart (`REQ-CAT-23`, F-020 Shape A): the kept holder is missing, or isn't the live entry, or a segment out
+    /// of the node is another provider's. It moves nothing (ADR-0009). It cites the entry that shows it.
+    ReserveHolding {
+        /// The order whose value rests at the node.
+        order: Id,
+        /// The public node.
+        node: Id,
+        /// What Core found.
+        why: ReserveHolding,
+    },
     /// A listed public network whose reader passed Core's start-up check again after it hadn't (`T-030-17b`; `REQ-CAT-22`,
     /// `DEC-28`): the network is on the catalogue's public list again and customers can reach it. Core writes it, citing
     /// the listing its reader passed against, **before** the network is served again, so a network relisted is never
@@ -2455,6 +2477,18 @@ pub enum Difference {
         /// The p99 now, in seconds.
         now_seconds: SafeInteger,
     },
+}
+
+/// What Core found at a reserve-owned public node. Schema: `urn:rutent:core-internal:raise#/$defs/difference_reserve_holding`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReserveHolding {
+    /// The node's live entry is a reserve's and the segment that settled into it kept no holder: nothing moves out.
+    HeldNotKept,
+    /// The kept holder isn't the live entry, or the live entry isn't the kept holder: nothing moves out.
+    KeptNotLive,
+    /// A segment out of the node by a provider that isn't its owner.
+    OutByAnother,
 }
 
 /// Why a segment's pair of reports was never built. Schema: `urn:rutent:core-internal:raise#/$defs/pair_not_built`.
@@ -2800,6 +2834,49 @@ pub struct PublicMovement {
     /// reader service, at which version, stood behind each public record. Required: a public movement that names no
     /// reader doesn't read as one.
     pub read_by: MovementReader,
+    /// Where the segment's value was held, written only where Core itself compared the tied movement's own
+    /// destination with the registered holding account of the inner node the segment went into (`REQ-CAT-23`,
+    /// `REQ-ORD-33`). Absent where it made no such comparison: no movement tied, one shared with another segment, a
+    /// statement-grade record, or a destination that was another address. Boxed, so the log's entry stays small.
+    #[serde(
+        default,
+        deserialize_with = "some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub held: Option<Box<HeldAt>>,
+}
+
+/// What an into-segment paid, as Core compared it: the node, the registered address and the holder then (`REQ-CAT-23`).
+/// Schema: `urn:rutent:core-internal:verified-entry#/$defs/held_at`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldAt {
+    /// The inner node the segment went into: its plan's `to`.
+    pub node: Id,
+    /// The registered holding account's address, in canonical form, that Core compared the tied movement's
+    /// destination with. Never empty.
+    pub address: RegisterText,
+    /// Who held the account then.
+    pub holder: Holder,
+}
+
+/// Who held a public node's holding account when a segment settled into it (`REQ-CAT-23`). Schema:
+/// `urn:rutent:core-internal:verified-entry#/$defs/holder`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Holder {
+    /// The operator's own register entry, by its reference.
+    Operator {
+        /// The register entry's reference. Never empty.
+        reference: RegisterText,
+    },
+    /// A reserve provider that owns the account.
+    Reserve {
+        /// The reserve provider that owns it.
+        owner: Id,
+        /// The owner's publisher.
+        publisher: Id,
+    },
 }
 
 /// The reader service that read a public movement, as its network's listing names it: the reader, by its name on its

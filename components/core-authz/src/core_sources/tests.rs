@@ -61,6 +61,7 @@ impl AcceptedAdvertisements for Store {
                             maker: "bank-co".to_owned(),
                             declared_in_version: "1.0.0".to_owned(),
                             answers_hold_requests: None,
+                            holding_accounts: None,
                         }),
                     }),
                 )

@@ -95,6 +95,7 @@ mod ports;
 mod records;
 mod reopen;
 mod repeats;
+mod reserve;
 #[cfg(test)]
 mod returned;
 pub mod roll_back;
@@ -941,6 +942,18 @@ pub struct Segments {
     /// The routes each order ran: the record that chose its first route and each route recalculated since, in the order
     /// the log took them, rebuilt with the order's state by a Core that reopens (`T-020-47`).
     routes_ran: BTreeMap<String, (Id, Vec<Recalculated>)>,
+    /// What the log kept as the holder of a public node an order's value was paid into, by order, segment and node (F1, M1): rebuilt
+    /// from the log's evidence by a Core that reopens.
+    kept: BTreeMap<(String, String, String), reserve::KeptHolder>,
+    /// The receipt of each segment's first evidence entry, by order and segment: what a raise at the node it paid into
+    /// cites where nothing was kept.
+    evidence_of: BTreeMap<(String, String), Receipt>,
+    /// The reserve-owned node refusals already raised, by order, node and finding: once each.
+    reserve_raised: std::collections::HashSet<(
+        String,
+        String,
+        rutent_contracts::core_internal::ReserveHolding,
+    )>,
 }
 
 /// A route recalculated for a part of an order: the record that chose it, and how many of the part's segments had
@@ -2514,6 +2527,14 @@ impl Segments {
                         return Err(SegmentsError::Ended(live.part.clone()));
                     }
                     let ending = part.operations.len() - 1;
+                    // A segment out of a node a reserve owns is held to rule 7 and rule 8 before the catalogue's own
+                    // admission: a reserve's entry whose declaration is gone is no account in force, which admission
+                    // would refuse on its own, and the operator is told why only by the gate's raise.
+                    let gated = if self.flights.contains_key(&key) {
+                        Ok(())
+                    } else {
+                        self.reserve_gate(parts, live, place, &part.operations[place])?
+                    };
                     let closable = || {
                         let deposit = &part.operations[ending];
                         if crate::closing::pays_in_batches(parts.catalogue, deposit) {
@@ -2530,13 +2551,15 @@ impl Segments {
                     let guarded = if self.flights.contains_key(&key) {
                         Ok(())
                     } else {
-                        crate::closing::admits(
-                            parts.catalogue,
-                            &part.operations[place],
-                            place == ending,
-                        )
-                        .map_err(|why| why.at(place))
-                        .and_then(|()| closable())
+                        gated.and_then(|()| {
+                            crate::closing::admits(
+                                parts.catalogue,
+                                &part.operations[place],
+                                place == ending,
+                            )
+                            .map_err(|why| why.at(place))
+                            .and_then(|()| closable())
+                        })
                     };
                     if let Err(reason) = guarded {
                         let held = (
@@ -3376,6 +3399,20 @@ impl Segments {
         // What the grading answered is in the log: its entries' receipts, for a grading that raises on one.
         let receipts = self.graded_receipts(at)?;
         parts.grading.recorded(&settled, &receipts);
+        // What the entries kept as the node's holder, kept in the record for the gate on what leaves it (F1).
+        let appended: Vec<(Entry, Receipt)> = self
+            .flight(at)?
+            .graded
+            .as_ref()
+            .map(|(_, steps)| {
+                steps
+                    .iter()
+                    .filter_map(|s| Some((s.entry.entry().clone(), s.receipt.clone()?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.note_kept(appended.iter().map(|(entry, receipt)| (entry, receipt)));
+        self.note_settled_into(parts, live, operation, &at.1, receipts.first())?;
         let state_evidence = stm::Id::new(evidence.as_str())
             .ok_or(SegmentsError::Plan("an evidence id is an id"))?;
         self.input(

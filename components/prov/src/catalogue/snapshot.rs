@@ -23,6 +23,32 @@ pub enum LeftOutReason {
     NodeNotListed(String),
     /// An inner node on it has no holding account (`REQ-CAT-23`).
     NoHoldingAccount(String),
+    /// An inner node on it starts the tuple, and that node's holding account is a reserve's own: only the owner's
+    /// tuples take value out of it (`REQ-CAT-23`, F-020 Shape A).
+    NotTheHoldersTuple {
+        /// The node.
+        node: String,
+        /// The reserve provider that owns its holding account.
+        owner: String,
+    },
+    /// An inner node on it is held by a reserve's own account, and the owner's accepted advertisement doesn't declare
+    /// that exact `(node, address, asset)` now: the register alone never makes the entry (`REQ-CAT-6`, `REQ-CAT-23`).
+    ReserveHoldingNotDeclared {
+        /// The node.
+        node: String,
+        /// The reserve provider the register names.
+        owner: String,
+    },
+    /// An inner node on it is held by a reserve's own account, and another provider's accepted advertisement declares
+    /// the same address: the address is the owner's alone (`REQ-CAT-23`, F7).
+    ReserveAddressDeclaredByAnother {
+        /// The node.
+        node: String,
+        /// The reserve provider the register names.
+        owner: String,
+        /// The other provider that declares the address.
+        other: String,
+    },
     /// The operator has set no evidence floor for the tuple (`REQ-ORD-39`).
     NoEvidenceFloor,
     /// The provider's declared evidence grade is below the tuple's floor, or it declares none (`REQ-ORD-39`).
@@ -127,6 +153,50 @@ impl Catalogue {
         Ok(SnapshotBuild { snapshot, left_out })
     }
 
+    /// The register's reserve-owned entry holds only while the owner's accepted advertisement declares exactly its
+    /// `(node, address, asset)`, and no other provider's declares its address (`REQ-CAT-6`, F7). Addresses are compared
+    /// in canonical form.
+    pub(super) fn check_reserve_entry(
+        &self,
+        node: &str,
+        owner: &str,
+        asset: &str,
+        address: Option<&str>,
+    ) -> Result<(), LeftOutReason> {
+        let address = address.map(super::canonical_address).unwrap_or_default();
+        let declared_by =
+            |provider: &str| -> Vec<&rutent_contracts::provider_role::DeclaredHoldingAccount> {
+                self.joined
+                    .get(provider)
+                    .and_then(|j| j.advertisement.offers.reserve.as_ref())
+                    .and_then(|r| r.declaration.holding_accounts.as_ref())
+                    .map(|list| list.iter().collect())
+                    .unwrap_or_default()
+            };
+        let matches = declared_by(owner).into_iter().any(|d| {
+            d.node == node && d.asset == asset && super::canonical_address(&d.address) == address
+        });
+        if !matches {
+            return Err(LeftOutReason::ReserveHoldingNotDeclared {
+                node: node.to_owned(),
+                owner: owner.to_owned(),
+            });
+        }
+        if let Some(other) = self.joined.keys().find(|p| {
+            p.as_str() != owner
+                && declared_by(p)
+                    .into_iter()
+                    .any(|d| super::canonical_address(&d.address) == address)
+        }) {
+            return Err(LeftOutReason::ReserveAddressDeclaredByAnother {
+                node: node.to_owned(),
+                owner: owner.to_owned(),
+                other: other.clone(),
+            });
+        }
+        Ok(())
+    }
+
     fn admit(&self, provider: &str, tuple: &TupleKey, at: Instant) -> Result<(), LeftOutReason> {
         check_tuple(tuple).map_err(LeftOutReason::Malformed)?;
         if let (Some(joined), Some(versions), Some(now)) = (
@@ -169,8 +239,21 @@ impl Catalogue {
                 if !listed {
                     return Err(LeftOutReason::NodeNotListed(node.clone()));
                 }
-                if self.nodes.holding(node).is_none() {
+                let Some(account) = self.nodes.holding(node) else {
                     return Err(LeftOutReason::NoHoldingAccount(node.clone()));
+                };
+                if let super::HoldingSource::Reserve { owner, asset, .. } = &account.source {
+                    self.check_reserve_entry(node, owner, asset, account.address.as_deref())?;
+                }
+                // Tuples into a reserve-owned node stay, of any provider; only the owner's take value out of it.
+                if let super::HoldingSource::Reserve { owner, .. } = &account.source
+                    && owner != provider
+                    && matches!(&tuple.origin, Endpoint::Inner(from) if from == node)
+                {
+                    return Err(LeftOutReason::NotTheHoldersTuple {
+                        node: node.clone(),
+                        owner: owner.clone(),
+                    });
                 }
             }
         }

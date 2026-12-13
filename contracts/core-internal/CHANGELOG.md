@@ -14,6 +14,32 @@
   one more. Added in `4.0.0`, still unreleased, beside the module-interface change. Fixtures: valid
   `raise-of-a-network-whose-reader-started-again`; invalid `…-citing-nothing` (one schema rule more); admission cases
   `--its-listing`, `--missing`, `--network`. (DEC-4, DEC-20, T-030-17b)
+- Within 4.0.0, before it is released (F-020 Shape A, `REQ-CAT-23`, `REQ-ORD-33`): a public movement kept on `evidence`
+  gains `held`, optional and absent unless Core itself made the comparison, naming what the into-segment paid: `node`
+  (the inner node the segment went into: its plan's `to`), `address` (the registered holding account's address in
+  canonical form that Core compared the tied movement's own destination with) and `holder`, `{kind: operator,
+  reference}` or `{kind: reserve, owner, publisher}` (`HeldAt`, `Holder`). Core writes it only for a public record
+  whose reader tied a movement to the segment alone and whose destination equals the registered address; it never
+  compares the question's `to` or the answer's echo of it. A log that holds none still reads, and writes back
+  without it. One relation more, `held-at-names-the-segments-node`, holds `held.node` to the node a plan of the
+  order sends the segment into. Fixtures: valid `verified-entry-of-evidence-held-at-a-reserve-owned-node` and
+  `…-an-operator-held-node`; invalid `verified-entry-of-evidence-held-at-a-node-with-…` (no node, no address, no
+  holder, an empty address, a field of its own more, a reserve holder with no owner or publisher, an operator holder
+  with no reference, a holder of another kind); admission cases `held-at-names-the-segments-node--the-node`,
+  `--missing`, `--node`. Ignorable: yes. (DEC-4, DEC-20, REQ-CAT-23)
+- Within the unreleased 4.0.0 (F-020 Shape A, `REQ-AUD-15`): `Word::Reserve` (`reserve`), the word of a balance
+  read at the account a reserve owns at a public node. The reading carries the balance as the reserve's module
+  answered, and the check meets it where it covers what is held (the reserve's books hold others' value too) and
+  raises it short where it doesn't; a balance over what is held is still raised over under the other two words.
+  An older reader fails on a `word` it does not know, which is why this rides with the unreleased major. Fixture: valid `holding-reading-at-a-reserve-owned-account`. `held.address` is at most 256
+  characters, as provider-role's address is. (DEC-4, DEC-20, REQ-AUD-15)
+- Within 4.0.0, before it is released (F-020 Shape A, `REQ-CAT-23`): `Difference::ReserveHolding {order, node, why}`
+  (`reserve_holding`), the raise Core makes at a public node whose holding account a reserve owns: `why` is
+  `held_not_kept` (the live entry is a reserve's and the segment that settled into it kept no holder),
+  `kept_not_live` (the kept holder and the live entry differ) or `out_by_another` (a segment out of the node by a
+  provider that isn't its owner). It cites the entry that shows it, moves nothing (ADR-0009), and needs no relation.
+  Fixtures: valid `raise-of-a-reserve-holding-…` (three), invalid `…-for-a-reason-it-has-no-name-for` and `…-without-its-node`.
+  Ignorable: yes. (DEC-4, DEC-20, REQ-CAT-23)
 - Within 4.0.0, before it is released (`T-031-11` piece 3; the engineer's ruling of 2026-12-07): `Action::Takeover
   {copy, old_term, new_term}` (`kind: takeover`), the manual operator action that takes the providers' state journal
   over on a copy by raising its term. A decided action like `release_held`: only the deployment operator's login holding

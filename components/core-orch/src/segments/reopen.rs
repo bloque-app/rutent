@@ -117,6 +117,7 @@ impl Segments {
                 segments.follow_recorded(clock, &inputs[at..]);
             }
         }
+        segments.note_kept(history.iter().map(|(receipt, entry)| (entry, receipt)));
         segments.transactions = Issued::recorded(history)
             .transactions()
             .map(str::to_owned)
@@ -1833,6 +1834,113 @@ mod refused_in_log_tests {
                 ("ord-18".to_owned(), "req-b".to_owned()),
             ],
             "the refusal before the hand-over is gone, the one after it and another order's stay"
+        );
+    }
+
+    fn valid(name: &str) -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../contracts/core-internal/fixtures/valid")
+            .join(format!("{name}.json"));
+        serde_json::from_slice(&std::fs::read(path).expect("the fixture")).expect("JSON")
+    }
+
+    /// The log's own entry of the raise Core made about a reserve-owned node.
+    fn reserve_raise(order: &str, why: &str) -> Entry {
+        let mut raise = valid("raise-of-a-reserve-holding-settled-into-without-a-kept-holder");
+        raise["difference"]["order"] = json!(order);
+        raise["difference"]["why"] = json!(why);
+        let mut entry = fixture();
+        entry["what"] = json!({ "call": "raise", "raise": raise });
+        entry["outcome"] = json!({ "status": "done" });
+        serde_json::from_value(entry).expect("a raise entry")
+    }
+
+    /// A Core that reopens on a log that holds a reserve refusal doesn't raise it again: L2.
+    // verifies: REQ-CAT-23
+    #[test]
+    fn a_reserve_refusal_the_log_holds_is_not_raised_again_after_a_reopen() {
+        use rutent_contracts::core_internal::ReserveHolding;
+        let segments = reopened(vec![
+            reserve_raise("ord-17", "held_not_kept"),
+            reserve_raise("ord-18", "kept_not_live"),
+        ]);
+        let held = |order: &str, why| {
+            segments
+                .reserve_raised
+                .contains(&(order.to_owned(), "polygon".to_owned(), why))
+        };
+        assert!(held("ord-17", ReserveHolding::HeldNotKept));
+        assert!(held("ord-18", ReserveHolding::KeptNotLive));
+        assert!(!held("ord-17", ReserveHolding::KeptNotLive));
+        assert!(!held("ord-19", ReserveHolding::HeldNotKept));
+    }
+
+    /// A real reopen, not `note_kept` called by hand: the holder each segment's evidence kept is back, by order, segment
+    /// and node, with the entry that keeps it (F1, M1).
+    // verifies: REQ-CAT-23
+    #[test]
+    fn a_reopened_core_has_the_holder_each_segments_evidence_kept() {
+        let mut evidence = valid("verified-entry-of-evidence-held-at-a-reserve-owned-node");
+        let mut again = evidence.clone();
+        evidence["what"]["segment"] = json!("seg-a");
+        again["what"]["segment"] = json!("seg-b");
+        again["what"]["movement"]["held"]["holder"] =
+            json!({ "kind": "operator", "reference": "wallet-module" });
+        let to_entry = |v: Value| serde_json::from_value::<Entry>(v).expect("an evidence entry");
+        let segments = reopened(vec![to_entry(evidence), to_entry(again)]);
+        let kept = |segment| segments.kept_holder("ord-17", "ledger-in", Some(segment));
+        assert_eq!(kept("seg-a").map(|k| k.evidence.clone()), Some(receipt(0)));
+        assert_eq!(kept("seg-b").map(|k| k.evidence.clone()), Some(receipt(1)));
+        assert!(matches!(
+            kept("seg-a").map(|k| &k.held.holder),
+            Some(rutent_contracts::core_internal::Holder::Reserve { .. })
+        ));
+        assert!(matches!(
+            kept("seg-b").map(|k| &k.held.holder),
+            Some(rutent_contracts::core_internal::Holder::Operator { .. })
+        ));
+        assert!(segments.holds_kept_reserve("ord-17", "ledger-in"));
+        // And the gate refuses on what it read back (rule 7: this holds across a restart): the owner's segment goes ahead
+        // while the live entry is the kept reserve's, and no other provider's does, nor anyone's once the entry is
+        // another reserve's, or is no longer in force.
+        use rutent_prov::catalogue::{HoldingAccount, HoldingSource};
+        let live = |owner: &str| HoldingAccount {
+            reference: owner.to_owned(),
+            source: HoldingSource::Reserve {
+                owner: owner.to_owned(),
+                publisher: "publisher-q".to_owned(),
+                asset: "USDC".to_owned(),
+            },
+            address: Some("0x00000000000000000000000000000000000a11ce".to_owned()),
+        };
+        let kept = segments
+            .kept_holder("ord-17", "ledger-in", Some("seg-a"))
+            .map(|k| &k.held);
+        use super::reserve::gate;
+        use rutent_contracts::core_internal::ReserveHolding;
+        assert_eq!(
+            gate(Some(&live("reserve-q")), true, kept, "reserve-q"),
+            Ok(())
+        );
+        assert_eq!(
+            gate(Some(&live("reserve-q")), true, kept, "another"),
+            Err(ReserveHolding::OutByAnother)
+        );
+        assert_eq!(
+            gate(Some(&live("reserve-r")), true, kept, "reserve-r"),
+            Err(ReserveHolding::KeptNotLive)
+        );
+        assert_eq!(
+            gate(Some(&live("reserve-q")), false, kept, "reserve-q"),
+            Err(ReserveHolding::KeptNotLive)
+        );
+        let none = segments
+            .kept_holder("ord-17", "ledger-in", Some("seg-zzz"))
+            .map(|k| &k.held);
+        assert_eq!(
+            gate(Some(&live("reserve-q")), true, none, "reserve-q"),
+            Err(ReserveHolding::HeldNotKept),
+            "a segment the log kept no holder for lets nothing leave"
         );
     }
 
