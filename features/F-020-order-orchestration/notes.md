@@ -9191,6 +9191,36 @@ gap is fixed now), below.
 - **Gap 2.** The kit has `sim-join-cashier`, a provider of the join publisher that declares no private node; test
   `a_provider_of_the_publisher_that_declares_no_node_is_never_asked_for_its_record`.
 
+### Round 2: where each scenario is held now
+
+A scenario is removed from `shape_a.rs` once a real-path test holds it elsewhere; what stays is `#[ignore]`d with the
+reason. Real-path tests by guard or condition:
+
+| Held by (test, file) | Holds |
+| --- | --- |
+| `reserve_hand_on_reads_no_holding_balance`, `conformance/scenarios/tests/stuck_hand_on.rs` | S3, the arm's sole operation |
+| `the_lent_arm_starts_the_route_on_a_strict_reserves_record_and_writes_the_start_once`, `stuck_hand_on.rs` | G1-G12 (the private world's whole arm; the question, the record, the start, once) |
+| `the_wallet_arm_refuses_under_a_kept_reserve_and_not_under_an_operators_holder`, `stuck_hand_on.rs` | S2, rule 1 (a wallet is never handed value a reserve holds) |
+| `routing_out_of_a_reserve_owned_node_admits_only_its_owners_tuples`, `components/prov/tests/reserve_holding.rs` | S2, rule 5 (`NotTheHoldersTuple`) |
+| `a_reserve_owned_entry_is_taken_only_where_the_owner_declares_its_exact_node_address_and_asset`, `a_reserve_owned_entry_whose_address_another_provider_declares_is_left_out`, `components/prov/tests/reserve_holding.rs`; `the_reserve_register_is_optional_and_empty_by_default`, `a_reserve_owned_entry_is_never_in_the_operators_holding_accounts`, `the_two_registers_may_not_share_a_node_or_an_address_and_the_address_is_canonical`, `components/core-host/tests/reserve_holding_register.rs` | S1, rule 3, G13 (F7); 8.1a.2 (a)-(e) |
+| `a_reserve_owned_entry_leaves_force_when_its_declaration_is_replaced_or_withdrawn_and_returns_when_declared_again`, `components/prov/tests/reserve_holding.rs` (round 2) | F2, rule 7, G13: the entry is in force only while the declaration holds |
+| `an_operator_held_node_re_declared_as_a_reserves_at_an_address_it_never_declares_lets_no_segment_leave_with_held_written`, `components/core-orch/tests/segments.rs` (round 2) | F3, rule 8: B1 end to end, with a grading that writes `held` |
+| `routing_out_of_an_operator_held_node_is_unchanged_with_no_kept_holder`, `components/core-orch/tests/segments.rs` | C1, rules 7 and 8 scope |
+| `a_segment_out_of_a_reserve_owned_node_with_no_kept_holder_is_not_handed_over_and_raised_once`, `the_raise_for_a_segment_settled_into_a_reserve_node_is_made_at_its_settlement`, `segments.rs` | rule 7 (absent permits nothing), QA10 (the gate and the settlement raise) |
+| `only_a_reserves_own_account_is_read_under_the_reserves_word`, `components/core-orch/src/schedule/jobs.rs` (round 2) | N3's writer side: `Word::Reserve` only at a reserve's own account |
+| `a_reserve_entry_the_catalogue_refuses_is_returned_with_its_node_and_reason_and_registers_nothing`, `components/core-host/src/grants.rs` (round 2) | L1, the refusal path |
+
+Round 3 adds, in `components/core-orch/tests/reserve_start.rs`, through `Schedule::tick` and `Jobs`: the rebuild's publisher
+check at a public node, its `private_to` check at a private node (none, another node, another publisher's reserve, a
+sibling of the same publisher), the reserve's advertisement dropping the node after it started, and the label a rebuilt
+start carries.
+
+Still in `shape_a.rs`, and why: 20 scenarios whose bodies are not written (the reserve-owned public node in the kit's
+world, which `World::of` doesn't build, and the private-world arms), tracked by #658; three that need product code and
+are marked so: a tick-time raise (M3, #653), a deduped `reserve_registrations_refused` (N1, #654) and a cross-check of
+`Word::Reserve` at the comparison (N3, #655; sound only while Core is the sole writer of a reading); the job-level
+covers and short verdict (#656); and #628's kept-holder guard (#657).
+
 ### Rule-off table (T-020-58)
 
 Each switched off alone on the tree of the row's commit (script `ruleoff.py`, `ruleoff2.py` in the row's scratch folder, the
@@ -12318,3 +12348,108 @@ On the rebased head, with the pinned toolchain, the private stand-ins and the wa
 - Invariants and assembly on seeds 11 to 15: 19 passed.
 - `plan-check --strict`: 0 findings. `tag-check --strict`: 2,804 tests, 0 findings.
 - The contract guard: no violations against `origin/m4` (20 paths) or `origin/develop` (21 paths).
+
+
+## Shape A, lane A4: conformance scenarios and the rule-off table
+
+Design: section 8.5 and the A4 row of 8.6 of `research/stuck-reserve-deliver.md` (#627 at `959a2e5e`). No code, contract or
+`DEC-20` path: `conformance/scenarios/tests/shape_a.rs`, and (round 2) real-path tests beside the code each holds.
+
+### Red marker
+
+`m4` has no marker for a scenario expected to fail: red-first tests are committed failing and fixed in the same pull
+request. This lane merges last and has no lane of its own to fix them, so it uses the nearest mechanism the repo has:
+`#[ignore = "..."]` naming what the scenario waits for. Round 1 kept the file behind a cargo feature (`shape-a`) because the
+bodies named types that did not exist yet; A2, A3 and A5 have merged, so round 2 removed the feature and the file builds
+with the crate. (Reversible choice, taken on the note's instruction to keep the crate building.)
+
+### Scenarios still in `shape_a.rs`, the guard or condition each holds, and where each stands
+
+| Stub in `shape_a.rs` | World | Holds | State |
+| --- | --- | --- | --- |
+| `operators_hand_on_from_a_reserve_at_its_private_node_starts_the_linked_route_on_the_reserves_record` | private | G1-G12 | not yet held: ignored stub, #658 |
+| `reserve_hand_on_keeps_the_two_party_rule` | private | two-party rule (G3, G6, G8) | not yet held: ignored stub, #658 |
+| `a_reserve_hand_on_left_unknown_keeps_any_second_resolution_from_moving_the_value_even_after_a_restart` | private | idle (section 8.3.2) | not yet held: ignored stub, #658 |
+| `reserve_hand_on_is_carried_out_once_across_a_restart` | private | section 8.2.6, G11 | not yet held: ignored stub, #658 |
+| `a_reserves_refusal_or_silence_frees_nothing_it_shouldnt` | private | verdict table 8.3.4 | not yet held: ignored stub, #658 |
+| `reserve_hand_on_at_an_operator_held_public_node_is_refused_before_the_question` | reserve-owned public | G5 (F8) | not yet held: ignored stub, #658 |
+| `reserve_hand_on_at_a_node_of_neither_kind_is_refused_before_the_question` | reserve-owned public | G6(a), G6(b) | not yet held: ignored stub, #658 |
+| `operators_hand_on_from_a_reserve_owned_public_holding_account_starts_the_linked_route_on_its_owners_record` | reserve-owned public | G6(b), G13, G14, F10 | not yet held: ignored stub, #658 |
+| `only_the_owner_moves_value_from_its_reserve_owned_holding_account` | reserve-owned public | G6(b), S2, rule 6 | not yet held: ignored stub, #658 |
+| `an_unanswered_or_larger_holding_read_neither_blocks_nor_widens_a_move_from_a_reserve_owned_account` | reserve-owned public | S3 | not yet held: ignored stub, #658 |
+| `reserve_owned_node_stays_routable_when_its_holding_read_is_unanswered` | reserve-owned public | S4, rule 5 (not read is not zero) | not yet held: ignored stub, #658 |
+| `reserve_owned_holding_read_is_asked_of_its_owner_and_checked_to_cover` | reserve-owned public | S4, rule 5 (covers, not equals) | not yet held: ignored stub, #658 |
+| `a_reserve_owned_entry_dropped_or_reassigned_while_value_rests_lets_no_other_provider_move_it` | reserve-owned public | F2, rule 7, G6(b) | not yet held: ignored stub, #658 |
+| `reserve_hand_on_whose_into_segment_closed_elsewhere_fails` | reserve-owned public | F1, G14, closing's comparison, rule 6 (checked address) | not yet held: ignored stub, #658 |
+| `refused_then_started_on_the_same_linked_order_rebuilds_from_the_bound_answer` | reserve-owned public | F4, rebuild bound by transaction | not yet held: ignored stub, #658 |
+| `a_settled_into_segment_with_no_kept_holder_lets_no_reserve_move_the_value` | reserve-owned public | R2-2, rule 7 (absent permits nothing), QA10 | not yet held: ignored stub, #658 |
+| `reserve_start_at_a_reserve_owned_node_is_labelled_with_the_owners_publisher` | reserve-owned public | F10, G6(b) | not yet held: ignored stub, #658 |
+| `reversal_back_into_a_reserve_owned_node_is_confirmed_only_by_its_public_read_or_its_owner` | reserve-owned public | F9, rule 9 | not yet held: ignored stub, #658 |
+| `reserve_hand_on_whose_first_segment_is_another_providers_is_refused_before_the_question` | private | G8 | not yet held: ignored stub, #658 |
+| `reserve_hand_on_is_not_taken_back_after_the_reserves_start` | private | section 8.3.5, QA6 (take-back) | not yet held: ignored stub, #658 |
+| `a_register_change_under_resting_value_is_raised_at_the_tick_with_no_segment_trying_to_leave` | reserve-owned public | rule 7 (E-L4, M3) | not yet held: needs product code, #653 |
+| `a_refused_reserve_registration_is_listed_once_across_listings_and_reopens` | reserve-owned public | L1, N1 | not yet held: needs product code, #654 |
+| `a_reserve_word_at_a_node_that_is_not_a_reserves_own_account_does_not_suppress_over` | reserve-owned public | N3 | not yet held: needs product code, #655 |
+| `a_reserve_owned_account_the_job_reads_is_covered_or_short_by_what_rests_there` | reserve-owned public | S4 at the job | not yet held: #656 |
+| `the_wallet_arm_of_a_delivery_refuses_under_a_kept_reserve_holder` | reserve-owned public | rule 1 over #628's path | not yet held: waits for #628, #657 |
+
+A stub that is `#[ignore]`d holds nothing: it is named and tagged so the scenario is not lost. `tag-check` counts such a
+stub as a tagged test, because it scans for `#[test]` and a valid `// verifies:` tag and does not look at `#[ignore]`;
+the 25 stubs therefore count as tagged tests in the records without holding anything. (Left as it is here; it belongs in
+its own change.) The six scenarios a real-path test holds elsewhere were removed from this table: see "Round 2" above.
+
+`wallet_hand_on_is_unchanged` is the existing wallet tests of `stuck_hand_on.rs` (`:538`, `:942`, `:1036`, `:1107`,
+`:1482`), rerun unchanged. They are green today and are not copied.
+
+### Rule-off table
+
+Switch off one guard at a time. The named test must go red. Every row names a test that exists and runs, with its path where it is not in `stuck::mover`'s unit tests (`components/core-orch/src/stuck/mover/reserve.rs`); a row whose only test is an ignored stub in `shape_a.rs` says "not yet held" and names the tracking issue (#658 for the bodies not written; #653 to #657 for the product-code and the job-level ones). An ignored stub holds nothing.
+
+| Guard off | Test that goes red |
+| --- | --- |
+| G1 (ports lent) | unit `reserve_arm_without_ports_fails`, `components/core-orch/src/stuck/mover/reserve.rs` |
+| G2 (`value_at`) | unit `reserve_hand_on_of_value_moved_on_fails` (H1's twin), `components/core-orch/src/stuck/mover/reserve.rs` |
+| G3 (**Next**/**Brought** and `sent`) | unit `reserve_hand_on_by_a_reserve_the_value_was_not_handed_to_is_refused`, `components/core-orch/src/stuck/mover/reserve.rs` |
+| G4 (the log's `into`) | unit `reserve_hand_on_without_a_settled_into_segment_in_the_log_fails`, `components/core-orch/src/stuck/mover/reserve.rs` |
+| G5 (operator-held node, read without a hand) | not yet held (ignored stub, #658): `reserve_hand_on_at_an_operator_held_public_node_is_refused_before_the_question` |
+| G6(a) (private node, publisher) | not yet held (ignored stub, #658): `reserve_hand_on_at_a_node_of_neither_kind_is_refused_before_the_question`. The publisher and `private_to` legs of the rebuild's own check are held by `a_rebuild_at_a_private_node_goes_on_only_where_the_reserves_publisher_declares_it`, `components/core-orch/tests/reserve_start.rs` |
+| G6(b) (reserve-owned node, `owner == by`) | not yet held (ignored stub, #658): `only_the_owner_moves_value_from_its_reserve_owned_holding_account`. The rebuild's holder check is held by `a_rebuild_at_a_public_node_goes_on_only_where_the_holders_publisher_is_the_reserves`, `components/core-orch/tests/reserve_start.rs` |
+| G13 (entry and declaration agree now) | `a_reserve_owned_entry_leaves_force_when_its_declaration_is_replaced_or_withdrawn_and_returns_when_declared_again`, `components/prov/tests/reserve_holding.rs`; and unit `reserve_hand_on_after_the_owner_drops_its_declaration_fails`, `components/core-orch/src/stuck/mover/reserve.rs` |
+| G14 (a Core-checked address in the log) | unit `reserve_hand_on_whose_into_segment_closed_elsewhere_fails`, `components/core-orch/src/stuck/mover/reserve.rs`; its scenario is not yet held (ignored stub, #658) |
+| G13's uniqueness (F7) | `a_reserve_owned_entry_whose_address_another_provider_declares_is_left_out`, `components/prov/tests/reserve_holding.rs`; `the_two_registers_may_not_share_a_node_or_an_address_and_the_address_is_canonical`, `components/core-host/tests/reserve_holding_register.rs` |
+| G7 (`L` not followed, accepted route) | unit, modelled on `stuck_hand_on.rs:1378` |
+| G8 (first segment is `Q`'s) | not yet held (ignored stub, #658): `reserve_hand_on_whose_first_segment_is_another_providers_is_refused_before_the_question` |
+| G9 (the customer's acceptance) | unit, modelled on `stuck_hand_on.rs:1312` |
+| G10 (`handles`) | unit `reserve_that_doesnt_handle_hand_on_start_is_never_asked`, `components/core-orch/src/stuck/mover/reserve.rs` |
+| G11 (one start) | unit `second_start_of_a_linked_order_or_a_resting_value_fails`, `components/core-orch/src/stuck/mover/reserve.rs` |
+| The arm's sole operation (section 8.2.5) | `reserve_hand_on_reads_no_holding_balance`, `conformance/scenarios/tests/stuck_hand_on.rs` |
+| The take-back field | not yet held (ignored stub, #658): `reserve_hand_on_is_not_taken_back_after_the_reserves_start` |
+| `idle` across a restart | not yet held (ignored stub, #658): `a_reserve_hand_on_left_unknown_keeps_any_second_resolution_from_moving_the_value_even_after_a_restart` |
+| Rule 1: separate registers (feed the entry to `Holdings` too) | `the_wallet_arm_refuses_under_a_kept_reserve_and_not_under_an_operators_holder`, `conformance/scenarios/tests/stuck_hand_on.rs`; and `a_reserve_owned_entry_is_never_in_the_operators_holding_accounts`, `components/core-host/tests/reserve_holding_register.rs` |
+| Rule 3: declaration match (take the entry without it) | `a_reserve_owned_entry_is_taken_only_where_the_owner_declares_its_exact_node_address_and_asset`, `components/prov/tests/reserve_holding.rs` |
+| Rule 5: `NotTheHoldersTuple` | `routing_out_of_a_reserve_owned_node_admits_only_its_owners_tuples`, `components/prov/tests/reserve_holding.rs` |
+| Rule 5: not read is not zero (record zero, or drop the entry, on no answer) | `the_holding_check_reads_a_reserve_owned_account_of_its_owner_and_raises_one_not_read`, `components/core-orch/src/schedule/jobs.rs` (no reading, no zero, raised once, the entry kept in the register). Routing stays open for the node: not yet held (ignored stub, #658), `reserve_owned_node_stays_routable_when_its_holding_read_is_unanswered` |
+| Rule 5: covers, not equals | not yet held, #656 (the job-level covers and short verdict); the verdict itself is held in `core-audit`'s own tests |
+| Rule 6: Shape B's owner exception (drop the owner test) | not yet held (ignored stub, #658): `only_the_owner_moves_value_from_its_reserve_owned_holding_account` (Shape B by `R`) |
+| Rule 6: Shape B's checked-address condition | not yet held (ignored stub, #658): `reserve_hand_on_whose_into_segment_closed_elsewhere_fails` (the Shape B case) |
+| Rule 7: the kept holder (read the live entry instead) | `an_operator_held_node_re_declared_as_a_reserves_at_an_address_it_never_declares_lets_no_segment_leave_with_held_written`, `components/core-orch/tests/segments.rs`. Raised at the tick, with no segment trying to leave: not yet held, needs product code, #653 |
+| Rule 8: the segments' gate | `an_operator_held_node_re_declared_as_a_reserves_at_an_address_it_never_declares_lets_no_segment_leave_with_held_written`, `components/core-orch/tests/segments.rs` |
+| Rule 9: the reversal confirmer | not yet held (ignored stub, #658): `reversal_back_into_a_reserve_owned_node_is_confirmed_only_by_its_public_read_or_its_owner` |
+| Closing's comparison (write `held` without comparing, or compare the question's echoed `to`) | unit `reserve_hand_on_whose_into_segment_closed_elsewhere_fails`, `components/core-orch/src/stuck/mover/reserve.rs`; its scenario is not yet held (ignored stub, #658) |
+| C1's scope (apply rule 7's "absent" and rule 8's "differ" at every public node) | `routing_out_of_an_operator_held_node_is_unchanged_with_no_kept_holder`, `components/core-orch/tests/segments.rs` |
+| Rule 7: an absent kept holder permits nothing (read it as "not held") | `a_segment_out_of_a_reserve_owned_node_with_no_kept_holder_is_not_handed_over_and_raised_once`, `components/core-orch/tests/segments.rs`; the scenario `a_settled_into_segment_with_no_kept_holder_lets_no_reserve_move_the_value` is not yet held (ignored stub, #658) |
+| QA10's raise | `the_raise_for_a_segment_settled_into_a_reserve_node_is_made_at_its_settlement`, `components/core-orch/tests/segments.rs` |
+| The rebuild's binding by transaction (take the first match) | `a_rebuild_takes_only_a_started_answer_that_matches_its_question` and `a_later_statement_of_the_reserve_landing_before_the_answer_starts_nothing`, `components/core-orch/tests/reserve_start.rs` |
+| The inner record's maker and signature | `another_providers_record_inside_the_reserves_answer_is_unknown`, `components/prov/tests/reserve_start.rs` |
+| The rebuild's publisher check (the holder's publisher is the catalogue's for the reserve) | `a_rebuild_at_a_public_node_goes_on_only_where_the_holders_publisher_is_the_reserves`, `components/core-orch/tests/reserve_start.rs`, through `Jobs` |
+| The rebuild's `private_to` check (a node the reserve's own publisher declares) | `a_rebuild_at_a_private_node_goes_on_only_where_the_reserves_publisher_declares_it`, `components/core-orch/tests/reserve_start.rs`, through `Jobs`. The `publisher_of_node == publisher_of_by` leg alone can't be made red: the catalogue refuses a second publisher's declaration of a node, so a reserve that declares a node another publisher holds can't exist |
+| The rebuild reads the catalogue as it stands (an advertisement that drops the node after the start) | `a_reserve_that_withdraws_its_private_node_after_it_started_is_not_proved_again`, `components/core-orch/tests/reserve_start.rs` |
+| The rebuilt start's label (the answer's party is the catalogue's publisher) | `a_rebuilt_start_carries_the_publisher_the_catalogue_names_for_the_reserve`, `components/core-orch/tests/reserve_start.rs` |
+
+### Gaps
+
+- **The Next case in a world of two providers of one publisher at one private node.** The kit's `World::of` builds one
+  publisher per provider, so no such world exists. The Next case is not run; the private-world scenarios use the
+  single-reserve case (a reserve withdraws into `N` and fails its final deposit). Owner: the kit, `T-020-08`.
+- **Bodies.** The scenarios that wait on a reserve-owned public node in the kit remain named, tagged, ignored stubs that
+  state their steps (see "Round 2" above). The kit has no such node; building it is #658.

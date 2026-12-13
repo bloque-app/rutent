@@ -1454,6 +1454,88 @@ fn a_node_re_declared_as_a_reserves_at_an_address_it_never_declares_lets_no_segm
     );
 }
 
+/// B1 end to end (the review's N2, owed to A4): the grading WRITES `held`, so the gate has a kept holder to read, unlike
+/// `ProvidersWord` alone. The operator-held node `ledger-in` is re-declared as `exchange-a`'s own account at the same
+/// address, which `exchange-a`'s advertisement never declares. Two histories: (a) the value settled into the node while
+/// the operator held it (an operator's holder kept), the register switched, and the part run again; (b) the holder the
+/// raw register entry would have been written as (the reserve) after the switch. In both the exchange's segment out of
+/// the node is not handed over, the route is refused at the gate, and the operator is told once by a `kept_not_live`
+/// raise citing the evidence that kept the holder.
+// verifies: REQ-CAT-23, REQ-CAT-6
+#[test]
+fn an_operator_held_node_re_declared_as_a_reserves_at_an_address_it_never_declares_lets_no_segment_leave_with_held_written()
+ {
+    use rutent_contracts::core_internal::ReserveHolding;
+    let operator_held = |floor: bool| {
+        with_the_exchange_as(
+            admitting_with_wallet_held(None, Held::Operator),
+            false,
+            false,
+            floor,
+        )
+    };
+    let re_declared = || {
+        with_the_exchange_as(
+            admitting_with_wallet_held(None, Held::Public),
+            false,
+            true,
+            true,
+        )
+    };
+    let operator_holder = json!({ "kind": "operator", "reference": "wallet-module" });
+    for (case, leg, holder, catalogues) in [
+        (
+            "an operator's holder kept while the operator held the node",
+            1,
+            operator_holder,
+            vec![operator_held(false), re_declared()],
+        ),
+        (
+            "the reserve as holder, as the raw register entry would have written it",
+            0,
+            reserve_holder("exchange-a", "exchange-co"),
+            vec![re_declared()],
+        ),
+    ] {
+        let mut modules = fake();
+        modules.settles_the_withdrawal = true;
+        let (ran, _, log) = run_over_each_probed(
+            &mut modules,
+            catalogues,
+            &mut KeepsHolder { holder },
+            &mut Permitting(0),
+        );
+        let Some(Ran::Refused { refused, .. }) = ran.last() else {
+            panic!("{case}: {ran:?}");
+        };
+        assert_eq!(
+            refused.reason,
+            RouteRefusal::NoHoldingAccount(leg),
+            "{case}"
+        );
+        assert_eq!(
+            modules.judged.len(),
+            leg,
+            "{case}: nothing is handed over past the leg refused"
+        );
+        // A holder kept by a graded segment is raised once, citing its evidence; where the refusal is at the first leg,
+        // no segment kept one and none is raised.
+        let raised = reserve_raises_citing(&log);
+        if leg == 0 {
+            assert!(raised.is_empty(), "{case}: {raised:?}");
+        } else {
+            assert_eq!(
+                raised,
+                vec![(
+                    ReserveHolding::KeptNotLive,
+                    vec![receipt(evidence_index(&log, "p1-s1"))]
+                )],
+                "{case}: raised once, citing the evidence that kept the holder"
+            );
+        }
+    }
+}
+
 /// A grading that settles each segment as `ProvidersWord` does, and keeps `holder` as the holder of `ledger-in` on the
 /// public record it claims for it, as Core's own comparison would write it: the log then holds what a segment into a
 /// held node keeps (F1).

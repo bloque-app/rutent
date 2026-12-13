@@ -385,3 +385,58 @@ fn a_reserve_owned_entry_is_in_force_only_while_its_declaration_holds() {
     assert!(operator.holding_in_force("polygon").is_some());
     assert!(operator.holding_in_force("ethereum").is_none());
 }
+
+/// B1, the owner's declaration changing under a register entry that stays: replaced by an advertisement that drops the
+/// holding account (an empty list), withdrawn (no list at all), then declared again. The raw register entry is the same
+/// throughout, and the entry is in force exactly while the accepted advertisement declares it.
+// verifies: REQ-CAT-23, REQ-CAT-6
+#[test]
+fn a_reserve_owned_entry_leaves_force_when_its_declaration_is_replaced_or_withdrawn_and_returns_when_declared_again()
+ {
+    use rutent_contracts::provider_role::DeclaredHoldingAccount;
+    let mut catalogue = catalogue_declaring(declare_for(
+        OWNER_STATIC,
+        vec![declares("polygon", ADDRESS, ASSET)],
+    ));
+    catalogue
+        .register_reserve_holding("polygon", OWNER, ADDRESS, ASSET)
+        .unwrap();
+    assert!(catalogue.holding_in_force("polygon").is_some());
+    let rejoin = |catalogue: &mut Catalogue, accounts: Option<Vec<DeclaredHoldingAccount>>| {
+        let mut ad = reserve_advertisement();
+        ad.offers
+            .reserve
+            .as_mut()
+            .expect("a reserve offer")
+            .declaration
+            .holding_accounts = accounts;
+        join(catalogue, &ad, JOINED_AT).expect("the replacement advertisement is accepted");
+    };
+    // Replaced by one that drops the holding account.
+    rejoin(&mut catalogue, Some(Vec::new()));
+    assert!(
+        catalogue.nodes().holding("polygon").is_some(),
+        "the raw entry stays"
+    );
+    assert!(catalogue.holding_in_force("polygon").is_none());
+    // Withdrawn: no declaration of holding accounts at all.
+    rejoin(&mut catalogue, None);
+    assert!(catalogue.nodes().holding("polygon").is_some());
+    assert!(catalogue.holding_in_force("polygon").is_none());
+    // Replaced by one that declares another account: not this one.
+    rejoin(
+        &mut catalogue,
+        Some(vec![declares(
+            "polygon",
+            "0x00000000000000000000000000000000000b0b0b",
+            ASSET,
+        )]),
+    );
+    assert!(catalogue.holding_in_force("polygon").is_none());
+    // Declared again, exactly: in force again.
+    rejoin(
+        &mut catalogue,
+        Some(vec![declares("polygon", ADDRESS, ASSET)]),
+    );
+    assert!(catalogue.holding_in_force("polygon").is_some());
+}
