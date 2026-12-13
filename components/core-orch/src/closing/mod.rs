@@ -875,6 +875,48 @@ impl Evidenced<'_> {
         }
     }
 
+    /// The holder of the inner node a segment paid into, where Core itself compared the tied movement's own destination
+    /// with the node's registered address, both in canonical form, and they are equal (`REQ-CAT-23`, F1). `None` for
+    /// a node with no registered account, a publisher's, no movement tied, or a destination that is another address.
+    fn held_at(
+        &self,
+        node: &NodeRef,
+        tied_to: Option<&str>,
+    ) -> Result<Option<rutent_contracts::core_internal::HeldAt>, Short> {
+        use rutent_contracts::core_internal::{HeldAt, Holder, RegisterText};
+        use rutent_prov::catalogue::{HoldingSource, canonical_address};
+        let NodeRef::Inner(node) = node else {
+            return Ok(None);
+        };
+        let Some(account) = self.catalogue.nodes().holding(node) else {
+            return Ok(None);
+        };
+        let (Some(registered), Some(tied)) = (account.address.as_deref(), tied_to) else {
+            return Ok(None);
+        };
+        let registered = canonical_address(registered);
+        if canonical_address(tied) != registered {
+            return Ok(None);
+        }
+        let holder = match &account.source {
+            HoldingSource::Operator => Holder::Operator {
+                reference: RegisterText::new(account.reference.clone()).ok_or(Short::Unreadable)?,
+            },
+            HoldingSource::Reserve {
+                owner, publisher, ..
+            } => Holder::Reserve {
+                owner: id(owner)?,
+                publisher: id(publisher)?,
+            },
+            HoldingSource::Publisher(_) => return Ok(None),
+        };
+        Ok(Some(HeldAt {
+            node: id(node)?,
+            address: RegisterText::new(registered).ok_or(Short::Unreadable)?,
+            holder,
+        }))
+    }
+
     /// What the segment's movement at its public end `side` is matched by (`T-031-09`): the asset, as the network's
     /// listing spells it ([`PublicRecords::spelling`]), and the amount Core holds it to, the addresses there it knows, and the transaction its provider reported. Value leaving onto the
     /// public node (`leaves`) reaches the route's destination at a part's final deposit (`to_destination`), or the
@@ -964,6 +1006,9 @@ impl Evidenced<'_> {
         let to_destination = last && !into_private_rail;
         let mut why = None;
         let mut movement: Option<Checked> = None;
+        // Where the tied movement itself went, as the network records it: the one thing the node's holder is compared by
+        // (F1). Never the question's `to`, and never what the reader echoes of it.
+        let mut tied_to: Option<String> = None;
         // What a non-final segment's public record contradicts of what its provider said (`T-020-22`).
         let mut contradicted: Option<Contradicted> = None;
         if let Some(side) = side {
@@ -1024,6 +1069,7 @@ impl Evidenced<'_> {
                     }
                     let check = public_record_check(&net, &moved.id, &expected);
                     if check.movement().is_some() {
+                        tied_to = Some(moved.destination.clone());
                         movement = Some((network, moved.id, check, moved.read_by));
                     }
                 }
@@ -1039,6 +1085,7 @@ impl Evidenced<'_> {
         });
         if shared {
             movement = None;
+            tied_to = None;
         }
 
         // The pieces, graded: a claim of grade 1 or 2 is backed only by the check of this movement, on the piece
@@ -1174,10 +1221,17 @@ impl Evidenced<'_> {
         } else {
             // Every movement Core checked is named, whatever the grade, so the log holds what Core took; a public
             // record is the network's, anything else its provider's.
-            let named = movement
+            let mut named = movement
                 .as_ref()
                 .map(|(network, id_, _, by)| public_movement(network, id_, None, by))
                 .transpose()?;
+            // A public record tied to this segment alone, into a held public node, keeps what Core compared: the node,
+            // the address, and whose account it is (F1). Anything less keeps nothing.
+            if relies && let Some(named) = named.as_mut() {
+                named.held = self
+                    .held_at(&operation.to.node, tied_to.as_deref())?
+                    .map(Box::new);
+            }
             let whose = match (&movement, relies) {
                 (Some((network, _, _, _)), true) => id(network)?,
                 _ => settled.provider.clone(),
