@@ -322,3 +322,55 @@ fn a_reserve_owned_entry_whose_address_another_provider_declares_is_left_out() {
             .all(|r| !matches!(r, LeftOutReason::ReserveAddressDeclaredByAnother { .. }))
     );
 }
+
+/// B1: a reserve-owned entry is a holding account in force only while the owner's accepted advertisement declares its
+/// exact `(node, address, asset)` and no other provider declares its address. Whoever reads the live entry reads it
+/// through this: the raw register entry stays, and is never read as in force once the declaration is gone or taken.
+// verifies: REQ-CAT-23, REQ-CAT-6
+#[test]
+fn a_reserve_owned_entry_is_in_force_only_while_its_declaration_holds() {
+    // Declared by its owner alone: in force.
+    let mut declared = catalogue_declaring(declare_for(
+        OWNER_STATIC,
+        vec![declares("polygon", ADDRESS, ASSET)],
+    ));
+    declared
+        .register_reserve_holding("polygon", OWNER, ADDRESS, ASSET)
+        .unwrap();
+    assert!(declared.holding_in_force("polygon").is_some());
+    // Never declared (the operator moved an operator-held node into the reserve register): registered, not in force.
+    let mut undeclared = catalogue_without_a_holding_at_polygon();
+    undeclared
+        .register_reserve_holding("polygon", OWNER, ADDRESS, ASSET)
+        .unwrap();
+    assert!(undeclared.nodes().holding("polygon").is_some());
+    assert!(undeclared.holding_in_force("polygon").is_none());
+    // Another provider declares the same address (F7): not in force.
+    let mut taken = catalogue_declaring(|who, ad| {
+        if who == OWNER {
+            ad.offers
+                .reserve
+                .as_mut()
+                .unwrap()
+                .declaration
+                .holding_accounts = Some(vec![declares("polygon", ADDRESS, ASSET)]);
+        } else if who == "dex-pool" {
+            let mut reserve = reserve_advertisement().offers.reserve.unwrap();
+            reserve.declaration.holding_accounts = Some(vec![declares("ethereum", ADDRESS, ASSET)]);
+            reserve.declaration.maker = ad.provider.clone();
+            ad.offers.reserve = Some(reserve);
+        }
+    });
+    taken
+        .register_reserve_holding("polygon", OWNER, ADDRESS, ASSET)
+        .unwrap();
+    assert!(taken.holding_in_force("polygon").is_none());
+    // An operator's entry is in force as it was, and a node with none has none.
+    let mut operator = catalogue_without_a_holding_at_polygon();
+    operator.publish_operator_module("wallet-module").unwrap();
+    operator
+        .register_public_holding("polygon", "wallet-module", ADDRESS)
+        .unwrap();
+    assert!(operator.holding_in_force("polygon").is_some());
+    assert!(operator.holding_in_force("ethereum").is_none());
+}

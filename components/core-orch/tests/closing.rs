@@ -107,10 +107,26 @@ fn join(
     grade: u8,
     nodes: &[&str],
 ) {
+    join_declaring(catalogue, n, (provider, publisher, grade, nodes), &[]);
+}
+
+/// [`join`], the provider's reserve offer declaring each `(node, address, asset)` of `declared` as its holding accounts.
+fn join_declaring(
+    catalogue: &mut Catalogue,
+    n: usize,
+    (provider, publisher, grade, nodes): (&str, &str, u8, &[&str]),
+    declared: &[(&str, &str, &str)],
+) {
     let ad = snapshot_support::reserve(provider, publisher);
     let mut value = serde_json::to_value(&ad).unwrap();
     value["declarations"]["evidence"]["grade"] = grade.into();
     value["private_nodes"] = json!(nodes);
+    if !declared.is_empty() {
+        value["offers"]["reserve"]["declaration"]["holding_accounts"] = declared
+            .iter()
+            .map(|(node, address, asset)| json!({ "node": node, "address": address, "asset": asset }))
+            .collect();
+    }
     let ad = serde_json::from_value(value).unwrap();
     let grant = format!("g-{n}");
     catalogue
@@ -4380,12 +4396,52 @@ fn into_a_held_node(
     String,
     Option<PublicMovement>,
 )> {
+    into_a_node_declared(
+        hold,
+        &[("ledger-in", HELD_ADDRESS, "COP")],
+        destination,
+        pieces,
+    )
+}
+
+/// [`into_a_held_node`], the reserve `reserve-wallet` declaring `declared` as its holding accounts.
+fn into_a_node_declared(
+    hold: impl Fn(&mut Catalogue),
+    declared: &[(&str, &str, &str)],
+    destination: &str,
+    pieces: Value,
+) -> Vec<(
+    String,
+    String,
+    EvidenceGrade,
+    String,
+    Option<PublicMovement>,
+)> {
     let route = route(None);
-    let mut catalogue = catalogue(&[
+    let mut catalogue = Catalogue::new();
+    catalogue.set_context(
+        snapshot_support::deployment(),
+        rutent_contracts::provider_role::VERSION,
+    );
+    catalogue.add_public_node("polygon").unwrap();
+    join_declaring(
+        &mut catalogue,
+        0,
         ("reserve-bank-co", "bank-co", 1, &[]),
+        &[],
+    );
+    join_declaring(
+        &mut catalogue,
+        1,
         ("exchange-a", "exchange-co", 3, &[]),
+        &[],
+    );
+    join_declaring(
+        &mut catalogue,
+        2,
         ("reserve-wallet", "wallet-co", 1, &[]),
-    ]);
+        declared,
+    );
     catalogue.add_public_node("ledger-in").unwrap();
     hold(&mut catalogue);
     let mut nets = Networks::default();
@@ -4515,5 +4571,44 @@ fn a_segment_into_a_node_with_no_holding_account_keeps_no_holder() {
     assert_eq!(
         held_of(&into_a_held_node(|_| {}, HELD_ADDRESS, on_the_record())),
         None
+    );
+}
+
+/// B1: the reviewer's scenario at closing. A node moved into the reserve register at an address its owner never
+/// declares (or declares for another node) is not a holding in force: the segment into it keeps no holder, so no
+/// `Reserve` is ever written for value the reserve doesn't have.
+// verifies: REQ-CAT-23, REQ-CAT-6
+#[test]
+fn a_reserve_entry_its_owner_does_not_declare_keeps_no_holder() {
+    for declared in [
+        &[][..],
+        &[("elsewhere", HELD_ADDRESS, "COP")][..],
+        &[(
+            "ledger-in",
+            "0x00000000000000000000000000000000000b0b00",
+            "COP",
+        )][..],
+        &[("ledger-in", HELD_ADDRESS, "EURC")][..],
+    ] {
+        assert_eq!(
+            held_of(&into_a_node_declared(
+                reserve_held,
+                declared,
+                HELD_ADDRESS,
+                on_the_record()
+            )),
+            None,
+            "{declared:?}"
+        );
+    }
+    // Declared exactly, it keeps the reserve as holder.
+    assert!(
+        held_of(&into_a_node_declared(
+            reserve_held,
+            &[("ledger-in", HELD_ADDRESS, "COP")],
+            HELD_ADDRESS,
+            on_the_record()
+        ))
+        .is_some()
     );
 }
