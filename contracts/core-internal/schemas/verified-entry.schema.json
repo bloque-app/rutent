@@ -2002,8 +2002,81 @@
         "read_by": {
           "description": "The reader that read it, and its version, as the network's listing names them (REQ-AUD-4, DEC-28, T-020-60).",
           "$ref": "#/$defs/movement_reader"
+        },
+        "held": {
+          "description": "Where the segment's value was held, written only when Core itself compared the tied movement's own destination with the registered holding account of the inner node the segment went into (REQ-CAT-23, REQ-ORD-33). Absent where Core made no such comparison.",
+          "$ref": "#/$defs/held_at"
         }
       }
+    },
+    "held_at": {
+      "description": "What the into-segment paid: the inner node the segment went into, the registered holding account's address in canonical form that Core compared the movement's destination with, and the holder of that account then (REQ-CAT-23).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "node",
+        "address",
+        "holder"
+      ],
+      "properties": {
+        "node": {
+          "description": "The inner node the segment went into: its plan's `to`.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "address": {
+          "description": "The registered holding account's address, in canonical form, that Core compared the tied movement's destination with.",
+          "type": "string",
+          "minLength": 1
+        },
+        "holder": {
+          "$ref": "#/$defs/holder"
+        }
+      }
+    },
+    "holder": {
+      "description": "Who held the node's holding account when the segment settled: the operator, by the reference of its register entry, or a reserve that owns the account (REQ-CAT-23).",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reference"
+          ],
+          "properties": {
+            "kind": {
+              "const": "operator"
+            },
+            "reference": {
+              "description": "The register entry's reference.",
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "owner",
+            "publisher"
+          ],
+          "properties": {
+            "kind": {
+              "const": "reserve"
+            },
+            "owner": {
+              "description": "The reserve provider that owns the account.",
+              "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+            },
+            "publisher": {
+              "description": "The owner's publisher, the party whose word the owner's records are.",
+              "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+            }
+          }
+        }
+      ]
     },
     "movement_reader": {
       "description": "The reader service that read a public movement, as its network's listing names it: the reader, by its name on its host, and the version that answered (REQ-AUD-4, DEC-28).",

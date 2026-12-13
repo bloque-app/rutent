@@ -2677,6 +2677,7 @@ impl Grading for Recorded {
                 )
                 .expect("a version"),
             },
+            held: None,
         };
         Graded::Settles {
             cites: settled.evidence.clone(),

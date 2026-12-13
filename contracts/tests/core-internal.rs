@@ -390,7 +390,7 @@ type SchemaRule = (
 /// The rule a listing's spellings are held to (`SPELLING_RULE`).
 const RULE_SPELLING: &str = "a listed network spells each asset as its reader takes it: an EVM network's as a lower-case 0x token address of 40 hexadecimal characters, a Substrate network's as its asset number in decimal";
 
-const SCHEMA_RULES: [SchemaRule; 176] = [
+const SCHEMA_RULES: [SchemaRule; 185] = [
     (
         "grant-terms-for-no-effect",
         &[("/effects", "minItems")],
@@ -415,6 +415,51 @@ const SCHEMA_RULES: [SchemaRule; 176] = [
         "verified-entry-of-graded-evidence-whose-movement-names-no-reader",
         &[("/what/movement", "required")],
         "missing field `read_by`",
+    ),
+    (
+        "verified-entry-of-evidence-held-at-a-node-with-no-node",
+        &[("/what/movement/held", "required")],
+        "missing field `node`",
+    ),
+    (
+        "verified-entry-of-evidence-held-at-a-node-with-no-address",
+        &[("/what/movement/held", "required")],
+        "missing field `address`",
+    ),
+    (
+        "verified-entry-of-evidence-held-at-a-node-with-no-holder",
+        &[("/what/movement/held", "required")],
+        "missing field `holder`",
+    ),
+    (
+        "verified-entry-of-evidence-held-at-a-node-with-an-empty-address",
+        &[("/what/movement/held/address", "minLength")],
+        "a held node's address and an operator holder's reference are not empty",
+    ),
+    (
+        "verified-entry-of-evidence-held-at-a-node-with-a-field-of-its-own-more",
+        &[("/what/movement/held", "additionalProperties")],
+        "unknown field `extra`",
+    ),
+    (
+        "verified-entry-of-evidence-held-at-a-node-with-a-reserve-holder-of-no-owner",
+        &[("/what/movement/held/holder", "oneOf")],
+        "missing field `owner`",
+    ),
+    (
+        "verified-entry-of-evidence-held-at-a-node-with-a-reserve-holder-of-no-publisher",
+        &[("/what/movement/held/holder", "oneOf")],
+        "missing field `publisher`",
+    ),
+    (
+        "verified-entry-of-evidence-held-at-a-node-with-an-operator-holder-of-no-reference",
+        &[("/what/movement/held/holder", "oneOf")],
+        "missing field `reference`",
+    ),
+    (
+        "verified-entry-of-evidence-held-at-a-node-with-a-holder-of-another-kind",
+        &[("/what/movement/held/holder", "oneOf")],
+        "unknown variant `wallet`",
     ),
     (
         "decision-request-to-list-a-public-network-under-a-hexadecimal-ip-subject-name",
@@ -6400,4 +6445,50 @@ fn listing_that_pins_a_hosts_leaf_certificate_is_refused() {
         assert_eq!(SubjectName::new(name), None, "{name}");
     }
     assert!(SubjectName::new("readers.rutent.internal").is_some());
+}
+
+// --- F-020 Shape A: what the into-segment paid (`held`) ---------------------------------------------------------
+
+/// A public movement's `held` is optional: a movement without it reads and writes back without the field, and one with
+/// it keeps its node, its canonical address and its holder, an operator's reference or a reserve's owner and publisher.
+// verifies: REQ-CAT-23, REQ-ORD-33
+#[test]
+fn a_public_movement_keeps_what_the_into_segment_paid_only_where_core_compared_it() {
+    use rutent_contracts::core_internal::{HeldAt, Holder, PublicMovement};
+    use rutent_contracts::router_api::Id;
+    let movement = |name: &str| -> PublicMovement {
+        let entry = fixture("valid", name);
+        serde_json::from_value(entry["what"]["movement"].clone()).unwrap()
+    };
+    let none = movement("verified-entry-of-graded-evidence-naming-its-public-movement");
+    assert_eq!(none.held, None);
+    assert!(
+        serde_json::to_value(&none).unwrap().get("held").is_none(),
+        "absent stays absent when written back"
+    );
+
+    let reserve = movement("verified-entry-of-evidence-held-at-a-reserve-owned-node");
+    let HeldAt {
+        node,
+        address,
+        holder,
+    } = *reserve.held.expect("a reserve-owned node's held");
+    assert_eq!(node.as_str(), "ledger-in");
+    assert_eq!(
+        address.as_str(),
+        "0x00000000000000000000000000000000000a11ce"
+    );
+    assert_eq!(
+        holder,
+        Holder::Reserve {
+            owner: Id::new("reserve-q").unwrap(),
+            publisher: Id::new("publisher-q").unwrap(),
+        }
+    );
+
+    let operator = movement("verified-entry-of-evidence-held-at-an-operator-held-node");
+    assert!(matches!(
+        operator.held.map(|h| h.holder),
+        Some(Holder::Operator { reference }) if reference.as_str() == "holding-ledger-in"
+    ));
 }

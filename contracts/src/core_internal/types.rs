@@ -1,6 +1,6 @@
 //! The shapes that cross between Core's parts, each mirroring its schema under `contracts/core-internal/schemas/`.
 
-use alloc::{borrow::ToOwned, collections::BTreeMap, string::String, vec::Vec};
+use alloc::{borrow::ToOwned, boxed::Box, collections::BTreeMap, string::String, vec::Vec};
 use core::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -88,6 +88,14 @@ checked_text!(
     StateKey,
     |t| !t.is_empty() && t.chars().count() <= 256,
     "a state key is 1 to 256 characters"
+);
+
+checked_text!(
+    /// A holding account's address, or its register entry's reference, as a movement's `held` keeps them: not empty.
+    /// Schema: `urn:rutent:core-internal:verified-entry#/$defs/held_at`.
+    RegisterText,
+    |t| !t.is_empty(),
+    "a held node's address and an operator holder's reference are not empty"
 );
 
 checked_text!(
@@ -2800,6 +2808,49 @@ pub struct PublicMovement {
     /// reader service, at which version, stood behind each public record. Required: a public movement that names no
     /// reader doesn't read as one.
     pub read_by: MovementReader,
+    /// Where the segment's value was held, written only where Core itself compared the tied movement's own
+    /// destination with the registered holding account of the inner node the segment went into (`REQ-CAT-23`,
+    /// `REQ-ORD-33`). Absent where it made no such comparison: no movement tied, one shared with another segment, a
+    /// statement-grade record, or a destination that was another address. Boxed, so the log's entry stays small.
+    #[serde(
+        default,
+        deserialize_with = "some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub held: Option<Box<HeldAt>>,
+}
+
+/// What an into-segment paid, as Core compared it: the node, the registered address and the holder then (`REQ-CAT-23`).
+/// Schema: `urn:rutent:core-internal:verified-entry#/$defs/held_at`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldAt {
+    /// The inner node the segment went into: its plan's `to`.
+    pub node: Id,
+    /// The registered holding account's address, in canonical form, that Core compared the tied movement's
+    /// destination with. Never empty.
+    pub address: RegisterText,
+    /// Who held the account then.
+    pub holder: Holder,
+}
+
+/// Who held a public node's holding account when a segment settled into it (`REQ-CAT-23`). Schema:
+/// `urn:rutent:core-internal:verified-entry#/$defs/holder`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Holder {
+    /// The operator's own register entry, by its reference.
+    Operator {
+        /// The register entry's reference. Never empty.
+        reference: RegisterText,
+    },
+    /// A reserve provider that owns the account.
+    Reserve {
+        /// The reserve provider that owns it.
+        owner: Id,
+        /// The owner's publisher.
+        publisher: Id,
+    },
 }
 
 /// The reader service that read a public movement, as its network's listing names it: the reader, by its name on its

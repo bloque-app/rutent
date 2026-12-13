@@ -832,6 +832,7 @@ fn public_movement(
         id: id(movement.as_str())?,
         node: node.map(id).transpose()?,
         read_by: read_by.clone(),
+        held: None,
     })
 }
 

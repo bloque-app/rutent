@@ -2043,16 +2043,16 @@
       "call": "evidence",
       "evidence": "ev-held-1",
       "order": "ord-1",
-      "segment": "p2-s1",
+      "segment": "p1-s1",
       "grade": 1,
       "whose": "polygon",
       "rests_on": [
         {
           "log": "log-main",
-          "index": 163,
+          "index": 111,
           "entry": {
             "algorithm": "sha-256",
-            "value": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
+            "value": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
           }
         }
       ],

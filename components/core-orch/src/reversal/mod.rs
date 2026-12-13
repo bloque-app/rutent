@@ -3058,6 +3058,7 @@ fn public_movement(returned: &Returned) -> Option<PublicMovement> {
         id: Id::new(returned.moved.id.as_str())?,
         node: None,
         read_by: returned.moved.read_by.clone(),
+        held: None,
     })
 }
 

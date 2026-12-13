@@ -926,6 +926,7 @@ fn moved(network: &str, movement: &str, node: Option<&str>) -> Option<PublicMove
         id: id(movement),
         node: node.map(id),
         read_by: read_by(network),
+        held: None,
     })
 }
 
