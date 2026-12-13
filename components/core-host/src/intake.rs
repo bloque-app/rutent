@@ -19,15 +19,25 @@
 //!
 //! Each answer is 200 once Core is reached: the `intake` contract's `told`, or its `not_told` where Core told
 //! nothing.
+//!
+//! **`accept_linked`** (#635) hands a stuck part's value on to a linked order: Core's
+//! [`rutent_core_orch::intake::linked::accept_linked_call`], over the host's ports, which lend Core's own register of
+//! linked routes (the host's `linked`, rebuilt from the log as the host reopens), with policy's session register. Core
+//! holds the certificate's caller to the original order's requester; the body names no caller and no amount. Its answer
+//! is the contract's `linked` told: `accepted`, `already_linked` or `refused`.
 
 use rutent_contracts::core_internal::calls::Sessions as _;
 use rutent_contracts::core_internal::{Actor, SessionOutcome, SessionRequest};
 use rutent_contracts::intake::{
-    AcceptRequest, NotTold, OpenRequest, OpenSessionRequest, QuoteRequest, SessionRefusal,
-    SessionTold, Status, Told as ToldAnswer, ToldRequest,
+    AcceptLinkedRequest, AcceptRequest, LinkedRefusal, LinkedTold, NotTold, OpenRequest,
+    OpenSessionRequest, QuoteRequest, SessionRefusal, SessionTold, Status, Told as ToldAnswer,
+    ToldRequest,
 };
 use rutent_contracts::router_api::Id;
 use rutent_contracts::router_api::Request;
+use rutent_core_orch::intake::linked::{
+    AcceptedLinked, LinkedCall, LinkedCallError, LinkedError, accept_linked_call,
+};
 use rutent_core_orch::intake::{IntakeError, OrderRequest, Told};
 use rutent_core_orch::rounds::Need;
 use rutent_router::RouteFinder;
@@ -35,10 +45,18 @@ use serde_json::Value;
 
 use crate::CoreHost;
 use crate::calls::Answered;
+use crate::ports::{Due, Held};
 use crate::transport::refusal;
 
 /// The calls this module serves.
-pub const CALLS: [&str; 5] = ["open_session", "open", "quote", "accept", "told"];
+pub const CALLS: [&str; 6] = [
+    "open_session",
+    "open",
+    "quote",
+    "accept",
+    "told",
+    "accept_linked",
+];
 
 fn malformed() -> Answered {
     (
@@ -115,6 +133,43 @@ fn not_told(error: IntakeError) -> NotTold {
             NotTold::Unavailable {}
         }
     }
+}
+
+/// What `accept_linked` is told, as the intake contract shapes it.
+fn linked_told(accepted: Result<AcceptedLinked, LinkedCallError>) -> Option<LinkedTold> {
+    let why = match accepted {
+        Ok(accepted) => {
+            return Some(LinkedTold::Accepted {
+                order: accepted.order,
+                acceptance: accepted.acceptance,
+                quote: accepted.quote,
+                receipt: serde_json::from_value(serde_json::to_value(&accepted.entry).ok()?)
+                    .ok()?,
+            });
+        }
+        Err(LinkedCallError::AlreadyLinked { order }) => {
+            return Some(LinkedTold::AlreadyLinked { order });
+        }
+        Err(LinkedCallError::NotTheRequester | LinkedCallError::Linked(LinkedError::NoParties)) => {
+            LinkedRefusal::NotTheRequester
+        }
+        Err(LinkedCallError::SessionNotOpen) => LinkedRefusal::SessionNotOpen,
+        Err(LinkedCallError::NotStuckThere | LinkedCallError::Linked(LinkedError::NotStarted)) => {
+            LinkedRefusal::NotStuckThere
+        }
+        Err(LinkedCallError::SeveralStuckThere) => LinkedRefusal::SeveralStuckThere,
+        Err(LinkedCallError::NotFromWhereItRests) => LinkedRefusal::NotFromWhereItRests,
+        Err(LinkedCallError::ElsewhereThanItsEnd) => LinkedRefusal::ElsewhereThanItsEnd,
+        Err(LinkedCallError::Linked(LinkedError::NoRoute(_))) => LinkedRefusal::NoRoute,
+        Err(LinkedCallError::Linked(LinkedError::NotLinked | LinkedError::NoYes)) => {
+            LinkedRefusal::Unofferable
+        }
+        Err(LinkedCallError::Linked(LinkedError::NotAuthorised)) => LinkedRefusal::NotAuthorised,
+        Err(
+            LinkedCallError::SessionsUnread | LinkedCallError::Linked(LinkedError::Unrecorded(_)),
+        ) => LinkedRefusal::Unavailable,
+    };
+    Some(LinkedTold::Refused { why })
 }
 
 /// Core's refusal class as the contract's own copy of it: the same name.
@@ -228,7 +283,39 @@ impl CoreHost {
                     .ok_or(IntakeError::NoSuchOrder);
                 answered(told, |order| self.standing(order))
             }
+            "accept_linked" => {
+                let Ok(asked) = serde_json::from_value::<AcceptLinkedRequest>(body) else {
+                    return malformed();
+                };
+                self.accept_linked(caller, asked)
+            }
             _ => (404, refusal("no such call")),
+        }
+    }
+
+    /// The customer's `accept_linked` (#635): Core's entry point [`accept_linked_call`] over the host's ports, which lend
+    /// Core's own register of linked routes ([`crate::ports`]'s `with_linked`, the host's `linked`, rebuilt from the log
+    /// when the host reopens), with policy's session register. `caller` is the actor the transport authenticated, held
+    /// by Core to the original order's requester; the body names neither a caller nor an amount.
+    fn accept_linked(&mut self, caller: &Actor, asked: AcceptLinkedRequest) -> Answered {
+        let call = LinkedCall {
+            from: asked.from,
+            holder: asked.holder,
+            session: asked.session,
+            start: asked.route.from,
+            to: asked.route.to,
+            objective: asked.route.objective,
+            inputs: asked.inputs,
+            floor: asked.floor,
+        };
+        let mut sessions = Held(std::rc::Rc::clone(self.policy.engine()));
+        let accepted = accept_linked_call(&mut Due(self), &mut sessions, caller, &call);
+        match linked_told(accepted).map(|told| serde_json::to_vec(&told)) {
+            Some(Ok(body)) => (200, body),
+            _ => (
+                503,
+                refusal("Core's answer doesn't fit the intake contract"),
+            ),
         }
     }
 

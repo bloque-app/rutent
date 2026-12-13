@@ -23,16 +23,22 @@
 //!   which the mover holds a hand-on's route to; the deployment writes nothing there (`T-020-68`).
 //!
 //! It starts nothing: the order's `route_chosen` is the hand-on's, recorded by Core's run once the value is handed on.
+//!
+//! **The customer's call** ([`accept_linked_call`], #635) is how the transport reaches it: the caller the transport
+//! authenticated must be the original order's requester, in an open session of the requester's; the order must have
+//! exactly one part Core declared stuck with its value resting at the named holder's account; the linked route's
+//! amount is that value, from Core's records, and its floor the customer's, required; and each stuck part is handed on
+//! to one linked order at most, which the log holds, so a reopened Core refuses a second as the running one does.
 
 use std::collections::BTreeMap;
 
 use rutent_contracts::core_internal::{
     AcceptanceBasis, Actor, Attribution, Authorisation, Entry, ORDER_INPUTS_SHAPE, OrderInputs,
-    PartYes, Parties, Receipt, ShownAs, What,
+    OrderRefusalClass, PartYes, Parties, Receipt, Role, ShownAs, What,
 };
 use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::NodeRef;
-use rutent_contracts::router_api::{Id, PositiveAmount, Request};
+use rutent_contracts::router_api::{Endpoint, Id, Objective, PositiveAmount, Request};
 use rutent_contracts::state_machine::{self as stm, PartPlan, SegmentPlan};
 use rutent_router::RouteFinder;
 
@@ -72,6 +78,8 @@ pub struct AcceptedLinked {
     pub authorisation: Id,
     /// The quote's shown entry.
     pub shown: Receipt,
+    /// The digest of the quote shown, which the acceptance names.
+    pub quote: Digest,
     /// The starting reserve's stated yes.
     pub yes: Receipt,
     /// The acceptance's entry.
@@ -385,10 +393,233 @@ pub fn accept_linked(
         acceptance,
         authorisation,
         shown: shown_entry,
+        quote: shown,
         yes,
         entry,
         inputs: planned.inputs,
         route,
+    })
+}
+
+/// The customer's `accept_linked` call, as the transport hands it to Core (#635): the stuck order whose value is handed
+/// on, the holding account it rests at, the customer's session, where the linked route starts and ends and what it
+/// optimises for, the customer's inputs and its floor. It names neither the caller, whom the transport authenticated,
+/// nor an amount: the amount is the value resting at the holder for the part, from Core's own records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedCall {
+    /// The original order, whose stuck part's value is handed on.
+    pub from: Id,
+    /// The provider of the holding account where the part's value rests.
+    pub holder: Id,
+    /// The customer's open session.
+    pub session: Id,
+    /// Where the linked route starts: where the value rests, as Core's records hold it.
+    pub start: Endpoint,
+    /// Where it ends: the original order's destination node and to asset.
+    pub to: Endpoint,
+    /// What the router optimises for.
+    pub objective: Objective,
+    /// The inputs the route's tuples need, the customer's.
+    pub inputs: BTreeMap<String, String>,
+    /// The least the customer takes at the destination, in the to asset's unit: required on this call.
+    pub floor: PositiveAmount,
+}
+
+/// Why the customer's `accept_linked` call opened no linked order. Nothing is recorded for any but
+/// [`LinkedCallError::Linked`], which is [`accept_linked`]'s own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkedCallError {
+    /// The caller isn't the original order's requester, acting in the customer's role, or Core holds no acceptance of
+    /// the order to read its requester from: the same answer for both, so an order's existence isn't told to another.
+    NotTheRequester,
+    /// The session isn't one policy opened for the requester, still open by Core's clock.
+    SessionNotOpen,
+    /// Policy's session register is unread: send the same call again.
+    SessionsUnread,
+    /// The stuck part already has its linked order: one hand-on per stuck part, before or after a reopen.
+    AlreadyLinked {
+        /// The linked order the part has.
+        order: Id,
+    },
+    /// No part of the order stands stuck with its value at the named holder's account.
+    NotStuckThere,
+    /// More than one part of the order stands stuck at that holder: the call names no part, so none is chosen.
+    SeveralStuckThere,
+    /// The route doesn't start where the part's value rests.
+    NotFromWhereItRests,
+    /// The route doesn't end at the original order's destination node and to asset.
+    ElsewhereThanItsEnd,
+    /// Core's own acceptance refused it.
+    Linked(LinkedError),
+}
+
+/// The customer's `accept_linked` call (#635), Core's entry point for it: who calls, in which session, and for which
+/// stuck part, held to Core's own records before [`accept_linked`] routes, shows, accepts and keeps the route. In order:
+///
+/// 1. **The register lent**: a deployment that lends none accepts nothing, asked first (as [`accept_linked`] asks it).
+/// 2. **The requester**: `caller`, the actor the transport authenticated, acts in the customer's role for the party
+///    the log's acceptance of `from` names as its requester. The body names no caller.
+/// 3. **The session**: one policy opened for that requester, still open by Core's clock.
+/// 4. **One hand-on per stuck part**: the linked route's request id is derived from the original order and its part
+///    ([`linked_request`]), and the log's acceptance of a linked order under it, intake never opened, refuses another
+///    ([`LinkedCallError::AlreadyLinked`], naming it). The log holds it, so a reopened Core refuses the same.
+/// 5. **Stuck at the holder**: exactly one part of `from` that Core declared stuck and holds unresolved, whose value
+///    rests, by Core's own records of its settled segments, at an inner node whose registered holding account is
+///    `holder`'s.
+/// 6. **The route**: it starts where the value rests and ends at the original order's destination node and to asset.
+///    Its amount is the value resting there, Core's, never the caller's; its floor the customer's, required.
+///
+/// It starts nothing: the order's `route_chosen` is the hand-on's (`decide_stuck`, `move_stuck`).
+///
+/// # Errors
+///
+/// As [`LinkedCallError`] says.
+pub fn accept_linked_call(
+    ports: &mut dyn Ports,
+    sessions: &mut dyn super::SessionRegister,
+    caller: &Actor,
+    call: &LinkedCall,
+) -> Result<AcceptedLinked, LinkedCallError> {
+    let mut lent = false;
+    ports.with_linked(&mut |_| lent = true);
+    if !lent {
+        return Err(LinkedCallError::Linked(LinkedError::Unrecorded(
+            "the register of linked routes",
+        )));
+    }
+    let history = ports.history();
+    let entries: Vec<Entry> = history.iter().map(|(_, e)| e.clone()).collect();
+    let requester = crate::hand_on::requester_of(&entries, &call.from)
+        .cloned()
+        .ok_or(LinkedCallError::NotTheRequester)?;
+    if caller.role != Role::Customer || caller.party != requester {
+        return Err(LinkedCallError::NotTheRequester);
+    }
+    let now = record::now(ports.clock())
+        .map_err(|_| LinkedCallError::Linked(LinkedError::Unrecorded("a time")))?;
+    match super::session_refusal(sessions, &call.session, &requester, &now) {
+        None => {}
+        Some(OrderRefusalClass::MissingInput) => return Err(LinkedCallError::SessionsUnread),
+        Some(_) => return Err(LinkedCallError::SessionNotOpen),
+    }
+    let (part, at, amount) = stuck_at(&*ports, &call.from, &call.holder)?;
+    let request = linked_request(&call.from, &part).ok_or(LinkedCallError::Linked(
+        LinkedError::Unrecorded("a request identifier"),
+    ))?;
+    if let Some(order) = linked_under(&history, &request) {
+        return Err(LinkedCallError::AlreadyLinked { order });
+    }
+    if call.start != at {
+        return Err(LinkedCallError::NotFromWhereItRests);
+    }
+    let started = ports
+        .intake()
+        .started(&call.from)
+        .cloned()
+        .ok_or(LinkedCallError::Linked(LinkedError::NotStarted))?;
+    if call.to != started.record.request.to {
+        return Err(LinkedCallError::ElsewhereThanItsEnd);
+    }
+    let route: Request = serde_json::from_value(serde_json::json!({
+        "request_id": request,
+        "round": { "kind": "shortlist" },
+        "from": at,
+        "to": call.to,
+        "amount": amount,
+        "objective": call.objective,
+        "floor": call.floor,
+    }))
+    .map_err(|_| LinkedCallError::Linked(LinkedError::Unrecorded("the route request")))?;
+    accept_linked(
+        ports,
+        &LinkedOrder {
+            from: call.from.clone(),
+            holder: call.holder.clone(),
+            customer: caller.clone(),
+            session: call.session.clone(),
+            route,
+            inputs: call.inputs.clone(),
+            floor: Some(call.floor.clone()),
+        },
+    )
+    .map_err(LinkedCallError::Linked)
+}
+
+/// The one part of `order` Core declared stuck and holds unresolved whose value rests, by Core's own records of its
+/// settled segments, at an inner node whose registered holding account is `holder`'s: the part, where its value rests
+/// and how much of it.
+fn stuck_at(
+    ports: &dyn Ports,
+    order: &Id,
+    holder: &Id,
+) -> Result<(Id, Endpoint, PositiveAmount), LinkedCallError> {
+    let accounts = ports.public_accounts();
+    let held_by = |node: &str| {
+        accounts
+            .iter()
+            .find(|a| a.node == node)
+            .map(|a| a.provider.as_str())
+    };
+    let segments = ports.segments();
+    let mut found = Vec::new();
+    for part in segments
+        .order(order)
+        .map(|o| o.parts.as_slice())
+        .unwrap_or_default()
+    {
+        let Some(part) = Id::new(part.part_id.as_str()) else {
+            continue;
+        };
+        if !ports.stuck().is_stuck(order, &part) {
+            continue;
+        }
+        let Some((at, amount)) = crate::hand_on::resting(segments, order, &part) else {
+            continue;
+        };
+        let NodeRef::Inner(node) = &at.node else {
+            continue;
+        };
+        if held_by(node.as_str()) == Some(holder.as_str()) {
+            found.push((part, at, amount));
+        }
+    }
+    match found.len() {
+        0 => Err(LinkedCallError::NotStuckThere),
+        1 => Ok(found.remove(0)),
+        _ => Err(LinkedCallError::SeveralStuckThere),
+    }
+}
+
+/// The request id of the linked route for `part` of `order`: `linked-` and the SHA-256, in hexadecimal, of the two's
+/// canonical JSON. The same for every call about the part, so the log's acceptance under it names the part's one
+/// linked order.
+pub fn linked_request(order: &Id, part: &Id) -> Option<Id> {
+    let canonical = rutent_contracts::provider_role::to_canonical(&serde_json::json!({
+        "linked_from": order,
+        "part": part,
+    }))
+    .ok()?;
+    Id::new(format!(
+        "linked-{}",
+        rutent_prov::module::wire::sha256(&canonical)
+    ))
+}
+
+/// The linked order the log holds accepted under `request`: an acceptance under it of an order intake never opened.
+fn linked_under(history: &[(Receipt, Entry)], request: &Id) -> Option<Id> {
+    let opened = |order: &Id| {
+        history.iter().any(|(_, e)| {
+            matches!(e, Entry::Verified(v) if matches!(&v.what, What::OrderOpened { order: o, .. } if o == order))
+        })
+    };
+    history.iter().find_map(|(_, e)| match e {
+        Entry::Verified(v) => match &v.what {
+            What::Acceptance {
+                order, request: r, ..
+            } if r == request && !opened(order) => Some(order.clone()),
+            _ => None,
+        },
+        Entry::Stated(_) => None,
     })
 }
 

@@ -688,7 +688,7 @@ impl StatusReads for StatusReading {
 }
 
 /// Policy's session register, as intake reads it: the sessions the engine opened.
-struct Held(Rc<RefCell<PolicyEngine>>);
+pub(crate) struct Held(pub(crate) Rc<RefCell<PolicyEngine>>);
 
 impl SessionRegister for Held {
     fn unread(&mut self) -> bool {

@@ -8,9 +8,15 @@
 //! (`T-020-68`): the assembly writes nothing there. It starts nothing: the order's `route_chosen` is the hand-on's,
 //! recorded by Core's run once the value is handed on.
 
-pub use rutent_core_orch::intake::linked::{AcceptedLinked, LinkedError, LinkedOrder};
+pub use rutent_core_orch::intake::linked::{
+    AcceptedLinked, LinkedCall, LinkedCallError, LinkedError, LinkedOrder,
+};
 
-use super::{Core, StepError};
+use std::rc::Rc;
+
+use rutent_contracts::core_internal::Actor;
+
+use super::{Core, Held, StepError};
 
 impl Core {
     /// Hands the customer's acceptance of `linked` to Core's entry point, which keeps the route it was accepted on.
@@ -33,5 +39,27 @@ impl Core {
         })?;
         self.feed()?;
         Ok(accepted)
+    }
+
+    /// Hands the customer's `accept_linked` call (#635) to Core's entry point, as the core host's transport does: by
+    /// `caller`, the actor authentication established, over the deployment's ports and policy's session register.
+    ///
+    /// # Errors
+    ///
+    /// As the entry point.
+    pub fn accept_linked_call(
+        &mut self,
+        caller: &Actor,
+        call: &LinkedCall,
+    ) -> Result<AcceptedLinked, LinkedCallError> {
+        let mut sessions = Held(Rc::clone(self.policy.engine()));
+        let accepted = rutent_core_orch::intake::linked::accept_linked_call(
+            &mut self.ports(),
+            &mut sessions,
+            caller,
+            call,
+        );
+        let _ = self.feed();
+        accepted
     }
 }

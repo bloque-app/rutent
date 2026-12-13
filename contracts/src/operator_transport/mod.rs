@@ -8,7 +8,7 @@
 //! what it answers and why it can be refused. This module holds the catalogue as Rust, parsed from that file, so the
 //! core host's tests and an operator's tools read the one list.
 //!
-//! The five order calls are `intake`'s, a contract of its own, and are only named here.
+//! The six order calls are `intake`'s, a contract of its own, and are only named here.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -31,7 +31,7 @@ pub struct Catalogue {
     pub version: String,
     /// The order calls, which `intake` holds.
     pub intake: Vec<String>,
-    /// Why those five are only named here.
+    /// Why those six are only named here.
     pub intake_note: String,
     /// Why any call may be refused before its entry point.
     pub common_errors: Vec<CommonError>,

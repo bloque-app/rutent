@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use super::Violation;
 use crate::module_interface::Digest;
-use crate::provider_role::{Fee, OuterNode, Reporting};
+use crate::provider_role::{Fee, OuterNode, Reporting, SafeInteger};
 use crate::router_api::{
     Amount, Endpoint, FeeFormula, Id, Objective, PositiveAmount, Timestamp, TupleKey,
 };
@@ -747,6 +747,126 @@ pub enum SessionTold {
     },
 }
 
+/// An `accept_linked` call (#635): the customer hands the value of a stuck part of its order on to a linked order, from
+/// the holding account where the value rests. It names no caller, and no amount: Core takes the amount from its own
+/// record of the value resting there, and a body naming one is refused. Its floor is required. Schema:
+/// `urn:rutent:intake:accept-linked-request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct AcceptLinkedRequest {
+    /// The original order, the caller's own, whose stuck part's value is handed on.
+    pub from: Id,
+    /// The provider of the holding account where the part's value rests.
+    pub holder: Id,
+    /// The caller's open session.
+    pub session: Id,
+    /// The linked route asked for, from where the value rests.
+    pub route: LinkedRouteAsked,
+    /// The inputs the linked route's tuples need, by name; absent where it carries none.
+    #[serde(
+        default,
+        deserialize_with = "non_empty_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub inputs: BTreeMap<String, String>,
+    /// The least the customer takes at `route.to`, in its unit (`REQ-ORD-27`): required on this call.
+    pub floor: PositiveAmount,
+}
+
+impl AcceptLinkedRequest {
+    /// Checks the rules the schema states too: each input's name and value hold to their grammar.
+    pub fn check(&self) -> Result<(), Violation> {
+        if self
+            .inputs
+            .iter()
+            .any(|(name, value)| !is_input_name(name) || !is_input_value(value))
+        {
+            broke(INPUT_RULE)?;
+        }
+        Ok(())
+    }
+}
+
+/// The linked route asked for, in router-api's terms, with no amount: Core sets its request id, its round and its
+/// amount, the value resting where it starts. Schema: `urn:rutent:intake:accept-linked-request#/$defs/linked_route`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkedRouteAsked {
+    /// Where the value rests: the holding account's inner node and the asset there.
+    pub from: Endpoint,
+    /// Where it must arrive: the original order's destination node and to asset.
+    pub to: Endpoint,
+    /// What the router optimises for (`REQ-QTE-11`).
+    pub objective: Objective,
+}
+
+/// Where the log holds an entry: the log, the entry's place in it from 0, and the SHA-256 digest of its canonical JSON.
+/// Schema: `urn:rutent:intake:linked-told#/$defs/receipt`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogReceipt {
+    /// The log.
+    pub log: Id,
+    /// The entry's place, from 0.
+    pub index: SafeInteger,
+    /// The entry's digest.
+    pub entry: Digest,
+}
+
+/// What `accept_linked` is told (#635). Schema: `urn:rutent:intake:linked-told`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "linked", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LinkedTold {
+    /// The linked order was accepted: routed, shown and accepted in the caller's name. Nothing moved: it starts once
+    /// the operators hand the stuck part's value on to it.
+    Accepted {
+        /// The linked order.
+        order: Id,
+        /// The caller's acceptance of it.
+        acceptance: Id,
+        /// The digest of the quote shown for it, which the acceptance names.
+        quote: Digest,
+        /// Where the log holds the acceptance.
+        receipt: LogReceipt,
+    },
+    /// The stuck part already has its linked order, which is named: one per stuck part. Nothing was recorded.
+    AlreadyLinked {
+        /// The linked order the part has.
+        order: Id,
+    },
+    /// No linked order was accepted, for this reason.
+    Refused {
+        /// Why.
+        why: LinkedRefusal,
+    },
+}
+
+/// Why `accept_linked` accepted no linked order. Schema: `urn:rutent:intake:linked-told#/$defs/linked_refusal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkedRefusal {
+    /// The caller isn't the original order's requester, in the customer's role, or there is no such order it may see.
+    NotTheRequester,
+    /// The session isn't one policy opened for the requester, still open.
+    SessionNotOpen,
+    /// No part of the order stands stuck with its value at the named holder's account.
+    NotStuckThere,
+    /// More than one part of the order stands stuck at that holder, and the call names none.
+    SeveralStuckThere,
+    /// The route doesn't start where the stuck value rests.
+    NotFromWhereItRests,
+    /// The route doesn't end at the original order's destination node and to asset.
+    ElsewhereThanItsEnd,
+    /// No route from where the value rests is offered.
+    NoRoute,
+    /// The route offered isn't one part starting at an inner node, or its starting provider's yes isn't held.
+    Unofferable,
+    /// Policy didn't permit the authorisation the acceptance names.
+    NotAuthorised,
+    /// The log, policy or the register of linked routes couldn't answer now: send the same call again.
+    Unavailable,
+}
+
 macro_rules! checked_serde {
     ($($name:ident),*) => {$(
         impl Serialize for $name {
@@ -766,4 +886,4 @@ macro_rules! checked_serde {
     )*};
 }
 
-checked_serde!(OpenRequest, Quote, Told);
+checked_serde!(OpenRequest, AcceptLinkedRequest, Quote, Told);

@@ -6,9 +6,10 @@
     "open",
     "quote",
     "accept",
-    "told"
+    "told",
+    "accept_linked"
   ],
-  "intake_note": "The five intake calls are the `intake` contract's; they name no role and the caller acts in the customer's. They are listed here so the transport's every call is named once.",
+  "intake_note": "The six intake calls are the `intake` contract's; they name no role and the caller acts in the customer's. `accept_linked` (#635) is taken by the original order's requester alone: Core holds the authenticated caller to the requester the log's acceptance of the order names, in an open session of the requester's, and the transport checks no permission of its own. They are listed here so the transport's every call is named once.",
   "common_errors": [
     {
       "status": 400,

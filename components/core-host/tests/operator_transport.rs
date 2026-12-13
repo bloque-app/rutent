@@ -86,10 +86,17 @@ fn the_calls_the_core_host_dispatches_are_the_calls_the_contract_lists() {
         "in the catalogue, dispatched by no one"
     );
     let orders: BTreeSet<String> = catalogue.intake.iter().cloned().collect();
-    let intake: BTreeSet<String> = ["open_session", "open", "quote", "accept", "told"]
-        .map(str::to_owned)
-        .into();
-    assert_eq!(orders, intake, "the contract names intake's five");
+    let intake: BTreeSet<String> = [
+        "open_session",
+        "open",
+        "quote",
+        "accept",
+        "told",
+        "accept_linked",
+    ]
+    .map(str::to_owned)
+    .into();
+    assert_eq!(orders, intake, "the contract names intake's six");
     assert!(listed.is_disjoint(&orders));
 }
 

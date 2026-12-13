@@ -25,6 +25,9 @@
 //! - [`AcceptRequest`] accepts the quote shown, by its digest, with the destination's new owner where the order waits
 //!   on it and a reserve's hold where the acceptance redeems one (`REQ-QTE-15`).
 //! - [`ToldRequest`] asks what became of the order filed under a key, for a caller that lost its answer.
+//! - [`AcceptLinkedRequest`] (#635) hands the value of a stuck part of the caller's own order on to a linked order, from
+//!   the holding account where it rests, in the caller's open session, under the caller's floor, which is required. It
+//!   names no amount: Core takes the value resting there from its own records. It is told a [`LinkedTold`].
 //!
 //! # The answers
 //!
