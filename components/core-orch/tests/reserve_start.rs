@@ -407,3 +407,67 @@ fn a_rebuild_takes_the_operators_question_between_the_effect_and_its_result() {
         .is_none()
     );
 }
+
+/// The log of a WALLET withdrawal hand-on, as a Core that reopened reads it: the operator's question about the linked
+/// order carrying the wallet's transaction, the holder's own `RESULT_SHAPE` answer under it (a withdrawal's, not a
+/// reserve's `started` answer), and the linked order's `route_chosen` already in the log, which is what gave the
+/// log-only rebuild of A2's day a node to start at. Over that log, with the operator's id, the rebuild starts nothing:
+/// the hand-on job writes the holding account's own record (`withdrawn_in_the_log`, `T-020-46`), never a `ReserveStart`.
+// verifies: REQ-ORD-40, REQ-ORD-43, INV-5
+#[test]
+fn a_wallet_withdrawals_log_starts_no_reserve_even_with_the_linked_route_chosen() {
+    use rutent_contracts::provider_role::{Operation, ResultBody, Statement};
+    let mut history = answered();
+    for index in [429, 430] {
+        let at = history
+            .iter()
+            .position(|i| i["receipt"]["index"] == index)
+            .expect("the question and the answer");
+        history[at]["entry"]["about"]["transaction"] = json!("tx-wallet-1");
+    }
+    let read = read(&history);
+    let effect = hand_on_effect(&read);
+    // The wallet's question and the holder's answer, the withdrawal's own statements and no `hand_on_start`.
+    let mut wallet_question = valid("operation-withdrawal-from-a-bank-reserve");
+    wallet_question["maker"] = json!(OPERATOR);
+    wallet_question["statement"]["transaction"] = json!("tx-wallet-1");
+    let mut wallet_answer = valid("result-withdrawal-succeeded");
+    wallet_answer["maker"] = json!("us-bank");
+    wallet_answer["statement"]["transaction"] = json!("tx-wallet-1");
+    // So that the case is what it says: both are real withdrawal statements, which parse as the provider-role's own.
+    assert!(matches!(
+        serde_json::from_value::<Statement<Operation>>(wallet_question.clone())
+            .expect("a withdrawal operation")
+            .statement,
+        Operation::Withdrawal(_)
+    ));
+    assert!(matches!(
+        serde_json::from_value::<Statement<ResultBody>>(wallet_answer.clone())
+            .expect("a withdrawal result")
+            .statement,
+        ResultBody::Withdrawal(_)
+    ));
+    let mut wallet = store(&wallet_question, &wallet_answer);
+    assert!(
+        reserve_started_in_the_log(&read, &operator(), &mut |d| wallet.kept(d), &effect).is_none(),
+        "a wallet withdrawal's log is no reserve's start"
+    );
+    // The control: the same history, the same effect and `route_chosen`, with the reserve's own question and `started`
+    // answer under the reserve's transaction, rebuilds. The log is what the rebuild reads; what it reads in it is the
+    // statements, and only a `hand_on_start` and its `started` answer make a start.
+    let mut control = history.clone();
+    for index in [429, 430] {
+        let at = control
+            .iter()
+            .position(|i| i["receipt"]["index"] == index)
+            .expect("the question and the answer");
+        control[at]["entry"]["about"]["transaction"] = json!("tx-hand-1");
+    }
+    let control = self::read(&control);
+    let mut reserve = store(&question(), &started());
+    assert!(
+        reserve_started_in_the_log(&control, &operator(), &mut |d| reserve.kept(d), &effect)
+            .is_some(),
+        "the same log, read as a reserve's, starts"
+    );
+}
