@@ -144,6 +144,20 @@ impl Segments {
         entries: impl Iterator<Item = (&'e Entry, &'e Receipt)>,
     ) {
         for (entry, receipt) in entries {
+            // A refusal the log already holds is not raised a second time after a restart (L2).
+            if let Entry::Verified(VerifiedEntry {
+                what: What::Raise { raise },
+                ..
+            }) = entry
+                && let Difference::ReserveHolding { order, node, why } = &raise.difference
+            {
+                self.reserve_raised.insert((
+                    order.as_str().to_owned(),
+                    node.as_str().to_owned(),
+                    *why,
+                ));
+                continue;
+            }
             let Entry::Verified(VerifiedEntry {
                 what: What::Evidence { order, segment, .. },
                 ..

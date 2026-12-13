@@ -390,7 +390,7 @@ type SchemaRule = (
 /// The rule a listing's spellings are held to (`SPELLING_RULE`).
 const RULE_SPELLING: &str = "a listed network spells each asset as its reader takes it: an EVM network's as a lower-case 0x token address of 40 hexadecimal characters, a Substrate network's as its asset number in decimal";
 
-const SCHEMA_RULES: [SchemaRule; 187] = [
+const SCHEMA_RULES: [SchemaRule; 188] = [
     (
         "grant-terms-for-no-effect",
         &[("/effects", "minItems")],
@@ -434,7 +434,12 @@ const SCHEMA_RULES: [SchemaRule; 187] = [
     (
         "verified-entry-of-evidence-held-at-a-node-with-an-empty-address",
         &[("/what/movement/held/address", "minLength")],
-        "a held node's address and an operator holder's reference are not empty",
+        "a held node's address and an operator holder's reference are 1 to 256 characters",
+    ),
+    (
+        "verified-entry-of-evidence-held-at-a-node-with-an-address-past-the-cap",
+        &[("/what/movement/held/address", "maxLength")],
+        "a held node's address is at most 256 characters, as provider-role's is",
     ),
     (
         "verified-entry-of-evidence-held-at-a-node-with-a-field-of-its-own-more",

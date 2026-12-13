@@ -352,6 +352,24 @@ fn fake() -> Fake {
 /// evidence, its tuple's floor set, and its private node `ledger-in` with a holding account. The rest of the route's
 /// providers aren't in it, since no segment after the withdrawal is handed over here.
 fn admitting() -> Catalogue {
+    admitting_held(Held::Private)
+}
+
+const HELD_ADDRESS: &str = "0x00000000000000000000000000000000000a11ce";
+
+/// How `ledger-in`, the node the route's value rests at, is held.
+#[derive(Clone, Copy)]
+enum Held {
+    /// A private node of its publisher's, as the route was built for.
+    Private,
+    /// A public node held by the operator's wallet at `HELD_ADDRESS`.
+    Operator,
+    /// A public node held by `reserve-bank-co`'s own account at `HELD_ADDRESS`, its advertisement declaring it or not.
+    Reserve { declared: bool },
+}
+
+/// [`admitting`], with `ledger-in` held as `held`.
+fn admitting_held(held: Held) -> Catalogue {
     use rutent_contracts::provider_role::EvidenceGrade;
     use rutent_prov::catalogue::tuples_of;
     let mut ad = snapshot_support::reserve("reserve-bank-co", "bank-co");
@@ -361,7 +379,15 @@ fn admitting() -> Catalogue {
         "decimals": { "origin": 2, "destination": 2 },
         "terms": { "bands": [{ "min": "1", "max": "1000000000000" }], "reporting": "gross", "required_inputs": [] },
     }]);
-    value["private_nodes"] = json!(["ledger-in"]);
+    value["private_nodes"] = json!(if matches!(held, Held::Private) {
+        vec!["ledger-in"]
+    } else {
+        vec![]
+    });
+    if matches!(held, Held::Reserve { declared: true }) {
+        value["offers"]["reserve"]["declaration"]["holding_accounts"] =
+            json!([{ "node": "ledger-in", "address": HELD_ADDRESS, "asset": "COP" }]);
+    }
     ad = serde_json::from_value(value).unwrap();
     let mut catalogue = Catalogue::new();
     catalogue.set_context(
@@ -390,15 +416,35 @@ fn admitting() -> Catalogue {
     for key in tuples_of(&ad) {
         catalogue.set_evidence_floor(key, EvidenceGrade::Statement);
     }
-    catalogue
-        .register_private_holding("ledger-in", "bank-co", "holding")
-        .unwrap();
+    match held {
+        Held::Private => catalogue
+            .register_private_holding("ledger-in", "bank-co", "holding")
+            .unwrap(),
+        Held::Operator => {
+            catalogue.add_public_node("ledger-in").unwrap();
+            catalogue.publish_operator_module("wallet-module").unwrap();
+            catalogue
+                .register_public_holding("ledger-in", "wallet-module", HELD_ADDRESS)
+                .unwrap();
+        }
+        Held::Reserve { .. } => {
+            catalogue.add_public_node("ledger-in").unwrap();
+            catalogue
+                .register_reserve_holding("ledger-in", "reserve-bank-co", HELD_ADDRESS, "COP")
+                .unwrap();
+        }
+    }
     catalogue
 }
 
 /// `admitting()`, with the route's final reserve, `reserve-wallet`, joined too: its deposit from `ledger-in` to
 /// `polygon`, declaring `payouts` as given (`None` for no declaration), at the same publisher as the first reserve.
 fn admitting_with_wallet(payouts: Option<&str>) -> Catalogue {
+    admitting_with_wallet_held(payouts, Held::Private)
+}
+
+/// [`admitting_with_wallet`], with `ledger-in` held as `held`.
+fn admitting_with_wallet_held(payouts: Option<&str>, held: Held) -> Catalogue {
     use rutent_contracts::provider_role::EvidenceGrade;
     use rutent_prov::catalogue::tuples_of;
     let ad = snapshot_support::reserve("reserve-wallet", "bank-co");
@@ -412,9 +458,13 @@ fn admitting_with_wallet(payouts: Option<&str>) -> Catalogue {
         tuple["payouts"] = payouts.into();
     }
     value["offers"]["reserve"]["tuples"] = json!([tuple]);
-    value["private_nodes"] = json!(["ledger-in"]);
+    value["private_nodes"] = json!(if matches!(held, Held::Private) {
+        vec!["ledger-in"]
+    } else {
+        vec![]
+    });
     let ad: rutent_contracts::provider_role::Advertisement = serde_json::from_value(value).unwrap();
-    let mut catalogue = admitting();
+    let mut catalogue = admitting_held(held);
     catalogue
         .grant(snapshot_support::grant("g-1", &ad, 5_000_000_000))
         .unwrap();
@@ -1282,4 +1332,90 @@ fn late_answer_of_a_segment_begun_before_a_cutover_is_taken_whatever_the_cutover
     // Begun after the date: refused, wherever it lands and whatever the cutover says since.
     assert!(late_for(1_794_199_000, 1_794_200_100, 1_794_200_500).is_err());
     assert!(late_for(1_794_199_000, 1_794_999_999, 1_794_200_500).is_err());
+}
+
+/// The `reserve_holding` raises the log holds, by why.
+fn reserve_raises(log: &KeptLog) -> Vec<rutent_contracts::core_internal::ReserveHolding> {
+    log.0
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Verified(v) => match &v.what {
+                What::Raise { raise } => match &raise.difference {
+                    rutent_contracts::core_internal::Difference::ReserveHolding { why, .. } => {
+                        Some(*why)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The gate's wiring (rule 7, QA10): the withdrawal settles into a node a reserve owns, its evidence a statement alone,
+/// so no holder is kept. The next segment, out of the node, is not handed over: the route is refused there, and the
+/// operator is told once, in the log, however often the part is run again. An operator-held node, the same route over it,
+/// is handed on as before (C1).
+// verifies: REQ-CAT-23, REQ-ORD-33
+#[test]
+fn a_segment_out_of_a_reserve_owned_node_with_no_kept_holder_is_not_handed_over_and_raised_once() {
+    use rutent_contracts::core_internal::ReserveHolding;
+    let mut modules = fake();
+    modules.settles_the_withdrawal = true;
+    let reserve = with_the_exchange(admitting_with_wallet_held(
+        None,
+        Held::Reserve { declared: true },
+    ));
+    let (ran, log) = run_over_each(&mut modules, vec![reserve.clone(), reserve]);
+    for ran in &ran {
+        let Ran::Refused { refused, .. } = ran else {
+            panic!("{ran:?}");
+        };
+        assert_eq!(refused.reason, RouteRefusal::NoHoldingAccount(1));
+    }
+    assert_eq!(
+        modules.judged.len(),
+        1,
+        "only the withdrawal was handed over"
+    );
+    assert_eq!(
+        reserve_raises(&log),
+        vec![ReserveHolding::HeldNotKept],
+        "told once, however often it is run"
+    );
+    // The same route over an operator-held node: nothing refused, nothing raised.
+    let mut modules = fake();
+    modules.settles_the_withdrawal = true;
+    let (ran, log) = run_over(
+        &mut modules,
+        with_the_exchange(admitting_with_wallet_held(None, Held::Operator)),
+    );
+    assert!(matches!(ran, Ran::Segments(_)), "{ran:?}");
+    assert!(reserve_raises(&log).is_empty());
+}
+
+/// B1 at the part's run: the value settled into a node held by the operator's wallet, and the operator then moved the
+/// node into the reserve register at that address, which its owner never declares. The segment out of it is not handed
+/// over, and no reserve is ever told it holds value it doesn't have.
+// verifies: REQ-CAT-23, REQ-CAT-6
+#[test]
+fn a_node_re_declared_as_a_reserves_at_an_address_it_never_declares_lets_no_segment_leave() {
+    let mut modules = fake();
+    modules.settles_the_withdrawal = true;
+    let before = admitting_with_wallet_held(None, Held::Operator);
+    let after = with_the_exchange(admitting_with_wallet_held(
+        None,
+        Held::Reserve { declared: false },
+    ));
+    let (ran, _) = run_over_each(&mut modules, vec![before, after]);
+    let Ran::Refused { refused, .. } = &ran[1] else {
+        panic!("{:?}", ran[1]);
+    };
+    assert_eq!(refused.reason, RouteRefusal::NoHoldingAccount(1));
+    assert_eq!(
+        modules.judged.len(),
+        1,
+        "only the withdrawal was handed over"
+    );
 }

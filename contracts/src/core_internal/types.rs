@@ -94,8 +94,8 @@ checked_text!(
     /// A holding account's address, or its register entry's reference, as a movement's `held` keeps them: not empty.
     /// Schema: `urn:rutent:core-internal:verified-entry#/$defs/held_at`.
     RegisterText,
-    |t| !t.is_empty(),
-    "a held node's address and an operator holder's reference are not empty"
+    |t| !t.is_empty() && t.chars().count() <= 256,
+    "a held node's address and an operator holder's reference are 1 to 256 characters"
 );
 
 checked_text!(

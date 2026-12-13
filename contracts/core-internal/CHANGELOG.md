@@ -31,7 +31,8 @@
   read at the account a reserve owns at a public node. The reading carries the balance as the reserve's module
   answered, and the check meets it where it covers what is held (the reserve's books hold others' value too) and
   raises it short where it doesn't; a balance over what is held is still raised over under the other two words.
-  Ignorable: yes. Fixture: valid `holding-reading-at-a-reserve-owned-account`. (DEC-4, DEC-20, REQ-AUD-15)
+  Ignorable: yes. Fixture: valid `holding-reading-at-a-reserve-owned-account`. `held.address` is at most 256
+  characters, as provider-role's address is. (DEC-4, DEC-20, REQ-AUD-15)
 - Within 4.0.0, before it is released (F-020 Shape A, `REQ-CAT-23`): `Difference::ReserveHolding {order, node, why}`
   (`reserve_holding`), the raise Core makes at a public node whose holding account a reserve owns: `why` is
   `held_not_kept` (the live entry is a reserve's and the segment that settled into it kept no holder),
@@ -39,7 +40,6 @@
   provider that isn't its owner). It cites the entry that shows it, moves nothing (ADR-0009), and needs no relation.
   Fixtures: valid `raise-of-a-reserve-holding-…` (three), invalid `…-for-a-reason-it-has-no-name-for` and `…-without-its-node`.
   Ignorable: yes. (DEC-4, DEC-20, REQ-CAT-23)
-
 - Within 4.0.0, before it is released (`T-031-11` piece 3; the engineer's ruling of 2026-12-07): `Action::Takeover
   {copy, old_term, new_term}` (`kind: takeover`), the manual operator action that takes the providers' state journal
   over on a copy by raising its term. A decided action like `release_held`: only the deployment operator's login holding
