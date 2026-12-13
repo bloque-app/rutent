@@ -321,6 +321,30 @@ mod tests {
         );
     }
 
+    // verifies: DEC-28
+    #[test]
+    fn the_pinned_relay_checkpoint_is_the_two_source_one_of_2026_12_13() {
+        // The checkpoint's finalised header hashes to the block the two sources agreed on, and the pin dates it.
+        let pins = parse(PINS).expect("the committed pins parse");
+        let pin = pin_of(&pins, "kusama-light.json").unwrap();
+        assert_eq!(pin.checkpoint_at, rfc3339_seconds("2026-12-13T18:15:48Z"));
+        let spec: serde_json::Value = serde_json::from_str(KUSAMA_SPEC).unwrap();
+        let header = spec["lightSyncState"]["finalizedBlockHeader"]
+            .as_str()
+            .and_then(|h| h.strip_prefix("0x"))
+            .expect("a finalised header, 0x-prefixed");
+        let bytes: Vec<u8> = (0..header.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&header[i..i + 2], 16).unwrap())
+            .collect();
+        let hash = blake2_rfc::blake2b::blake2b(32, &[], &bytes);
+        let hash: String = hash.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hash,
+            "b629779c13d33465005c6c3d2a79e24932dc1e0b836a81bb05a56645a2cad54"
+        );
+    }
+
     /// The check CI runs: the committed checkpoint is within the bound on the clock today. It fails on its own once the
     /// pinned checkpoint ages out, and the fix is a reviewed bump of `specs/`.
     // verifies: DEC-28
