@@ -89,7 +89,7 @@ pub struct Network {
     pub confirmations: Option<u32>,
     /// How the network spells each route asset on chain, by the route asset's id: what the listing Core makes at the
     /// first start names as its `assets`, so its reader can match a movement (`T-031-09`). Held to the rules Core's
-    /// `list_public_network` holds a listing's to ([`check_spellings`]): an EVM network's spelling is its token's
+    /// `list_public_network` holds a listing's to (`check_spellings`): an EVM network's spelling is its token's
     /// lower-case `0x` address, a Substrate network's its asset number in decimal; each route asset is an identifier,
     /// named once, and no two share a spelling. Optional: a network with none is listed without, and grades nothing.
     #[serde(
