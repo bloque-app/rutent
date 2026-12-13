@@ -65,6 +65,14 @@ pub enum RuleViolation {
     /// A reserve declaration whose `maker` is not the maker of the advertisement statement it sits in
     /// (`REQ-CAT-6`).
     ReserveDeclarationOfAnotherMaker,
+    /// A reserve declaration listing one `(node, address, asset)` twice: the address is compared as written, and
+    /// the list is a set (`REQ-CAT-6`).
+    ReserveDeclaresAHoldingAccountTwice {
+        /// Index of the repeat in the declaration's `holding_accounts`.
+        account: usize,
+        /// Index of the first entry equal to it.
+        first: usize,
+    },
     /// A tuple listed twice in one offer: two ramp or reserve tuples with one origin, destination and asset,
     /// or two exchange tuples with one node, from asset and to asset. Their terms could conflict
     /// (`REQ-CAT-11`).
@@ -108,6 +116,23 @@ pub fn validate_statement(statement: &Statement<Advertisement>) -> Result<(), Ve
         && reserve.declaration.maker != statement.maker
     {
         violations.push(RuleViolation::ReserveDeclarationOfAnotherMaker);
+    }
+    if let Some(accounts) = statement
+        .statement
+        .offers
+        .reserve
+        .as_ref()
+        .and_then(|reserve| reserve.declaration.holding_accounts.as_ref())
+    {
+        for (account, entry) in accounts.iter().enumerate() {
+            if let Some(first) = accounts[..account]
+                .iter()
+                .position(|earlier| earlier == entry)
+            {
+                violations
+                    .push(RuleViolation::ReserveDeclaresAHoldingAccountTwice { account, first });
+            }
+        }
     }
     if violations.is_empty() {
         Ok(())

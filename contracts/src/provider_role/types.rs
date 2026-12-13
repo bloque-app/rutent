@@ -639,10 +639,32 @@ pub struct ReserveDeclaration {
         skip_serializing_if = "Option::is_none"
     )]
     pub answers_hold_requests: Option<bool>,
+    /// The accounts the reserve declares as its own, each the holding account of one public node
+    /// ([`DeclaredHoldingAccount`]): the optional list a later version adds (5.0.0). The operator's own register is
+    /// matched against it, and it never creates an entry there. Absent, the reserve declares none.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub holding_accounts: Option<Vec<DeclaredHoldingAccount>>,
     /// The party the declaration is attributable to.
     pub maker: String,
     /// The provider version in which this declaration was made; a version that changes it declares again.
     pub declared_in_version: String,
+}
+
+/// A public node's holding account that a reserve declares as its own: the `(node, address, asset)` the operator's
+/// register is matched against.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeclaredHoldingAccount {
+    /// The public node the account is the holding account of.
+    pub node: String,
+    /// The account's address, in the spelling its network uses.
+    pub address: String,
+    /// The asset held there.
+    pub asset: String,
 }
 
 impl ReserveDeclaration {

@@ -874,6 +874,27 @@ fn schema_rule_fixtures() -> Vec<(&'static str, Vec<(&'static str, &'static str)
             )],
         ),
         (
+            "advertisement-reserve-declaring-holding-accounts-as-null",
+            vec![(
+                "/statement/offers/reserve/declaration/holding_accounts",
+                "type",
+            )],
+        ),
+        (
+            "advertisement-reserve-declaring-a-holding-account-without-its-address",
+            vec![(
+                "/statement/offers/reserve/declaration/holding_accounts/0",
+                "required",
+            )],
+        ),
+        (
+            "advertisement-reserve-declaring-a-holding-account-with-an-extra-field",
+            vec![(
+                "/statement/offers/reserve/declaration/holding_accounts/0",
+                "additionalProperties",
+            )],
+        ),
+        (
             "advertisement-with-a-null-offer",
             vec![("/statement/offers/exchange", "type")],
         ),
@@ -1083,6 +1104,13 @@ fn rust_rule_fixtures() -> Vec<(&'static str, String)> {
         (
             "advertisement-reserve-declaration-of-another-maker",
             advertisement(RuleViolation::ReserveDeclarationOfAnotherMaker),
+        ),
+        (
+            "advertisement-reserve-declaring-a-holding-account-twice",
+            advertisement(RuleViolation::ReserveDeclaresAHoldingAccountTwice {
+                account: 1,
+                first: 0,
+            }),
         ),
         (
             "advertisement-made-by-another-party",
@@ -3173,6 +3201,46 @@ fn reserve_declaration_admits_a_field_a_later_version_adds() {
             .reserve
             .as_ref()
             .is_some_and(|reserve| reserve.declaration.answers_hold_requests())
+    );
+}
+
+/// A reserve declares the public nodes' holding accounts it owns (the optional `holding_accounts`, provider-role 5.0.0):
+/// read back unchanged, and absent in a declaration that makes none. An older reader's declaration without the field
+/// still reads (`REQ-CAT-6`, `REQ-PRT-2`).
+// verifies: REQ-CAT-6, REQ-PRT-2
+#[test]
+fn reserve_declaration_reads_the_holding_accounts_it_declares() {
+    let declared: Statement<Advertisement> = serde_json::from_value(fixture(
+        "valid",
+        "advertisement-reserve-declaring-its-holding-accounts",
+    ))
+    .expect("deserialises");
+    let accounts = declared
+        .statement
+        .offers
+        .reserve
+        .as_ref()
+        .and_then(|reserve| reserve.declaration.holding_accounts.as_ref())
+        .expect("the declaration lists its accounts");
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].node, "polygon");
+    assert_eq!(accounts[0].asset, "USDC");
+
+    let silent: Statement<Advertisement> = serde_json::from_value(fixture(
+        "valid",
+        "advertisement-reserve-answering-hold-requests",
+    ))
+    .expect("deserialises");
+    assert_eq!(
+        silent
+            .statement
+            .offers
+            .reserve
+            .as_ref()
+            .expect("a reserve")
+            .declaration
+            .holding_accounts,
+        None
     );
 }
 

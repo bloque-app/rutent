@@ -1,6 +1,15 @@
 # provider-role changelog
 
 ## 5.0.0
+- A reserve declaration may list the holding accounts it owns (`REQ-CAT-6`, `REQ-CAT-23`; Shape A, lane A3):
+  `holding_accounts` is a new optional list of `{node, address, asset}` in `ReserveDeclaration`
+  (`reserve-declaration.schema.json`, `DeclaredHoldingAccount`), each the account of one public node that the reserve
+  says is its own. It is recorded once and attributable, and a change is a new declaration. Core's catalogue matches the
+  operator's own register against it and never creates an entry from it, so a declaration with no register entry is
+  inert. The list holds no entry twice (a Rust rule, `ReserveDeclaresAHoldingAccountTwice`, which the schema leaves to it), and an entry carries no field beyond the three. Absent, the reserve
+  declares none. This is part of the unreleased 5.0.0, so no major is added. One valid fixture declares an account,
+  and four invalid ones break its shape (null, no address, an entry twice, an extra field). Ignorable: yes, since the
+  declaration's schema admits a later version's optional field (4.0.0). (DEC-4, DEC-20, REQ-PRT-2, REQ-CAT-6)
 - Breaking: a succeeded movement or conversion names the on-chain transaction at its public end (`T-031-09`, the
   milestone reviewer's rulings of 2026-12-02 and 2026-12-03). The only link a reader had from a segment to its movement
   was `EvidencePiece.reference`, which is free text, and at a public node every order shares one holding wallet that
