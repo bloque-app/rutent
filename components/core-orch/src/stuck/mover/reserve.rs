@@ -134,37 +134,9 @@ pub trait ReserveStarts {
     ) -> Result<ReserveStarted, ReserveStartError>;
 }
 
-/// Whose holding account a node's is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Holder {
-    /// The operator's, or its plain wallet's: the wallet's hand-on only.
-    Operator {
-        /// The reference.
-        reference: String,
-    },
-    /// A reserve's own.
-    Reserve {
-        /// The owner reserve.
-        owner: String,
-        /// Its publisher.
-        publisher: String,
-    },
-}
-
-/// Where a segment's value was held, as the log keeps it (the frozen `HeldAt` of the register kind). The reserve arm
-/// reads it; it never writes one.
-///
-/// This is a local mirror of the shape the shared major's first commit freezes; it is replaced by
-/// `rutent_contracts::core_internal::HeldAt` once that commit is public.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Held {
-    /// The node.
-    pub node: String,
-    /// The holding account's address, canonical.
-    pub address: String,
-    /// Whose it is.
-    pub holder: Holder,
-}
+/// Where a segment's value was held, as the log keeps it: the log contract's own `HeldAt` (the register kind's first
+/// commit), which this arm reads and never writes.
+pub use rutent_contracts::core_internal::{HeldAt as Held, Holder};
 
 /// The operator's entry for a reserve-owned public node, and what the owner's declaration says now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -349,7 +321,10 @@ impl Facts {
                     }),
                     Some(live),
                     Some(p),
-                ) if *owner == self.by && live.owner == self.by && publisher == p => {
+                ) if owner.as_str() == self.by
+                    && live.owner == self.by
+                    && publisher.as_str() == p =>
+                {
                     Kind::PublicReserveOwned
                 }
                 _ => return Err(Guard::G6),
@@ -389,7 +364,10 @@ impl Facts {
             else {
                 return Err(Guard::G14);
             };
-            if *node != self.node || *owner != self.by || *address != live.address {
+            if node.as_str() != self.node
+                || owner.as_str() != self.by
+                || address.as_str() != live.address
+            {
                 return Err(Guard::G14);
             }
         }
@@ -1156,19 +1134,25 @@ mod tests {
         }
     }
 
-    fn held(holder: Holder) -> Held {
-        Held {
-            node: "node-1".into(),
-            address: "addr-1".into(),
-            holder,
-        }
+    fn made(node: &str, address: &str, holder: serde_json::Value) -> Held {
+        serde_json::from_value(serde_json::json!({
+            "node": node,
+            "address": address,
+            "holder": holder,
+        }))
+        .expect("a held_at")
     }
 
-    fn owned() -> Holder {
-        Holder::Reserve {
-            owner: "reserve-a".into(),
-            publisher: "pub-a".into(),
-        }
+    fn reserve_holder(owner: &str) -> serde_json::Value {
+        serde_json::json!({ "kind": "reserve", "owner": owner, "publisher": "pub-a" })
+    }
+
+    fn held(holder: serde_json::Value) -> Held {
+        made("node-1", "addr-1", holder)
+    }
+
+    fn owned() -> serde_json::Value {
+        reserve_holder("reserve-a")
     }
 
     /// The facts of a hand-on every guard holds for, at a declared private node.
@@ -1295,9 +1279,9 @@ mod tests {
                 ..private()
             },
             Facts {
-                kept: Some(held(Holder::Operator {
-                    reference: "wallet-1".into(),
-                })),
+                kept: Some(held(
+                    serde_json::json!({ "kind": "operator", "reference": "wallet-1" }),
+                )),
                 ..private()
             },
             Facts {
@@ -1343,10 +1327,7 @@ mod tests {
         );
         refused(
             Facts {
-                kept: Some(held(Holder::Reserve {
-                    owner: "reserve-b".into(),
-                    publisher: "pub-a".into(),
-                })),
+                kept: Some(held(reserve_holder("reserve-b"))),
                 ..public()
             },
             Guard::G6,
@@ -1493,10 +1474,7 @@ mod tests {
         // A movement to another address.
         refused(
             Facts {
-                logged: Some(Held {
-                    address: "addr-9".into(),
-                    ..held(owned())
-                }),
+                logged: Some(made("node-1", "addr-9", owned())),
                 ..public()
             },
             Guard::G14,
@@ -1516,10 +1494,7 @@ mod tests {
         // Another node, or another owner's.
         refused(
             Facts {
-                logged: Some(Held {
-                    node: "node-2".into(),
-                    ..held(owned())
-                }),
+                logged: Some(made("node-2", "addr-1", owned())),
                 ..public()
             },
             Guard::G14,
