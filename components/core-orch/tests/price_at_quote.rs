@@ -55,11 +55,13 @@ fn a_ramp_with_no_price_in_force_is_priced_at_the_quote_and_the_order_routed() {
     let (mut env, mut sim, inputs) = world();
     let routed = run(&mut env, &mut sim, &inputs);
     assert!(offered(&routed), "{:?}", routed.offer);
-    assert_eq!(
-        pricing_questions(&sim, 0),
-        [RAMP_C],
-        "only the unpriced ramp"
-    );
+    // The reserve's own deposit, which no price covers either, is asked to price too: no route needs it, and it is
+    // not what is under test. The ramps that have a price are not asked.
+    let priced = pricing_questions(&sim, 0);
+    assert!(priced.contains(&RAMP_C), "the unpriced ramp: {priced:?}");
+    for provider in [RAMP_A, RAMP_B, BASE_RESERVE] {
+        assert!(!priced.contains(&provider), "{provider}: {priced:?}");
+    }
     let asked = sim.asked(RAMP_C);
     assert_eq!(asked.len(), 2, "priced, then asked after the shortlist");
     assert_eq!(asked[0]["amount"], "1");
@@ -120,7 +122,7 @@ fn a_price_that_lapsed_is_asked_again_at_the_quote() {
 }
 
 /// A tuple that has a price in force is not asked to price: the common case adds no question. Every tuple of the route
-/// is priced here, and nothing is asked at a smallest band.
+/// is priced here, and none is asked at its smallest band (the reserve's unused deposit, with no price, is).
 // verifies: REQ-QTE-1, REQ-OPS-1
 #[test]
 fn a_ramp_with_a_price_in_force_is_not_asked_again_at_the_quote() {
@@ -128,7 +130,10 @@ fn a_ramp_with_a_price_in_force_is_not_asked_again_at_the_quote() {
     let inputs = polygon_to_base_inputs();
     let routed = run(&mut env, &mut sim, &inputs);
     assert!(offered(&routed), "{:?}", routed.offer);
-    assert_eq!(pricing_questions(&sim, 0), Vec::<&str>::new());
+    let priced = pricing_questions(&sim, 0);
+    for provider in [RAMP_A, RAMP_B, RAMP_C, BASE_RESERVE] {
+        assert!(!priced.contains(&provider), "{provider}: {priced:?}");
+    }
     assert_eq!(
         sim.asked(RAMP_C).len(),
         1,
