@@ -125,7 +125,10 @@ fn a_reserve_owned_entry_is_refused_for_a_node_off_the_list_an_address_held_or_a
 // verifies: REQ-CAT-23
 #[test]
 fn routing_out_of_a_reserve_owned_node_admits_only_its_owners_tuples() {
-    let mut catalogue = catalogue_without_a_holding_at_polygon();
+    let mut catalogue = catalogue_declaring(declare_for(
+        OWNER_STATIC,
+        vec![declares("polygon", ADDRESS, ASSET)],
+    ));
     catalogue
         .register_reserve_holding("polygon", OWNER, ADDRESS, ASSET)
         .unwrap();
@@ -290,6 +293,7 @@ fn a_reserve_owned_entry_whose_address_another_provider_declares_is_left_out() {
         } else if who == "dex-pool" {
             let mut reserve = reserve_advertisement().offers.reserve.unwrap();
             reserve.declaration.holding_accounts = Some(vec![declares("ethereum", ADDRESS, ASSET)]);
+            reserve.declaration.maker = ad.provider.clone();
             ad.offers.reserve = Some(reserve);
         }
     });
