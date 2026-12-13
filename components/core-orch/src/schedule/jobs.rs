@@ -2407,6 +2407,52 @@ mod tests {
         assert_eq!(deployment.told.unread.len(), 1);
     }
 
+    /// The reserve's word (N3, owed to A4): through the real job, the only reading carried under `Word::Reserve` is the
+    /// one of an account the deployment's reserve register names, read of its owner. An operator's public account is
+    /// read under `Checked` and a private node's under `Publisher`, whatever the balance each answers, so `Over` is
+    /// suppressed for a reserve's own account alone. (Core is the only writer of a reading; a cross-check at the
+    /// comparison itself would need product code and is listed in the PR.)
+    // verifies: REQ-AUD-15, REQ-CAT-23
+    #[test]
+    fn only_a_reserves_own_account_is_read_under_the_reserves_word() {
+        let mut deployment = bare();
+        deployment.reserve = vec![ReserveAccount {
+            node: "polygon".into(),
+            owner: "reserve-q".into(),
+            asset: "USDC".into(),
+            decimals: 6,
+        }];
+        deployment.answers = Some(BTreeMap::from([
+            ("reserve-q".to_owned(), Some("900".to_owned())),
+            ("operator-wallet".to_owned(), Some("1500".to_owned())),
+            ("rail-account".to_owned(), Some("10".to_owned())),
+        ]));
+        let mut schedule = Schedule::new();
+        let _ = schedule.tick(1_764_000_000, &mut Jobs::new(&mut deployment));
+        let words: BTreeMap<String, Word> = deployment
+            .told
+            .readings
+            .iter()
+            .map(|reading| (reading.provider.as_str().to_owned(), reading.word))
+            .collect();
+        assert_eq!(words.get("reserve-q"), Some(&Word::Reserve), "{words:?}");
+        assert_eq!(
+            words.get("operator-wallet"),
+            Some(&Word::Checked),
+            "{words:?}"
+        );
+        assert_eq!(
+            words.get("rail-account"),
+            Some(&Word::Publisher),
+            "{words:?}"
+        );
+        assert_eq!(
+            words.values().filter(|w| **w == Word::Reserve).count(),
+            1,
+            "{words:?}"
+        );
+    }
+
     /// A clock that gives no time to stamp a reading with doesn't skip the accounts: each is raised as not read, and
     /// nothing is asked of any module (`INV-1`, `REQ-AUD-15`, `T-020-63`; the review of `T-020-48`'s first build).
     // verifies: INV-1

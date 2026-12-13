@@ -443,3 +443,54 @@ impl CoreHost {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::ReserveHoldingAccount;
+
+    fn listed_advertisement() -> Vec<u8> {
+        std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../../contracts/provider-role/fixtures/valid/advertisement-ramp-between-a-public-and-a-private-node.json",
+        ))
+        .expect("the contract's fixture")
+    }
+
+    fn entry(node: &str, reserve: &str) -> ReserveHoldingAccount {
+        ReserveHoldingAccount {
+            node: node.to_owned(),
+            reserve: reserve.to_owned(),
+            address: "0x00000000000000000000000000000000000a11ce".to_owned(),
+            asset: "USDC".to_owned(),
+            decimals: 6,
+        }
+    }
+
+    /// L1, the refusal path (owed to A4): a reserve-owned register entry the catalogue refuses is left out and returned
+    /// with its node and the reason, for the advertisement of the provider it names only. Here the owner has not joined
+    /// the catalogue, so it is not a provider there; an entry naming another provider is not this listing's to register,
+    /// refuse or return.
+    // verifies: REQ-CAT-23
+    #[test]
+    fn a_reserve_entry_the_catalogue_refuses_is_returned_with_its_node_and_reason_and_registers_nothing()
+     {
+        let mut registers = crate::policy::Registers::default();
+        registers
+            .reserve_holding_accounts
+            .insert("polygon".to_owned(), entry("polygon", "bridge-pay"));
+        registers
+            .reserve_holding_accounts
+            .insert("base".to_owned(), entry("base", "someone-else"));
+        let mut catalogue = rutent_prov::catalogue::Catalogue::new();
+        let refused = hold_private_nodes(&mut catalogue, &registers, &listed_advertisement());
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert_eq!(refused[0].0, "polygon");
+        assert!(
+            refused[0].1.contains("NotAProvider"),
+            "the reason is the catalogue's: {}",
+            refused[0].1
+        );
+        assert!(catalogue.nodes().holding("polygon").is_none());
+        assert!(catalogue.nodes().holding("base").is_none());
+    }
+}

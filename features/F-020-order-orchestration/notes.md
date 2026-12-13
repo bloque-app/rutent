@@ -9191,6 +9191,29 @@ gap is fixed now), below.
 - **Gap 2.** The kit has `sim-join-cashier`, a provider of the join publisher that declares no private node; test
   `a_provider_of_the_publisher_that_declares_no_node_is_never_asked_for_its_record`.
 
+### Round 2: where each scenario is held now
+
+A scenario is removed from `shape_a.rs` once a real-path test holds it elsewhere; what stays is `#[ignore]`d with the
+reason. Real-path tests by guard or condition:
+
+| Held by (test, file) | Holds |
+| --- | --- |
+| `reserve_hand_on_reads_no_holding_balance`, `conformance/scenarios/tests/stuck_hand_on.rs` | S3, the arm's sole operation |
+| `the_lent_arm_starts_the_route_on_a_strict_reserves_record_and_writes_the_start_once`, `stuck_hand_on.rs` | G1-G12 (the private world's whole arm; the question, the record, the start, once) |
+| `the_wallet_arm_refuses_under_a_kept_reserve_and_not_under_an_operators_holder`, `stuck_hand_on.rs` | S2, rule 1 (a wallet is never handed value a reserve holds) |
+| `routing_out_of_a_reserve_owned_node_admits_only_its_owners_tuples`, `components/prov/tests/reserve_holding.rs` | S2, rule 5 (`NotTheHoldersTuple`) |
+| `a_reserve_owned_entry_is_taken_only_where_the_owner_declares_its_exact_node_address_and_asset`, `a_reserve_owned_entry_whose_address_another_provider_declares_is_left_out`, `components/prov/tests/reserve_holding.rs`; `the_reserve_register_is_optional_and_empty_by_default`, `a_reserve_owned_entry_is_never_in_the_operators_holding_accounts`, `the_two_registers_may_not_share_a_node_or_an_address_and_the_address_is_canonical`, `components/core-host/tests/reserve_holding_register.rs` | S1, rule 3, G13 (F7); 8.1a.2 (a)-(e) |
+| `a_reserve_owned_entry_leaves_force_when_its_declaration_is_replaced_or_withdrawn_and_returns_when_declared_again`, `components/prov/tests/reserve_holding.rs` (round 2) | F2, rule 7, G13: the entry is in force only while the declaration holds |
+| `an_operator_held_node_re_declared_as_a_reserves_at_an_address_it_never_declares_lets_no_segment_leave_with_held_written`, `components/core-orch/tests/segments.rs` (round 2) | F3, rule 8: B1 end to end, with a grading that writes `held` |
+| `routing_out_of_an_operator_held_node_is_unchanged_with_no_kept_holder`, `components/core-orch/tests/segments.rs` | C1, rules 7 and 8 scope |
+| `a_segment_out_of_a_reserve_owned_node_with_no_kept_holder_is_not_handed_over_and_raised_once`, `the_raise_for_a_segment_settled_into_a_reserve_node_is_made_at_its_settlement`, `segments.rs` | rule 7 (absent permits nothing), QA10 (the gate and the settlement raise) |
+| `only_a_reserves_own_account_is_read_under_the_reserves_word`, `components/core-orch/src/schedule/jobs.rs` (round 2) | N3's writer side: `Word::Reserve` only at a reserve's own account |
+| `a_reserve_entry_the_catalogue_refuses_is_returned_with_its_node_and_reason_and_registers_nothing`, `components/core-host/src/grants.rs` (round 2) | L1, the refusal path |
+
+Still in `shape_a.rs`, and why: the scenarios that need a reserve-owned public node in the kit's world (the kit's
+`World::of` has none), and three that need product code and are marked so: a tick-time raise (M3), a deduped
+`reserve_registrations_refused` (N1) and a cross-check of `Word::Reserve` at the comparison (N3).
+
 ### Rule-off table (T-020-58)
 
 Each switched off alone on the tree of the row's commit (script `ruleoff.py`, `ruleoff2.py` in the row's scratch folder, the
@@ -12323,15 +12346,15 @@ On the rebased head, with the pinned toolchain, the private stand-ins and the wa
 ## Shape A, lane A4: conformance scenarios and the rule-off table
 
 Design: section 8.5 and the A4 row of 8.6 of `research/stuck-reserve-deliver.md` (#627 at `959a2e5e`). No code, contract or
-`DEC-20` path: `conformance/scenarios/tests/shape_a.rs`, behind the new `shape-a` feature of `rutent-scenarios`.
+`DEC-20` path: `conformance/scenarios/tests/shape_a.rs`, and (round 2) real-path tests beside the code each holds.
 
 ### Red marker
 
 `m4` has no marker for a scenario expected to fail: red-first tests are committed failing and fixed in the same pull
 request. This lane merges last and has no lane of its own to fix them, so it uses the nearest mechanism the repo has:
-`#[ignore = "red until lane ... merges"]`, with the whole file behind a cargo feature (`shape-a`, off by default) because
-the bodies name types that exist only after A2, A3 and A5. The merge of this lane removes the feature and the
-`#[ignore]`s. (Reversible choice, taken on the note's instruction to keep the crate building.)
+`#[ignore = "..."]` naming what the scenario waits for. Round 1 kept the file behind a cargo feature (`shape-a`) because the
+bodies named types that did not exist yet; A2, A3 and A5 have merged, so round 2 removed the feature and the file builds
+with the crate. (Reversible choice, taken on the note's instruction to keep the crate building.)
 
 ### Scenarios, the guard or condition each holds, and the lane that turns it green
 
@@ -12413,6 +12436,5 @@ Switch off one guard at a time. The named test must go red. Rows whose test is a
 - **The Next case in a world of two providers of one publisher at one private node.** The kit's `World::of` builds one
   publisher per provider, so no such world exists. The Next case is not run; the private-world scenarios use the
   single-reserve case (a reserve withdraws into `N` and fails its final deposit). Owner: the kit, `T-020-08`.
-- **Bodies.** The scenarios are written as named, tagged, ignored stubs that state their steps. They are filled in
-  against the real types when A2, A3 and A5 merge, since a body written against a shape that isn't in the tree can't be
-  checked by a compiler. `assembly_stuck.rs` gets `reserve_hand_on_keeps_the_two_party_rule`'s real-engine body then.
+- **Bodies.** The scenarios that wait on a reserve-owned public node in the kit remain named, tagged, ignored stubs that
+  state their steps (see "Round 2" above). The kit has no such node; building it is the next step of this lane.
