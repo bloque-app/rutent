@@ -1890,6 +1890,9 @@ pub enum Word {
     Checked,
     /// The node's publisher's word, at a private node.
     Publisher,
+    /// The reserve's own word, at the account it owns at a public node: its books hold others' value too, so a balance
+    /// that covers what is held is met, however much more it is, and one short of it is raised short.
+    Reserve,
 }
 
 /// The value one order holds in a holding account. Schema: `urn:rutent:core-internal:holding-reading#/$defs/held`.

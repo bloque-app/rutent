@@ -454,7 +454,8 @@
           "description": "Whose word the balance was.",
           "enum": [
             "checked",
-            "publisher"
+            "publisher",
+            "reserve"
           ]
         }
       }
@@ -480,7 +481,8 @@
           "description": "Whose word the balance was.",
           "enum": [
             "checked",
-            "publisher"
+            "publisher",
+            "reserve"
           ]
         },
         "asset": {

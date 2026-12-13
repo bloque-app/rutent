@@ -27,6 +27,11 @@
   holder, an empty address, a field of its own more, a reserve holder with no owner or publisher, an operator holder
   with no reference, a holder of another kind); admission cases `held-at-names-the-segments-node--the-node`,
   `--missing`, `--node`. Ignorable: yes. (DEC-4, DEC-20, REQ-CAT-23)
+- Within 4.0.0, before it is released (F-020 Shape A, `REQ-AUD-15`): `Word::Reserve` (`reserve`), the word of a balance
+  read at the account a reserve owns at a public node. The reading carries the balance as the reserve's module
+  answered, and the check meets it where it covers what is held (the reserve's books hold others' value too) and
+  raises it short where it doesn't; a balance over what is held is still raised over under the other two words.
+  Ignorable: yes. Fixture: valid `holding-reading-at-a-reserve-owned-account`. (DEC-4, DEC-20, REQ-AUD-15)
 - Within 4.0.0, before it is released (F-020 Shape A, `REQ-CAT-23`): `Difference::ReserveHolding {order, node, why}`
   (`reserve_holding`), the raise Core makes at a public node whose holding account a reserve owns: `why` is
   `held_not_kept` (the live entry is a reserve's and the segment that settled into it kept no holder),

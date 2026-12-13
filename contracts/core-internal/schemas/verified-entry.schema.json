@@ -1257,7 +1257,8 @@
           "description": "Whose word its balance was.",
           "enum": [
             "checked",
-            "publisher"
+            "publisher",
+            "reserve"
           ]
         },
         "orders": {

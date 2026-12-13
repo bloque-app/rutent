@@ -1876,5 +1876,9 @@ fn a_reserves_own_balance_is_met_where_it_covers_and_raised_short_where_it_does_
     compare
         .holding_reading(&holding("hold-checked", "900", &held, "checked"))
         .unwrap();
-    assert_eq!(desk.raised().len(), 1, "a checked balance over is still raised");
+    assert_eq!(
+        desk.raised().len(),
+        1,
+        "a checked balance over is still raised"
+    );
 }

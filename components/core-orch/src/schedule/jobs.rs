@@ -525,16 +525,24 @@ fn reading_of(
     })
 }
 
-/// The sum of what Core rests at an account, where `balance` covers it: the balance is then met, and compared as that
-/// sum. A reserve's own books hold others' value too, so a balance over what Core rests is no difference; short, or not
-/// an amount, it is `None` and the balance read is compared as it is, and raised (`REQ-AUD-15` amended).
-fn covered(balance: &str, core: &[(String, String)]) -> Option<String> {
-    let balance = Amount::new(balance)?;
-    let mut sum = Amount::zero();
-    for (_, amount) in core {
-        sum = sum.checked_add(&Amount::new(amount)?)?;
-    }
-    balance.checked_sub(&sum).map(|_| sum.as_str().to_owned())
+/// A reserve's own account's reading: the balance as its owner's module answered, beside what Core's segments rest
+/// there, under the reserve's own word (M2).
+fn reserve_reading_of(
+    account: &ReserveAccount,
+    balance: &str,
+    core: &[(String, String)],
+    at: &rutent_contracts::router_api::Timestamp,
+) -> Option<HoldingReading> {
+    reading_of(
+        &account.node,
+        &account.owner,
+        &account.asset,
+        account.decimals,
+        balance,
+        Word::Reserve,
+        core,
+        at,
+    )
 }
 
 /// One account to check: where it is, its module's provider, and what was read of it.
@@ -684,18 +692,7 @@ impl Jobs<'_> {
                     .read_balance(&account.node, &account.owner, &account.asset)
                     .and_then(|balance| {
                         let core = held_by(&resting, &account.node, &account.asset);
-                        let compared = covered(&balance, &core).unwrap_or(balance);
-                        reading_of(
-                            &account.node,
-                            &account.owner,
-                            &account.asset,
-                            account.decimals,
-                            &compared,
-                            Word::Checked,
-                            &core,
-                            at,
-                        )
-                        .ok_or((
+                        reserve_reading_of(&account, &balance, &core, at).ok_or((
                             HoldingNotRead::NotABalance {},
                             "the balance isn't an amount".to_owned(),
                         ))
@@ -2311,24 +2308,28 @@ mod reserve_reading_tests {
             .collect()
     }
 
-    /// A reserve's own books hold others' value too, so its balance has to cover what Core's segments rest there, and
-    /// more is no difference (`REQ-AUD-15` amended, F-020 Shape A).
+    fn account() -> ReserveAccount {
+        ReserveAccount {
+            node: "polygon".into(),
+            owner: "reserve-q".into(),
+            asset: "USDC".into(),
+            decimals: 6,
+        }
+    }
+
+    /// M2: the reading carries the balance as the reserve's module answered, however it sits against what Core rests,
+    /// under the reserve's own word, never Core's sum under "checked". Whether it covers is the check's comparison.
     // verifies: REQ-AUD-15
     #[test]
-    fn a_reserve_owned_reading_is_taken_as_met_where_the_balance_covers_what_core_rests() {
-        // More than is rested, and exactly it: met, compared as what Core rests.
-        assert_eq!(
-            covered("900", &held(&["300", "400"])).as_deref(),
-            Some("700")
-        );
-        assert_eq!(
-            covered("700", &held(&["300", "400"])).as_deref(),
-            Some("700")
-        );
-        // Nothing rested: any balance covers.
-        assert_eq!(covered("5", &held(&[])).as_deref(), Some("0"));
-        // Short, or not an amount: not covered, so the true balance is compared and raised.
-        assert_eq!(covered("699", &held(&["300", "400"])), None);
-        assert_eq!(covered("lots", &held(&["300"])), None);
+    fn a_reserve_owned_reading_logs_the_balance_as_the_reserve_answered_under_its_own_word() {
+        let at = rutent_contracts::router_api::Timestamp::new("2026-12-13T00:00:00Z").unwrap();
+        for balance in ["900", "700", "699", "5"] {
+            let reading =
+                reserve_reading_of(&account(), balance, &held(&["300", "400"]), &at).unwrap();
+            assert_eq!(reading.balance.as_str(), balance);
+            assert_eq!(reading.word, Word::Reserve);
+            assert_eq!(reading.held_for.len(), 2);
+        }
+        assert!(reserve_reading_of(&account(), "lots", &held(&["300"]), &at).is_none());
     }
 }
