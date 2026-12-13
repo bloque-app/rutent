@@ -67,6 +67,19 @@
 //! shortlist where it is shortlisted. A tuple whose required inputs the order doesn't hold stays unpriced, and the router
 //! cuts it as before (`Run::price_at_quote`).
 //!
+//! **A sessionless tuple with no price in force, priced at the quote** (the engineer's ruling of 2026-12-13, items 8 and
+//! 12(2) carried to every tuple). The price refresh runs on Core's first tick and then once per cadence, while a
+//! provider's quote holds only for its own validity, so a ramp, a reserve's deposit or an exchange whose terms need no
+//! input has a price for part of each cadence, and none for a release that joins between two refreshes. In the same pass,
+//! before the shortlist, the order also asks each such tuple the snapshot advertises that `Routing::prices` holds no
+//! price of (never priced, or lapsed), at its smallest band, under item 8's conditions: charged as fanned-out work with
+//! the others and counted against the same limits (`REQ-OPS-1`), and priced from the answer only where it is Core's own
+//! question, its maker's key binds it, its maker is the tuple's provider, it is an accepted dry run and it is still valid.
+//! The answer prices this routing alone and is never kept: it is the answer to an order's question, so it serves no other
+//! order, and the refresh remains the only source of a standing price. A refused, silent or lapsed answer leaves the tuple
+//! unpriced, and the router cuts it as before (fails closed). A tuple that has a price in force is not asked again, so the
+//! common case adds no question; a shortlisted tuple is asked again after the shortlist, as every one is.
+//!
 //! **Core checks the router's record against what it gave it.** A record whose request, snapshot or bounds aren't
 //! the round's own is refused before it is recorded or acted on ([`RoutingError::NotItsRecord`]).
 
@@ -879,6 +892,9 @@ impl Run<'_, '_> {
     /// every shortlisted tuple is, and that answer is the one the route is confirmed on, and, for the withdrawal, the
     /// reserve's yes. A routing asks its origin reserve's withdrawal twice, each a balance check of its own.
     ///
+    /// A sessionless tuple of the snapshot with no price in force in `Routing::prices` is asked too, at its smallest
+    /// band, and priced the same way (the ruling of 2026-12-13).
+    ///
     /// `Some(why)` where policy didn't let the questions go out.
     fn price_at_quote(&mut self) -> Result<Option<NotOffered>, RoutingError> {
         let order = self.routing.order;
@@ -918,11 +934,10 @@ impl Run<'_, '_> {
             prices::sessionless(&formed.snapshot)
                 .into_iter()
                 .filter(|tuple| {
-                    !tuple.required_inputs.is_empty()
-                        && tuple
-                            .required_inputs
-                            .iter()
-                            .all(|name| order.inputs.contains_key(name))
+                    tuple
+                        .required_inputs
+                        .iter()
+                        .all(|name| order.inputs.contains_key(name))
                         && wanted(&tuple.question.tuple)
                 })
                 .map(|tuple| tuple.question),

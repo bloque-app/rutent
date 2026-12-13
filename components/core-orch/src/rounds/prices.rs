@@ -7,7 +7,9 @@
 //! advertises whose dry run needs neither a session nor an input (a reserve's deposit, a ramp's transfer, an exchange's
 //! conversion, whose terms require no input). A withdrawal's dry run carries the holder's session, and a tuple whose
 //! terms require inputs is asked with an order's own: both are priced at the quote, for that routing alone
-//! (`Run::price_at_quote`, the engineer's ruling items 8 and 12(2)). The refresh asks:
+//! (`Run::price_at_quote`, the engineer's ruling items 8 and 12(2)). A tuple the refresh does ask is priced at the quote
+//! too, wherever the book holds no price of it in force (never refreshed, or lapsed): a routing doesn't wait for the
+//! next refresh, and the refresh stays the only source of a standing price (the ruling of 2026-12-13). The refresh asks:
 //!
 //! - each question its own transaction, drawn fresh and never one Core asked under, at the tuple's smallest band;
 //! - signed with the operator key and appended about that transaction alone, no order (the ruling's (b)), before it is
