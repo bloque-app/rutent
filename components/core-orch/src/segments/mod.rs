@@ -2527,6 +2527,14 @@ impl Segments {
                         return Err(SegmentsError::Ended(live.part.clone()));
                     }
                     let ending = part.operations.len() - 1;
+                    // A segment out of a node a reserve owns is held to rule 7 and rule 8 before the catalogue's own
+                    // admission: a reserve's entry whose declaration is gone is no account in force, which admission
+                    // would refuse on its own, and the operator is told why only by the gate's raise.
+                    let gated = if self.flights.contains_key(&key) {
+                        Ok(())
+                    } else {
+                        self.reserve_gate(parts, live, place, &part.operations[place])?
+                    };
                     let closable = || {
                         let deposit = &part.operations[ending];
                         if crate::closing::pays_in_batches(parts.catalogue, deposit) {
@@ -2540,22 +2548,18 @@ impl Segments {
                             Err(crate::closing::Unadmitted::NoPublicRecord.at(ending))
                         }
                     };
-                    // A segment out of a node a reserve owns is held to rule 7 and rule 8 before the catalogue's own
-                    // admission: a reserve's entry whose declaration is gone is no account in force, which admission
-                    // would refuse on its own, and the operator is told why only by the gate's raise.
                     let guarded = if self.flights.contains_key(&key) {
                         Ok(())
                     } else {
-                        match self.reserve_gate(parts, live, place, &part.operations[place])? {
-                            Err(refused) => Err(refused),
-                            Ok(()) => crate::closing::admits(
+                        gated.and_then(|()| {
+                            crate::closing::admits(
                                 parts.catalogue,
                                 &part.operations[place],
                                 place == ending,
                             )
                             .map_err(|why| why.at(place))
-                            .and_then(|()| closable()),
-                        }
+                            .and_then(|()| closable())
+                        })
                     };
                     if let Err(reason) = guarded {
                         let held = (
