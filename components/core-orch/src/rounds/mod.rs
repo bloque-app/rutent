@@ -71,14 +71,38 @@
 //! 12(2) carried to every tuple). The price refresh runs on Core's first tick and then once per cadence, while a
 //! provider's quote holds only for its own validity, so a ramp, a reserve's deposit or an exchange whose terms need no
 //! input has a price for part of each cadence, and none for a release that joins between two refreshes. In the same pass,
-//! before the shortlist, the order also asks each such tuple the snapshot advertises that `Routing::prices` holds no
-//! price of (never priced, or lapsed), at its smallest band, under item 8's conditions: charged as fanned-out work with
-//! the others and counted against the same limits (`REQ-OPS-1`), and priced from the answer only where it is Core's own
-//! question, its maker's key binds it, its maker is the tuple's provider, it is an accepted dry run and it is still valid.
-//! The answer prices this routing alone and is never kept: it is the answer to an order's question, so it serves no other
-//! order, and the refresh remains the only source of a standing price. A refused, silent or lapsed answer leaves the tuple
-//! unpriced, and the router cuts it as before (fails closed). A tuple that has a price in force is not asked again, so the
-//! common case adds no question; a shortlisted tuple is asked again after the shortlist, as every one is.
+//! before the shortlist, the order also asks each such tuple the snapshot advertises that has no price in force, at its
+//! smallest band, under item 8's conditions: charged as fanned-out work with the others and counted against the same
+//! limits (`REQ-OPS-1`), and priced from the answer only where it is Core's own question, its maker's key binds it, its
+//! maker is the tuple's provider, it is an accepted dry run and it is still valid.
+//!
+//! - **No price in force.** A tuple has one where `Routing::prices` holds a price of it that carries no end or whose end
+//!   is still to come ([`Price::valid_until`](crate::snapshot::Price)); the caller passes the book's current prices, and
+//!   a price that has passed its own end is none even if it is passed (the quote asks again, and the snapshot is formed
+//!   without it). A tuple that has one is not asked again, so the common case adds no question; the match is by tuple,
+//!   not by amount, since a price is a fee formula, not a quote at one amount.
+//! - **Only the tuples a route can use** (`prices::on_a_path`). A tuple is asked only where some path of at most the
+//!   bounds' `max_hops` segments from the request's origin to its destination runs through it, over every tuple the
+//!   snapshot advertises: the router's own search space. A deployment's other ramps, and a tuple that would need more
+//!   hops than the bound allows, are never asked for this order; a tuple on a loop through the route may be, as the
+//!   search may walk it. The count asked, and so the fan-out charge, is that of the tuples a route can use.
+//! - **Where the time is bounded.** Each question is one synchronous [`Providers::ask`], which the assembly hands to the
+//!   provider's module; the platform stops a module that doesn't answer at its operation deadline
+//!   (`rutent_prov::module::platform::OPERATION_DEADLINE`, ten seconds, `REQ-MDL-11`), and the ask comes back with no
+//!   answer. So a quote waits at most that long for each tuple it asks, a silent one is asked once in the routing, and
+//!   the tuple stays unpriced (the router cuts it as before: fails closed). No negative answer is remembered: a
+//!   refused or silent tuple is asked again by the next order.
+//! - **Not kept, and not the book's.** The answer prices this routing alone and is never put into the price book: it is
+//!   the answer to an order's question, so it serves no other order, and the refresh remains the only source of a
+//!   standing price. Nor does the answer reach the order's placement: [`crate::intake::Intake::accept`] redeems the quote
+//!   shown by its digest and starts the order from the candidate shown, and reads no price (`Intake::quote` alone passes
+//!   the book's prices to a routing); the quote shown rests on the answers the choice round asked for after the
+//!   shortlist, which a pricing answer never stands in for, and its validity is the earliest of its figures'
+//!   (`quote_validity`). A Core that reopens holds no price, and quotes an order again on a new routing, asking again.
+//! - **No cap by the window.** The book caps a price it keeps at the deployment's window, and sets that end on the price
+//!   ([`Price::valid_until`](crate::snapshot::Price)). A price taken at the quote has the end its answer states, and
+//!   no more: it lives in the routing that asked for it and is dropped with it, so one routing's lifetime is far inside
+//!   any window and the cap would change nothing.
 //!
 //! **Core checks the router's record against what it gave it.** A record whose request, snapshot or bounds aren't
 //! the round's own is refused before it is recorded or acted on ([`RoutingError::NotItsRecord`]).
@@ -690,13 +714,8 @@ impl<R: Router> Rounds<R> {
                 .collect(),
         };
         let snapshot_id = run.parts.fresh.id();
-        let prices: Vec<Price> = run
-            .routing
-            .prices
-            .iter()
-            .chain(&run.priced)
-            .cloned()
-            .collect();
+        let mut prices = in_force(run.routing.prices, &run.now()?);
+        prices.extend(run.priced.iter().cloned());
         let formed = Snapshots::new(
             run.parts.catalogue,
             run.parts.clock,
@@ -861,6 +880,20 @@ fn origin_only(
     Ok(bounds)
 }
 
+/// The prices of `prices` still in force at `now`: all but those that carry an end and have reached it.
+fn in_force(prices: &[Price], now: &Timestamp) -> Vec<Price> {
+    prices
+        .iter()
+        .filter(|price| {
+            price
+                .valid_until
+                .as_ref()
+                .is_none_or(|until| until.unix_nanos() > now.unix_nanos())
+        })
+        .cloned()
+        .collect()
+}
+
 impl Run<'_, '_> {
     fn now(&self) -> Result<Timestamp, RoutingError> {
         self.parts
@@ -902,6 +935,8 @@ impl Run<'_, '_> {
         let order = self.routing.order;
         let request = self.routing.request;
         let snapshot_id = self.parts.fresh.id();
+        // The prices in force now: one that carries an end and has passed it is none, whatever the caller handed in.
+        let standing = in_force(self.routing.prices, &self.now()?);
         let formed = Snapshots::new(
             self.parts.catalogue,
             self.parts.clock,
@@ -911,14 +946,21 @@ impl Run<'_, '_> {
         .form(&Ask {
             snapshot_id: snapshot_id.as_str(),
             bounds: self.routing.bounds,
-            prices: self.routing.prices,
+            prices: &standing,
             statements: &[],
         })
         .map_err(RoutingError::Form)?;
         let wanted = |key: &TupleKey| {
-            !self.routing.prices.iter().any(|p| &p.tuple == key)
+            !standing.iter().any(|p| &p.tuple == key)
                 && !self.routing.bounds.excluded_tuples.contains(key)
         };
+        // Only the tuples some path from the request's origin to its destination can use are worth a question.
+        let usable = prices::on_a_path(
+            &formed.snapshot,
+            &request.from,
+            &request.to,
+            self.routing.bounds.max_hops.get(),
+        );
         let mut questions: Vec<Question> = Vec::new();
         if matches!(order.presence, Presence::User { .. }) {
             questions.extend(
@@ -941,6 +983,7 @@ impl Run<'_, '_> {
                         .iter()
                         .all(|name| order.inputs.contains_key(name))
                         && wanted(&tuple.question.tuple)
+                        && usable.contains(&tuple.question.tuple)
                 })
                 .map(|tuple| tuple.question),
         );

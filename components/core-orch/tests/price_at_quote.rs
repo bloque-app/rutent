@@ -352,13 +352,14 @@ fn a_tuple_the_order_cant_use_is_not_asked() {
     assert!(sim.asked(RAMP_C).is_empty(), "excluded");
 }
 
-/// The widened set counts against the caller's bound: with a bound the questions pass, nothing is asked and the order
+/// The widened set counts against the caller's bound: with a bound its questions pass, nothing is asked and the order
 /// is told so, as it is for a withdrawal.
 // verifies: REQ-OPS-1
 #[test]
 fn the_widened_set_counts_against_the_callers_bound() {
     let (mut env, mut sim, inputs) = world();
-    env.bound = Bound::of(1);
+    // Only the ramp is asked at the quote, so a bound of nothing passes it.
+    env.bound = Bound::of(0);
     let routed = run(&mut env, &mut sim, &inputs);
     assert!(
         matches!(
