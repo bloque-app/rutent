@@ -2445,6 +2445,17 @@ pub enum Difference {
         /// The candidates, as the reader named them: at most the reader contract's number, and whether there were more.
         candidates: crate::reader::Ambiguous,
     },
+    /// A public node whose holding account a reserve owns, where Core refused to let value move out of it or found its
+    /// records apart (`REQ-CAT-23`, F-020 Shape A): the kept holder is missing, or isn't the live entry, or a segment out
+    /// of the node is another provider's. It moves nothing (ADR-0009). It cites the entry that shows it.
+    ReserveHolding {
+        /// The order whose value rests at the node.
+        order: Id,
+        /// The public node.
+        node: Id,
+        /// What Core found.
+        why: ReserveHolding,
+    },
     /// A listed public network whose reader passed Core's start-up check again after it hadn't (`T-030-17b`; `REQ-CAT-22`,
     /// `DEC-28`): the network is on the catalogue's public list again and customers can reach it. Core writes it, citing
     /// the listing its reader passed against, **before** the network is served again, so a network relisted is never
@@ -2463,6 +2474,18 @@ pub enum Difference {
         /// The p99 now, in seconds.
         now_seconds: SafeInteger,
     },
+}
+
+/// What Core found at a reserve-owned public node. Schema: `urn:rutent:core-internal:raise#/$defs/difference_reserve_holding`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReserveHolding {
+    /// The node's live entry is a reserve's and the segment that settled into it kept no holder: nothing moves out.
+    HeldNotKept,
+    /// The kept holder isn't the live entry, or the live entry isn't the kept holder: nothing moves out.
+    KeptNotLive,
+    /// A segment out of the node by a provider that isn't its owner.
+    OutByAnother,
 }
 
 /// Why a segment's pair of reports was never built. Schema: `urn:rutent:core-internal:raise#/$defs/pair_not_built`.

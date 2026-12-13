@@ -345,7 +345,7 @@ The Rust types carry the mapping as `Answer::outcome`, `SessionOutcome::outcome`
 | Holding account reading | `urn:rutent:core-internal:holding-reading` | `HoldingReading`, `Held` |
 | Measure record | `urn:rutent:core-internal:measure-record` | `MeasureRecord`, `MeasuredRole`, `Measure` |
 | Handed over to the log | `urn:rutent:core-internal:handover` | `HandedOver` |
-| Raise | `urn:rutent:core-internal:raise` | `Raise`, `Difference`, `Reported`, `HoldingIncomparable`, `HoldingNotRead`, `NoFormula`, `PairNotBuilt`, `PublicEndMismatch`, `PublicFigures` |
+| Raise | `urn:rutent:core-internal:raise` | `Raise`, `Difference`, `Reported`, `HoldingIncomparable`, `HoldingNotRead`, `NoFormula`, `PairNotBuilt`, `PublicEndMismatch`, `PublicFigures`, `ReserveHolding` |
 | Verified entry | `urn:rutent:core-internal:verified-entry` | `VerifiedEntry`, `What`, `Outcome`, `OperatorCommand`, `OutcomeDecline`, `NoticeReceiver`, `NoticeOf`, `NoticeEnd`, `Awaiting`, `SlowSegment` |
 | Stated entry | `urn:rutent:core-internal:stated-entry` | `StatedEntry`, `Attribution`, `SignedWith`, `About` |
 | Log entry, either kind | `urn:rutent:core-internal:entry` | `Entry` |

@@ -27,6 +27,13 @@
   holder, an empty address, a field of its own more, a reserve holder with no owner or publisher, an operator holder
   with no reference, a holder of another kind); admission cases `held-at-names-the-segments-node--the-node`,
   `--missing`, `--node`. Ignorable: yes. (DEC-4, DEC-20, REQ-CAT-23)
+- Within 4.0.0, before it is released (F-020 Shape A, `REQ-CAT-23`): `Difference::ReserveHolding {order, node, why}`
+  (`reserve_holding`), the raise Core makes at a public node whose holding account a reserve owns: `why` is
+  `held_not_kept` (the live entry is a reserve's and the segment that settled into it kept no holder),
+  `kept_not_live` (the kept holder and the live entry differ) or `out_by_another` (a segment out of the node by a
+  provider that isn't its owner). It cites the entry that shows it, moves nothing (ADR-0009), and needs no relation.
+  Fixtures: valid `raise-of-a-reserve-holding-…` (three), invalid `…-for-a-reason-it-has-no-name-for` and `…-without-its-node`.
+  Ignorable: yes. (DEC-4, DEC-20, REQ-CAT-23)
 
 - Within 4.0.0, before it is released (`T-031-11` piece 3; the engineer's ruling of 2026-12-07): `Action::Takeover
   {copy, old_term, new_term}` (`kind: takeover`), the manual operator action that takes the providers' state journal
