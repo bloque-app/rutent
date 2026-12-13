@@ -856,8 +856,8 @@ mod through_jobs {
         let keys = keys_of(provider, &[&statements_key(provider, 1)]);
         catalogue
             .join(
-                &advertisement_bytes(&ad, keys, JOINED_AT),
-                Instant(JOINED_AT),
+                &advertisement_bytes(&ad, keys, JOINED_AT + 60),
+                Instant(JOINED_AT + 60),
             )
             .expect("the later advertisement is accepted");
     }
