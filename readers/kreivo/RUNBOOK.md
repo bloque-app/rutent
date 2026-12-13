@@ -20,3 +20,9 @@ Most often this means **Kreivo's runtime was upgraded**. Do not edit the pin to 
    of it.
 
 A different genesis hash is not an upgrade: it is another chain, and the pin of `specs/PINS` is not changed for it.
+
+## Re-pinning the relay checkpoint
+
+The relay chain's checkpoint in `specs/kusama-light.json` is re-pinned weekly, from two independent public Kusama
+sources that agree on the block and its hash; CI's age test goes red at seven days. A running reader is not re-gated:
+only a (re)start refuses a stale checkpoint, so a reader started on a good checkpoint keeps serving past the bound.
