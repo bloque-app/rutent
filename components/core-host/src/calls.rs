@@ -24,6 +24,7 @@
 //! | `move_stuck` | `order`, `carries_out`, the decide step's decision | `stuck::move_stuck` (`T-020-61`) |
 //! | `report_stuck_outcome` | `order`, `carries_out`, `outcome` (`done` or `failed`), `statement` (base64 of a provider's signed statement) | `stuck::report_stuck_outcome` (`T-030-18`) |
 //! | `confirm_stuck_outcome`, `decline_stuck_outcome` | `order`, `carries_out`, `report`: `outcome`, `version`, `evidence` (the receipt the report named); `statement` (base64, the caller's own) | `stuck::confirm_stuck_outcome`, `stuck::decline_stuck_outcome` (`T-030-18`) |
+//! | `confirm_segment_outcome` | `order`, `segment`, `report`: `outcome`, `version`, `evidence`; `statement` (base64, the caller's own) | `schedule::confirm_reported_outcome` (`AC-6`): another actor than the mover and than the segment's provider, under `ConfirmOutcome` for the caller's own login; done only on the provider's kept answer graded through `CMP-EVIDENCE`; once |
 //! | `erase_statement` | `commitment`, `reason` | `erasure::erase_statement` (`T-020-42`) |
 //! | `grant_permission`, `revoke_permission` | `permission`, `grantee`, `scope` | policy's `grant_permission`, `revoke_permission` (`T-021-14`) |
 //! | `read_trail` | `permission`, where the read rests on one | `trail::hand_trail` (`T-020-55`) |
@@ -47,6 +48,7 @@ use rutent_core_audit::measures::trail::{Handed, TrailRequest, hand_trail};
 use rutent_core_orch::erasure::{Erasure, erase_statement};
 use rutent_core_orch::restored::{Release, release_held};
 use rutent_core_orch::rounds::Fresh as _;
+use rutent_core_orch::schedule::{ReportNamed, confirm_reported_outcome};
 use rutent_core_orch::segments::Promotion;
 use rutent_core_orch::segments::lifecycle::{Judged, ReleaseAsked, ReleaseChange};
 use rutent_core_orch::segments::roll_back::RollBackAsked;
@@ -257,6 +259,17 @@ struct SettleStuckOutcome {
     statement: String,
 }
 
+/// The confirmation of the outcome a stuck segment's mover reported (`AC-6`): the report it names, as its caller read
+/// it, and the caller's own statement, standard base64.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfirmSegmentOutcome {
+    order: Id,
+    segment: Id,
+    report: NamedReport,
+    statement: String,
+}
+
 /// What a step of settling an unknown move did, as the transport answers it.
 fn moved_json(moved: &Moved) -> Value {
     match moved {
@@ -327,6 +340,22 @@ struct RawChangeNetwork {
 }
 
 /// The call's own fields, the role taken out.
+/// The log line of a confirmation of a stuck segment's reported outcome: who confirmed (the login the certificate
+/// named), which report (its version), of which segment of which order, and what it came to (`AC-6`).
+fn confirmation_line(
+    login: &str,
+    order: &Id,
+    segment: &Id,
+    version: u64,
+    came_to: &Value,
+) -> String {
+    format!(
+        "rutent-core-host: confirm_segment_outcome by {login}: report version {version} of segment {} of order {}: {came_to}",
+        segment.as_str(),
+        order.as_str()
+    )
+}
+
 fn fields<T: DeserializeOwned>(body: Value) -> Result<T, Answered> {
     serde_json::from_value(body).map_err(|_| malformed("the body is not the call's"))
 }
@@ -389,6 +418,7 @@ impl CoreHost {
             "report_stuck_outcome" => self.report_stuck_outcome(&caller, body),
             "confirm_stuck_outcome" => self.settle_stuck_outcome(&caller, body, true),
             "decline_stuck_outcome" => self.settle_stuck_outcome(&caller, body, false),
+            "confirm_segment_outcome" => self.confirm_segment_outcome(login, &caller, body),
             "erase_statement" => self.erase_statement(&caller, body),
             "release_held" => self.release_held(&caller, body),
             "takeover" => self.takeover(&caller, body),
@@ -734,6 +764,42 @@ impl CoreHost {
         Ok(settled.map_or_else(|e| not_done(&e), |m| done(&moved_json(&m))))
     }
 
+    /// The confirmation of the outcome a stuck segment's mover reported (`AC-6`): Core's entry point decides it, by
+    /// the confirmer's own login and the `confirm_outcome` policy; this carries the call, and logs who confirmed which
+    /// report.
+    fn confirm_segment_outcome(
+        &mut self,
+        login: &str,
+        caller: &Actor,
+        body: Value,
+    ) -> Result<Answered, Answered> {
+        let ConfirmSegmentOutcome {
+            order,
+            segment,
+            report,
+            statement,
+        } = fields(body)?;
+        let Ok(statement) = base64::engine::general_purpose::STANDARD.decode(statement) else {
+            return Err(malformed("the statement is not standard base64"));
+        };
+        let named = ReportNamed {
+            outcome: report.outcome.into(),
+            version: report.version,
+            evidence: &report.evidence,
+        };
+        let confirmed =
+            confirm_reported_outcome(&mut Due(self), &order, &segment, caller, named, &statement);
+        let answered = match &confirmed {
+            Ok(moved) => moved_json(moved),
+            Err(why) => json!({ "not_done": format!("{why:?}") }),
+        };
+        eprintln!(
+            "{}",
+            confirmation_line(login, &order, &segment, report.version, &answered)
+        );
+        Ok(confirmed.map_or_else(|e| not_done(&e), |m| done(&moved_json(&m))))
+    }
+
     fn erase_statement(&mut self, caller: &Actor, body: Value) -> Result<Answered, Answered> {
         let EraseStatement { commitment, reason } = fields(body)?;
         let mut decisions = self.policy.clone();
@@ -1013,5 +1079,28 @@ impl CoreHost {
                 done(&json!({ "effect": changed.effect, "standing": standing }))
             },
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The log line of a confirmation names the login that confirmed and the report's version, with the segment, the
+    /// order and what it came to (`AC-6`).
+    // verifies: REQ-AUZ-4
+    #[test]
+    fn the_confirmation_line_names_the_confirmer_and_the_report_version() {
+        let line = confirmation_line(
+            "desk-b-login",
+            &Id::new("ord-1").unwrap(),
+            &Id::new("seg-2").unwrap(),
+            3,
+            &json!({ "not_permitted": "no grant" }),
+        );
+        assert!(line.contains("desk-b-login"), "{line}");
+        assert!(line.contains("report version 3"), "{line}");
+        assert!(line.contains("seg-2") && line.contains("ord-1"), "{line}");
+        assert!(line.contains("no grant"), "{line}");
     }
 }

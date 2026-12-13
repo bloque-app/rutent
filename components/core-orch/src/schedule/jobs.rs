@@ -57,14 +57,14 @@ use crate::notice::{NoticeKey, Notices, Transport};
 use crate::recalc::{Parts as RecalcParts, Recalculations};
 use crate::reversal::{At, Moving, Parts as ReversalParts, ReversalError, Reversals};
 use crate::segments::{
-    Balance, BalanceRead, ConfirmedDone, GradingOutcome, Landings, Parts as SegmentParts, RepeatOf,
-    Repeated, Says, Segments, UnbuiltPair,
+    Balance, BalanceRead, ConfirmedDone, GradingOutcome, Landings, Live, Parts as SegmentParts,
+    RepeatOf, Repeated, Says, Segments, UnbuiltPair,
 };
 use crate::snapshot::Clock;
 use crate::snapshot::Price;
 use crate::stuck::{
-    ConfirmingSegment, Moved, Parts as StuckParts, Reporting, ResolveError, Resolved, Stated,
-    Stuck, Watch, Watching,
+    ConfirmingSegment, Moved, Parts as StuckParts, Reporting, ResolveError, Resolved, Settling,
+    Stated, Stuck, Watch, Watching,
 };
 use crate::stuck::{Delivering, Mover};
 
@@ -137,6 +137,11 @@ pub struct PublisherAccount {
 /// operator's channel.
 pub type StuckLent<'f> =
     dyn FnMut(&mut Stuck, &mut StuckParts<'_>, &mut dyn StuckOrders, &mut dyn Operator) + 'f;
+
+/// What a confirmation of a done report does with what the deployment lends to settle a segment: the stuck orders,
+/// what they reach, policy, and what the segments' settlement reaches ([`Settling`]).
+pub type SettlingLent<'f> =
+    dyn FnMut(&mut Stuck, &mut StuckParts<'_>, &mut dyn StuckOrders, &mut Settling<'_>) + 'f;
 
 /// What a job does with the recalculations the deployment lends: the recalculations, what they reach, and the prices.
 pub type RecalculationsLent<'f> =
@@ -295,6 +300,10 @@ pub trait Ports {
     fn with_reversal_desk(&mut self, with: &mut ReversalsLent<'_>);
     /// Lends the stuck orders, with what they reach, policy and the operator's channel.
     fn with_stuck(&mut self, with: &mut StuckLent<'_>);
+    /// Lends the stuck orders with what settling a segment reaches, `live` being the part the segment is on: what a
+    /// confirmation of a done report is carried out through (`AC-6`, `REQ-ORD-33`). A deployment that lends none
+    /// settles no done report: [`confirm_reported_outcome`] answers [`NotConfirmed::NotLent`].
+    fn with_settling(&mut self, _live: &Live<'_>, _with: &mut SettlingLent<'_>) {}
     /// Lends the segments with the register of holding accounts, asked through the platform.
     fn with_landings(&mut self, with: &mut dyn FnMut(&mut Segments, &mut dyn Landings));
     /// Lends the segments with the log's comparisons and measure writer.
@@ -1065,14 +1074,81 @@ pub struct ReportNamed<'a> {
 ///
 /// As [`confirm_reported_failure`].
 pub fn confirm_reported_outcome(
-    _ports: &mut dyn Ports,
-    _order: &Id,
-    _segment: &Id,
-    _confirmer: &Actor,
-    _report: ReportNamed<'_>,
-    _other: &[u8],
+    ports: &mut dyn Ports,
+    order: &Id,
+    segment: &Id,
+    confirmer: &Actor,
+    report: ReportNamed<'_>,
+    other: &[u8],
 ) -> Result<Moved, NotConfirmed> {
-    Err(NotConfirmed::NotLent)
+    let started = ports
+        .intake()
+        .started(order)
+        .cloned()
+        .ok_or(NotConfirmed::NotStarted)?;
+    let placed = started.placed(segment).ok_or(NotConfirmed::NotStarted)?;
+    let actors = ports.actors();
+    // A provider doesn't confirm its own word: not the module, nor an actor of the party that publishes it.
+    let unknown = ports
+        .segments()
+        .unknown_move(order, segment)
+        .ok_or(NotConfirmed::Refused(ResolveError::NotUnknown))?;
+    if confirmer.acts.as_str() == unknown.provider.as_str() {
+        return Err(NotConfirmed::ConfirmerIsProvider);
+    }
+    let publisher = match ports
+        .catalogue()
+        .publishers()
+        .publisher(unknown.provider.as_str())
+    {
+        Some(rutent_prov::catalogue::Publisher::Party(party)) => Some(party),
+        Some(rutent_prov::catalogue::Publisher::Operator) => {
+            Some(actors.operator.party.as_str().to_owned())
+        }
+        None => None,
+    };
+    if publisher.is_some_and(|party| party == confirmer.party.as_str()) {
+        return Err(NotConfirmed::ConfirmerIsProvider);
+    }
+    let history = ports.history();
+    let entry = record_entry(&history, &started.record);
+    let live = started.live(order, &placed, &actors, entry.as_ref());
+    let mut late = None;
+    ports.with_segments(&mut |segments, parts| {
+        late = Some(segments.late_statement(parts, &live, segment, other));
+    });
+    let late = late
+        .ok_or(NotConfirmed::NotLent)?
+        .map_err(NotConfirmed::NotEvidence)?;
+    let stated = Stated::from(&late);
+    let history = ports.history();
+    let confirming = ConfirmingSegment {
+        order,
+        part: &placed.part,
+        segment,
+        confirmer,
+        outcome: report.outcome,
+        report: report.version,
+        reported_with: report.evidence,
+        evidence: &stated,
+        core: &actors.core,
+    };
+    let mut moved = None;
+    match report.outcome {
+        // A failed outcome takes the path it always took.
+        Resolved::Failed => ports.with_stuck(&mut |stuck, parts, policy, _channel| {
+            moved = Some(stuck.confirm_segment_outcome(parts, policy, confirming, &history));
+        }),
+        // A done one is graded through `CMP-EVIDENCE` and settles the segment only on a grade.
+        Resolved::Done => ports.with_settling(&live, &mut |stuck, parts, policy, settling| {
+            moved = Some(stuck.confirm_segment_done(parts, policy, confirming, settling, &history));
+        }),
+        Resolved::Unknown => moved = Some(Err(ResolveError::OutcomeUnknown)),
+    }
+    ports.fed();
+    moved
+        .ok_or(NotConfirmed::NotLent)?
+        .map_err(NotConfirmed::Refused)
 }
 
 /// Confirms the failed outcome a mover reported for the unknown `segment` of `order` (`Stuck::confirm_segment_outcome`,
@@ -1092,48 +1168,18 @@ pub fn confirm_reported_failure(
     report: (u64, &Receipt),
     other: &[u8],
 ) -> Result<Moved, NotConfirmed> {
-    let started = ports
-        .intake()
-        .started(order)
-        .cloned()
-        .ok_or(NotConfirmed::NotStarted)?;
-    let placed = started.placed(segment).ok_or(NotConfirmed::NotStarted)?;
-    let actors = ports.actors();
-    let history = ports.history();
-    let entry = record_entry(&history, &started.record);
-    let live = started.live(order, &placed, &actors, entry.as_ref());
-    let mut late = None;
-    ports.with_segments(&mut |segments, parts| {
-        late = Some(segments.late_statement(parts, &live, segment, other));
-    });
-    let late = late
-        .ok_or(NotConfirmed::NotLent)?
-        .map_err(NotConfirmed::NotEvidence)?;
-    let stated = Stated::from(&late);
-    let history = ports.history();
-    let mut moved = None;
-    ports.with_stuck(&mut |stuck, parts, policy, _channel| {
-        moved = Some(stuck.confirm_segment_outcome(
-            parts,
-            policy,
-            ConfirmingSegment {
-                order,
-                part: &placed.part,
-                segment,
-                confirmer,
-                outcome: Resolved::Failed,
-                report: report.0,
-                reported_with: report.1,
-                evidence: &stated,
-                core: &actors.core,
-            },
-            &history,
-        ));
-    });
-    ports.fed();
-    moved
-        .ok_or(NotConfirmed::NotLent)?
-        .map_err(NotConfirmed::Refused)
+    confirm_reported_outcome(
+        ports,
+        order,
+        segment,
+        confirmer,
+        ReportNamed {
+            outcome: Resolved::Failed,
+            version: report.0,
+            evidence: report.1,
+        },
+        other,
+    )
 }
 
 impl Duties for Jobs<'_> {

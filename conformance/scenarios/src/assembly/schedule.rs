@@ -851,6 +851,64 @@ impl Ports for Due<'_> {
         );
     }
 
+    fn with_settling(
+        &mut self,
+        live: &rutent_core_orch::segments::Live<'_>,
+        with: &mut rutent_core_orch::schedule::SettlingLent<'_>,
+    ) {
+        // The stand-in holder answers what Core's orders rest now (a test aid, `Core::set_stand_in_ledger`).
+        self.0.set_stand_in_ledger();
+        let core = &mut *self.0;
+        let booked = core.booked.clone();
+        let mut running = Running {
+            platform: &mut core.fleet.platform,
+            clock: &core.clock,
+            faults: &mut core.faults,
+            feed: &mut core.feed,
+            log: &core.log,
+            swap_to: core.swap_to.as_deref_mut(),
+            booked: &booked,
+        };
+        let mut grading = rutent_core_orch::closing::Evidenced {
+            catalogue: &core.catalogue,
+            records: rutent_core_orch::closing::Public::of(&core.readers),
+            books: &booked,
+            closing: &mut core.closing,
+        };
+        let mut decisions = core.policy.clone();
+        let mut policy = core.policy.clone();
+        let mut channel = Channel {
+            notices: &mut core.notices,
+            key: &mut core.notice_signer,
+            transport: &mut core.wire,
+        };
+        let mut parts = StuckParts {
+            clock: &core.clock,
+            log: &mut core.general,
+            fresh: &mut core.fresh,
+            issued: &core.issued,
+            segments: &mut core.segments,
+            exposures: &mut core.exposures,
+        };
+        let mut settling = rutent_core_orch::stuck::Settling {
+            catalogue: &core.catalogue,
+            evidence: &mut core.keeper,
+            decisions: &mut decisions,
+            modules: &mut running,
+            uses: &mut NoProxy,
+            grading: &mut grading,
+            operator_key: &mut core.signer,
+            channel: &mut channel,
+            live,
+        };
+        with(
+            &mut core.stuck,
+            &mut parts,
+            &mut policy as &mut dyn StuckOrders,
+            &mut settling,
+        );
+    }
+
     fn with_landings(&mut self, with: &mut dyn FnMut(&mut Segments, &mut dyn Landings)) {
         let _ = self.as_operator(|core, operator| {
             let holdings = std::rc::Rc::clone(&core.holdings);

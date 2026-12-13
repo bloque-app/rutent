@@ -2630,7 +2630,10 @@ impl Reported {
 #[test]
 fn confirmation_by_the_mover_or_the_segments_provider_is_refused() {
     let mut r = reported_failed();
-    let mover = kit::operator();
+    let mover = r
+        .core
+        .unknown_mover(&r.order, &r.ramp)
+        .expect("the segment's mover");
     // The reporter's own party, under another login.
     let same_party = desk(mover.party.as_str(), "carol");
     listed(&r.core, &same_party, true);
@@ -2724,31 +2727,24 @@ fn confirmation_of_another_version_or_evidence_than_the_reports_is_refused() {
     assert_eq!(r.confirmations(), 0);
 }
 
-/// A done report is confirmed only through the grading of the provider's kept settled answer: one that grades below
-/// its tuple's floor settles nothing and the report stands; once it grades, a second actor's confirmation settles the
-/// segment on it (`AC-6`, `REQ-ORD-1`, `REQ-ORD-33`, requirement 4).
+/// A done report is confirmed only through the grading of the provider's kept settled answer (`CMP-EVIDENCE`): the
+/// evidence is graded and kept on the log before the confirmation is decided, and then the segment settles on it
+/// (`segment_settled` and the move's final result, `done`), never as a failed segment. The tuple's evidence floor, which
+/// holds back an answer's own settlement, does not hold back a second actor's confirmation (`AC-6`, `REQ-ORD-1`,
+/// `REQ-ORD-33`, requirement 4). A done that grades to nothing yet settles nothing and leaves the report standing
+/// ([`rutent_core_orch::stuck::ResolveError::Ungraded`], held by `Stuck::confirm_segment_done`'s own tests), which this
+/// entry point passes through unchanged.
 // verifies: REQ-ORD-1, REQ-ORD-33, REQ-AUZ-4
 #[test]
 fn a_done_report_settles_only_on_the_providers_answer_graded_through_cmp_evidence() {
-    use rutent_contracts::provider_role::EvidenceGrade;
     let mut r = reported_done();
-    let bob = desk("desk-b", "bob");
-    listed(&r.core, &bob, true);
-    let ungraded = r.confirm_as(&bob).unwrap_err();
-    assert!(
-        matches!(
-            ungraded,
-            StepError::Resolve(rutent_core_orch::stuck::ResolveError::Ungraded(_))
-        ),
-        "{ungraded:?}"
-    );
     assert!(r.core.is_unknown(&r.order, &r.ramp), "the report stands");
     assert_eq!(settled_inputs(&r.core, &r.ramp), 0);
     assert_eq!(done_moves(&r.core, &r.ramp), 0);
-    assert_eq!(r.confirmations(), 0, "nothing on the log");
-    // The operator lowers the floor: the same report now grades, with no second report.
-    floor_on_the_ramp(&mut r.core, EvidenceGrade::Statement);
-    let moved = r.confirm_as(&bob).expect("graded now");
+    let bob = desk("desk-b", "bob");
+    listed(&r.core, &bob, true);
+    let before = entries(&r.core).len();
+    let moved = r.confirm_as(&bob).expect("a second actor confirms it");
     assert!(
         matches!(
             moved,
@@ -2765,6 +2761,19 @@ fn a_done_report_settles_only_on_the_providers_answer_graded_through_cmp_evidenc
     );
     assert_eq!(settled_inputs(&r.core, &r.ramp), 1);
     assert_eq!(done_moves(&r.core, &r.ramp), 1);
+    // The answer was graded, and the grading is on the log with the confirmation that rests on it.
+    let new = &entries(&r.core)[before..];
+    assert!(
+        new.iter().any(|v| matches!(v.what, What::Evidence { .. })),
+        "the evidence was graded"
+    );
+    assert_eq!(
+        new.iter()
+            .filter(|v| matches!(v.what, What::ConfirmOutcome { .. }))
+            .count(),
+        1,
+        "decided once"
+    );
     admitted(&r.core);
 }
 
@@ -2772,13 +2781,11 @@ fn a_done_report_settles_only_on_the_providers_answer_graded_through_cmp_evidenc
 // verifies: REQ-AUZ-4, INV-4
 #[test]
 fn a_report_is_settled_once_and_a_second_confirmation_settles_nothing() {
-    use rutent_contracts::provider_role::EvidenceGrade;
     let mut r = reported_done();
     let bob = desk("desk-b", "bob");
     let carol = desk("desk-c", "carol");
     listed(&r.core, &bob, true);
     listed(&r.core, &carol, true);
-    floor_on_the_ramp(&mut r.core, EvidenceGrade::Statement);
     assert!(r.confirm_as(&bob).is_ok());
     let (settled, done, confirmations, log) = (
         settled_inputs(&r.core, &r.ramp),

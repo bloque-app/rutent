@@ -741,6 +741,59 @@ impl Ports for Due<'_> {
         );
     }
 
+    fn with_settling(
+        &mut self,
+        live: &rutent_core_orch::segments::Live<'_>,
+        with: &mut rutent_core_orch::schedule::SettlingLent<'_>,
+    ) {
+        let host = &mut *self.0;
+        let running = RefCell::new(Running {
+            platform: &mut host.platform,
+        });
+        let mut modules = Shared(&running);
+        // The production proxy's records of use, drained with each operation the segments carry out (`REQ-MDL-8`).
+        let mut uses = ProxyUses(&running);
+        // Core's own pass over its adapter, as the segments' own settlement is graded (`T-020-60` (3)).
+        let mut grading = rutent_core_orch::closing::Evidenced {
+            catalogue: &host.catalogue,
+            records: rutent_core_orch::closing::Public::of(&host.readers),
+            books: &host.books,
+            closing: &mut host.closing,
+        };
+        let mut decisions = host.policy.clone();
+        let mut policy = host.policy.clone();
+        let mut channel = Channel {
+            notices: &mut host.notices,
+            key: &mut host.notice_key,
+            transport: &mut host.outbox,
+        };
+        let mut parts = StuckParts {
+            clock: &host.clock,
+            log: &mut host.general,
+            fresh: &mut host.fresh,
+            issued: &host.issued,
+            segments: &mut host.segments,
+            exposures: &mut host.exposures,
+        };
+        let mut settling = rutent_core_orch::stuck::Settling {
+            catalogue: &host.catalogue,
+            evidence: &mut host.keeper,
+            decisions: &mut decisions,
+            modules: &mut modules,
+            uses: &mut uses,
+            grading: &mut grading,
+            operator_key: &mut host.signer,
+            channel: &mut channel,
+            live,
+        };
+        with(
+            &mut host.stuck,
+            &mut parts,
+            &mut policy as &mut dyn StuckOrders,
+            &mut settling,
+        );
+    }
+
     fn with_landings(&mut self, with: &mut dyn FnMut(&mut Segments, &mut dyn Landings)) {
         let host = &mut *self.0;
         let Some(made_at) = host.clock.now().timestamp() else {
