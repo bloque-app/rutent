@@ -942,9 +942,9 @@ pub struct Segments {
     /// The routes each order ran: the record that chose its first route and each route recalculated since, in the order
     /// the log took them, rebuilt with the order's state by a Core that reopens (`T-020-47`).
     routes_ran: BTreeMap<String, (Id, Vec<Recalculated>)>,
-    /// What the log kept as the holder of a public node an order's value was paid into, by order and node (F1): rebuilt
+    /// What the log kept as the holder of a public node an order's value was paid into, by order, segment and node (F1, M1): rebuilt
     /// from the log's evidence by a Core that reopens.
-    kept: BTreeMap<(String, String), reserve::KeptHolder>,
+    kept: BTreeMap<(String, String, String), reserve::KeptHolder>,
     /// The receipt of each segment's first evidence entry, by order and segment: what a raise at the node it paid into
     /// cites where nothing was kept.
     evidence_of: BTreeMap<(String, String), Receipt>,
@@ -3408,7 +3408,7 @@ impl Segments {
             })
             .unwrap_or_default();
         self.note_kept(appended.iter().map(|(entry, receipt)| (entry, receipt)));
-        self.note_settled_into(parts, live, operation, receipts.first())?;
+        self.note_settled_into(parts, live, operation, &at.1, receipts.first())?;
         let state_evidence = stm::Id::new(evidence.as_str())
             .ok_or(SegmentsError::Plan("an evidence id is an id"))?;
         self.input(

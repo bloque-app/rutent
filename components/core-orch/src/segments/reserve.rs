@@ -29,18 +29,22 @@ pub struct KeptHolder {
 }
 
 /// The order and what an entry of the log keeps as the holder of a node, where it keeps one.
-pub(super) fn held_in(entry: &Entry) -> Option<(String, HeldAt)> {
+pub(super) fn held_in(entry: &Entry) -> Option<(String, String, HeldAt)> {
     let Entry::Verified(VerifiedEntry {
-        what: What::Evidence {
-            order, movement, ..
-        },
+        what:
+            What::Evidence {
+                order,
+                segment,
+                movement,
+                ..
+            },
         ..
     }) = entry
     else {
         return None;
     };
     let held = movement.as_ref()?.held.as_deref()?.clone();
-    Some((order.as_str().to_owned(), held))
+    Some((order.as_str().to_owned(), segment.as_str().to_owned(), held))
 }
 
 /// Whether a segment of `provider` may leave a node whose live entry is `live`, its into-segment having kept `kept`
@@ -52,7 +56,7 @@ pub(super) fn held_in(entry: &Entry) -> Option<(String, HeldAt)> {
 /// same reserve at the same address, or a provider that isn't the owner.
 pub(super) fn gate(
     live: Option<&HoldingAccount>,
-    _in_force: bool,
+    in_force: bool,
     kept: Option<&HeldAt>,
     provider: &str,
 ) -> Result<(), ReserveHolding> {
@@ -68,6 +72,15 @@ pub(super) fn gate(
     });
     if live_reserve.is_none() && kept_reserve.is_none() {
         return Ok(());
+    }
+    // A live reserve entry whose declaration no longer holds (dropped, or taken by another provider) is no account in
+    // force: nothing leaves it, not even the owner's own segment (B1).
+    if live_reserve.is_some() && !in_force {
+        return Err(if kept.is_some() {
+            ReserveHolding::KeptNotLive
+        } else {
+            ReserveHolding::HeldNotKept
+        });
     }
     let Some(kept) = kept else {
         return Err(ReserveHolding::HeldNotKept);
@@ -97,17 +110,31 @@ pub(super) fn settled_without_holder(live: Option<&HoldingAccount>, kept: Option
 }
 
 impl Segments {
-    /// What the log kept as the holder of `node` for the value of `order`, where the segment that paid into it kept one
-    /// (F1).
-    pub fn kept_holder(&self, order: &str, node: &str, _into: Option<&str>) -> Option<&KeptHolder> {
-        self.kept.get(&(order.to_owned(), node.to_owned()))
+    /// What the log kept as the holder of `node` for the value of `order`, where the segment `into` that paid into it
+    /// kept one (F1, M1): one part never passes on another's record. With no `into` (a route handed on starts where the
+    /// stuck order's value rests, whichever part paid it there) the holder is the one every record of the order at the
+    /// node agrees on, and none where they differ.
+    pub fn kept_holder(&self, order: &str, node: &str, into: Option<&str>) -> Option<&KeptHolder> {
+        if let Some(segment) = into {
+            return self
+                .kept
+                .get(&(order.to_owned(), segment.to_owned(), node.to_owned()));
+        }
+        let mut records = self
+            .kept
+            .iter()
+            .filter(|((o, _, n), _)| o == order && n == node)
+            .map(|(_, kept)| kept);
+        let first = records.next()?;
+        records.all(|k| k.held == first.held).then_some(first)
     }
 
     /// Whether the value of `order` at `node` was kept as a reserve's: no wallet is lent over it, whatever the register
     /// names there now (F2), since the wallet arm moves value out by a wallet's module and never by a reserve's.
     pub fn holds_kept_reserve(&self, order: &str, node: &str) -> bool {
-        self.kept_holder(order, node, None)
-            .is_some_and(|kept| matches!(kept.held.holder, Holder::Reserve { .. }))
+        self.kept.iter().any(|((o, _, n), kept)| {
+            o == order && n == node && matches!(kept.held.holder, Holder::Reserve { .. })
+        })
     }
 
     /// Takes what the log's `entries` keep as holders, and the evidence each segment's entry is: the entries a settling
@@ -127,9 +154,9 @@ impl Segments {
             self.evidence_of
                 .entry((order.as_str().to_owned(), segment.as_str().to_owned()))
                 .or_insert_with(|| receipt.clone());
-            if let Some((order, held)) = held_in(entry) {
+            if let Some((order, segment, held)) = held_in(entry) {
                 self.kept.insert(
-                    (order, held.node.as_str().to_owned()),
+                    (order, segment, held.node.as_str().to_owned()),
                     KeptHolder {
                         held,
                         evidence: receipt.clone(),
@@ -150,14 +177,17 @@ impl Segments {
         parts: &mut Parts<'_>,
         live: &Live<'_>,
         operation: &rutent_contracts::router_api::Operation,
+        segment: &str,
         evidence: Option<&Receipt>,
     ) -> Result<(), SegmentsError> {
         let NodeRef::Inner(node) = &operation.to.node else {
             return Ok(());
         };
         let order = live.order.as_str();
-        let kept = self.kept_holder(order, node, None).map(|k| &k.held);
-        if !settled_without_holder(parts.catalogue.holding_in_force(node), kept) {
+        let kept = self
+            .kept_holder(order, node, Some(segment))
+            .map(|k| &k.held);
+        if !settled_without_holder(parts.catalogue.nodes().holding(node), kept) {
             return Ok(());
         }
         let key = (order.to_owned(), node.clone(), ReserveHolding::HeldNotKept);
@@ -204,27 +234,46 @@ impl Segments {
                 || live.order.as_str().to_owned(),
                 |from| from.as_str().to_owned(),
             );
-        let kept = self.kept_holder(&origin, node, None).cloned();
+        // The segment that paid into the node is the one before this one in its part, and it is this order's; a route
+        // handed on starts where the stuck order's value rests, whichever part paid it there (M1).
+        let into = place
+            .checked_sub(1)
+            .and_then(|before| live.segments.get(before))
+            .map(|before| before.as_str().to_owned());
+        let (order, kept) = match &into {
+            Some(segment) => (
+                live.order.as_str().to_owned(),
+                self.kept_holder(live.order.as_str(), node, Some(segment))
+                    .cloned(),
+            ),
+            None => (
+                origin.clone(),
+                self.kept_holder(&origin, node, None).cloned(),
+            ),
+        };
+        // The register's entry as it stands, and whether it is in force: a reserve's entry with no declaration behind it
+        // is read as a reserve's here, and lets nothing leave (B1).
         let account = parts.catalogue.nodes().holding(node);
+        let in_force = parts.catalogue.holding_in_force(node).is_some();
         let Err(why) = gate(
             account,
-            true,
+            in_force,
             kept.as_ref().map(|k| &k.held),
             operation.provider.as_str(),
         ) else {
             return Ok(Ok(()));
         };
         let cite = kept.map(|k| k.evidence).or_else(|| {
-            let before = place.checked_sub(1).and_then(|p| live.segments.get(p))?;
+            let before = into.as_deref()?;
             self.evidence_of
-                .get(&(origin.clone(), before.as_str().to_owned()))
+                .get(&(order.clone(), before.to_owned()))
                 .cloned()
         });
-        let key = (origin.clone(), node.clone(), why);
+        let key = (order.clone(), node.clone(), why);
         if !self.reserve_raised.contains(&key)
             && let Some(cite) = cite
         {
-            self.raise_reserve(parts, live, &origin, node, why, cite)?;
+            self.raise_reserve(parts, live, &order, node, why, cite)?;
             self.reserve_raised.insert(key);
         }
         Ok(Err(crate::closing::Unadmitted::NoHoldingAccount.at(place)))
