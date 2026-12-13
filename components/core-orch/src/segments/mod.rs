@@ -2540,22 +2540,22 @@ impl Segments {
                             Err(crate::closing::Unadmitted::NoPublicRecord.at(ending))
                         }
                     };
+                    // A segment out of a node a reserve owns is held to rule 7 and rule 8 before the catalogue's own
+                    // admission: a reserve's entry whose declaration is gone is no account in force, which admission
+                    // would refuse on its own, and the operator is told why only by the gate's raise.
                     let guarded = if self.flights.contains_key(&key) {
                         Ok(())
                     } else {
-                        crate::closing::admits(
-                            parts.catalogue,
-                            &part.operations[place],
-                            place == ending,
-                        )
-                        .map_err(|why| why.at(place))
-                        .and_then(|()| closable())
-                    };
-                    let guarded = match guarded {
-                        Ok(()) if !self.flights.contains_key(&key) => {
-                            self.reserve_gate(parts, live, place, &part.operations[place])?
+                        match self.reserve_gate(parts, live, place, &part.operations[place])? {
+                            Err(refused) => Err(refused),
+                            Ok(()) => crate::closing::admits(
+                                parts.catalogue,
+                                &part.operations[place],
+                                place == ending,
+                            )
+                            .map_err(|why| why.at(place))
+                            .and_then(|()| closable()),
                         }
-                        other => other,
                     };
                     if let Err(reason) = guarded {
                         let held = (

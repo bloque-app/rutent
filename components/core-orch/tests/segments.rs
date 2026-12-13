@@ -500,11 +500,23 @@ fn with_the_exchange(catalogue: Catalogue) -> Catalogue {
 
 /// [`with_the_exchange`], `exchange-a` owning the account at `ledger-in` as a reserve where `owns`: its advertisement
 /// declares it and the register names it, over a public node of `Held::Public`.
-fn with_the_exchange_owning(mut catalogue: Catalogue, owns: bool) -> Catalogue {
+fn with_the_exchange_owning(catalogue: Catalogue, owns: bool) -> Catalogue {
+    with_the_exchange_as(catalogue, owns, owns, true)
+}
+
+/// [`with_the_exchange_owning`] in its parts: `exchange-a`'s advertisement declares the account at `ledger-in` where
+/// `declares`, the register names it as `exchange-a`'s where `registers`, and its exchange is given an evidence floor
+/// (so admitted) where `floor`.
+fn with_the_exchange_as(
+    mut catalogue: Catalogue,
+    declares: bool,
+    registers: bool,
+    floor: bool,
+) -> Catalogue {
     use rutent_contracts::provider_role::EvidenceGrade;
     use rutent_prov::catalogue::{Category, Endpoint, TupleKey};
     let mut ad = snapshot_support::reserve("exchange-a", "exchange-co");
-    if owns {
+    if declares {
         let mut value = serde_json::to_value(&ad).unwrap();
         value["offers"]["reserve"]["declaration"]["holding_accounts"] =
             json!([{ "node": "ledger-in", "address": HELD_ADDRESS, "asset": "COP" }]);
@@ -529,17 +541,19 @@ fn with_the_exchange_owning(mut catalogue: Catalogue, owns: bool) -> Catalogue {
             Instant(snapshot_support::JOINED_AT),
         )
         .unwrap();
-    catalogue.set_evidence_floor(
-        TupleKey {
-            category: Category::Exchange,
-            origin: Endpoint::Inner("ledger-in".into()),
-            destination: Endpoint::Inner("ledger-in".into()),
-            asset: "COP".into(),
-            to_asset: Some("USDC".into()),
-        },
-        EvidenceGrade::Statement,
-    );
-    if owns {
+    if floor {
+        catalogue.set_evidence_floor(
+            TupleKey {
+                category: Category::Exchange,
+                origin: Endpoint::Inner("ledger-in".into()),
+                destination: Endpoint::Inner("ledger-in".into()),
+                asset: "COP".into(),
+                to_asset: Some("USDC".into()),
+            },
+            EvidenceGrade::Statement,
+        );
+    }
+    if registers {
         catalogue
             .register_reserve_holding("ledger-in", "exchange-a", HELD_ADDRESS, "COP")
             .unwrap();
@@ -1600,4 +1614,109 @@ fn routing_out_of_an_operator_held_node_is_unchanged_with_no_kept_holder() {
     );
     assert_eq!(modules.judged.len(), 2);
     assert!(reserve_raises(&log).is_empty());
+}
+
+/// B1, the owner's own segment (N1): the exchange owns the account at `ledger-in`, and its withdrawal-side segment settles
+/// into it keeping the exchange as holder. Then the node's register entry stays at the same address while the
+/// exchange's declaration of it is gone. The exchange's own segment out, `p1-s2`, is refused and not handed over, and
+/// the operator is told by a `kept_not_live` raise citing the evidence that kept the holder. The runs are one part
+/// over three catalogues: the declared account with the exchange not yet admitted (the gate passes the owner and the
+/// segment waits on its floor), the same entry with the declaration gone, and the declared account again, which hands
+/// the segment over, the control. The gate runs before the catalogue's own admission, which would refuse an entry
+/// not in force by itself and leave the gate's `in_force` unread: the raise is what the test holds to it.
+// verifies: REQ-CAT-23, REQ-CAT-6
+#[test]
+fn the_owners_own_segment_out_of_a_node_whose_declaration_is_gone_is_refused_and_raised() {
+    use rutent_contracts::core_internal::ReserveHolding;
+    let mut modules = fake();
+    modules.settles_the_withdrawal = true;
+    let public = || admitting_with_wallet_held(None, Held::Public);
+    let waiting = with_the_exchange_as(public(), true, true, false);
+    let gone = with_the_exchange_as(public(), false, true, true);
+    let declared = with_the_exchange_as(public(), true, true, true);
+    let (ran, _, log) = run_over_each_probed(
+        &mut modules,
+        vec![waiting, gone, declared],
+        &mut KeepsHolder {
+            holder: reserve_holder("exchange-a", "exchange-co"),
+        },
+        &mut Permitting(0),
+    );
+    let Ran::Refused { refused, .. } = &ran[0] else {
+        panic!("{:?}", ran[0]);
+    };
+    assert_eq!(
+        refused.reason,
+        RouteRefusal::BelowEvidenceFloor(1),
+        "the owner passed the gate and waits on its floor: {refused:?}"
+    );
+    let Ran::Refused { refused, .. } = &ran[1] else {
+        panic!("{:?}", ran[1]);
+    };
+    assert_eq!(refused.reason, RouteRefusal::NoHoldingAccount(1));
+    assert_eq!(
+        modules.judged.len(),
+        1,
+        "the owner's segment was not handed over while the declaration is gone"
+    );
+    assert_eq!(
+        reserve_raises_citing(&log),
+        vec![(
+            ReserveHolding::KeptNotLive,
+            vec![receipt(evidence_index(&log, "p1-s1"))]
+        )],
+        "raised once, by the gate, citing the evidence that kept the holder"
+    );
+    let Ran::Segments(done) = &ran[2] else {
+        panic!("{:?}", ran[2]);
+    };
+    assert!(
+        matches!(done[1].outcome, SegmentOutcome::NotHandedOver(_)),
+        "{:?}",
+        done[1]
+    );
+    assert_eq!(
+        modules.judged.len(),
+        2,
+        "with the declaration back, the owner's segment is handed over"
+    );
+}
+
+/// QA10 at the settlement (L-a): the raise of a segment that settled into a reserve's node with no holder kept is
+/// appended as it settles, before the segment's `segment_settled` input, whatever the next segment goes on to do; it
+/// does not wait for one to try to leave (the gate raises the same finding then, and dedups against this one).
+// verifies: REQ-CAT-23
+#[test]
+fn the_raise_for_a_segment_settled_into_a_reserve_node_is_made_at_its_settlement() {
+    use rutent_contracts::core_internal::ReserveHolding;
+    use rutent_contracts::state_machine::Observed;
+    let mut modules = fake();
+    modules.settles_the_withdrawal = true;
+    let catalogue = with_the_exchange(admitting_with_wallet_held(
+        None,
+        Held::Reserve { declared: true },
+    ));
+    let (_, log) = run_over(&mut modules, catalogue);
+    let at = |pick: &dyn Fn(&What) -> bool| {
+        log.0
+            .iter()
+            .position(|e| matches!(e, Entry::Verified(v) if pick(&v.what)))
+    };
+    let raised = at(&|w| {
+        matches!(w, What::Raise { raise } if matches!(
+        raise.difference,
+        rutent_contracts::core_internal::Difference::ReserveHolding {
+            why: ReserveHolding::HeldNotKept, ..
+        }))
+    })
+    .expect("the raise");
+    let settled = at(&|w| {
+        matches!(w, What::Input { input } if matches!(input.observed, Observed::SegmentSettled { .. }))
+    })
+    .expect("the settled input");
+    assert!(
+        raised < settled,
+        "the raise ({raised}) comes as the segment settles, before its settled input ({settled})"
+    );
+    assert_eq!(reserve_raises(&log), vec![ReserveHolding::HeldNotKept]);
 }
