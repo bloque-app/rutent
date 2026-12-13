@@ -410,3 +410,110 @@ fn a_live_cadence_shorter_than_the_running_period_is_refused_and_the_host_still_
         other => panic!("{:?}", other.map(|_| ())),
     }
 }
+
+/// A status question's answer for `segment` of `order` that came to `settled`.
+fn status_tried(
+    order: &str,
+    segment: &str,
+    settled: Option<Result<rutent_contracts::core_internal::Receipt, String>>,
+) -> rutent_core_orch::schedule::StatusTried {
+    let id = |text: &str| rutent_contracts::router_api::Id::new(text).expect("an id");
+    rutent_core_orch::schedule::StatusTried {
+        unknown: rutent_core_orch::schedule::Unknown {
+            order: id(order),
+            segment: id(segment),
+            provider: "reserve-wallet".to_owned(),
+        },
+        asked: Err("the question as the test puts it".to_owned()),
+        kept: None,
+        status: None,
+        settled,
+    }
+}
+
+/// Every status answer's grading that settled nothing is written where the operator reads it, with its reason (the
+/// engineer's ruling on the status answers' silent waits): one that waits, with why it waits, and one below its tuple's
+/// floor. A wait that repeats each tick is written once, and again only when its reason changes; an answer that said
+/// nothing of a settlement writes nothing.
+// verifies: REQ-ORD-1, REQ-OPS-1
+#[test]
+fn status_answer_gradings_that_settle_nothing_are_written_once_per_reason() {
+    use rutent_core_orch::closing::Unreadable;
+    use rutent_core_orch::segments::{AnswerUnsettled, Short};
+    let waits = format!(
+        "{:?}",
+        AnswerUnsettled::Waits(Short::NoSpelling {
+            network: "base".to_owned(),
+            asset: "usdc".to_owned(),
+        })
+    );
+    let below = format!("{:?}", AnswerUnsettled::BelowFloor);
+    let round = |statuses| Round {
+        statuses,
+        ..Round::default()
+    };
+    let mut timer = Timer::new(&rutent_core_host::settings::Tick {
+        period_ms: 1000,
+        late_after_periods: 10,
+        failures_in_a_row: 3,
+    });
+    let first = timer
+        .turn(|| {
+            round(vec![
+                status_tried("ord-1", "p1-s2", Some(Err(waits.clone()))),
+                status_tried("ord-2", "p1-s1", Some(Err(below.clone()))),
+                status_tried("ord-3", "p1-s1", None),
+            ])
+        })
+        .clone();
+    let lines: Vec<String> = first.gradings.iter().map(|g| g.line()).collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].contains("ord-1")
+            && lines[0].contains("p1-s2")
+            && lines[0].contains("NoSpelling")
+            && lines[0].contains("base")
+            && lines[0].contains("usdc"),
+        "the wait, with its reason: {}",
+        lines[0]
+    );
+    assert!(
+        lines[1].contains("ord-2") && lines[1].contains("BelowFloor"),
+        "{}",
+        lines[1]
+    );
+    assert!(first.errors.is_empty(), "no error of the tick's");
+    // The same again: nothing new is written.
+    let again = timer
+        .turn(|| {
+            round(vec![
+                status_tried("ord-1", "p1-s2", Some(Err(waits.clone()))),
+                status_tried("ord-2", "p1-s1", Some(Err(below.clone()))),
+            ])
+        })
+        .clone();
+    assert!(again.gradings.is_empty(), "{:?}", again.gradings);
+    // Its reason changed: written again.
+    let unreadable = format!(
+        "{:?}",
+        AnswerUnsettled::Waits(Short::ReaderUnreadable(Unreadable::NotStarted))
+    );
+    let changed = timer
+        .turn(|| {
+            round(vec![status_tried(
+                "ord-1",
+                "p1-s2",
+                Some(Err(unreadable.clone())),
+            )])
+        })
+        .clone();
+    assert_eq!(changed.gradings.len(), 1);
+    assert!(changed.gradings[0].line().contains("NotStarted"));
+    // And the run report holds them, as the host writes them.
+    let written = rutent_core_host::timer::gradings(&round(vec![status_tried(
+        "ord-1",
+        "p1-s2",
+        Some(Err(waits)),
+    )]));
+    assert_eq!(written.len(), 1);
+}

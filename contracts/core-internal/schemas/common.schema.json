@@ -681,6 +681,16 @@
         "trust": {
           "description": "The reader's trust rule: a light client, or a pool of RPC endpoints with a quorum of at least two.",
           "$ref": "urn:rutent:reader:common#/$defs/trust_rule"
+        },
+        "assets": {
+          "description": "How the network spells each route asset on chain, by the route's asset id: what Core asks the network's reader about and holds the movement it answers to. A chain id's spelling is the token's contract address, 0x and 40 lower-case hexadecimal characters; a genesis hash's, the local asset's number in decimal, as its reader takes it. A route asset with no spelling is graded on no movement of the network. Optional, empty by default, so a listing a log already holds still reads; a later listing of the network sets them. Each route asset once: a body that names one twice is refused by the Rust types as it is read.",
+          "type": "object",
+          "propertyNames": {
+            "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+          },
+          "additionalProperties": {
+            "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+          }
         }
       },
       "allOf": [
@@ -709,6 +719,11 @@
                   "rule": {
                     "const": "rpc_pool"
                   }
+                }
+              },
+              "assets": {
+                "additionalProperties": {
+                  "pattern": "^0x[0-9a-f]{40}$"
                 }
               }
             }
@@ -739,6 +754,11 @@
                   "rule": {
                     "const": "light_client"
                   }
+                }
+              },
+              "assets": {
+                "additionalProperties": {
+                  "pattern": "^(0|[1-9][0-9]{0,38})$"
                 }
               }
             }

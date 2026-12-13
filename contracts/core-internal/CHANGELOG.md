@@ -30,6 +30,19 @@
   One valid fixture (`handover-state-read-refused-by-the-store`), one invalid (`…-found-and-refused`). Ignorable: yes.
   (DEC-4, REQ-MDL-8, T-032-05)
 
+- Within 4.0.0, before it is released (the engineer's ruling on the network asset spelling, `T-031-09`): a
+  `network_listing` gains `assets`, an object from each route asset id to the network's own spelling of it on chain,
+  which Core asks the network's reader about and holds the movement it answers to. A chain id's spelling is the token's
+  contract address, `0x` and 40 lower-case hexadecimal characters; a genesis hash's is the local asset's number in
+  decimal, as its reader takes it (`NetworkListing::check_spellings`, which `Action::check` applies). Optional, with an
+  empty default, so a listing a log already holds still reads, and writes back without the field; a later
+  `list_public_network` of the network takes its place and sets them. A body naming one route asset twice is refused as
+  it is read (a schema can't say so; the Rust types do). Fixtures: valid
+  `decision-request-to-list-a-public-network-read-from-an-rpc-pool-spelling-its-assets` and
+  `…-read-by-a-light-client-spelling-its-assets`; invalid `…-spelling-an-asset-as-a-number`, `…-of-no-id`,
+  `…-of-a-chain-id-spelling-an-asset-in-upper-case`, `…-by-its-number` and
+  `…-of-a-genesis-hash-spelling-an-asset-by-a-token-address`. (DEC-4, DEC-28, REQ-CAT-22, T-031-09)
+
 - Within 4.0.0, before it is released (#634): `unknown-outcome-settles-on-its-confirmation` is narrowed. A provider's
   answer to Core's own status question still moves nothing by itself. But a `move_value` whose result was `unanswered`
   now also takes its final `done` without a confirmation where Core took that answer as the segment's settlement. The

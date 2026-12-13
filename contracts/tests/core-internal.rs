@@ -387,7 +387,10 @@ type SchemaRule = (
     &'static str,
 );
 
-const SCHEMA_RULES: [SchemaRule; 171] = [
+/// The rule a listing's spellings are held to (`SPELLING_RULE`).
+const RULE_SPELLING: &str = "a listed network spells each asset as its reader takes it: an EVM network's as a lower-case 0x token address of 40 hexadecimal characters, a Substrate network's as its asset number in decimal";
+
+const SCHEMA_RULES: [SchemaRule; 176] = [
     (
         "grant-terms-for-no-effect",
         &[("/effects", "minItems")],
@@ -417,6 +420,31 @@ const SCHEMA_RULES: [SchemaRule; 171] = [
         "decision-request-to-list-a-public-network-under-a-hexadecimal-ip-subject-name",
         &[("/action/public_network/listing/reader/subject_name", "not")],
         "a subject name is a lower-case DNS host name of at least two labels, with no wildcard and no IP literal",
+    ),
+    (
+        "decision-request-to-list-a-public-network-spelling-an-asset-as-a-number",
+        &[("/action/public_network/listing/assets/usdc", "type")],
+        "invalid type: integer `1337`, expected a string",
+    ),
+    (
+        "decision-request-to-list-a-public-network-spelling-an-asset-of-no-id",
+        &[("/action/public_network/listing/assets", "propertyNames")],
+        "a route asset a listing spells is an identifier",
+    ),
+    (
+        "decision-request-to-list-a-public-network-of-a-chain-id-spelling-an-asset-in-upper-case",
+        &[("/action/public_network/listing/assets/usdc", "pattern")],
+        RULE_SPELLING,
+    ),
+    (
+        "decision-request-to-list-a-public-network-of-a-chain-id-spelling-an-asset-by-its-number",
+        &[("/action/public_network/listing/assets/usdc", "pattern")],
+        RULE_SPELLING,
+    ),
+    (
+        "decision-request-to-list-a-public-network-of-a-genesis-hash-spelling-an-asset-by-a-token-address",
+        &[("/action/public_network/listing/assets/usdc", "pattern")],
+        RULE_SPELLING,
     ),
     (
         "decision-request-to-list-a-public-network-of-a-chain-id-read-by-a-light-client",
@@ -6079,10 +6107,15 @@ fn listing_a_public_network_names_its_identity_and_its_readers_endpoint_identity
         reader,
         version,
         trust,
+        assets,
     }) = light.listing
     else {
         panic!("a listing names what lists it");
     };
+    assert!(
+        assets.is_empty(),
+        "a listing that spells no asset reads, its spellings empty"
+    );
     assert!(
         matches!(&identity, NetworkIdentity::GenesisHash { hash } if hash.as_str().starts_with("0xc710a5f1"))
     );
@@ -6185,6 +6218,125 @@ fn listing_a_public_network_names_its_identity_and_its_readers_endpoint_identity
             "a chain id is read from an rpc pool, and a genesis hash by a light client"
         ))
     );
+}
+
+/// Each listed network spells each route asset as its reader takes it, in the listing (the engineer's ruling on the
+/// network asset spelling): optional, so a listing without spellings still reads and writes back as it was; an EVM
+/// network's spelling is its token's lower-case `0x` address, a Substrate network's the asset's number in decimal, and
+/// a listing is refused, by the schema and the Rust types, where a spelling is no string, names no route asset, or isn't
+/// one the network's reader takes. A body that names one route asset twice is refused as it is read, never collapsed
+/// to either spelling.
+// verifies: REQ-CAT-22, DEC-28
+#[test]
+fn a_listing_spells_each_route_asset_as_its_networks_reader_takes_it() {
+    use rutent_contracts::core_internal::{
+        NetworkListing, PublicNetwork, SPELLING_RULE, is_evm_token_address,
+        is_substrate_asset_number,
+    };
+    let listing_in = |name: &str| -> NetworkListing {
+        assert_accepted_by_both(name);
+        let request: DecisionRequest = serde_json::from_value(fixture("valid", name)).unwrap();
+        let Action::ChangeCatalogue {
+            public_network: Some(network),
+            ..
+        } = request.action
+        else {
+            panic!("{name} lists a public network");
+        };
+        network.listing.expect("a listing")
+    };
+    let evm = listing_in(
+        "decision-request-to-list-a-public-network-read-from-an-rpc-pool-spelling-its-assets",
+    );
+    assert_eq!(
+        evm.spelling_of("usdc").map(|s| s.as_str()),
+        Some("0x833589fcd6edb6e08f4c7c32d4f71b54bda02913")
+    );
+    assert_eq!(
+        evm.spelling_of("cop"),
+        None,
+        "no spelling for an asset it doesn't name"
+    );
+    let substrate = listing_in(
+        "decision-request-to-list-a-public-network-read-by-a-light-client-spelling-its-assets",
+    );
+    assert_eq!(
+        substrate.spelling_of("usdc").map(|s| s.as_str()),
+        Some("1337")
+    );
+    assert_eq!(substrate.check_spellings(), Ok(()));
+    // Without spellings, a listing reads with none and writes back without the field: a listing already in a log reads
+    // as it was written.
+    let without = fixture(
+        "valid",
+        "decision-request-to-list-a-public-network-read-from-an-rpc-pool",
+    );
+    let plain = listing_in("decision-request-to-list-a-public-network-read-from-an-rpc-pool");
+    assert!(plain.assets.is_empty());
+    assert_eq!(through_rust("decision-request", &without).unwrap(), without);
+    for name in [
+        "decision-request-to-list-a-public-network-spelling-an-asset-as-a-number",
+        "decision-request-to-list-a-public-network-spelling-an-asset-of-no-id",
+        "decision-request-to-list-a-public-network-of-a-chain-id-spelling-an-asset-in-upper-case",
+        "decision-request-to-list-a-public-network-of-a-chain-id-spelling-an-asset-by-its-number",
+        "decision-request-to-list-a-public-network-of-a-genesis-hash-spelling-an-asset-by-a-token-address",
+    ] {
+        assert_rejected(name);
+    }
+    // One route asset named twice in a body is refused as the body is read, whatever the two spellings.
+    let twice = r#"{"network":"base","listing":{"identity":{"kind":"chain_id","id":"8453"},
+        "endpoint":{"host_setting":"reader-host-a","reader":"base-reader"},
+        "reader":{"ca":{"algorithm":"sha-256","value":"3b5d3c7d207e37dceeedd301e35e2e58c3a4d2b5e1a0f2c4b6d8e0f1a2b3c4d5"},
+          "subject_name":"readers.rutent.internal","statement_key":"oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8"},
+        "version":"0.1.0",
+        "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://rpc-a.base.example","https://rpc-b.base.example"]},
+        "assets":{"usdc":"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913","usdc":"0x1111111111111111111111111111111111111111"}}}"#;
+    let refused = serde_json::from_str::<PublicNetwork>(twice).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("a listing spells each route asset once"),
+        "{refused}"
+    );
+    let once = twice.replace(
+        r#""usdc":"0x1111111111111111111111111111111111111111""#,
+        r#""cop":"0x1111111111111111111111111111111111111111""#,
+    );
+    let read: PublicNetwork = serde_json::from_str(&once).unwrap();
+    assert_eq!(read.listing.expect("a listing").assets.len(), 2);
+    // In memory, the same rule: a spelling the network's kind of reader can't take is refused by `check_spellings`.
+    let mut wrong = evm.clone();
+    wrong.assets.insert(
+        "cop".to_owned(),
+        Id::new("0x833589FCD6EDB6E08F4C7C32D4F71B54BDA02913").unwrap(),
+    );
+    assert_eq!(wrong.check_spellings(), Err(Violation(SPELLING_RULE)));
+    // The spellings each reader takes, and no other.
+    assert!(is_evm_token_address(
+        "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+    ));
+    for not in [
+        "833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "0x833589fcd6",
+        "0xZZ3589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "usdc",
+    ] {
+        assert!(!is_evm_token_address(not), "{not}");
+    }
+    assert!(
+        is_substrate_asset_number("0")
+            && is_substrate_asset_number("340282366920938463463374607431768211455")
+    );
+    for not in [
+        "",
+        "06",
+        "-6",
+        "6.0",
+        "340282366920938463463374607431768211456",
+        "usdc",
+    ] {
+        assert!(!is_substrate_asset_number(not), "{not}");
+    }
 }
 
 /// The listing pins the reader's identity as the operator's CA, the host's subject name and the reader's statement key,

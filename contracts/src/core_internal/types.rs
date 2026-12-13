@@ -1,6 +1,6 @@
 //! The shapes that cross between Core's parts, each mirroring its schema under `contracts/core-internal/schemas/`.
 
-use alloc::{borrow::ToOwned, string::String, vec::Vec};
+use alloc::{borrow::ToOwned, collections::BTreeMap, string::String, vec::Vec};
 use core::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -502,6 +502,104 @@ pub struct NetworkListing {
     pub version: crate::router_api::Version,
     /// The reader's trust rule: a light client, or a pool of RPC endpoints with a quorum of at least two.
     pub trust: crate::reader::TrustRule,
+    /// How the network spells each route asset on chain, by the route's asset id: what Core asks the network's reader
+    /// about, and what it holds the movement the reader answers to. An EVM network's is the token's contract address,
+    /// `0x` and 40 lower-case hexadecimal characters; a Substrate network's, the local asset's number in decimal, as
+    /// its reader takes it ([`NetworkListing::check_spellings`]). A route asset with no spelling here is graded on no
+    /// movement of the network: Core asks its reader nothing and the segment waits. Optional, empty by default, so a
+    /// listing a log already holds still reads; a later listing of the network sets them. Each route asset once: a
+    /// listing that names one twice is refused as it is read, not collapsed to either.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "distinct_spellings"
+    )]
+    pub assets: BTreeMap<String, Id>,
+}
+
+/// The rule a listing's spellings are held to ([`NetworkListing::check_spellings`]).
+pub const SPELLING_RULE: &str = "a listed network spells each asset as its reader takes it: an EVM network's as a lower-case 0x token address of 40 hexadecimal characters, a Substrate network's as its asset number in decimal";
+
+/// Whether `spelling` is an EVM token's contract address as Core asks an EVM reader about it: `0x` and 40 lower-case
+/// hexadecimal characters.
+pub fn is_evm_token_address(spelling: &str) -> bool {
+    spelling.strip_prefix("0x").is_some_and(|hex| {
+        hex.len() == 40 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// Whether `spelling` is a Substrate network's local asset number as its reader takes it: an unsigned 128-bit number in
+/// decimal, with no sign and no leading zero.
+pub fn is_substrate_asset_number(spelling: &str) -> bool {
+    !spelling.is_empty()
+        && spelling.bytes().all(|b| b.is_ascii_digit())
+        && (spelling == "0" || !spelling.starts_with('0'))
+        && spelling.parse::<u128>().is_ok()
+}
+
+impl NetworkListing {
+    /// Holds each spelling the listing names to what the network's reader can take, by the network's kind as its
+    /// identity says it: a chain id's reader is an EVM reader, which takes a token's lower-case `0x` address; a genesis
+    /// hash's is a Substrate reader, which takes a local asset's number in decimal ([`SPELLING_RULE`]).
+    pub fn check_spellings(&self) -> Result<(), Violation> {
+        let takes: fn(&str) -> bool = match self.identity {
+            crate::reader::NetworkIdentity::ChainId { .. } => is_evm_token_address,
+            crate::reader::NetworkIdentity::GenesisHash { .. } => is_substrate_asset_number,
+        };
+        if self
+            .assets
+            .values()
+            .all(|spelling| takes(spelling.as_str()))
+        {
+            Ok(())
+        } else {
+            Err(Violation(SPELLING_RULE))
+        }
+    }
+
+    /// The network's spelling of the route asset `asset`, where the listing names one.
+    pub fn spelling_of(&self, asset: &str) -> Option<&Id> {
+        self.assets.get(asset)
+    }
+}
+
+/// Reads a listing's spellings, each route asset an identifier and named once: a JSON object that names one twice,
+/// which a map would silently collapse to its last, is refused.
+fn distinct_spellings<'de, D>(deserializer: D) -> Result<BTreeMap<String, Id>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct Spellings;
+
+    impl<'de> serde::de::Visitor<'de> for Spellings {
+        type Value = BTreeMap<String, Id>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a map of route asset ids to the network's spellings")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut assets = BTreeMap::new();
+            while let Some((asset, spelling)) = map.next_entry::<String, Id>()? {
+                if Id::new(asset.as_str()).is_none() {
+                    return Err(serde::de::Error::custom(
+                        "a route asset a listing spells is an identifier",
+                    ));
+                }
+                if assets.insert(asset, spelling).is_some() {
+                    return Err(serde::de::Error::custom(
+                        "a listing spells each route asset once",
+                    ));
+                }
+            }
+            Ok(assets)
+        }
+    }
+
+    deserializer.deserialize_map(Spellings)
 }
 
 /// How Core finds a reader (item `reader-registration-path`): the host setting that says where its reader host is, and

@@ -2973,9 +2973,15 @@ fn read_return(
     back: &Back<'_>,
 ) -> Result<Returned, NotCounted> {
     let network = target.node.as_deref().ok_or(NotCounted::NotReturned)?;
+    // The asset as the network spells it, as its listing in force names it: what its reader is asked about, and what
+    // the movement back is held to. A listing that spells no such asset reads nothing back, never a guess.
+    let spelled = records
+        .spelling(network, target.asset.as_str())
+        .map_err(|_| NotCounted::ReaderUnreadable)?
+        .ok_or(NotCounted::NoSpelling)?;
     let matching = crate::closing::Matching {
         transaction: back.under.clone(),
-        asset: Id::new(target.asset.as_str()).ok_or(NotCounted::NotReturned)?,
+        asset: spelled.clone(),
         amount: rutent_contracts::router_api::Amount::new(target.amount.clone())
             .ok_or(NotCounted::NotReturned)?,
         to: Some(back.address.clone()),
@@ -2993,7 +2999,7 @@ fn read_return(
     let units = |amount: &str| amount.parse::<u128>().ok();
     let in_full = |m: &rutent_evidence::Movement| {
         m.destination == holder.as_str()
-            && m.asset == target.asset
+            && m.asset == spelled.as_str()
             && units(&m.amount).is_some_and(|u| Some(u) == units(&target.amount))
     };
     match records
@@ -3003,7 +3009,12 @@ fn read_return(
         rutent_evidence::Status::Final(m) if in_full(&m) => Ok(Returned {
             network: network.to_owned(),
             moved,
-            figures: m,
+            // The token the network moved is the one its listing spells for the segment's asset, which Core just held
+            // it to: the holding account reads it by the asset's own id, as the reversal names it.
+            figures: rutent_evidence::Movement {
+                asset: target.asset.clone(),
+                ..m
+            },
             standing: "final",
         }),
         // Core judges finality itself (the review of #356's round 2, M2): a movement back its reader reads as pending
@@ -3016,8 +3027,9 @@ fn read_return(
 
 /// The reading the deployment hands the holding account for `target`'s reversal, as its module reads it: the reversed
 /// segment's transaction, the network and the movement on it, the account it reached (`holder`, the account's own name,
-/// which Core checked the movement reached at the account's address on the network, `T-031-09`), its asset and amount
-/// as the network records them, where it stands as the reader says (`final`: Core asks nothing on a pending one), and
+/// which Core checked the movement reached at the account's address on the network, `T-031-09`), its asset, by the
+/// segment's own asset id once Core held the movement to the token the network's listing spells for it, and its amount
+/// as the network records it, where it stands as the reader says (`final`: Core asks nothing on a pending one), and
 /// the reader and version that read it (`T-020-60` (6)).
 fn reading_text(target: &Target, returned: &Returned, holder: &Id) -> String {
     serde_json::json!({

@@ -24,6 +24,7 @@
 //!   [`RunningTick`]): the binary's watchdog ([`watch`]) raises the late signal for a tick still running past its bound,
 //!   once, and `T-033-02`'s exporter reads the same (the row reviewer's L1 on #385).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -127,6 +128,91 @@ pub fn errors(round: &Round) -> Vec<String> {
     errors
 }
 
+/// Where a segment's grading stands as the operator reads it: a status question's answer, or the segment's evidence
+/// from its run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GradedBy {
+    /// Its own provider's answer to Core's status question (#634): what it came to, settled or why not.
+    StatusAnswer,
+    /// Its result's evidence, graded on its run: why it doesn't settle yet.
+    Evidence,
+}
+
+/// One segment's grading outcome in a round, as the operator reads it ([`gradings`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grading {
+    /// The order.
+    pub order: String,
+    /// The segment.
+    pub segment: String,
+    /// What was graded.
+    pub by: GradedBy,
+    /// What it came to: settled, or why it settled nothing (`Waits` with its reason, `BelowFloor`, `NotSettled`,
+    /// `Unrecorded`, or the evidence's `Short`).
+    pub outcome: String,
+}
+
+impl Grading {
+    /// The line the host writes for it.
+    pub fn line(&self) -> String {
+        let what = match self.by {
+            GradedBy::StatusAnswer => "its provider's answer to Core's status question",
+            GradedBy::Evidence => "its result's evidence",
+        };
+        format!(
+            "order {} segment {}: {what}: {}",
+            self.order, self.segment, self.outcome
+        )
+    }
+}
+
+/// Every grading outcome of `round`, per segment, where the operator reads it (the engineer's ruling on the status
+/// answers' silent waits): each status question's answer that said the move settled, what it came to (settled on its
+/// receipt, or why not: `Waits` with its reason, `BelowFloor`, `NotSettled`, `Unrecorded`), whether the schedule or a
+/// part's run asked it; and each segment whose result counted but whose evidence doesn't settle it yet, with its reason
+/// (a reader unreadable, an asset its network's listing doesn't spell, no public record). None is an error of the
+/// tick's ([`errors`]): each is its segment's, graded again on its own cadence.
+pub fn gradings(round: &Round) -> Vec<Grading> {
+    let mut found = Vec::new();
+    let asked = round
+        .statuses
+        .iter()
+        .chain(round.runs.parts.iter().flat_map(|part| part.asked.iter()));
+    for tried in asked {
+        if let Some(settled) = &tried.settled {
+            found.push(Grading {
+                order: tried.unknown.order.as_str().to_owned(),
+                segment: tried.unknown.segment.as_str().to_owned(),
+                by: GradedBy::StatusAnswer,
+                outcome: match settled {
+                    Ok(done) => format!(
+                        "settled, its final result at entry {} of the log",
+                        done.index.get()
+                    ),
+                    Err(why) => format!("settled nothing: {why}"),
+                },
+            });
+        }
+    }
+    for part in &round.runs.parts {
+        let Some(Ok(rutent_core_orch::segments::Ran::Segments(accounted))) = &part.ran else {
+            continue;
+        };
+        for one in accounted {
+            if let rutent_core_orch::segments::SegmentOutcome::AwaitsEvidence(short) = &one.outcome
+            {
+                found.push(Grading {
+                    order: part.order.as_str().to_owned(),
+                    segment: one.segment.as_str().to_owned(),
+                    by: GradedBy::Evidence,
+                    outcome: format!("doesn't settle yet: {short:?}"),
+                });
+            }
+        }
+    }
+    found
+}
+
 /// One tick, as the timer saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ticked {
@@ -138,6 +224,9 @@ pub struct Ticked {
     pub length: Duration,
     /// Its errors ([`errors`]).
     pub errors: Vec<String>,
+    /// The grading outcomes it wrote ([`gradings`]): each segment's whose outcome is new, or changed since the timer
+    /// last wrote it, so a wait that repeats each tick is written once per reason.
+    pub gradings: Vec<Grading>,
 }
 
 /// The timer's signals (`T-033-02` exports them).
@@ -162,6 +251,8 @@ pub struct Timer {
     last: Option<Ticked>,
     signals: Signals,
     running: RunningTick,
+    /// The last grading outcome written for each segment, by what was graded ([`gradings`]).
+    told: BTreeMap<(String, String, GradedBy), String>,
 }
 
 /// The tick running now, if one is, read from any thread: what tells a tick that hangs (`T-033-02`'s exporter and the
@@ -259,6 +350,7 @@ impl Timer {
             failures: 0,
             last: None,
             signals: Signals::default(),
+            told: BTreeMap::new(),
         }
     }
 
@@ -291,6 +383,16 @@ impl Timer {
         for error in &errors {
             eprintln!("rutent-core-host: tick {}: {error}", self.ticks);
         }
+        // Each segment's grading outcome, where it is new or changed: never a silent wait, and no flood of the same one.
+        let mut told = Vec::new();
+        for graded in gradings(&round) {
+            let key = (graded.order.clone(), graded.segment.clone(), graded.by);
+            if self.told.get(&key) != Some(&graded.outcome) {
+                eprintln!("rutent-core-host: tick {}: {}", self.ticks, graded.line());
+                self.told.insert(key, graded.outcome.clone());
+                told.push(graded);
+            }
+        }
         if length > self.late_after {
             if self.signals.late.is_none() {
                 eprintln!(
@@ -322,6 +424,7 @@ impl Timer {
             lag,
             length,
             errors,
+            gradings: told,
         })
     }
 

@@ -123,6 +123,10 @@ impl Action {
                 if let Err(violation) = listing.trust.check() {
                     broke(violation.0)?;
                 }
+                // Each spelling is one the network's reader takes, by the network's kind.
+                if let Err(violation) = listing.check_spellings() {
+                    broke(violation.0)?;
+                }
             }
             // A provider's own cadence is the status question's alone (`T-020-49`).
             if let Some(OperatorSetting::Cadence {

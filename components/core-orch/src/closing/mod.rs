@@ -107,6 +107,10 @@ impl PublicRecords for Public<'_> {
     fn movement(&self, network: &str, matching: &Matching) -> Result<Option<Moved>, Unreadable> {
         self.records().movement(network, matching)
     }
+
+    fn spelling(&self, network: &str, asset: &str) -> Result<Option<Id>, Unreadable> {
+        self.records().spelling(network, asset)
+    }
 }
 
 use rutent_contracts::core_internal::calls::AppendFailure;
@@ -220,6 +224,16 @@ pub trait PublicRecords {
     /// Where its reader is unreadable now, where several movements match equally ([`Unreadable::Ambiguous`]), or where
     /// the movement tied isn't its network's canonical spelling ([`Unreadable::NotCanonical`]).
     fn movement(&self, network: &str, matching: &Matching) -> Result<Option<Moved>, Unreadable>;
+
+    /// How `network` spells the route asset `asset` on chain, as the network's listing in force names it (its
+    /// `assets`): what Core asks the network's reader about, and what it holds the movement the reader answers to. `None`
+    /// where the listing names no spelling of it: Core asks the reader nothing of that asset, never a guess at its
+    /// spelling, and grades nothing on the network.
+    ///
+    /// # Errors
+    ///
+    /// Where no listing in force names the network ([`Unreadable::NotListed`]).
+    fn spelling(&self, network: &str, asset: &str) -> Result<Option<Id>, Unreadable>;
 }
 
 /// One public network, as `CMP-EVIDENCE` reads it, through [`PublicRecords`]: its rules, and where each movement the
@@ -243,6 +257,20 @@ impl PublicNetwork for Network {
     fn status(&self, id: &MovementId) -> Status {
         self.statuses.get(id).cloned().unwrap_or(Status::Unknown)
     }
+}
+
+/// `net`, each movement of the token the network spells `spelled` read as the route's asset `asset`: what a replay of
+/// private nodes' records, which name the route's asset, holds the network's exit to. Any other token's movement stays
+/// as the network spells it, so it is still another asset than the route's.
+fn in_route_terms(mut net: Network, spelled: &str, asset: &str) -> Network {
+    for status in net.statuses.values_mut() {
+        if let Status::Pending(movement) | Status::Final(movement) = status
+            && movement.asset == spelled
+        {
+            asset.clone_into(&mut movement.asset);
+        }
+    }
+    net
 }
 
 /// `name`, as its records stand for the movements `ids`: `None` for a network Core reads no record of.
@@ -842,8 +870,8 @@ impl Evidenced<'_> {
         }
     }
 
-    /// What the segment's movement at its public end `side` is matched by (`T-031-09`): the asset and the amount Core
-    /// holds it to, the addresses there it knows, and the transaction its provider reported. Value leaving onto the
+    /// What the segment's movement at its public end `side` is matched by (`T-031-09`): the asset, as the network's
+    /// listing spells it ([`PublicRecords::spelling`]), and the amount Core holds it to, the addresses there it knows, and the transaction its provider reported. Value leaving onto the
     /// public node (`leaves`) reaches the route's destination at a part's final deposit (`to_destination`), or the
     /// node's holding account; value taken from one leaves its holding account. Only an inner node has one: value from
     /// an outside node leaves a customer's account, and Core names no address for it.
@@ -872,9 +900,23 @@ impl Evidenced<'_> {
         } else {
             (side.asset.id.as_str(), settlement.amount_in.as_str())
         };
+        // The reader is asked about the asset as the network spells it, as the network's listing in force names it:
+        // the route's asset id is Core's own name for it, which no reader matches a token by. A listing that spells
+        // no such asset grades nothing here, never a guess and never a provider's word for the token.
+        let network = node_name(&side.node);
+        let asset = match self.records.spelling(network, asset) {
+            Ok(Some(spelled)) => spelled,
+            Ok(None) => {
+                return Err(Short::NoSpelling {
+                    network: network.to_owned(),
+                    asset: asset.to_owned(),
+                });
+            }
+            Err(unreadable) => return Err(Short::ReaderUnreadable(unreadable)),
+        };
         Ok(Matching {
             transaction: settled.transaction.clone(),
-            asset: id(asset)?,
+            asset,
             amount: Amount::new(amount.to_owned()).ok_or(Short::Unreadable)?,
             to: if to_destination {
                 Id::new(settled.end.destination.account.as_str())
@@ -943,11 +985,9 @@ impl Evidenced<'_> {
                         } else {
                             moved.destination.clone()
                         },
-                        asset: if to_destination {
-                            settled.end.to_asset.id.clone()
-                        } else {
-                            side.asset.id.clone()
-                        },
+                        // The asset as the network spells it, as the reader was asked about it: what the movement
+                        // the reader answers names.
+                        asset: matching.asset.as_str().to_owned(),
                         // What the network moved at this end: onto a public node, what arrives by the segment, its
                         // charge staying with the reserve; from one, what entered, the charge included.
                         amount: if leaves {
@@ -1574,6 +1614,15 @@ impl Evidenced<'_> {
             let ids: Vec<&MovementId> = exit_id.into_iter().collect();
             match (network_of(&self.records, &network, &ids)?, moved) {
                 (Some(net), Some(moved)) => {
+                    // The private nodes' records name the route's asset, as the stated outcome does; the network's
+                    // movement names the token as the network spells it, the spelling the reader was asked about. The
+                    // replay reads the network's movement of that one token as the route's asset, so it holds the exit
+                    // to the records in one naming, and a movement of any other token still mismatches.
+                    let net = in_route_terms(
+                        net,
+                        matching.asset.as_str(),
+                        operation.to.asset.id.as_str(),
+                    );
                     let exit = PublicExit {
                         movement: movement.map_or(moved.id, |(_, id, _, _)| id.clone()),
                         network: network.clone(),
