@@ -415,6 +415,7 @@ pub(super) fn price_of(
             fee,
             rate,
             settlement_seconds: accepted.settlement_seconds,
+            valid_until: None,
         },
         valid_until,
     ))

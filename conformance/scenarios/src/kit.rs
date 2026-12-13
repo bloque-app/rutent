@@ -360,6 +360,7 @@ pub fn priced(tuple: TupleKey, fee: u128, seconds: u64) -> Price {
         .expect("a fee formula"),
         rate: None,
         settlement_seconds: SafeInteger::try_from(seconds).expect("a safe integer"),
+        valid_until: None,
     }
 }
 

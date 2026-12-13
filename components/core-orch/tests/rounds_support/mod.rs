@@ -230,6 +230,10 @@ pub struct Sim {
     pub refuse: BTreeSet<String>,
     /// Providers whose accepted answers are valid only up to the moment they were made: already lapsed on arrival.
     pub expired: BTreeSet<String>,
+    /// Providers whose accepted answers are not signed at all.
+    pub unsigned: BTreeSet<String>,
+    /// Providers that answer about a transaction Core never asked under, not the one asked.
+    pub other_transaction: BTreeSet<String>,
     /// Providers that answer nothing.
     pub silent: BTreeSet<String>,
     /// Providers that sign with a key their advertisement doesn't list.
@@ -256,6 +260,8 @@ impl Sim {
             gross: BTreeSet::new(),
             refuse: BTreeSet::new(),
             expired: BTreeSet::new(),
+            unsigned: BTreeSet::new(),
+            other_transaction: BTreeSet::new(),
             silent: BTreeSet::new(),
             wrong_key: BTreeSet::new(),
             answer_as: BTreeMap::new(),
@@ -401,6 +407,12 @@ impl Providers for Sim {
                 .last()
                 .expect("a question asked before");
             value["statement"]["transaction"] = before["transaction"].clone();
+        }
+        if self.other_transaction.contains(&provider) {
+            value["statement"]["transaction"] = "tx-never-asked".into();
+        }
+        if self.unsigned.contains(&provider) {
+            return Some(serde_json::to_vec(&value).unwrap());
         }
         let n = if self.wrong_key.contains(&provider) {
             2
@@ -862,29 +874,39 @@ pub fn add_verifier_to(catalogue: &mut Catalogue, releases: &mut Releases, provi
         .unwrap();
 }
 
-/// A catalogue of a reserve on `polygon`, one on `base`, two ramps from `polygon` to `mid` and one from `mid` to
-/// `base`, each joined at [`JOINED_AT`].
-pub fn ramp_catalogue() -> Catalogue {
-    let mut catalogue = Catalogue::new();
-    catalogue.set_context(deployment(), rutent_contracts::provider_role::VERSION);
-    catalogue.publish_operator_module("wallet-module").unwrap();
-    for node in ["polygon", "mid", "base"] {
-        catalogue.add_public_node(node).unwrap();
-        catalogue
-            .register_public_holding(node, "wallet-module", &format!("{}-holding", node))
-            .unwrap();
-    }
+/// The advertisements of the ramp catalogue: a reserve on `polygon`, one on `base`, two ramps from `polygon` to `mid` and
+/// one from `mid` to `base`.
+pub fn ramp_ads() -> Vec<(Advertisement, Category)> {
     let mut base = reserve(BASE_RESERVE, "acme");
     let mut offers = serde_json::to_value(&base.offers).unwrap();
     polygon_to_base(&mut offers["reserve"]["tuples"]);
     base.offers = serde_json::from_value(offers).unwrap();
-    let ads = [
+    vec![
         (reserve(FREE_RESERVE, "acme"), Category::Reserve),
         (base, Category::Reserve),
         (ramp_ad(RAMP_A, "polygon", "mid"), Category::Ramp),
         (ramp_ad(RAMP_B, "polygon", "mid"), Category::Ramp),
         (ramp_ad(RAMP_C, "mid", "base"), Category::Ramp),
-    ];
+    ]
+}
+
+/// A catalogue of a reserve on `polygon`, one on `base`, two ramps from `polygon` to `mid` and one from `mid` to
+/// `base`, each joined at [`JOINED_AT`].
+pub fn ramp_catalogue() -> Catalogue {
+    ramp_catalogue_of(&["polygon", "mid", "base"], &ramp_ads())
+}
+
+/// A catalogue over the public nodes `nodes` of the advertisements `ads`, each joined at [`JOINED_AT`].
+pub fn ramp_catalogue_of(nodes: &[&str], ads: &[(Advertisement, Category)]) -> Catalogue {
+    let mut catalogue = Catalogue::new();
+    catalogue.set_context(deployment(), rutent_contracts::provider_role::VERSION);
+    catalogue.publish_operator_module("wallet-module").unwrap();
+    for node in nodes {
+        catalogue.add_public_node(node).unwrap();
+        catalogue
+            .register_public_holding(node, "wallet-module", &format!("{}-holding", node))
+            .unwrap();
+    }
     for (i, (ad, category)) in ads.iter().enumerate() {
         join(&mut catalogue, &format!("g-{i}"), ad, *category);
         // Each outer end's network listed and started: the snapshot routes over no other (`T-020-60`).
@@ -926,6 +948,7 @@ pub fn priced(tuple: TupleKey, fee: u64) -> Price {
         .unwrap(),
         rate: None,
         settlement_seconds: SafeInteger::try_from(60).unwrap(),
+        valid_until: None,
     }
 }
 

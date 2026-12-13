@@ -374,6 +374,8 @@ pub struct Sent {
     pub amount: Option<PositiveAmount>,
     /// After which choice round it was asked: 0 after the shortlist.
     pub batch: usize,
+    /// Whether it was asked before the shortlist, to price its tuple for this routing alone (`Run::price_at_quote`).
+    pub pricing: bool,
     /// The receipt of its stated entry, appended before it was sent.
     pub receipt: Receipt,
 }
@@ -950,7 +952,11 @@ impl Run<'_, '_> {
         }
         for question in questions {
             let before = self.answers.len();
+            let sent = self.sent.len();
             self.ask(&question, &formed.snapshot, 0)?;
+            if let Some(sent) = self.sent.get_mut(sent) {
+                sent.pricing = true;
+            }
             let Some(answer) = self.answers.get_mut(before) else {
                 continue;
             };
@@ -1068,6 +1074,7 @@ impl Run<'_, '_> {
             tuple: need.tuple.clone(),
             amount: None,
             batch: 0,
+            pricing: false,
             receipt,
         });
         if let Some(answer) = self.parts.providers.ask(&need.verifier, &bytes) {
@@ -1156,6 +1163,7 @@ impl Run<'_, '_> {
             tuple: question.tuple.clone(),
             amount: Some(question.amount_in.clone()),
             batch,
+            pricing: false,
             receipt,
         });
         let Some(answer) = self.parts.providers.ask(&provider, &bytes) else {
