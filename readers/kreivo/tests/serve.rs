@@ -282,6 +282,30 @@ fn a_stale_checkpoint_refuses() {
 
 // verifies: DEC-28
 #[test]
+fn the_reader_refuses_at_seven_days_and_starts_one_second_under() {
+    let pins = pins::parse(PINS).unwrap();
+    let made = pins.iter().filter_map(|p| p.checkpoint_at).min().unwrap();
+    let seven_days = 7 * 86_400;
+    for (clock, refused) in [(made + seven_days, true), (made + seven_days - 1, false)] {
+        let input = frames(&[
+            start(&pinned_genesis(), TrustRule::LightClient(NoDetail {})),
+            question(1, network_rules()),
+        ]);
+        let out = run(input, good_node(), Some(clock));
+        let first = answers(&out)[0];
+        if refused {
+            assert_eq!(why(first), "pins_stale", "at exactly seven days");
+        } else {
+            assert!(
+                matches!(first["answer"]["answer"].as_str(), Some("network_rules")),
+                "one second under seven days must start: {first}"
+            );
+        }
+    }
+}
+
+// verifies: DEC-28
+#[test]
 fn a_first_frame_that_is_not_a_start_is_an_error() {
     let input = frames(&[question(1, network_rules())]);
     let sink = Sink::default();
