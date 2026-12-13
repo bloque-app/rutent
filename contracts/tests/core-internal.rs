@@ -390,7 +390,7 @@ type SchemaRule = (
 /// The rule a listing's spellings are held to (`SPELLING_RULE`).
 const RULE_SPELLING: &str = "a listed network spells each asset as its reader takes it: an EVM network's as a lower-case 0x token address of 40 hexadecimal characters, a Substrate network's as its asset number in decimal";
 
-const SCHEMA_RULES: [SchemaRule; 185] = [
+const SCHEMA_RULES: [SchemaRule; 187] = [
     (
         "grant-terms-for-no-effect",
         &[("/effects", "minItems")],
@@ -1107,6 +1107,16 @@ const SCHEMA_RULES: [SchemaRule; 185] = [
         "raise-of-an-ambiguous-movement-with-one-candidate",
         &[("/difference/candidates/candidates", "minItems")],
         "an ambiguous movement names its candidates as a reader's ambiguous answer does",
+    ),
+    (
+        "raise-of-a-reserve-holding-for-a-reason-it-has-no-name-for",
+        &[("/difference/why", "enum")],
+        "unknown variant `sideways`",
+    ),
+    (
+        "raise-of-a-reserve-holding-without-its-node",
+        &[("/difference", "required")],
+        "missing field `node`",
     ),
     (
         "raise-of-a-pair-not-built-citing-one-receipt-twice",
