@@ -60,6 +60,7 @@ checks no permission: who may do what is policy's, and the permission column bel
 | `move_stuck` | `move_stuck` | MoveStuck | `stuck::move_stuck` |
 | `report_stuck_outcome` | `report_stuck_outcome` | MoveStuck (the move's own mover) | `stuck::report_stuck_outcome` |
 | `confirm_stuck_outcome` | `settle_stuck_outcome` | ConfirmOutcome | `stuck::confirm_stuck_outcome` |
+| `confirm_segment_outcome` | `confirm_segment_outcome` | ConfirmOutcome | `schedule::confirm_reported_outcome` |
 | `decline_stuck_outcome` | `settle_stuck_outcome` | DeclineOutcome | `stuck::decline_stuck_outcome` |
 | `erase_statement` | `erase_statement` | EraseStatement (and EraseOverridingCitations where a later entry cites the statement) | `erasure::erase_statement` |
 | `release_held` | `release_held` | ReleaseHeld | `restored::release_held` |

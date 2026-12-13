@@ -249,6 +249,44 @@ impl Core {
 }
 
 impl Core {
+    /// Confirms the outcome, failed or done, a mover reported for the unknown `segment` of `order`, as Core does
+    /// ([`rutent_core_orch::schedule::confirm_reported_outcome`], `AC-6`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Core::confirm_reported_failure`], and [`super::StepError::NotNow`] where the confirmer is the segment's
+    /// own provider.
+    pub fn confirm_reported_outcome(
+        &mut self,
+        order: &Id,
+        segment: &Id,
+        confirmer: &Actor,
+        report: rutent_core_orch::schedule::ReportNamed<'_>,
+        other: &[u8],
+    ) -> Result<rutent_core_orch::stuck::Moved, super::StepError> {
+        let confirmed = rutent_core_orch::schedule::confirm_reported_outcome(
+            &mut Due(self),
+            order,
+            segment,
+            confirmer,
+            report,
+            other,
+        );
+        self.feed()?;
+        confirmed.map_err(|why| match why {
+            rutent_core_orch::schedule::NotConfirmed::Refused(why) => {
+                super::StepError::Resolve(why)
+            }
+            rutent_core_orch::schedule::NotConfirmed::NotStarted => {
+                super::StepError::NotNow("the order started")
+            }
+            rutent_core_orch::schedule::NotConfirmed::ConfirmerIsProvider => {
+                super::StepError::NotNow("the confirmer is not the segment's provider")
+            }
+            _ => super::StepError::NotNow("the statement is taken as evidence"),
+        })
+    }
+
     /// Reads the records of the private node `node` about the transactions `about`, of each provider of its publisher that
     /// declares it, by Core's own read ([`rutent_core_orch::segments::Segments::read_node_record`]): decided by policy,
     /// recorded as an effect, put through the platform, and each answer taken as a record only as

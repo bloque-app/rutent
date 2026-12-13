@@ -1043,6 +1043,36 @@ pub enum NotConfirmed {
     Refused(ResolveError),
     /// The deployment lent nothing.
     NotLent,
+    /// The confirmer is the segment's own provider, or acts for its publisher: a provider doesn't confirm its own word.
+    ConfirmerIsProvider,
+}
+
+/// The report a confirmation names (`AC-6`): what the confirmer read in it.
+#[derive(Debug, Clone, Copy)]
+pub struct ReportNamed<'a> {
+    /// The outcome the report states.
+    pub outcome: Resolved,
+    /// The report's version.
+    pub version: u64,
+    /// The statement the report rests on.
+    pub evidence: &'a Receipt,
+}
+
+/// Confirms the outcome a mover reported for the unknown `segment` of `order`, failed or done
+/// (`Stuck::confirm_segment_outcome`, `Stuck::confirm_segment_done`).
+///
+/// # Errors
+///
+/// As [`confirm_reported_failure`].
+pub fn confirm_reported_outcome(
+    _ports: &mut dyn Ports,
+    _order: &Id,
+    _segment: &Id,
+    _confirmer: &Actor,
+    _report: ReportNamed<'_>,
+    _other: &[u8],
+) -> Result<Moved, NotConfirmed> {
+    Err(NotConfirmed::NotLent)
 }
 
 /// Confirms the failed outcome a mover reported for the unknown `segment` of `order` (`Stuck::confirm_segment_outcome`,

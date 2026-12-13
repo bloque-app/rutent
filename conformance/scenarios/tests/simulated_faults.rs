@@ -2483,3 +2483,341 @@ fn late_answer_to_a_segment_left_unanswered_before_core_restarts_is_taken_after_
     );
     admitted(&core);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// `confirm_segment_outcome` (AC-6): another actor's confirmation of the outcome a stuck segment's mover reported,
+// through Core's one entry point, failed or done.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A stuck segment whose mover reported what Core kept of its provider's answer: Core, the order, the segment, the
+/// report's version and the statement it rests on, and what the report says.
+struct Reported {
+    core: Core,
+    order: Id,
+    ramp: Id,
+    version: u64,
+    statement: rutent_contracts::core_internal::Receipt,
+    outcome: rutent_core_orch::stuck::Resolved,
+}
+
+/// The ramp left unknown that failed, declared stuck and its failure reported to its mover.
+fn reported_failed() -> Reported {
+    let Failed {
+        mut core,
+        order,
+        ramp,
+        ..
+    } = ramp_left_unknown();
+    core.clock.advance(2 * kit::DECLARED + 5);
+    let round = core.tick();
+    let (version, statement) = round
+        .reported
+        .iter()
+        .find_map(|r| r.taken.as_ref().ok().map(|v| (*v, r.statement.clone())))
+        .unwrap_or_else(|| panic!("the mover's report was taken: {:?}", round.reported));
+    Reported {
+        core,
+        order,
+        ramp,
+        version,
+        statement,
+        outcome: rutent_core_orch::stuck::Resolved::Failed,
+    }
+}
+
+/// The ramp left unknown that, asked again, said settled below the evidence floor its tuples were raised to: it settled
+/// nothing, went stuck, and its settled answer was reported to its mover as done.
+fn reported_done() -> Reported {
+    use rutent_contracts::provider_role::EvidenceGrade;
+    let Failed {
+        mut core,
+        order,
+        ramp,
+        ..
+    } = ramp_unknown_then_answering(
+        "req-answer-reported-done",
+        Behaviour {
+            act: Act::Unknown,
+            unrecorded: true,
+            ..Behaviour::default()
+        },
+    );
+    floor_on_the_ramp(&mut core, EvidenceGrade::PublicRecord);
+    let tried = asked_again(&mut core, &ramp);
+    assert!(tried.kept.is_some(), "{tried:?}");
+    core.clock.advance(2 * kit::DECLARED + 5);
+    let round = core.tick();
+    let (version, statement) = round
+        .reported
+        .iter()
+        .find_map(|r| r.taken.as_ref().ok().map(|v| (*v, r.statement.clone())))
+        .unwrap_or_else(|| panic!("the mover's report was taken: {:?}", round.reported));
+    Reported {
+        core,
+        order,
+        ramp,
+        version,
+        statement,
+        outcome: rutent_core_orch::stuck::Resolved::Done,
+    }
+}
+
+/// That `error` is the refusal named `expected`.
+fn refused(error: &StepError, expected: &str) {
+    assert!(format!("{error:?}").contains(expected), "{error:?}");
+}
+
+/// An actor of `party` acting as `acts`, a person in the operator's role.
+fn desk(party: &str, acts: &str) -> rutent_contracts::core_internal::Actor {
+    rutent_contracts::core_internal::Actor {
+        party: id(party),
+        acts: id(acts),
+        role: rutent_contracts::core_internal::Role::Operator,
+        kind: rutent_contracts::core_internal::ActorKind::Person,
+    }
+}
+
+/// Lists `who` in the register, and lets it confirm an outcome where `granted`.
+fn listed(core: &Core, who: &rutent_contracts::core_internal::Actor, granted: bool) {
+    let mut registers = core.registers();
+    registers.list(who);
+    if granted {
+        registers.permit(who, rutent_core_authz::roles::Permission::ConfirmOutcome);
+    }
+}
+
+impl Reported {
+    /// The confirmation of the report as it stands, resting on another maker's statement.
+    fn confirm_as(
+        &mut self,
+        who: &rutent_contracts::core_internal::Actor,
+    ) -> Result<rutent_core_orch::stuck::Moved, StepError> {
+        let other = by_another_party(&mut self.core, &self.order, &self.ramp);
+        self.confirm_naming(who, self.version, &other)
+    }
+
+    fn confirm_naming(
+        &mut self,
+        who: &rutent_contracts::core_internal::Actor,
+        version: u64,
+        other: &[u8],
+    ) -> Result<rutent_core_orch::stuck::Moved, StepError> {
+        let statement = self.statement.clone();
+        self.core.confirm_reported_outcome(
+            &self.order,
+            &self.ramp,
+            who,
+            rutent_core_orch::schedule::ReportNamed {
+                outcome: self.outcome,
+                version,
+                evidence: &statement,
+            },
+            other,
+        )
+    }
+
+    fn confirmations(&self) -> usize {
+        entries(&self.core)
+            .iter()
+            .filter(|v| matches!(v.what, What::ConfirmOutcome { .. }))
+            .count()
+    }
+}
+
+/// A confirmer of the reporter's own party, or its own login, or of the segment's own provider, confirms nothing:
+/// another actor confirms (`AC-6`, requirement 1).
+// verifies: REQ-AUZ-4
+#[test]
+fn confirmation_by_the_mover_or_the_segments_provider_is_refused() {
+    let mut r = reported_failed();
+    let mover = kit::operator();
+    // The reporter's own party, under another login.
+    let same_party = desk(mover.party.as_str(), "carol");
+    listed(&r.core, &same_party, true);
+    refused(&r.confirm_as(&same_party).unwrap_err(), "SameParty");
+    // Another party under the reporter's own login.
+    let same_login = desk("desk-b", mover.acts.as_str());
+    listed(&r.core, &same_login, true);
+    refused(&r.confirm_as(&same_login).unwrap_err(), "SameLogin");
+    // The segment's own provider, whom the register lists and policy lets confirm.
+    let publisher = match r.core.catalogue().publishers().publisher(QUICK) {
+        Some(rutent_prov::catalogue::Publisher::Party(party)) => party,
+        Some(rutent_prov::catalogue::Publisher::Operator) => mover.party.as_str().to_owned(),
+        None => panic!("the ramp has a publisher"),
+    };
+    let provider = desk(&publisher, "provider-desk");
+    listed(&r.core, &provider, true);
+    refused(
+        &r.confirm_as(&provider).unwrap_err(),
+        "the confirmer is not the segment's provider",
+    );
+    let by_login = desk("desk-b", QUICK);
+    listed(&r.core, &by_login, true);
+    refused(
+        &r.confirm_as(&by_login).unwrap_err(),
+        "the confirmer is not the segment's provider",
+    );
+    assert!(r.core.is_unknown(&r.order, &r.ramp), "nothing settled");
+    assert_eq!(r.confirmations(), 0);
+}
+
+/// Policy decides the confirmation under the `confirm_outcome` permission, for the confirmer's own login: one the
+/// register lists but grants nothing is refused, and settles nothing (`AC-6`, requirement 2).
+// verifies: REQ-AUZ-4
+#[test]
+fn confirmation_without_the_confirm_outcome_grant_is_refused() {
+    let mut r = reported_failed();
+    let bob = desk("desk-b", "bob");
+    listed(&r.core, &bob, false);
+    let moved = r.confirm_as(&bob).expect("policy answers");
+    assert!(
+        matches!(moved, rutent_core_orch::stuck::Moved::NotPermitted(_)),
+        "{moved:?}"
+    );
+    assert!(r.core.is_unknown(&r.order, &r.ramp), "nothing settled");
+    // Granted to the login, the same report is confirmed.
+    r.core
+        .registers()
+        .permit(&bob, rutent_core_authz::roles::Permission::ConfirmOutcome);
+    assert!(matches!(
+        r.confirm_as(&bob),
+        Ok(rutent_core_orch::stuck::Moved::CarriedOut { .. })
+    ));
+}
+
+/// A confirmation names the report's exact version and evidence: a stale or changed one is refused and the report
+/// stands (`AC-6`, requirement 3).
+// verifies: REQ-AUZ-4
+#[test]
+fn confirmation_of_another_version_or_evidence_than_the_reports_is_refused() {
+    let mut r = reported_failed();
+    let bob = desk("desk-b", "bob");
+    listed(&r.core, &bob, true);
+    let other = by_another_party(&mut r.core, &r.order, &r.ramp);
+    refused(
+        &r.confirm_naming(&bob, r.version + 1, &other).unwrap_err(),
+        "NotTheReport",
+    );
+    refused(
+        &r.confirm_naming(&bob, r.version.wrapping_sub(1), &other)
+            .unwrap_err(),
+        "NotTheReport",
+    );
+    // The report's own evidence is another statement's receipt.
+    let mut changed = r.statement.clone();
+    changed.index = (u64::from(changed.index) + 1)
+        .try_into()
+        .expect("a safe index");
+    let named = r.core.confirm_reported_outcome(
+        &r.order,
+        &r.ramp,
+        &bob,
+        rutent_core_orch::schedule::ReportNamed {
+            outcome: r.outcome,
+            version: r.version,
+            evidence: &changed,
+        },
+        &other,
+    );
+    refused(&named.unwrap_err(), "NotTheReport");
+    assert!(r.core.is_unknown(&r.order, &r.ramp), "the report stands");
+    assert_eq!(r.confirmations(), 0);
+}
+
+/// A done report is confirmed only through the grading of the provider's kept settled answer: one that grades below
+/// its tuple's floor settles nothing and the report stands; once it grades, a second actor's confirmation settles the
+/// segment on it (`AC-6`, `REQ-ORD-1`, `REQ-ORD-33`, requirement 4).
+// verifies: REQ-ORD-1, REQ-ORD-33, REQ-AUZ-4
+#[test]
+fn a_done_report_settles_only_on_the_providers_answer_graded_through_cmp_evidence() {
+    use rutent_contracts::provider_role::EvidenceGrade;
+    let mut r = reported_done();
+    let bob = desk("desk-b", "bob");
+    listed(&r.core, &bob, true);
+    let ungraded = r.confirm_as(&bob).unwrap_err();
+    assert!(
+        matches!(
+            ungraded,
+            StepError::Resolve(rutent_core_orch::stuck::ResolveError::Ungraded(_))
+        ),
+        "{ungraded:?}"
+    );
+    assert!(r.core.is_unknown(&r.order, &r.ramp), "the report stands");
+    assert_eq!(settled_inputs(&r.core, &r.ramp), 0);
+    assert_eq!(done_moves(&r.core, &r.ramp), 0);
+    assert_eq!(r.confirmations(), 0, "nothing on the log");
+    // The operator lowers the floor: the same report now grades, with no second report.
+    floor_on_the_ramp(&mut r.core, EvidenceGrade::Statement);
+    let moved = r.confirm_as(&bob).expect("graded now");
+    assert!(
+        matches!(
+            moved,
+            rutent_core_orch::stuck::Moved::CarriedOut {
+                resolved: rutent_core_orch::stuck::Resolved::Done,
+                ..
+            }
+        ),
+        "{moved:?}"
+    );
+    assert_eq!(
+        segment_state(&r.core, &r.order, &r.ramp),
+        SegmentState::Settled
+    );
+    assert_eq!(settled_inputs(&r.core, &r.ramp), 1);
+    assert_eq!(done_moves(&r.core, &r.ramp), 1);
+    admitted(&r.core);
+}
+
+/// A report is confirmed once: a second confirmation of the same report settles nothing more (`AC-6`, requirement 5).
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn a_report_is_settled_once_and_a_second_confirmation_settles_nothing() {
+    use rutent_contracts::provider_role::EvidenceGrade;
+    let mut r = reported_done();
+    let bob = desk("desk-b", "bob");
+    let carol = desk("desk-c", "carol");
+    listed(&r.core, &bob, true);
+    listed(&r.core, &carol, true);
+    floor_on_the_ramp(&mut r.core, EvidenceGrade::Statement);
+    assert!(r.confirm_as(&bob).is_ok());
+    let (settled, done, confirmations, log) = (
+        settled_inputs(&r.core, &r.ramp),
+        done_moves(&r.core, &r.ramp),
+        r.confirmations(),
+        entries(&r.core).len(),
+    );
+    assert!(r.confirm_as(&carol).is_err(), "no second settle");
+    assert!(r.confirm_as(&bob).is_err(), "not by the same actor again");
+    assert_eq!(settled_inputs(&r.core, &r.ramp), settled);
+    assert_eq!(done_moves(&r.core, &r.ramp), done);
+    assert_eq!(r.confirmations(), confirmations);
+    assert_eq!(entries(&r.core).len(), log, "nothing more is recorded");
+}
+
+/// A failed report is confirmed as before the call existed: the segment ends failed, its reversal owed, exactly as
+/// `confirm_reported_failure` takes it (`AC-6`, requirement 6).
+// verifies: REQ-AUZ-4
+#[test]
+fn a_failed_report_is_confirmed_exactly_as_before() {
+    let mut r = reported_failed();
+    let bob = desk("desk-b", "bob");
+    listed(&r.core, &bob, true);
+    let moved = r.confirm_as(&bob).expect("confirmed");
+    assert!(
+        matches!(
+            moved,
+            rutent_core_orch::stuck::Moved::CarriedOut {
+                resolved: rutent_core_orch::stuck::Resolved::Failed,
+                ..
+            }
+        ),
+        "{moved:?}"
+    );
+    assert_eq!(
+        segment_state(&r.core, &r.order, &r.ramp),
+        SegmentState::FailedReversalOwed
+    );
+    assert_eq!(r.confirmations(), 1);
+    assert_eq!(settled_inputs(&r.core, &r.ramp), 0, "nothing settled");
+    admitted(&r.core);
+}

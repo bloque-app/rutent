@@ -133,3 +133,72 @@ fn a_login_the_register_does_not_list_reaches_none_of_the_calls() {
         assert_eq!(status, 403, "{call}: {}", String::from_utf8_lossy(&bytes));
     }
 }
+
+/// The body of `confirm_segment_outcome`: the order and the segment whose move's outcome was reported, the report it
+/// names, and the caller's own statement.
+fn segment_body() -> Value {
+    json!({
+        "role": "operator", "order": "ord-none", "segment": "seg-none",
+        "report": report(), "statement": statement(),
+    })
+}
+
+/// `confirm_segment_outcome` is dispatched and reaches Core's entry point: an order Core did not start has no stuck
+/// segment, so it answers not done and records nothing (`AC-6`).
+// verifies: REQ-AUZ-4
+#[test]
+fn confirm_segment_outcome_reaches_core_and_an_order_it_did_not_start_confirms_nothing() {
+    let deployment = Deployment::new("confirm-segment-reaches-core");
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    let before = host.log().entries().len();
+    let (status, answered) = answer(&mut host, "confirm_segment_outcome", &segment_body());
+    assert_eq!(status, 200, "{answered}");
+    assert!(
+        answered["not_done"]
+            .as_str()
+            .is_some_and(|w| w.contains("NotStarted")),
+        "{answered}"
+    );
+    assert_eq!(host.log().entries().len(), before, "nothing is recorded");
+}
+
+/// A body the call does not take is refused as malformed before Core: a statement that is not base64, a field the
+/// call does not name (a move step's `carries_out` among them), an outcome that is not done or failed, and a missing
+/// field.
+// verifies: REQ-AUZ-4
+#[test]
+fn confirm_segment_outcome_refuses_a_body_it_does_not_take() {
+    let deployment = Deployment::new("confirm-segment-malformed");
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    let before = host.log().entries().len();
+    let call = "confirm_segment_outcome";
+    let mut bad = segment_body();
+    bad["statement"] = json!("not base64 !!");
+    assert_eq!(answer(&mut host, call, &bad).0, 400, "base64");
+    let mut move_step = segment_body();
+    move_step["carries_out"] = carries_out();
+    assert_eq!(answer(&mut host, call, &move_step).0, 400, "carries_out");
+    let mut unknown = segment_body();
+    unknown["report"]["outcome"] = json!("unknown");
+    assert_eq!(answer(&mut host, call, &unknown).0, 400, "outcome");
+    for field in ["order", "segment", "report", "statement"] {
+        let mut missing = segment_body();
+        missing.as_object_mut().unwrap().remove(field);
+        assert_eq!(answer(&mut host, call, &missing).0, 400, "missing {field}");
+    }
+    assert_eq!(host.log().entries().len(), before, "nothing is recorded");
+}
+
+/// A login the register does not list as an operator reaches nothing of it.
+// verifies: REQ-AUZ-4
+#[test]
+fn confirm_segment_outcome_is_refused_to_a_login_the_register_does_not_list() {
+    let deployment = Deployment::new("confirm-segment-unlisted");
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    let (status, bytes) = host.answer(
+        "stranger-login",
+        "confirm_segment_outcome",
+        segment_body().to_string().as_bytes(),
+    );
+    assert_eq!(status, 403, "{}", String::from_utf8_lossy(&bytes));
+}
