@@ -1483,14 +1483,16 @@ fn an_operator_held_node_re_declared_as_a_reserves_at_an_address_it_never_declar
         )
     };
     let operator_holder = json!({ "kind": "operator", "reference": "wallet-module" });
-    for (case, holder, catalogues) in [
+    for (case, leg, holder, catalogues) in [
         (
             "an operator's holder kept while the operator held the node",
+            1,
             operator_holder,
             vec![operator_held(false), re_declared()],
         ),
         (
             "the reserve as holder, as the raw register entry would have written it",
+            0,
             reserve_holder("exchange-a", "exchange-co"),
             vec![re_declared()],
         ),
@@ -1506,7 +1508,11 @@ fn an_operator_held_node_re_declared_as_a_reserves_at_an_address_it_never_declar
         let Some(Ran::Refused { refused, .. }) = ran.last() else {
             panic!("{case}: {ran:?}");
         };
-        assert_eq!(refused.reason, RouteRefusal::NoHoldingAccount(0), "{case}");
+        assert_eq!(
+            refused.reason,
+            RouteRefusal::NoHoldingAccount(leg),
+            "{case}"
+        );
         assert_eq!(
             modules.judged.len(),
             1,

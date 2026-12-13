@@ -1732,6 +1732,8 @@ mod tests {
         next: u32,
         /// How many identifiers the balance reads have drawn, so no two reads in a tick share a transaction.
         drawn: u32,
+        /// The entries the balance reads wrote, kept across reads so each effect has its own receipt.
+        entries: Vec<Entry>,
         /// The nodes the register names: the public account's and the private node's, unless left out.
         register: bool,
         /// The public nodes' accounts a reserve owns, as the register names them (F-020 Shape A).
@@ -1857,7 +1859,11 @@ mod tests {
             let Some(answers) = self.answers.clone() else {
                 return;
             };
-            let (mut log, mut store, mut policy) = (TakesAll(Vec::new()), NoStore, PermitsAll(0));
+            let (mut log, mut store, mut policy) = (
+                TakesAll(std::mem::take(&mut self.entries)),
+                NoStore,
+                PermitsAll(0),
+            );
             let mut key = TestKey(ed25519_dalek::SigningKey::from_bytes(&[7; 32]));
             let mut fresh = Drawn(self.drawn);
             let mut platform = Scripted {
@@ -1881,6 +1887,7 @@ mod tests {
             };
             with(&mut self.segments, &mut parts);
             self.drawn = fresh.0;
+            self.entries = std::mem::take(&mut log.0);
         }
         fn with_reversals(
             &mut self,
@@ -2148,6 +2155,7 @@ mod tests {
             told: Told::default(),
             next: 0,
             drawn: 0,
+            entries: Vec::new(),
             register: true,
             reserve: Vec::new(),
             answers: None,
