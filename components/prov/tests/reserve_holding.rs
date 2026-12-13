@@ -162,6 +162,17 @@ fn routing_out_of_a_reserve_owned_node_admits_only_its_owners_tuples() {
                 }),
         "{out:?}"
     );
+    // A tuple is left out for this reason only where it starts at the node: those that end there, of any provider,
+    // stay (L7).
+    for left in &built.left_out {
+        if matches!(left.reason, LeftOutReason::NotTheHoldersTuple { .. }) {
+            assert_eq!(
+                left.tuple.origin,
+                Endpoint::Inner("polygon".into()),
+                "{left:?}"
+            );
+        }
+    }
     assert!(
         out.iter().all(|(p, r)| p != OWNER
             && (!matches!(r, LeftOutReason::NotTheHoldersTuple { .. })

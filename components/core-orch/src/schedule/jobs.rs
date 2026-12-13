@@ -1732,6 +1732,13 @@ mod tests {
         next: u32,
         /// The nodes the register names: the public account's and the private node's, unless left out.
         register: bool,
+        /// The public nodes' accounts a reserve owns, as the register names them (F-020 Shape A).
+        reserve: Vec<ReserveAccount>,
+        /// What each provider's module answers to a balance read, by provider: the balance, or none where it answers
+        /// nothing. A deployment with no script lends no segments, so no balance is read (`REQ-AUZ-5`).
+        answers: Option<BTreeMap<String, Option<String>>>,
+        /// The balance reads the platform was asked: the provider asked, and the node the question names.
+        asked: std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>,
     }
 
     impl Ports for Bare {
@@ -1825,6 +1832,9 @@ mod tests {
                 ],
             }]
         }
+        fn reserve_accounts(&self) -> Vec<ReserveAccount> {
+            self.reserve.clone()
+        }
         fn publisher_accounts(&self) -> Vec<PublisherAccount> {
             if !self.register {
                 return Vec::new();
@@ -1841,7 +1851,34 @@ mod tests {
             Err("the checkpointer can't be reached".to_owned())
         }
         fn fed(&mut self) {}
-        fn with_segments(&mut self, _: &mut dyn FnMut(&mut Segments, &mut SegmentParts<'_>)) {}
+        fn with_segments(&mut self, with: &mut dyn FnMut(&mut Segments, &mut SegmentParts<'_>)) {
+            let Some(answers) = self.answers.clone() else {
+                return;
+            };
+            let (mut log, mut store, mut policy) = (TakesAll(Vec::new()), NoStore, PermitsAll(0));
+            let mut key = TestKey(ed25519_dalek::SigningKey::from_bytes(&[7; 32]));
+            let mut fresh = Drawn(0);
+            let mut platform = Scripted {
+                answers,
+                asked: std::rc::Rc::clone(&self.asked),
+            };
+            let mut parts = SegmentParts {
+                clock: &self.clock,
+                catalogue: &self.catalogue,
+                log: &mut log,
+                evidence: &mut store,
+                decisions: &mut policy,
+                modules: &mut platform,
+                uses: &mut crate::segments::NoProxy,
+                grading: &mut crate::segments::ProvidersWord,
+                operator_key: &mut key,
+                fresh: &mut fresh,
+                issued: &self.issued,
+                exposures: &mut self.exposures,
+                channel: &mut Refuses,
+            };
+            with(&mut self.segments, &mut parts);
+        }
         fn with_reversals(
             &mut self,
             _: &mut dyn FnMut(&mut Reversals, &mut ReversalParts<'_>, &mut Moving<'_>),
@@ -1929,6 +1966,160 @@ mod tests {
         }
     }
 
+    /// A log that takes every entry.
+    struct TakesAll(Vec<Entry>);
+
+    impl rutent_contracts::core_internal::calls::Log for TakesAll {
+        fn append(
+            &mut self,
+            entry: &rutent_contracts::core_internal::calls::GeneralEntry,
+        ) -> Result<Receipt, AppendFailure> {
+            self.0.push(entry.entry().clone());
+            Ok(serde_json::from_value(serde_json::json!({
+                "log": "log-1", "index": self.0.len() - 1,
+                "entry": { "algorithm": "sha-256", "value": format!("{:064x}", self.0.len() - 1) },
+            }))
+            .expect("a receipt"))
+        }
+    }
+
+    /// An evidence store that keeps nothing.
+    struct NoStore;
+
+    impl rutent_contracts::core_internal::calls::Evidence for NoStore {
+        fn keep(
+            &mut self,
+            _: &[u8],
+        ) -> Result<rutent_contracts::core_internal::calls::Kept, AppendFailure> {
+            Err(AppendFailure::Unavailable)
+        }
+        fn fetch(
+            &mut self,
+            _: &rutent_contracts::core_internal::ReadCheck,
+        ) -> Result<rutent_contracts::core_internal::calls::Fetched, AppendFailure> {
+            Ok(rutent_contracts::core_internal::calls::Fetched::Erased)
+        }
+    }
+
+    /// A policy that permits every request.
+    struct PermitsAll(usize);
+
+    impl rutent_contracts::core_internal::calls::Decisions for PermitsAll {
+        fn decide(
+            &mut self,
+            request: &rutent_contracts::core_internal::DecisionRequest,
+        ) -> Result<rutent_contracts::core_internal::Decision, AppendFailure> {
+            self.0 += 1;
+            Ok(rutent_contracts::core_internal::Decision {
+                request: request.request.clone(),
+                decision: id(&format!("dec-{}", self.0)).unwrap(),
+                outcome: rutent_contracts::core_internal::Answer::Permit {},
+                receipt: serde_json::from_value(serde_json::json!({
+                    "log": "log-1", "index": 10_000 + self.0,
+                    "entry": { "algorithm": "sha-256", "value": format!("{:064x}", 10_000 + self.0) },
+                }))
+                .expect("a receipt"),
+            })
+        }
+    }
+
+    struct TestKey(ed25519_dalek::SigningKey);
+
+    impl crate::rounds::OperatorKey for TestKey {
+        fn key(&self) -> rutent_contracts::provider_role::PublicKey {
+            rutent_contracts::provider_role::PublicKey::new("A".repeat(43)).expect("a key")
+        }
+        fn sign(&mut self, input: &[u8]) -> Option<[u8; 64]> {
+            use ed25519_dalek::Signer;
+            Some(self.0.sign(input).to_bytes())
+        }
+    }
+
+    /// The module platform: it answers a balance read from its script, naming the transaction it was asked under, and
+    /// records whom it was asked.
+    struct Scripted {
+        answers: BTreeMap<String, Option<String>>,
+        asked: std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>,
+    }
+
+    impl crate::segments::Modules for Scripted {
+        fn begin_segment(
+            &mut self,
+            _: &Id,
+            _: &rutent_contracts::module_interface::Identifier,
+        ) -> Result<String, rutent_contracts::module_interface::PlatformRefusal> {
+            Err(rutent_contracts::module_interface::PlatformRefusal::NotHandled)
+        }
+        fn name_calls(
+            &mut self,
+            _: &rutent_contracts::module_interface::Identifier,
+            _: &DecisionRecord,
+            _: (usize, usize),
+            _: &rutent_contracts::module_interface::Identifier,
+        ) -> Result<usize, rutent_prov::proxy::RouteNotNamed> {
+            Ok(0)
+        }
+        fn carry_out(
+            &mut self,
+            _: &rutent_contracts::core_internal::Effect,
+            _: &Id,
+            _: &Statement<rutent_contracts::provider_role::Operation>,
+        ) -> crate::segments::Answered {
+            crate::segments::Answered::Refused(
+                rutent_contracts::module_interface::PlatformRefusal::NotHandled,
+            )
+        }
+        fn ask_for_balance(
+            &mut self,
+            _: &rutent_contracts::core_internal::Effect,
+            provider: &Id,
+            question: &Statement<rutent_contracts::provider_role::Operation>,
+        ) -> crate::segments::Answered {
+            let asked = serde_json::to_value(&question.statement).unwrap();
+            self.asked.borrow_mut().push((
+                provider.as_str().to_owned(),
+                asked["node"].as_str().unwrap_or_default().to_owned(),
+            ));
+            match self.answers.get(provider.as_str()) {
+                Some(Some(balance)) => {
+                    let mut body: serde_json::Value = serde_json::from_str(include_str!(
+                        "../../../../contracts/provider-role/fixtures/valid/result-holding-balance-answered.json"
+                    ))
+                    .expect("the result fixture");
+                    body["maker"] = provider.as_str().into();
+                    body["statement"]["transaction"] = asked["transaction"].clone();
+                    body["statement"]["outcome"]["balance"] = balance.as_str().into();
+                    crate::segments::Answered::Bytes(serde_json::to_vec(&body).unwrap())
+                }
+                _ => crate::segments::Answered::Refused(
+                    rutent_contracts::module_interface::PlatformRefusal::Unavailable,
+                ),
+            }
+        }
+        fn take_events(&mut self) -> rutent_prov::module::types::Events {
+            rutent_prov::module::types::Events::default()
+        }
+        fn end_segment(
+            &mut self,
+            _: &rutent_contracts::module_interface::Identifier,
+        ) -> Option<rutent_prov::module::lifecycle::SegmentRecord> {
+            None
+        }
+        fn end_calls(&mut self, _: &rutent_contracts::module_interface::Identifier) {}
+        fn staged(&self, _: &Id) -> Option<String> {
+            None
+        }
+        fn promote(
+            &mut self,
+            _: &rutent_contracts::core_internal::Effect,
+            _: &Id,
+            _: &Id,
+            _: rutent_prov::catalogue::Instant,
+        ) -> Result<String, rutent_prov::module::lifecycle::LifecycleRefusal> {
+            Err(rutent_prov::module::lifecycle::LifecycleRefusal::NotStaged)
+        }
+    }
+
     /// Fresh identifiers, counted.
     struct Drawn(u32);
 
@@ -1954,6 +2145,9 @@ mod tests {
             told: Told::default(),
             next: 0,
             register: true,
+            reserve: Vec::new(),
+            answers: None,
+            asked: std::rc::Rc::default(),
         }
     }
 
@@ -2136,6 +2330,78 @@ mod tests {
             Some(Ok(0)),
             "the comparisons were lent: nothing waits"
         );
+    }
+
+    /// E-B3: the holding check's job over a public node a reserve owns, through the real read and the real job. The
+    /// balance is asked of the owner's module under the owner's id, at the account's node; the reading handed to the
+    /// log's comparison carries the balance as the owner answered, under its own word, for Core's own resting values; a
+    /// reserve node is never raised as not registered. An account whose owner answers nothing is raised as not read,
+    /// once, with no reading and so no zero recorded; the register keeps the entry; and an answer that isn't an amount
+    /// is raised as not read for that.
+    // verifies: REQ-AUD-15, REQ-CAT-23
+    #[test]
+    fn the_holding_check_reads_a_reserve_owned_account_of_its_owner_and_raises_one_not_read() {
+        let account = ReserveAccount {
+            node: "polygon".into(),
+            owner: "reserve-q".into(),
+            asset: "USDC".into(),
+            decimals: 6,
+        };
+        let run = |answer: Option<&str>| {
+            let mut deployment = bare();
+            deployment.register = false;
+            deployment.reserve = vec![account.clone()];
+            deployment.answers = Some(BTreeMap::from([(
+                "reserve-q".to_owned(),
+                answer.map(str::to_owned),
+            )]));
+            let mut schedule = Schedule::new();
+            let round = schedule.tick(1_764_000_000, &mut Jobs::new(&mut deployment));
+            assert!(
+                round.holding_of("polygon").is_some(),
+                "the reserve's account is in the round"
+            );
+            (deployment, round)
+        };
+        // Answered: the owner's module is asked at the node, and the balance as answered is what the log compares.
+        let (deployment, round) = run(Some("900"));
+        assert_eq!(
+            *deployment.asked.borrow(),
+            [("reserve-q".to_owned(), "polygon".to_owned())],
+            "asked of the owner, under its id"
+        );
+        assert_eq!(
+            deployment.told.readings.len(),
+            1,
+            "{:?}",
+            deployment.told.unread
+        );
+        let reading = &deployment.told.readings[0];
+        assert_eq!(reading.balance.as_str(), "900", "the balance as read");
+        assert_eq!(reading.word, Word::Reserve);
+        assert_eq!(reading.provider.as_str(), "reserve-q");
+        assert!(
+            deployment.told.unread.is_empty(),
+            "a reserve node isn't raised as not registered, nor as not read: {:?}",
+            deployment.told.unread
+        );
+        assert!(round.holding_of("polygon").unwrap().not_read.is_none());
+        // Nothing answered: not read, raised once, no reading, no zero; the register still names the account.
+        let (deployment, round) = run(None);
+        assert!(deployment.told.readings.is_empty(), "no zero is recorded");
+        assert_eq!(deployment.told.unread.len(), 1);
+        assert_eq!(deployment.told.unread[0].2.as_str(), "reserve-q");
+        assert_eq!(
+            deployment.told.unread[0].3,
+            HoldingNotRead::NotAnswered {},
+            "raised as not read, not as not registered"
+        );
+        assert!(round.holding_of("polygon").unwrap().not_read.is_some());
+        assert_eq!(deployment.reserve_accounts(), [account.clone()]);
+        // An answer that isn't an amount.
+        let (deployment, _) = run(Some("lots"));
+        assert!(deployment.told.readings.is_empty());
+        assert_eq!(deployment.told.unread.len(), 1);
     }
 
     /// A clock that gives no time to stamp a reading with doesn't skip the accounts: each is raised as not read, and

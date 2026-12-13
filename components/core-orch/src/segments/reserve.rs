@@ -180,6 +180,24 @@ impl Segments {
         }
     }
 
+    /// The evidence a raise about the value of `order` at a node cites where no holder was kept: the evidence of the
+    /// segment `into` that paid into the node, or, for a route handed on, which names none, the order's first evidence.
+    /// A node a reserve owns holds no value for an order that has no evidence in the log, so there is always one to cite
+    /// where there is anything to refuse (E-L4).
+    pub(super) fn evidence_to_cite(&self, order: &str, into: Option<&str>) -> Option<Receipt> {
+        if let Some(segment) = into
+            && let Some(found) = self
+                .evidence_of
+                .get(&(order.to_owned(), segment.to_owned()))
+        {
+            return Some(found.clone());
+        }
+        self.evidence_of
+            .iter()
+            .find(|((o, _), _)| o == order)
+            .map(|(_, receipt)| receipt.clone())
+    }
+
     /// A segment that settled into an inner node a reserve owns, with no holder kept by its evidence, is raised once, citing
     /// that evidence: nothing then leaves the node (the gate), and the operator learns why (QA10).
     ///
@@ -277,12 +295,9 @@ impl Segments {
         ) else {
             return Ok(Ok(()));
         };
-        let cite = kept.map(|k| k.evidence).or_else(|| {
-            let before = into.as_deref()?;
-            self.evidence_of
-                .get(&(order.clone(), before.to_owned()))
-                .cloned()
-        });
+        let cite = kept
+            .map(|k| k.evidence)
+            .or_else(|| self.evidence_to_cite(&order, into.as_deref()));
         let key = (order.clone(), node.clone(), why);
         if !self.reserve_raised.contains(&key)
             && let Some(cite) = cite
@@ -588,6 +603,34 @@ mod tests {
         );
         agreeing.note_kept([(&reserve, &receipt(1)), (&again, &receipt(3))].into_iter());
         assert!(agreeing.kept_holder("ord-17", "ledger-in", None).is_some());
+    }
+
+    /// E-L4: a refusal with no holder kept still cites: the evidence of the segment before, or for a route handed on the
+    /// order's first, and none only for an order the log holds no evidence of.
+    // verifies: REQ-CAT-23
+    #[test]
+    fn a_refusal_with_no_kept_holder_cites_the_evidence_of_the_order() {
+        let first = fixture_at(
+            "verified-entry-of-evidence-held-at-a-reserve-owned-node",
+            "seg-a",
+        );
+        let second = fixture_at(
+            "verified-entry-of-evidence-held-at-a-reserve-owned-node",
+            "seg-b",
+        );
+        let mut segments = Segments::new();
+        segments.note_kept([(&first, &receipt(1)), (&second, &receipt(2))].into_iter());
+        assert_eq!(
+            segments.evidence_to_cite("ord-17", Some("seg-b")),
+            Some(receipt(2))
+        );
+        assert_eq!(
+            segments.evidence_to_cite("ord-17", Some("seg-x")),
+            Some(receipt(1)),
+            "a segment the log holds nothing of falls back to the order's first"
+        );
+        assert_eq!(segments.evidence_to_cite("ord-17", None), Some(receipt(1)));
+        assert_eq!(segments.evidence_to_cite("ord-99", None), None);
     }
 
     /// B1: a live reserve entry that is no longer in force (the owner's declaration dropped, or taken by another)

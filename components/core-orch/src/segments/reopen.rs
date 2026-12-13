@@ -1900,6 +1900,48 @@ mod refused_in_log_tests {
             Some(rutent_contracts::core_internal::Holder::Operator { .. })
         ));
         assert!(segments.holds_kept_reserve("ord-17", "ledger-in"));
+        // And the gate refuses on what it read back (rule 7: this holds across a restart): the owner's segment goes ahead
+        // while the live entry is the kept reserve's, and no other provider's does, nor anyone's once the entry is
+        // another reserve's, or is no longer in force.
+        use rutent_prov::catalogue::{HoldingAccount, HoldingSource};
+        let live = |owner: &str| HoldingAccount {
+            reference: owner.to_owned(),
+            source: HoldingSource::Reserve {
+                owner: owner.to_owned(),
+                publisher: "publisher-q".to_owned(),
+                asset: "USDC".to_owned(),
+            },
+            address: Some("0x00000000000000000000000000000000000a11ce".to_owned()),
+        };
+        let kept = segments
+            .kept_holder("ord-17", "ledger-in", Some("seg-a"))
+            .map(|k| &k.held);
+        use super::reserve::gate;
+        use rutent_contracts::core_internal::ReserveHolding;
+        assert_eq!(
+            gate(Some(&live("reserve-q")), true, kept, "reserve-q"),
+            Ok(())
+        );
+        assert_eq!(
+            gate(Some(&live("reserve-q")), true, kept, "another"),
+            Err(ReserveHolding::OutByAnother)
+        );
+        assert_eq!(
+            gate(Some(&live("reserve-r")), true, kept, "reserve-r"),
+            Err(ReserveHolding::KeptNotLive)
+        );
+        assert_eq!(
+            gate(Some(&live("reserve-q")), false, kept, "reserve-q"),
+            Err(ReserveHolding::KeptNotLive)
+        );
+        let none = segments
+            .kept_holder("ord-17", "ledger-in", Some("seg-zzz"))
+            .map(|k| &k.held);
+        assert_eq!(
+            gate(Some(&live("reserve-q")), true, none, "reserve-q"),
+            Err(ReserveHolding::HeldNotKept),
+            "a segment the log kept no holder for lets nothing leave"
+        );
     }
 
     /// With no hand-over after it, the refusal stands: it is the answer while the guard refuses the same route.
