@@ -1730,6 +1730,8 @@ mod tests {
         catalogue: Catalogue,
         told: Told,
         next: u32,
+        /// How many identifiers the balance reads have drawn, so no two reads in a tick share a transaction.
+        drawn: u32,
         /// The nodes the register names: the public account's and the private node's, unless left out.
         register: bool,
         /// The public nodes' accounts a reserve owns, as the register names them (F-020 Shape A).
@@ -1857,7 +1859,7 @@ mod tests {
             };
             let (mut log, mut store, mut policy) = (TakesAll(Vec::new()), NoStore, PermitsAll(0));
             let mut key = TestKey(ed25519_dalek::SigningKey::from_bytes(&[7; 32]));
-            let mut fresh = Drawn(0);
+            let mut fresh = Drawn(self.drawn);
             let mut platform = Scripted {
                 answers,
                 asked: std::rc::Rc::clone(&self.asked),
@@ -1878,6 +1880,7 @@ mod tests {
                 channel: &mut Refuses,
             };
             with(&mut self.segments, &mut parts);
+            self.drawn = fresh.0;
         }
         fn with_reversals(
             &mut self,
@@ -2144,6 +2147,7 @@ mod tests {
             catalogue: Catalogue::new(),
             told: Told::default(),
             next: 0,
+            drawn: 0,
             register: true,
             reserve: Vec::new(),
             answers: None,
@@ -2435,7 +2439,13 @@ mod tests {
             .iter()
             .map(|reading| (reading.provider.as_str().to_owned(), reading.word))
             .collect();
-        assert_eq!(words.get("reserve-q"), Some(&Word::Reserve), "{words:?}");
+        assert_eq!(
+            words.get("reserve-q"),
+            Some(&Word::Reserve),
+            "{words:?}, asked {:?}, unread {:?}",
+            deployment.asked.borrow(),
+            deployment.told.unread
+        );
         assert_eq!(
             words.get("operator-wallet"),
             Some(&Word::Checked),

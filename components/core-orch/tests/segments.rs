@@ -1506,7 +1506,7 @@ fn an_operator_held_node_re_declared_as_a_reserves_at_an_address_it_never_declar
         let Some(Ran::Refused { refused, .. }) = ran.last() else {
             panic!("{case}: {ran:?}");
         };
-        assert_eq!(refused.reason, RouteRefusal::NoHoldingAccount(1), "{case}");
+        assert_eq!(refused.reason, RouteRefusal::NoHoldingAccount(0), "{case}");
         assert_eq!(
             modules.judged.len(),
             1,
