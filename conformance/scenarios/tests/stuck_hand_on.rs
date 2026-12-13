@@ -257,7 +257,16 @@ fn stuck_with_a_linked_order() -> (World, Core, Stuck) {
 
 /// [`stuck_with_a_linked_order`], in `world`: in the two-party world ([`World::two_parties`], `T-020-39`) the
 /// route's deposit is another party's, whose word about the hand-on is a party's word.
-fn stuck_with_a_linked_order_in(mut world: World) -> (World, Core, Stuck) {
+fn stuck_with_a_linked_order_in(world: World) -> (World, Core, Stuck) {
+    stuck_with_a_linked_order_after(world, |_, _| {})
+}
+
+/// [`stuck_with_a_linked_order_in`], `after_run` run on Core and the world as the withdrawal has settled and before the
+/// part is left no route: a restart there, say.
+fn stuck_with_a_linked_order_after(
+    mut world: World,
+    after_run: impl FnOnce(&mut Core, &World),
+) -> (World, Core, Stuck) {
     let mut core = Core::over(&mut world);
     // The log attributes each statement, as the real one does.
     core.log.borrow_mut().attribute_from_now();
@@ -269,6 +278,7 @@ fn stuck_with_a_linked_order_in(mut world: World) -> (World, Core, Stuck) {
         panic!("the part ran: {ran:?}");
     };
     assert!(matches!(done[0].outcome, SegmentOutcome::Settled { .. }));
+    after_run(&mut core, &world);
     world
         .fleet
         .world()
@@ -2418,4 +2428,97 @@ fn recovered_start_follows_the_hand_on_that_succeeded_not_an_earlier_refused_one
         .collect();
     let mut restarted = rutent_core_orch::segments::Segments::new();
     assert_eq!(HandOn::recover_starts(&mut restarted, &all), 1);
+}
+
+/// The log as it stands, read back by a restarted Core ([`Segments::reopened`]), with the evidence of the order's
+/// first settled segment keeping `holder` as the holder of the ledger node (F1): what Core's own comparison would have
+/// written for a public record at the registered address.
+fn reopened_keeping(core: &mut Core, world: &World, holder: serde_json::Value) {
+    let mut history = recorded_with_receipts(core);
+    let mut kept = false;
+    for (_, entry) in &mut history {
+        let Entry::Verified(verified) = entry else {
+            continue;
+        };
+        let What::Evidence { order, .. } = &verified.what else {
+            continue;
+        };
+        if kept || order.as_str() != ORDER {
+            continue;
+        }
+        let mut value = serde_json::to_value(&*entry).unwrap();
+        value["what"]["movement"] = serde_json::json!({
+            "network": "sim-chain", "id": "0x9f3c2a",
+            "read_by": { "reader": "sim-reader", "version": "0.1.0" },
+            "held": {
+                "node": ledger_node(),
+                "address": "0x00000000000000000000000000000000000a11ce",
+                "holder": holder,
+            },
+        });
+        *entry = serde_json::from_value(value).expect("an evidence entry keeping a holder");
+        kept = true;
+    }
+    assert!(kept, "the log holds the order's evidence");
+    let records = vec![core.record.clone()];
+    segments_support::reopen_segments_over(core, &world.catalogue, records, &history);
+}
+
+/// F2: a stuck part whose value the log keeps as a reserve's at the node is handed on by no wallet, though the operator's
+/// register holds one at the node: the mover refuses before the wallet is shown anything, the part stays held, and
+/// the kept holder is the one a restarted Core read back from the log. Over an operator's holder, the same wallet
+/// is shown the statement as before (C1).
+// verifies: REQ-CAT-23, REQ-ORD-43
+#[test]
+fn the_wallet_arm_refuses_under_a_kept_reserve_and_not_under_an_operators_holder() {
+    for (holder, handed) in [
+        (
+            serde_json::json!({ "kind": "reserve", "owner": origin_reserve(), "publisher": "sim-publisher" }),
+            false,
+        ),
+        (
+            serde_json::json!({ "kind": "operator", "reference": "wallet-module" }),
+            true,
+        ),
+    ] {
+        let (mut world, mut core, mut stuck) =
+            stuck_with_a_linked_order_after(World::of(&[RESERVE, OTHER_RESERVE]), |core, world| {
+                reopened_keeping(core, world, holder)
+            });
+        assert_eq!(
+            core.segments.holds_kept_reserve(ORDER, &ledger_node()),
+            !handed,
+            "the reopened Core reads back the kept holder"
+        );
+        let mut mover = Mover::new();
+        let mut policy = PermitsEveryStep::new(&core.log);
+        let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+        let carries_out = decide(&mut core, &mut stuck, &mut policy, &alice);
+        let mut wallet = Wallet::of(&core, Script::Pays);
+        let routes = Routes(Some(accepted(&core)));
+        let moved = move_it(
+            &mut core,
+            &mut world,
+            &mut stuck,
+            &mut mover,
+            &mut policy,
+            &carries_out,
+            &bob,
+            &mut wallet,
+            &routes,
+        );
+        let (_, resolved) = carried_out(moved);
+        if handed {
+            assert_eq!(resolved, Resolved::Done);
+            assert_eq!(
+                wallet.shown, 1,
+                "an operator's holder is handed on as before"
+            );
+        } else {
+            assert_eq!(resolved, Resolved::Failed);
+            assert_eq!(wallet.shown, 0, "the wallet is shown nothing");
+            assert!(wallet.handed.is_empty());
+            still_held(&core);
+        }
+    }
 }

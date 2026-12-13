@@ -4612,3 +4612,77 @@ fn a_reserve_entry_its_owner_does_not_declare_keeps_no_holder() {
         .is_some()
     );
 }
+
+/// One movement into the node, claimed by two orders' withdrawals: it backs the first alone (one movement evidences
+/// one segment), so the second is graded on its provider's word and keeps no holder, however the destination reads
+/// (`REQ-ORD-38`, `REQ-CAT-23`). The first keeps the reserve as holder.
+// verifies: REQ-CAT-23, REQ-ORD-38
+#[test]
+fn a_movement_another_order_took_backs_no_holder_for_the_second() {
+    let route = route(None);
+    let mut catalogue = Catalogue::new();
+    catalogue.set_context(
+        snapshot_support::deployment(),
+        rutent_contracts::provider_role::VERSION,
+    );
+    catalogue.add_public_node("polygon").unwrap();
+    join_declaring(
+        &mut catalogue,
+        0,
+        ("reserve-bank-co", "bank-co", 1, &[]),
+        &[],
+    );
+    join_declaring(
+        &mut catalogue,
+        1,
+        ("exchange-a", "exchange-co", 3, &[]),
+        &[],
+    );
+    join_declaring(
+        &mut catalogue,
+        2,
+        ("reserve-wallet", "wallet-co", 1, &[]),
+        &[("ledger-in", HELD_ADDRESS, "COP")],
+    );
+    catalogue.add_public_node("ledger-in").unwrap();
+    reserve_held(&mut catalogue);
+    let mut nets = Networks::default();
+    for tx in ["tx-w1", "tx-w2"] {
+        nets.moved("co-ach", tx, "ach-77", "bank-side", "COP", W.0);
+        nets.moved("ledger-in", tx, "in-77", HELD_ADDRESS, "COP", W.1);
+    }
+    let books = Kept::default();
+    let log = Log::default();
+    let mut closing = Closing::new();
+    let held: Vec<_> = [("ord-1", "tx-w1"), ("ord-2", "tx-w2")]
+        .into_iter()
+        .map(|(order, tx)| {
+            let part = Part::new(
+                order,
+                &route,
+                end("polygon", "acct-9", ("USDC", 6), D.1),
+                &log,
+            );
+            let bytes = withdrawal(tx, on_the_record());
+            held_of(&named(
+                &settles(part.grade(
+                    &mut grading(&catalogue, &nets, &books, &mut closing),
+                    0,
+                    "reserve-bank-co",
+                    tx,
+                    &bytes,
+                    W.1,
+                ))
+                .1,
+            ))
+        })
+        .collect();
+    assert!(
+        matches!(
+            held[0].as_ref().map(|h| &h.holder),
+            Some(rutent_contracts::core_internal::Holder::Reserve { .. })
+        ),
+        "{held:?}"
+    );
+    assert_eq!(held[1], None, "the second order's segment keeps no holder");
+}

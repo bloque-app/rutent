@@ -90,6 +90,7 @@
     "scopes": [],
     "accounts": {},
     "holding_accounts": [],
+    "reserve_holding_accounts": [],
     "publisher_accounts": []
   },
   "first_start": { "by": "rutent-operator-signer", "slippage_limits": [], "public_nodes": [] }
