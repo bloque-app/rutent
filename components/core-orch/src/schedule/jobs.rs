@@ -102,6 +102,21 @@ pub struct PublicAccount {
     pub attribution: Vec<HeldForOrder>,
 }
 
+/// A public node's holding account that a reserve provider owns, as the deployment's register of reserve-owned accounts
+/// names it (`REQ-CAT-23`, F-020 Shape A): read from the owner's own module under the owner's id, and checked to
+/// cover what Core's segments rest there. No wallet host holds a record of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReserveAccount {
+    /// The node.
+    pub node: String,
+    /// The reserve provider that owns the account, whose module answers for it.
+    pub owner: String,
+    /// The asset the account holds.
+    pub asset: String,
+    /// The decimals of the account's asset, as the register gives them.
+    pub decimals: u8,
+}
+
 /// The account a private node's publisher keeps for the value resting inside it, as the deployment's register of
 /// holding accounts names it (`REQ-CAT-23`): it outlives a restart of Core, as the register does (`S1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -222,6 +237,10 @@ pub trait Ports {
     fn public_accounts(&self) -> Vec<PublicAccount>;
     /// The register's private nodes' accounts.
     fn publisher_accounts(&self) -> Vec<PublisherAccount>;
+    /// The register's public nodes' accounts a reserve owns (F-020 Shape A): none where the deployment names none.
+    fn reserve_accounts(&self) -> Vec<ReserveAccount> {
+        Vec::new()
+    }
     /// Runs the checkpointer's ticks due and publishes what they issue (`REQ-AUD-14`); how many it published.
     ///
     /// # Errors
@@ -506,6 +525,18 @@ fn reading_of(
     })
 }
 
+/// The sum of what Core rests at an account, where `balance` covers it: the balance is then met, and compared as that
+/// sum. A reserve's own books hold others' value too, so a balance over what Core rests is no difference; short, or not
+/// an amount, it is `None` and the balance read is compared as it is, and raised (`REQ-AUD-15` amended).
+fn covered(balance: &str, core: &[(String, String)]) -> Option<String> {
+    let balance = Amount::new(balance)?;
+    let mut sum = Amount::zero();
+    for (_, amount) in core {
+        sum = sum.checked_add(&Amount::new(amount)?)?;
+    }
+    balance.checked_sub(&sum).map(|_| sum.as_str().to_owned())
+}
+
 /// One account to check: where it is, its module's provider, and what was read of it.
 struct ToCheck {
     node: String,
@@ -566,12 +597,19 @@ impl Jobs<'_> {
             .into_iter()
             .filter(|a| wanted(&a.node))
             .collect();
+        let reserve: Vec<ReserveAccount> = self
+            .ports
+            .reserve_accounts()
+            .into_iter()
+            .filter(|a| wanted(&a.node))
+            .collect();
         let registered_all: BTreeSet<String> = self
             .ports
             .public_accounts()
             .into_iter()
             .map(|a| a.node)
             .chain(self.ports.publisher_accounts().into_iter().map(|a| a.node))
+            .chain(self.ports.reserve_accounts().into_iter().map(|a| a.node))
             .collect();
         let resting = self.ports.segments().resting_totals_by_asset();
         let mut checks = Vec::new();
@@ -636,6 +674,39 @@ impl Jobs<'_> {
                 provider: account.provider,
                 reading,
                 wallet,
+            });
+        }
+        // A reserve's own account: its owner's module is asked under the owner's id, and the balance has to cover what
+        // Core rests there. A read that isn't answered is raised as not read, like any other, and records no zero.
+        for account in reserve {
+            let reading = match &at {
+                Some(at) => self
+                    .read_balance(&account.node, &account.owner, &account.asset)
+                    .and_then(|balance| {
+                        let core = held_by(&resting, &account.node, &account.asset);
+                        let compared = covered(&balance, &core).unwrap_or(balance);
+                        reading_of(
+                            &account.node,
+                            &account.owner,
+                            &account.asset,
+                            account.decimals,
+                            &compared,
+                            Word::Checked,
+                            &core,
+                            at,
+                        )
+                        .ok_or((
+                            HoldingNotRead::NotABalance {},
+                            "the balance isn't an amount".to_owned(),
+                        ))
+                    }),
+                None => Err(not_timed()),
+            };
+            checks.push(ToCheck {
+                node: account.node,
+                provider: account.owner,
+                reading,
+                wallet: None,
             });
         }
         for account in private {

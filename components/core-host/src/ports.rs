@@ -319,6 +319,22 @@ impl Ports for Due<'_> {
             .collect()
     }
 
+    fn reserve_accounts(&self) -> Vec<rutent_core_orch::schedule::ReserveAccount> {
+        self.0
+            .deployed
+            .registers
+            .borrow()
+            .reserve_holding_accounts
+            .values()
+            .map(|a| rutent_core_orch::schedule::ReserveAccount {
+                node: a.node.clone(),
+                owner: a.reserve.clone(),
+                asset: a.asset.clone(),
+                decimals: a.decimals,
+            })
+            .collect()
+    }
+
     fn publisher_accounts(&self) -> Vec<PublisherAccount> {
         self.0
             .deployed
