@@ -23,6 +23,14 @@ pub enum LeftOutReason {
     NodeNotListed(String),
     /// An inner node on it has no holding account (`REQ-CAT-23`).
     NoHoldingAccount(String),
+    /// An inner node on it starts the tuple, and that node's holding account is a reserve's own: only the owner's
+    /// tuples take value out of it (`REQ-CAT-23`, F-020 Shape A).
+    NotTheHoldersTuple {
+        /// The node.
+        node: String,
+        /// The reserve provider that owns its holding account.
+        owner: String,
+    },
     /// The operator has set no evidence floor for the tuple (`REQ-ORD-39`).
     NoEvidenceFloor,
     /// The provider's declared evidence grade is below the tuple's floor, or it declares none (`REQ-ORD-39`).
@@ -169,8 +177,18 @@ impl Catalogue {
                 if !listed {
                     return Err(LeftOutReason::NodeNotListed(node.clone()));
                 }
-                if self.nodes.holding(node).is_none() {
+                let Some(account) = self.nodes.holding(node) else {
                     return Err(LeftOutReason::NoHoldingAccount(node.clone()));
+                };
+                // Tuples into a reserve-owned node stay, of any provider; only the owner's take value out of it.
+                if let super::HoldingSource::Reserve { owner, .. } = &account.source
+                    && owner != provider
+                    && matches!(&tuple.origin, Endpoint::Inner(from) if from == node)
+                {
+                    return Err(LeftOutReason::NotTheHoldersTuple {
+                        node: node.clone(),
+                        owner: owner.clone(),
+                    });
                 }
             }
         }

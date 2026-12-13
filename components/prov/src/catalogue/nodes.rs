@@ -31,6 +31,9 @@ pub enum NodeError {
         /// The node whose account holds it.
         node: String,
     },
+    /// The reserve named as the owner of a public node's holding account is no provider of this catalogue
+    /// (`REQ-CAT-23`, F-020 Shape A).
+    NotAProvider(String),
     /// A private node's holding account comes from its publisher, and this isn't the one on record.
     NotItsPublisher {
         /// The node.
@@ -47,6 +50,14 @@ pub enum HoldingSource {
     Operator,
     /// A private node's publisher gave the operator its interface.
     Publisher(String),
+    /// A public node's holding account that a reserve owns, which the operator registered as that reserve's: value
+    /// leaves it only by the owner's own tuples, and no wallet module is ever lent for it (`REQ-CAT-23`).
+    Reserve {
+        /// The reserve provider that owns the account.
+        owner: String,
+        /// The owner's publisher.
+        publisher: String,
+    },
 }
 
 /// The way to a node's holding account.
@@ -137,6 +148,51 @@ impl NodeBook {
                 reference: reference.to_owned(),
                 source: HoldingSource::Operator,
                 address: Some(address.to_owned()),
+            },
+        );
+        Ok(())
+    }
+
+    /// Registers a public node's holding account as `owner`'s own, an account at `address` on the node's network
+    /// (`REQ-CAT-23`). No module is published for it: its `reference` names the owner, and the account is read by
+    /// the owner's own module. The address is held once across the list, in any casing (`T-031-09`).
+    pub(super) fn hold_reserve(
+        &mut self,
+        node: &str,
+        owner: &str,
+        publisher: Option<&str>,
+        address: &str,
+    ) -> Result<(), NodeError> {
+        if node.trim().is_empty() || owner.trim().is_empty() {
+            return Err(NodeError::Blank);
+        }
+        if address.trim().is_empty() {
+            return Err(NodeError::NoAddress(node.to_owned()));
+        }
+        let Some(publisher) = publisher else {
+            return Err(NodeError::NotAProvider(owner.to_owned()));
+        };
+        let address = canonical_address(address);
+        if let Some((holder, _)) = self.holdings.iter().find(|(other, account)| {
+            *other != node && account.address.as_deref() == Some(address.as_str())
+        }) {
+            return Err(NodeError::AddressTaken {
+                address,
+                node: holder.clone(),
+            });
+        }
+        if !self.public.contains(node) {
+            return Err(NodeError::NotPublic(node.to_owned()));
+        }
+        self.holdings.insert(
+            node.to_owned(),
+            HoldingAccount {
+                reference: owner.to_owned(),
+                source: HoldingSource::Reserve {
+                    owner: owner.to_owned(),
+                    publisher: publisher.to_owned(),
+                },
+                address: Some(address),
             },
         );
         Ok(())

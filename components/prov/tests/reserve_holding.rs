@@ -75,7 +75,8 @@ fn a_reserve_owned_entry_is_a_holding_source_of_its_own_carrying_the_entrys_addr
 
 // verifies: REQ-CAT-23
 #[test]
-fn a_reserve_owned_entry_is_refused_for_a_node_off_the_list_an_address_held_or_an_owner_not_joined() {
+fn a_reserve_owned_entry_is_refused_for_a_node_off_the_list_an_address_held_or_an_owner_not_joined()
+{
     let mut catalogue = catalogue_without_a_holding_at_polygon();
     assert_eq!(
         catalogue.register_reserve_holding("ethereum", OWNER, ADDRESS),
@@ -95,7 +96,11 @@ fn a_reserve_owned_entry_is_refused_for_a_node_off_the_list_an_address_held_or_a
         .unwrap();
     // One address is held once across the list, in either kind of entry, in any casing.
     assert_eq!(
-        catalogue.register_reserve_holding("polygon", OWNER, &ADDRESS.to_uppercase().replace("0X", "0x")),
+        catalogue.register_reserve_holding(
+            "polygon",
+            OWNER,
+            &ADDRESS.to_uppercase().replace("0X", "0x")
+        ),
         Err(NodeError::AddressTaken {
             address: ADDRESS.into(),
             node: "ethereum".into()
@@ -149,7 +154,9 @@ fn routing_out_of_a_reserve_owned_node_admits_only_its_owners_tuples() {
     );
     // The same node held by the operator keeps them all: the rule is the reserve kind's alone.
     let mut operator_held = catalogue_without_a_holding_at_polygon();
-    operator_held.publish_operator_module("wallet-module").unwrap();
+    operator_held
+        .publish_operator_module("wallet-module")
+        .unwrap();
     operator_held
         .register_public_holding("polygon", "wallet-module", ADDRESS)
         .unwrap();
