@@ -1620,9 +1620,9 @@ fn routing_out_of_an_operator_held_node_is_unchanged_with_no_kept_holder() {
 /// into it keeping the exchange as holder. Then the node's register entry stays at the same address while the
 /// exchange's declaration of it is gone. The exchange's own segment out, `p1-s2`, is refused and not handed over, and
 /// the operator is told by a `kept_not_live` raise citing the evidence that kept the holder. The runs are one part
-/// over three catalogues: the declared account with the exchange not yet admitted (the gate passes the owner and the
-/// segment waits on its floor), the same entry with the declaration gone, and the declared account again, which hands
-/// the segment over, the control. The gate runs before the catalogue's own admission, which would refuse an entry
+/// over two catalogues: the declared account with the exchange not yet given its floor (the gate passes the owner and
+/// the segment waits on the floor), then the same entry with the declaration gone. The control, the declared account
+/// handing the owner's segment over, is `the_owners_segment_out_of_a_reserve_owned_node_is_handed_over`. The gate runs before the catalogue's own admission, which would refuse an entry
 /// not in force by itself and leave the gate's `in_force` unread: the raise is what the test holds to it.
 // verifies: REQ-CAT-23, REQ-CAT-6
 #[test]
@@ -1633,10 +1633,9 @@ fn the_owners_own_segment_out_of_a_node_whose_declaration_is_gone_is_refused_and
     let public = || admitting_with_wallet_held(None, Held::Public);
     let waiting = with_the_exchange_as(public(), true, true, false);
     let gone = with_the_exchange_as(public(), false, true, true);
-    let declared = with_the_exchange_as(public(), true, true, true);
     let (ran, _, log) = run_over_each_probed(
         &mut modules,
-        vec![waiting, gone, declared],
+        vec![waiting, gone],
         &mut KeepsHolder {
             holder: reserve_holder("exchange-a", "exchange-co"),
         },
@@ -1666,19 +1665,6 @@ fn the_owners_own_segment_out_of_a_node_whose_declaration_is_gone_is_refused_and
             vec![receipt(evidence_index(&log, "p1-s1"))]
         )],
         "raised once, by the gate, citing the evidence that kept the holder"
-    );
-    let Ran::Segments(done) = &ran[2] else {
-        panic!("{:?}", ran[2]);
-    };
-    assert!(
-        matches!(done[1].outcome, SegmentOutcome::NotHandedOver(_)),
-        "{:?}",
-        done[1]
-    );
-    assert_eq!(
-        modules.judged.len(),
-        2,
-        "with the declaration back, the owner's segment is handed over"
     );
 }
 
