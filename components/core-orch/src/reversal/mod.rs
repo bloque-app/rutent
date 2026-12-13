@@ -1532,7 +1532,7 @@ impl Reversals {
                 let address = target
                     .node
                     .as_deref()
-                    .and_then(|node| parts.catalogue.nodes().holding(node))
+                    .and_then(|node| parts.catalogue.holding_in_force(node))
                     .and_then(|account| account.address.as_deref())
                     .and_then(Id::new);
                 let returned =
@@ -2826,7 +2826,7 @@ fn later_confirmer(
     failed: &Id,
 ) -> Option<Id> {
     let node = inner_node(segment)?;
-    let account = catalogue.nodes().holding(&node)?;
+    let account = catalogue.holding_in_force(&node)?;
     let delivered = part
         .segments
         .iter()

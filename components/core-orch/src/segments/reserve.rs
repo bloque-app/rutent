@@ -52,6 +52,7 @@ pub(super) fn held_in(entry: &Entry) -> Option<(String, HeldAt)> {
 /// same reserve at the same address, or a provider that isn't the owner.
 pub(super) fn gate(
     live: Option<&HoldingAccount>,
+    _in_force: bool,
     kept: Option<&HeldAt>,
     provider: &str,
 ) -> Result<(), ReserveHolding> {
@@ -98,14 +99,14 @@ pub(super) fn settled_without_holder(live: Option<&HoldingAccount>, kept: Option
 impl Segments {
     /// What the log kept as the holder of `node` for the value of `order`, where the segment that paid into it kept one
     /// (F1).
-    pub fn kept_holder(&self, order: &str, node: &str) -> Option<&KeptHolder> {
+    pub fn kept_holder(&self, order: &str, node: &str, _into: Option<&str>) -> Option<&KeptHolder> {
         self.kept.get(&(order.to_owned(), node.to_owned()))
     }
 
     /// Whether the value of `order` at `node` was kept as a reserve's: no wallet is lent over it, whatever the register
     /// names there now (F2), since the wallet arm moves value out by a wallet's module and never by a reserve's.
     pub fn holds_kept_reserve(&self, order: &str, node: &str) -> bool {
-        self.kept_holder(order, node)
+        self.kept_holder(order, node, None)
             .is_some_and(|kept| matches!(kept.held.holder, Holder::Reserve { .. }))
     }
 
@@ -155,8 +156,8 @@ impl Segments {
             return Ok(());
         };
         let order = live.order.as_str();
-        let kept = self.kept_holder(order, node).map(|k| &k.held);
-        if !settled_without_holder(parts.catalogue.nodes().holding(node), kept) {
+        let kept = self.kept_holder(order, node, None).map(|k| &k.held);
+        if !settled_without_holder(parts.catalogue.holding_in_force(node), kept) {
             return Ok(());
         }
         let key = (order.to_owned(), node.clone(), ReserveHolding::HeldNotKept);
@@ -203,10 +204,11 @@ impl Segments {
                 || live.order.as_str().to_owned(),
                 |from| from.as_str().to_owned(),
             );
-        let kept = self.kept_holder(&origin, node).cloned();
+        let kept = self.kept_holder(&origin, node, None).cloned();
         let account = parts.catalogue.nodes().holding(node);
         let Err(why) = gate(
             account,
+            true,
             kept.as_ref().map(|k| &k.held),
             operation.provider.as_str(),
         ) else {
@@ -338,10 +340,10 @@ mod tests {
     // verifies: REQ-CAT-23
     #[test]
     fn nothing_is_refused_where_no_reserve_is_involved() {
-        assert_eq!(gate(None, None, "p"), Ok(()));
-        assert_eq!(gate(Some(&operator_live()), None, "p"), Ok(()));
+        assert_eq!(gate(None, true, None, "p"), Ok(()));
+        assert_eq!(gate(Some(&operator_live()), true, None, "p"), Ok(()));
         assert_eq!(
-            gate(Some(&operator_live()), Some(&kept_operator()), "p"),
+            gate(Some(&operator_live()), true, Some(&kept_operator()), "p"),
             Ok(())
         );
     }
@@ -352,11 +354,11 @@ mod tests {
     fn a_reserve_owned_node_with_no_kept_holder_lets_nothing_leave() {
         let live = reserve_live("q", ADDRESS);
         assert_eq!(
-            gate(Some(&live), None, "q"),
+            gate(Some(&live), true, None, "q"),
             Err(ReserveHolding::HeldNotKept)
         );
         assert_eq!(
-            gate(Some(&live), None, "r"),
+            gate(Some(&live), true, None, "r"),
             Err(ReserveHolding::HeldNotKept)
         );
     }
@@ -367,9 +369,9 @@ mod tests {
     fn only_the_owner_leaves_a_node_its_kept_holder_and_the_live_entry_both_name() {
         let live = reserve_live("q", ADDRESS);
         let kept = kept_reserve("q", ADDRESS);
-        assert_eq!(gate(Some(&live), Some(&kept), "q"), Ok(()));
+        assert_eq!(gate(Some(&live), true, Some(&kept), "q"), Ok(()));
         assert_eq!(
-            gate(Some(&live), Some(&kept), "r"),
+            gate(Some(&live), true, Some(&kept), "r"),
             Err(ReserveHolding::OutByAnother)
         );
     }
@@ -387,7 +389,7 @@ mod tests {
             Some(reserve_live("q", OTHER)),
         ] {
             assert_eq!(
-                gate(live.as_ref(), Some(&kept), "q"),
+                gate(live.as_ref(), true, Some(&kept), "q"),
                 Err(ReserveHolding::KeptNotLive),
                 "{live:?}"
             );
@@ -395,6 +397,7 @@ mod tests {
         assert_eq!(
             gate(
                 Some(&reserve_live("q", ADDRESS)),
+                true,
                 Some(&kept_operator()),
                 "q"
             ),
@@ -408,7 +411,7 @@ mod tests {
     fn the_address_is_compared_in_canonical_form() {
         let live = reserve_live("q", &ADDRESS.to_uppercase().replace("0X", "0x"));
         assert_eq!(
-            gate(Some(&live), Some(&kept_reserve("q", ADDRESS)), "q"),
+            gate(Some(&live), true, Some(&kept_reserve("q", ADDRESS)), "q"),
             Ok(())
         );
         let _ = canonical_address(ADDRESS);
@@ -445,32 +448,100 @@ mod tests {
         assert!(!settled_without_holder(None, None));
     }
 
+    /// The fixture `name`, as the evidence of `segment`.
+    fn fixture_at(name: &str, segment: &str) -> Entry {
+        let mut value: serde_json::Value = serde_json::to_value(fixture(name)).unwrap();
+        value["what"]["segment"] = serde_json::json!(segment);
+        serde_json::from_value(value).unwrap()
+    }
+
     /// The kept holder is what the log's evidence entry keeps, taken the same way as a settling segment appends it and
-    /// as a Core that reopens reads the log: by order and node, with the entry that keeps it (F1).
+    /// as a Core that reopens reads the log: by order, segment and node, with the entry that keeps it (F1).
     // verifies: REQ-CAT-23
     #[test]
-    fn the_kept_holder_is_what_the_logs_evidence_keeps_by_order_and_node() {
+    fn the_kept_holder_is_what_the_logs_evidence_keeps_by_order_segment_and_node() {
         let kept = fixture("verified-entry-of-evidence-held-at-a-reserve-owned-node");
-        let plain = fixture("verified-entry-of-evidence-held-at-an-operator-held-node");
         let mut segments = Segments::new();
-        segments.note_kept([(&plain, &receipt(1)), (&kept, &receipt(2))].into_iter());
-        let found = segments.kept_holder("ord-17", "ledger-in").expect("kept");
+        segments.note_kept([(&kept, &receipt(2))].into_iter());
+        let found = segments
+            .kept_holder("ord-17", "ledger-in", Some("seg-4"))
+            .expect("kept");
         assert_eq!(found.evidence, receipt(2));
         assert!(matches!(found.held.holder, Holder::Reserve { .. }));
         // The wallet arm asks this: a kept reserve lends no wallet, whatever the register says now (F2).
         assert!(segments.holds_kept_reserve("ord-17", "ledger-in"));
         assert!(!segments.holds_kept_reserve("ord-17", "elsewhere"));
-        let mut operator = Segments::new();
-        operator.note_kept([(&plain, &receipt(1))].into_iter());
-        assert!(!operator.holds_kept_reserve("ord-17", "ledger-in"));
-        assert!(segments.kept_holder("ord-17", "elsewhere").is_none());
-        assert!(segments.kept_holder("ord-18", "ledger-in").is_none());
-        // Reopened, from the same log: the same.
-        let mut again = Segments::new();
-        again.note_kept([(&plain, &receipt(1)), (&kept, &receipt(2))].into_iter());
-        assert_eq!(
-            again.kept_holder("ord-17", "ledger-in"),
-            segments.kept_holder("ord-17", "ledger-in")
+        assert!(
+            segments
+                .kept_holder("ord-17", "elsewhere", Some("seg-4"))
+                .is_none()
         );
+        assert!(
+            segments
+                .kept_holder("ord-18", "ledger-in", Some("seg-4"))
+                .is_none()
+        );
+    }
+
+    /// M1: one part never passes on another part's record, and a later holder never overwrites an earlier one. Part A's
+    /// segment kept a reserve at the node, part B's kept an operator's, a third part's kept nothing.
+    // verifies: REQ-CAT-23
+    #[test]
+    fn a_part_passes_only_on_its_own_into_segments_record_and_no_holder_overwrites_another() {
+        let reserve = fixture_at(
+            "verified-entry-of-evidence-held-at-a-reserve-owned-node",
+            "seg-a",
+        );
+        let operator = fixture_at(
+            "verified-entry-of-evidence-held-at-an-operator-held-node",
+            "seg-b",
+        );
+        let mut segments = Segments::new();
+        segments.note_kept([(&reserve, &receipt(1)), (&operator, &receipt(2))].into_iter());
+        let of = |into| segments.kept_holder("ord-17", "ledger-in", into);
+        assert!(matches!(
+            of(Some("seg-a")).map(|k| &k.held.holder),
+            Some(Holder::Reserve { .. })
+        ));
+        assert!(matches!(
+            of(Some("seg-b")).map(|k| &k.held.holder),
+            Some(Holder::Operator { .. })
+        ));
+        assert!(
+            of(Some("seg-c")).is_none(),
+            "a part with no record has none"
+        );
+        assert!(
+            of(None).is_none(),
+            "a handed-on start with two parts' records that disagree has none"
+        );
+        // The earlier reserve is still held as one: the later operator's record never overwrote it (F2).
+        assert!(segments.holds_kept_reserve("ord-17", "ledger-in"));
+        // Where every record at the node agrees, a handed-on start has that holder.
+        let mut agreeing = Segments::new();
+        let again = fixture_at(
+            "verified-entry-of-evidence-held-at-a-reserve-owned-node",
+            "seg-d",
+        );
+        agreeing.note_kept([(&reserve, &receipt(1)), (&again, &receipt(3))].into_iter());
+        assert!(agreeing.kept_holder("ord-17", "ledger-in", None).is_some());
+    }
+
+    /// B1: a live reserve entry that is no longer in force (the owner's declaration dropped, or taken by another)
+    /// lets nothing leave, with the owner's own segment included, whether or not a holder was kept.
+    // verifies: REQ-CAT-23
+    #[test]
+    fn a_reserve_entry_not_in_force_lets_not_even_its_owner_leave() {
+        let live = reserve_live("q", ADDRESS);
+        assert_eq!(
+            gate(Some(&live), false, None, "q"),
+            Err(ReserveHolding::HeldNotKept)
+        );
+        assert_eq!(
+            gate(Some(&live), false, Some(&kept_reserve("q", ADDRESS)), "q"),
+            Err(ReserveHolding::KeptNotLive)
+        );
+        // An operator's entry has no declaration to lose.
+        assert_eq!(gate(Some(&operator_live()), false, None, "q"), Ok(()));
     }
 }

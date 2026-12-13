@@ -406,6 +406,25 @@ impl Catalogue {
             .hold_private(node, recorded, publisher, interface)
     }
 
+    /// The holding account of `node` as it stands in force: an operator's or a publisher's as registered, and a
+    /// reserve-owned one only while its owner's accepted advertisement declares its exact `(node, address, asset)` and no
+    /// other provider's declares its address (`REQ-CAT-6`, F7). The register's raw entry stays whatever the owner
+    /// declares (`nodes().holding`); whoever acts on the account (Core's closing, its gate, its reversals) reads it
+    /// through this, so a dropped, reassigned or contested declaration never leaves a reserve as holder of value it
+    /// doesn't have.
+    #[must_use]
+    pub fn holding_in_force(&self, node: &str) -> Option<&HoldingAccount> {
+        let account = self.nodes.holding(node)?;
+        if let HoldingSource::Reserve { owner, asset, .. } = &account.source
+            && self
+                .check_reserve_entry(node, owner, asset, account.address.as_deref())
+                .is_err()
+        {
+            return None;
+        }
+        Some(account)
+    }
+
     /// The public nodes and every node's holding account.
     pub fn nodes(&self) -> &NodeBook {
         &self.nodes

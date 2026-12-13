@@ -583,7 +583,7 @@ pub fn admits(catalogue: &Catalogue, operation: &Operation, last: bool) -> Resul
     }
     if !last
         && let NodeRef::Inner(node) = &operation.to.node
-        && catalogue.nodes().holding(node).is_none()
+        && catalogue.holding_in_force(node).is_none()
     {
         return Err(Unadmitted::NoHoldingAccount);
     }
@@ -888,7 +888,7 @@ impl Evidenced<'_> {
         let NodeRef::Inner(node) = node else {
             return Ok(None);
         };
-        let Some(account) = self.catalogue.nodes().holding(node) else {
+        let Some(account) = self.catalogue.holding_in_force(node) else {
             return Ok(None);
         };
         let (Some(registered), Some(tied)) = (account.address.as_deref(), tied_to) else {
@@ -934,8 +934,7 @@ impl Evidenced<'_> {
         let holding = || match &side.node {
             NodeRef::Inner(node) => self
                 .catalogue
-                .nodes()
-                .holding(node)
+                .holding_in_force(node)
                 .and_then(|account| account.address.as_deref())
                 .and_then(Id::new),
             NodeRef::Outer(_) => None,

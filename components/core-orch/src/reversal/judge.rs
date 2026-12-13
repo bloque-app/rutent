@@ -344,7 +344,7 @@ pub(super) fn judge_reversal(
     };
     let holds = reversed
         .node
-        .and_then(|node| catalogue.nodes().holding(node))
+        .and_then(|node| catalogue.holding_in_force(node))
         .is_some_and(|h| holds_for(&h.source, reversed.provider.as_str(), publisher.as_str()));
     if !holds || bound != Some(publisher.as_str()) {
         return Err(NotCounted::FailedProvidersOwn);
