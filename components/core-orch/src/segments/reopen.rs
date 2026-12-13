@@ -117,6 +117,7 @@ impl Segments {
                 segments.follow_recorded(clock, &inputs[at..]);
             }
         }
+        segments.note_kept(history.iter().map(|(receipt, entry)| (entry, receipt)));
         segments.transactions = Issued::recorded(history)
             .transactions()
             .map(str::to_owned)

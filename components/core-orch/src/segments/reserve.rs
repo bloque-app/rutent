@@ -7,9 +7,17 @@
 //! (rule 7: "permit only on the kept holder, refuse on either"), and only where the kept holder or the live entry is a
 //! reserve's: at an operator-held node nothing changes (C1).
 
-use rutent_contracts::core_internal::Receipt;
-use rutent_contracts::core_internal::{Entry, HeldAt, Holder, ReserveHolding, VerifiedEntry, What};
+use rutent_contracts::core_internal::calls::Delivery;
+use rutent_contracts::core_internal::{
+    Difference, Entry, HeldAt, Holder, Outcome, Raise, Receipt, ReserveHolding, TimeSource,
+    VerifiedEntry, What, When,
+};
+use rutent_contracts::provider_role::NodeRef;
+use rutent_contracts::router_api::Id;
 use rutent_prov::catalogue::{HoldingAccount, HoldingSource, canonical_address};
+
+use super::journal;
+use super::{Live, Parts, Segments, SegmentsError};
 
 /// What the log kept of the segment that paid into a held node, and the entry that keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,8 +55,177 @@ pub(super) fn gate(
     kept: Option<&HeldAt>,
     provider: &str,
 ) -> Result<(), ReserveHolding> {
-    let _ = (live, kept, provider);
-    Ok(())
+    let live_reserve = live.and_then(|account| match &account.source {
+        HoldingSource::Reserve {
+            owner, publisher, ..
+        } => Some((owner.as_str(), publisher.as_str())),
+        _ => None,
+    });
+    let kept_reserve = kept.and_then(|held| match &held.holder {
+        Holder::Reserve { owner, publisher } => Some((owner.as_str(), publisher.as_str())),
+        Holder::Operator { .. } => None,
+    });
+    if live_reserve.is_none() && kept_reserve.is_none() {
+        return Ok(());
+    }
+    let Some(kept) = kept else {
+        return Err(ReserveHolding::HeldNotKept);
+    };
+    let same_address = live
+        .and_then(|account| account.address.as_deref())
+        .is_some_and(|address| {
+            canonical_address(address) == canonical_address(kept.address.as_str())
+        });
+    match (live_reserve, kept_reserve) {
+        (Some(live), Some(kept)) if live == kept && same_address => {
+            if provider == kept.0 {
+                Ok(())
+            } else {
+                Err(ReserveHolding::OutByAnother)
+            }
+        }
+        _ => Err(ReserveHolding::KeptNotLive),
+    }
+}
+
+impl Segments {
+    /// What the log kept as the holder of `node` for the value of `order`, where the segment that paid into it kept one
+    /// (F1).
+    pub fn kept_holder(&self, order: &str, node: &str) -> Option<&KeptHolder> {
+        self.kept.get(&(order.to_owned(), node.to_owned()))
+    }
+
+    /// Takes what the log's `entries` keep as holders, and the evidence each segment's entry is: the entries a settling
+    /// segment appended, or all the log's, as a Core that reopens reads them.
+    pub(super) fn note_kept<'e>(
+        &mut self,
+        entries: impl Iterator<Item = (&'e Entry, &'e Receipt)>,
+    ) {
+        for (entry, receipt) in entries {
+            let Entry::Verified(VerifiedEntry {
+                what: What::Evidence { order, segment, .. },
+                ..
+            }) = entry
+            else {
+                continue;
+            };
+            self.evidence_of
+                .entry((order.as_str().to_owned(), segment.as_str().to_owned()))
+                .or_insert_with(|| receipt.clone());
+            if let Some((order, held)) = held_in(entry) {
+                self.kept.insert(
+                    (order, held.node.as_str().to_owned()),
+                    KeptHolder {
+                        held,
+                        evidence: receipt.clone(),
+                    },
+                );
+            }
+        }
+    }
+
+    /// The gate on a segment's start, beside the route guard (rule 7 and rule 8): a segment that leaves an inner node a
+    /// reserve owns, or whose into-segment kept a reserve as holder, goes ahead only for the kept holder's owner, with
+    /// the live entry the same. Where it doesn't, nothing is handed over and the operator is told once. An operation
+    /// that leaves no such node is never touched (C1).
+    ///
+    /// # Errors
+    ///
+    /// The route refusal to answer, and the append the raise couldn't make.
+    pub(super) fn reserve_gate(
+        &mut self,
+        parts: &mut Parts<'_>,
+        live: &Live<'_>,
+        place: usize,
+        operation: &rutent_contracts::router_api::Operation,
+    ) -> Result<Result<(), crate::snapshot::RouteRefusal>, SegmentsError> {
+        let NodeRef::Inner(node) = &operation.from.node else {
+            return Ok(Ok(()));
+        };
+        // A route handed on starts where the stuck order's value rests: its into-segment is that order's.
+        let origin = self
+            .orders
+            .get(live.order.as_str())
+            .and_then(|t| t.order.handed_on_from.as_ref())
+            .map_or_else(
+                || live.order.as_str().to_owned(),
+                |from| from.as_str().to_owned(),
+            );
+        let kept = self.kept_holder(&origin, node).cloned();
+        let account = parts.catalogue.nodes().holding(node);
+        let Err(why) = gate(
+            account,
+            kept.as_ref().map(|k| &k.held),
+            operation.provider.as_str(),
+        ) else {
+            return Ok(Ok(()));
+        };
+        let cite = kept.map(|k| k.evidence).or_else(|| {
+            let before = place.checked_sub(1).and_then(|p| live.segments.get(p))?;
+            self.evidence_of
+                .get(&(origin.clone(), before.as_str().to_owned()))
+                .cloned()
+        });
+        let key = (origin.clone(), node.clone(), why);
+        if !self.reserve_raised.contains(&key)
+            && let Some(cite) = cite
+        {
+            self.raise_reserve(parts, live, &origin, node, why, cite)?;
+            self.reserve_raised.insert(key);
+        }
+        Ok(Err(crate::closing::Unadmitted::NoHoldingAccount.at(place)))
+    }
+
+    fn raise_reserve(
+        &mut self,
+        parts: &mut Parts<'_>,
+        live: &Live<'_>,
+        order: &str,
+        node: &str,
+        why: ReserveHolding,
+        cite: Receipt,
+    ) -> Result<(), SegmentsError> {
+        let at = parts
+            .clock
+            .now()
+            .timestamp()
+            .ok_or(SegmentsError::Plan("Core's clock reads a time"))?;
+        let raise = Raise {
+            raise: parts.fresh.id(),
+            difference: Difference::ReserveHolding {
+                order: Id::new(order).ok_or(SegmentsError::Plan("an order is an id"))?,
+                node: Id::new(node).ok_or(SegmentsError::Plan("a node is an id"))?,
+                why,
+            },
+            cites: vec![cite],
+            at,
+        };
+        raise
+            .check()
+            .map_err(rutent_contracts::core_internal::calls::AppendFailure::Refused)?;
+        let delivered = matches!(parts.channel.raise(&raise), Delivery::Delivered);
+        let entry = Entry::Verified(VerifiedEntry {
+            kind: rutent_contracts::core_internal::VerifiedKind::Verified,
+            who: live.core.clone(),
+            when: When {
+                at: raise.at.clone(),
+                source: TimeSource::CoreClock,
+            },
+            what: What::Raise { raise },
+            outcome: if delivered {
+                Outcome::Done {}
+            } else {
+                Outcome::Failed {}
+            },
+        });
+        entry
+            .check()
+            .map_err(rutent_contracts::core_internal::calls::AppendFailure::Refused)?;
+        let entry = rutent_contracts::core_internal::calls::GeneralEntry::try_from(entry)
+            .map_err(rutent_contracts::core_internal::calls::AppendFailure::Refused)?;
+        journal::append_general(parts.log, &entry)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
