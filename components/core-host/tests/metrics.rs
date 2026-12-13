@@ -12,7 +12,7 @@ use rutent_core_host::metrics::{self, ALERTS, Snapshot};
 use rutent_core_host::stores::Behind;
 use rutent_core_host::timer::{self, Timer};
 use rutent_core_host::transport::{Asked, Served};
-use rutent_core_orch::closing::readers::ReaderSignal;
+use rutent_core_orch::closing::readers::{HeadAsk, HeadProbe, HeadSignal, ReaderSignal};
 use serde_json::json;
 use support::Deployment;
 
@@ -128,6 +128,7 @@ fn each_signal_the_host_keeps_crosses_its_own_alert() {
                     ReaderSignal {
                         started: true,
                         streak: metrics::READER_UNREADABLE_STREAK,
+                        head: HeadSignal::Fresh,
                     },
                 )]
                 .into(),
@@ -817,7 +818,11 @@ fn the_test_profile_is_said_as_a_metric() {
 // verifies: REQ-OPS-2
 #[test]
 fn a_readers_alert_needs_a_streak_of_unreadable_answers_or_a_reader_that_never_started() {
-    let signal = |started: bool, streak: u32| ReaderSignal { started, streak };
+    let signal = |started: bool, streak: u32| ReaderSignal {
+        started,
+        streak,
+        head: HeadSignal::Fresh,
+    };
     let with = |entries: &[(&str, ReaderSignal)]| Snapshot {
         reader_signals: entries
             .iter()
@@ -880,4 +885,82 @@ fn the_journals_length_and_its_bound_are_written_when_known_and_left_out_when_no
     // A host with no journal says nothing of one: a zero would read as healthy.
     let none = healthy().render();
     assert!(!none.contains("rutent_state_journal_records"));
+}
+
+// verifies: READER-HEAD-METRIC
+#[test]
+fn a_reader_is_readable_only_while_its_verified_finalised_head_advances() {
+    let render = |head: HeadSignal| {
+        Snapshot {
+            reader_signals: [(
+                "kreivo".to_owned(),
+                ReaderSignal {
+                    started: true,
+                    streak: 0,
+                    head,
+                },
+            )]
+            .into(),
+            ..healthy()
+        }
+        .render()
+    };
+    let readable = "rutent_reader_last_answer_readable{network=\"kreivo\"}";
+    // One whose head advanced within five minutes reads 1, with no reason.
+    let fresh = render(HeadSignal::Fresh);
+    assert!(fresh.contains(&format!("{readable} 1")));
+    assert!(!fresh.contains("rutent_reader_unreadable_reason{"));
+    // Started and never asked, a head never advanced (a reader at the old checkpoint refuses), one that went stale, one
+    // that got no answer, and a probe that stopped: each reads 0 with its own reason.
+    for (head, reason) in [
+        (HeadSignal::Unprobed, "head_unprobed"),
+        (HeadSignal::Refused, "head_not_advancing"),
+        (HeadSignal::Unanswered, "head_unanswered"),
+        (HeadSignal::Overdue, "head_probe_overdue"),
+    ] {
+        let text = render(head);
+        assert!(text.contains(&format!("{readable} 0")), "{reason}");
+        assert!(
+            text.contains(&format!(
+                "rutent_reader_unreadable_reason{{network=\"kreivo\",reason=\"{reason}\"}} 1"
+            )),
+            "{reason}"
+        );
+    }
+}
+
+// verifies: READER-HEAD-METRIC
+#[test]
+fn the_head_signal_follows_the_last_asking_and_its_age() {
+    use rutent_core_orch::closing::readers::HEAD_FRESH_FOR;
+    let probe = |at: Option<u64>, last| {
+        Some(HeadProbe {
+            answered_at: at,
+            last,
+        })
+    };
+    assert_eq!(HeadSignal::of(None, 1_000), HeadSignal::Unprobed);
+    assert_eq!(
+        HeadSignal::of(
+            probe(Some(1_000), HeadAsk::Answered),
+            1_000 + HEAD_FRESH_FOR
+        ),
+        HeadSignal::Fresh
+    );
+    assert_eq!(
+        HeadSignal::of(
+            probe(Some(1_000), HeadAsk::Answered),
+            1_000 + HEAD_FRESH_FOR + 1
+        ),
+        HeadSignal::Overdue
+    );
+    // A refusal after an answer is a refusal at once, not after the age has run out.
+    assert_eq!(
+        HeadSignal::of(probe(Some(1_000), HeadAsk::Refused), 1_001),
+        HeadSignal::Refused
+    );
+    assert_eq!(
+        HeadSignal::of(probe(None, HeadAsk::Unanswered), 1_001),
+        HeadSignal::Unanswered
+    );
 }

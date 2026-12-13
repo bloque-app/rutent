@@ -32,6 +32,7 @@ fn main() -> std::process::ExitCode {
     let state_dir = std::path::PathBuf::from(".");
     let settings = Settings {
         state_dir: Some(state_dir.clone()),
+        head_gate: true,
         ..Settings::new(now)
     };
     let served = serve(
