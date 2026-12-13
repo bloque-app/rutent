@@ -2,7 +2,7 @@
 //! `T-020-61`): what a Core that reopened, holding no mover's record of the withdrawal, hands the part on from.
 
 use rutent_contracts::core_internal::{
-    Action, Attribution, Entry, Outcome, Receipt, Resolution, VerifiedEntry, What,
+    Action, Attribution, Entry, HeldAt, Outcome, Receipt, Resolution, VerifiedEntry, What,
 };
 use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::{
@@ -180,6 +180,11 @@ pub struct ReserveStartInLog {
     pub record: Receipt,
     /// The party the answer's maker states for: whose word the record is.
     pub publisher: Id,
+    /// The account the checked question carried: at a public node whose holding account is the reserve's own, the
+    /// address the log's `HeldAt` holds for the into-segment; absent at a private node.
+    pub account: Option<String>,
+    /// The holder the log keeps for the into-segment, where it keeps one.
+    pub held: Option<HeldAt>,
 }
 
 /// Rebuilds, from the log alone, the start of the linked order the done hand-on `effect` handed value on to
@@ -336,5 +341,7 @@ pub fn reserve_started_in_the_log(
         effect: effect.clone(),
         record,
         publisher,
+        account: None,
+        held: None,
     })
 }

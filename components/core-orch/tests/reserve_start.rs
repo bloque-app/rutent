@@ -471,3 +471,140 @@ fn a_wallet_withdrawals_log_starts_no_reserve_even_with_the_linked_route_chosen(
         "the same log, read as a reserve's, starts"
     );
 }
+
+// The rebuild's account and node (issue 650's gate) -------------------------------------------------------------------
+
+/// The address the logged `HeldAt` and a question's account name.
+const ADDRESS: &str = "addr-1";
+
+/// `question()` asking at `node`, carrying `account` where there is one.
+fn question_at(node: &str, account: Option<&str>) -> Value {
+    let mut q = question();
+    q["statement"]["node"] = json!(node);
+    if let Some(account) = account {
+        q["statement"]["account"] = json!(account);
+    }
+    q
+}
+
+/// `started()` as the answer to `question`, its record repeating every field of it.
+fn started_for(question: &Value) -> Value {
+    let mut a = started();
+    let record = &mut a["statement"]["outcome"]["record"]["statement"];
+    for field in ["node", "account"] {
+        match question["statement"].get(field) {
+            Some(value) => record[field] = value.clone(),
+            None => {
+                record.as_object_mut().expect("a record").remove(field);
+            }
+        }
+    }
+    a
+}
+
+/// `history` with the into-segment's evidence holding `held`, a `HeldAt`, as Core checked the movement into the node.
+fn holding(history: &[Value], held: Value) -> Vec<Value> {
+    let mut history = history.to_vec();
+    let at = history
+        .iter()
+        .position(|i| {
+            i["entry"]["what"]["call"] == "evidence" && i["entry"]["what"]["segment"] == "p3-s1"
+        })
+        .expect("the into-segment's evidence");
+    history[at]["entry"]["what"]["movement"] = json!({
+        "network": "ledger-net",
+        "id": "mv-1",
+        "read_by": { "reader": "ledger-reader", "version": "0.1.0" },
+        "held": held,
+    });
+    history
+}
+
+fn held(node: &str, address: &str, owner: &str) -> Value {
+    json!({
+        "node": node,
+        "address": address,
+        "holder": { "kind": "reserve", "owner": owner, "publisher": owner },
+    })
+}
+
+/// What the rebuild makes of `history`, asked `question` and answered `answer`.
+fn rebuilt_from(
+    history: &[Value],
+    question: &Value,
+    answer: &Value,
+) -> Option<rutent_core_orch::hand_on::ReserveStartInLog> {
+    let read = read(history);
+    let effect = hand_on_effect(&read);
+    let mut kept = store(question, answer);
+    reserve_started_in_the_log(&read, &operator(), &mut |d| kept.kept(d), &effect)
+}
+
+/// At a public node whose holding account is the reserve's own, the question carries the account, and the log's `HeldAt`
+/// for the into-segment names the same, held by the reserve that answered at the node asked: the rebuild writes the
+/// account. (On the commit before the fix, it writes none.)
+// verifies: REQ-ORD-40, INV-5
+#[test]
+fn a_rebuild_at_a_public_node_writes_the_account_the_logged_holding_names() {
+    let q = question_at("ledger-in", Some(ADDRESS));
+    let history = holding(&answered(), held("ledger-in", ADDRESS, "us-bank"));
+    let rebuilt = rebuilt_from(&history, &q, &started_for(&q)).expect("rebuilt");
+    assert_eq!(rebuilt.account.as_deref(), Some(ADDRESS));
+}
+
+/// A question that carries an account is rebuilt only where the log's `HeldAt` for the into-segment agrees in every
+/// field: another address, another owner, another node, or none at all, and nothing is rebuilt. (Before the fix the
+/// account was never read, so each was rebuilt.)
+// verifies: REQ-ORD-40, INV-5
+#[test]
+fn a_rebuild_with_an_account_needs_the_logged_holding_to_agree_in_every_field() {
+    let q = question_at("ledger-in", Some(ADDRESS));
+    let answer = started_for(&q);
+    let base = answered();
+    for (why, history) in [
+        (
+            "another address",
+            holding(&base, held("ledger-in", "addr-2", "us-bank")),
+        ),
+        (
+            "another owner",
+            holding(&base, held("ledger-in", ADDRESS, "another-reserve")),
+        ),
+        (
+            "another node",
+            holding(&base, held("elsewhere", ADDRESS, "us-bank")),
+        ),
+        ("no HeldAt", base.clone()),
+    ] {
+        assert!(rebuilt_from(&history, &q, &answer).is_none(), "{why}");
+    }
+}
+
+/// A private node's question carries no account and the log holds no public holding there: still rebuilt, with no
+/// account. (It was before the fix, and stays so.)
+// verifies: REQ-ORD-40
+#[test]
+fn a_rebuild_at_a_private_node_with_no_account_still_rebuilds_with_none() {
+    let q = question_at("ledger-in", None);
+    let rebuilt = rebuilt_from(&answered(), &q, &started_for(&q)).expect("rebuilt");
+    assert_eq!(rebuilt.account, None);
+}
+
+/// A question with no account where the log's `HeldAt` names a public holding at the node asked: no rebuild, since a
+/// public reserve-owned node's start carries its account. (Before the fix it was rebuilt, as a private node's.)
+// verifies: REQ-ORD-40, INV-5
+#[test]
+fn a_rebuild_with_no_account_where_the_log_names_a_public_holding_there_starts_nothing() {
+    let q = question_at("ledger-in", None);
+    let history = holding(&answered(), held("ledger-in", ADDRESS, "us-bank"));
+    assert!(rebuilt_from(&history, &q, &started_for(&q)).is_none());
+}
+
+/// The question names the node the linked order's route starts at, or nothing is rebuilt. (Before the fix a question at
+/// another node, answered by a record of that node, was rebuilt at the route's.)
+// verifies: REQ-ORD-40, INV-5
+#[test]
+fn a_rebuild_whose_question_names_another_node_than_the_route_starts_at_starts_nothing() {
+    let q = question_at("elsewhere", None);
+    assert!(rebuilt_from(&answered(), &q, &started_for(&q)).is_none());
+}
