@@ -105,6 +105,7 @@ mod journal;
 mod mover;
 mod party;
 mod reopen;
+mod reserve_starts;
 mod timing;
 mod view;
 
@@ -154,6 +155,9 @@ pub use mover::{
     ReserveStarts, Reserved, ShowStart, Stated, Withdrawn,
 };
 pub use party::Recorded;
+pub use reserve_starts::{
+    HandOnStartAsk, RefusalClass, ReserveStartError, ReserveStarted, ReserveStarts, ShowStart,
+};
 pub use timing::{
     Change, FLOOR_SECONDS, HISTORY, History, MATERIAL_BPS, WINDOW, material, over_time, p99,
 };

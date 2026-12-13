@@ -9,6 +9,7 @@
 //! - [`proxy`]: the shared credential proxy and its resolvers (`F-014`).
 //! - [`egress`]: the outside part's egress (`F-014`).
 //! - [`holding`]: holding-account modules at public nodes (`F-016`).
+//! - [`reserve`]: what the operator asks of a reserve beyond its movements: the hand-on start question (Shape A).
 //! - [`confine`] and [`keys`]: the provider's jail and the statement keys' resolver, re-exported for the reader host,
 //!   which may name the provider system only through them and [`egress`] (`T-015-04`).
 //!
@@ -23,3 +24,4 @@ pub mod module;
 pub mod pki;
 pub mod profile;
 pub mod proxy;
+pub mod reserve;

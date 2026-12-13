@@ -91,7 +91,7 @@ const BOOK: &str = "sim.book";
 const SETTLE: &str = "sim.settle";
 const CHAIN: &str = "sim.chain";
 const CREDENTIAL: &str = "api-key";
-const KINDS: [&str; 11] = [
+const KINDS: [&str; 12] = [
     "withdrawal",
     "deposit",
     "transfer",
@@ -103,6 +103,7 @@ const KINDS: [&str; 11] = [
     "status_query",
     "hold",
     "inner_segments_query",
+    "hand_on_start",
 ];
 
 fn b64url(bytes: &[u8]) -> String {

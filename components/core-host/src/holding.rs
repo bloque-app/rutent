@@ -8,13 +8,19 @@ use std::collections::BTreeMap;
 
 use rutent_contracts::core_internal::Entry;
 use rutent_contracts::module_interface::PlatformRefusal;
+use rutent_contracts::provider_role::{HandOnStart, Operation, StartRefusal};
 use rutent_contracts::router_api::PolicyBounds;
 use rutent_contracts::state_machine::SegmentPlan;
 use rutent_core_orch::segments::{Landed, Landings};
 use rutent_core_orch::snapshot::Clock;
-use rutent_core_orch::stuck::{LogRead, OperatorSigns, Show, Wallets, Withdrawals};
+use rutent_core_orch::stuck::{
+    HandOnStartAsk, LogRead, OperatorSigns, RefusalClass, ReserveStartError, ReserveStarted,
+    ReserveStarts, Show, ShowStart, Wallets, Withdrawals,
+};
+use rutent_prov::catalogue::Catalogue;
 use rutent_prov::holding::wallet::{HandedOnStart, Holdings, Operator, StartError, WalletError};
 use rutent_prov::module::platform::{Platform, World};
+use rutent_prov::reserve::start::{Asked, ask as ask_reserve};
 
 use crate::platform::Running;
 use crate::stores::CoreLog;
@@ -184,5 +190,101 @@ fn answered(result: Result<(), WalletError>) -> Landed {
             PlatformRefusal::Unavailable | PlatformRefusal::StatementKeyUnavailable,
         )) => Landed::NotNow,
         Err(_) => Landed::Unconfirmed,
+    }
+}
+
+/// The reserves the operator asks to start a hand-on, over the platform (`REQ-ORD-16`, design note 8.4.4): the operator's
+/// statement signed with the operator's key and shown to the mover before the reserve is handed it, and the reserve's
+/// answer held to the question by the contract's check, with its record verified under the key its advertisement lists
+/// for statements, in force when the question is asked.
+pub struct HeldReserves<'a, 'b> {
+    /// The platform, shared with the mover's other calls.
+    pub running: &'a RefCell<Running<'b>>,
+    /// The operator's key, its own copy.
+    pub key: crate::keys::Operator,
+    /// The bounds the statement is made in.
+    pub bounds: &'a PolicyBounds,
+    /// The operator's maker.
+    pub maker: rutent_contracts::router_api::Id,
+    /// Core's clock.
+    pub clock: &'a dyn Clock,
+    /// The catalogue, whose advertisements say which key a reserve's statements are signed with.
+    pub catalogue: &'a Catalogue,
+}
+
+impl ReserveStarts for HeldReserves<'_, '_> {
+    fn handles(&self, provider: &str) -> bool {
+        rutent_prov::reserve::start::handles(self.running.borrow().platform, provider)
+    }
+
+    fn ask(
+        &mut self,
+        ask: &HandOnStartAsk,
+        shown: &mut ShowStart<'_>,
+    ) -> Result<ReserveStarted, ReserveStartError> {
+        let now = self.clock.now();
+        let Some(made_at) = now.timestamp() else {
+            return Err(ReserveStartError::NothingPassedOut(
+                PlatformRefusal::Unavailable,
+            ));
+        };
+        let question = OperatorSigns::new(&mut self.key, self.bounds, self.maker.clone(), made_at)
+            .statement(Operation::HandOnStart(HandOnStart {
+                transaction: ask.transaction.as_str().to_owned(),
+                provider: ask.provider.as_str().to_owned(),
+                node: ask.node.as_str().to_owned(),
+                asset: ask.asset.clone(),
+                amount: ask.amount.amount().as_str().to_owned(),
+                from_order: ask.from_order.as_str().to_owned(),
+                into: ask.into.as_str().to_owned(),
+                to_order: ask.to_order.as_str().to_owned(),
+                first_segment: ask.first_segment.clone(),
+                account: ask.account.clone(),
+            }));
+        // The reserve is handed nothing the caller wasn't shown first: a question its records didn't attribute, or the
+        // log refused, goes nowhere.
+        let bytes = serde_json::to_vec(&question).map_err(|_| ReserveStartError::NotShown)?;
+        if !shown(&ask.transaction, &bytes) {
+            return Err(ReserveStartError::NotShown);
+        }
+        let at = now.floor();
+        let verifies = |received: &[u8]| self.catalogue.verify_statement(received, at).is_ok();
+        let mut running = self.running.borrow_mut();
+        match ask_reserve(&mut *running.platform, &question, &verifies) {
+            Asked::Started(started) => Ok(ReserveStarted {
+                reserve: started.reserve,
+                node: started.node,
+                asset: started.asset,
+                amount: started.amount,
+                from_order: started.from_order,
+                into: started.into,
+                to_order: started.to_order,
+                reference: started.reference,
+                transaction: started.transaction,
+                answer: started.answer,
+            }),
+            Asked::Refused { class, answer } => Err(ReserveStartError::Refused {
+                class: refusal_class(&class),
+                answer,
+            }),
+            Asked::Unknown { answer } if answer.is_empty() => Err(ReserveStartError::NoAnswer),
+            Asked::Unknown { answer } => Err(ReserveStartError::Mismatch { answer }),
+            Asked::Platform(why) => Err(ReserveStartError::NothingPassedOut(why)),
+        }
+    }
+}
+
+/// A reserve's refusal as the mover knows it. The four classes of this question are each its own. The classes every
+/// refusal has say it is not now, since the question moves nothing and no start rests on a refusal: all are `Failed`,
+/// and none is asked again but through a new decision.
+fn refusal_class(refusal: &StartRefusal) -> RefusalClass {
+    match refusal {
+        StartRefusal::NotHeld(_) => RefusalClass::NotHeld,
+        StartRefusal::AnotherAmount(_) => RefusalClass::AnotherAmount,
+        StartRefusal::AlreadyStarted(_) => RefusalClass::AlreadyStarted,
+        StartRefusal::NotNow(_)
+        | StartRefusal::LiftsAtKnownTime(_)
+        | StartRefusal::WaitsOnPerson(_)
+        | StartRefusal::Final(_) => RefusalClass::NotNow,
     }
 }

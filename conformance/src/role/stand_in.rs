@@ -15,17 +15,17 @@ use rutent_contracts::provider_role::{
     BoundedAvailability, BoundedSlippage, Confirmed, ConversionOutcome, ConversionQuote,
     ConversionResult, ConversionSettlement, Declarations, Denomination, DepositDestination,
     EndUnits, Evidence, EvidenceGrade, EvidencePiece, ExchangeOffer, ExchangeTuple, Failure, Fee,
-    HoldOutcome, HoldResult, HoldingBalanceOutcome, HoldingBalanceResult, InnerSegmentsOutcome,
-    InnerSegmentsQueryResult, Inputs, JUDGEMENT_SHAPE, Judged, Judgement, JudgementAnswer,
-    JudgementOutcome, JudgementResult, KeyPurpose, LiftsAt, MovementSettlement, NoDetail, NodeRef,
-    Offers, Operation, OuterNode, PublicKey, PublicTransaction, RESULT_SHAPE,
-    REVERSAL_CONFIRMATION_SHAPE, RampOffer, RampTuple, Refusal, Refused, Reporting,
-    ReserveDeclaration, ReserveDryRunAnswer, ReserveMovementOutcome, ReserveMovementResult,
-    ReserveOffer, ReserveTuple, ResultBody, Reversal, ReversalConfirmation,
+    HandOnStartOutcome, HandOnStartRefused, HandOnStartResult, HoldOutcome, HoldResult,
+    HoldingBalanceOutcome, HoldingBalanceResult, InnerSegmentsOutcome, InnerSegmentsQueryResult,
+    Inputs, JUDGEMENT_SHAPE, Judged, Judgement, JudgementAnswer, JudgementOutcome, JudgementResult,
+    KeyPurpose, LiftsAt, MovementSettlement, NoDetail, NodeRef, Offers, Operation, OuterNode,
+    PublicKey, PublicTransaction, RESULT_SHAPE, REVERSAL_CONFIRMATION_SHAPE, RampOffer, RampTuple,
+    Refusal, Refused, Reporting, ReserveDeclaration, ReserveDryRunAnswer, ReserveMovementOutcome,
+    ReserveMovementResult, ReserveOffer, ReserveTuple, ResultBody, Reversal, ReversalConfirmation,
     ReversalConfirmationOutcome, ReversalConfirmationResult, ReversalOutcome, ReversalResult,
-    ReversalSettlement, SafeInteger, Signature, SignatureScheme, SigningKey, Slippage, Statement,
-    StatusOutcome, StatusQueryResult, Terms, Tracking, TransferOutcome, TransferQuote,
-    TransferResult, Unbounded, Unknown, VerifierOffer, VoidedBy,
+    ReversalSettlement, SafeInteger, Signature, SignatureScheme, SigningKey, Slippage,
+    StartRefusal, Statement, StatusOutcome, StatusQueryResult, Terms, Tracking, TransferOutcome,
+    TransferQuote, TransferResult, Unbounded, Unknown, VerifierOffer, VoidedBy,
 };
 
 use super::{
@@ -404,6 +404,10 @@ pub struct Shape {
     /// For a reserve that holds quotes: holds each for at most this many seconds from when it was asked, less than
     /// the validity asked where that is later (`T-020-57`): a hold the signer signs, valid no later than asked.
     pub holds_for: Option<u64>,
+    /// A reserve that starts a linked order's route from the value it holds for a stuck order, when the operator asks it
+    /// to (provider-role 5.0.0, Shape A): its simulated provider answers `hand_on_start` with its own record. Any other
+    /// reserve refuses the question as `not_held`.
+    pub starts: bool,
     /// A reserve that declares no status query beside its safe repeat (`REQ-CAT-10`, `T-020-63`): where its outcome is
     /// left unknown, the only way to ask where it stands is to carry its operation out again.
     pub untracked: bool,
@@ -481,6 +485,17 @@ fn refuse_outside_role(operation: &Operation, refused: Refused) -> ResultBody {
                 outcome: InnerSegmentsOutcome::Refused(refused),
             })
         }
+        // A reserve that holds no value for the stuck order says so: no start rests on a refusal (Shape A).
+        Operation::HandOnStart(q) => ResultBody::HandOnStart(HandOnStartResult {
+            transaction: q.transaction.clone(),
+            outcome: HandOnStartOutcome::Refused(HandOnStartRefused {
+                refusal: match refused.refusal {
+                    Refusal::LiftsAtKnownTime(lifts) => StartRefusal::LiftsAtKnownTime(lifts),
+                    Refusal::WaitsOnPerson(none) => StartRefusal::WaitsOnPerson(none),
+                    Refusal::Final(none) => StartRefusal::Final(none),
+                },
+            }),
+        }),
     }
 }
 
@@ -2399,5 +2414,6 @@ fn transaction_of(body: &ResultBody) -> Option<String> {
         ResultBody::StatusQuery(r) => Some(r.transaction.clone()),
         ResultBody::Hold(r) => Some(r.transaction.clone()),
         ResultBody::InnerSegmentsQuery(r) => Some(r.transaction.clone()),
+        ResultBody::HandOnStart(r) => Some(r.transaction.clone()),
     }
 }

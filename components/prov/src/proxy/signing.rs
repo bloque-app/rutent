@@ -25,7 +25,8 @@ use ed25519_dalek::{Signer, SigningKey};
 use rutent_contracts::module_interface::SecretValue;
 use rutent_contracts::provider_role::{
     Deployment, HOLD_SHAPE, INNER_SEGMENTS_SHAPE, JUDGEMENT_SHAPE, Operation, PublicKey,
-    RESULT_SHAPE, REVERSAL_CONFIRMATION_SHAPE, ResultBody, Statement, TERMS_SHAPE, signing_input,
+    RESERVE_RECORD_SHAPE, RESULT_SHAPE, REVERSAL_CONFIRMATION_SHAPE, ResultBody, Statement,
+    TERMS_SHAPE, signing_input,
 };
 use rutent_contracts::router_api::Timestamp;
 use serde_json::Value;
@@ -107,6 +108,12 @@ pub fn sign_result(
     if let (Operation::InnerSegmentsQuery(question), ResultBody::InnerSegmentsQuery(answer)) =
         (answering.operation, &statement.statement)
         && (question.transaction != answer.transaction || question.node != answer.node)
+    {
+        return Err(SigningError::AnswerOfAnotherQuestion);
+    }
+    if let (Operation::HandOnStart(question), ResultBody::HandOnStart(answer)) =
+        (answering.operation, &statement.statement)
+        && question.transaction != answer.transaction
     {
         return Err(SigningError::AnswerOfAnotherQuestion);
     }
@@ -197,6 +204,9 @@ impl<'a> Asked<'a> {
             // A provider's record of a private node, in answer to the question of that node's record alone
             // (provider-role 4.0.0, `T-020-58`).
             INNER_SEGMENTS_SHAPE => return self.asks_an_inner_segments_record(body),
+            // A reserve's record of a hand-on's start, in answer to the hand-on start request it repeats alone
+            // (provider-role 5.0.0, Shape A).
+            RESERVE_RECORD_SHAPE => return self.asks_a_start_record(body),
             _ => return Err(SigningError::NestedOfAnotherShape),
         };
         // In answer to a status question, a statement the provider's own result nests is judged against the operation
@@ -292,6 +302,43 @@ impl<'a> Asked<'a> {
         }
     }
 
+    /// Whether `body`, a record the reserve nested, is its record of the start the operation, a hand-on start request,
+    /// asks for: made for the reserve asked, and repeating each field of the request exactly, the account included,
+    /// whether the request names one or none, with a reference of its own. Never in answer to anything else, a status
+    /// question and a dry run included, so the platform signs no record of a start a request didn't ask for: the
+    /// reserve's own word that it holds value for one order and starts a route for another, which could be lifted out
+    /// and presented as that (`REQ-ORD-16`, `REQ-ORD-40`).
+    fn asks_a_start_record(&self, body: &Value) -> Result<(), SigningError> {
+        let operation = &self.operation;
+        let same = |field: &str| operation.get(field) == body.get(field);
+        let asked = self.about.is_none()
+            && operation.get("kind").and_then(Value::as_str) == Some("hand_on_start")
+            && operation.get("provider").and_then(Value::as_str) == Some(self.provider)
+            && operation.get("dry_run").is_none()
+            && [
+                "transaction",
+                "provider",
+                "node",
+                "asset",
+                "amount",
+                "from_order",
+                "into",
+                "to_order",
+                "account",
+            ]
+            .iter()
+            .all(|field| same(field))
+            && body
+                .get("reference")
+                .and_then(Value::as_str)
+                .is_some_and(|reference| !reference.is_empty());
+        if asked {
+            Ok(())
+        } else {
+            Err(SigningError::NestedNotAsked)
+        }
+    }
+
     /// Whether `body`, a record the provider nested, is its record of the private node the operation, a question of a
     /// node's record, asks about, the provider asked being the one that answers. Never in answer to anything else, a
     /// status question and a dry run included, so the platform signs no record a question didn't ask for, which could be
@@ -349,6 +396,7 @@ impl<'a> Asked<'a> {
             && kind != Some("status_query")
             && kind != Some("hold")
             && kind != Some("inner_segments_query")
+            && kind != Some("hand_on_start")
             && about
                 .get("kind")
                 .and_then(Value::as_str)

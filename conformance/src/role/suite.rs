@@ -6,14 +6,14 @@ use rutent_contracts::provider_role::{
     ARRIVAL_QUESTION_SHAPE, Advertisement, AnswerMismatch, ArrivalAnswer, ArrivalNotice,
     ArrivalOutcome, ArrivalQuestion, BalanceOutcome, BalanceRefusal, BalanceRefused,
     BalanceVerification, Category, Conversion, ConversionOutcome, Credits, Denomination, Deposit,
-    Direction, EvidenceGrade, EvidencePiece, Fee, HoldOutcome, HoldingBalanceOutcome,
-    InnerSegmentsOutcome, Inputs, JudgementOutcome, JudgementRequest, JudgementResult, KeyPurpose,
-    NodeRef, OPERATION_SHAPE, Operation, OuterNode, PublicKey, PublicTransaction, Refusal,
-    ReserveMovementOutcome, ResultBody, Reversal, ReversalConfirmationOutcome,
-    ReversalConfirmationRequest, ReversalConfirmationResult, ReversalOutcome, Signature,
-    SignatureScheme, Slippage, Statement, StatementShape, StatusOutcome, Terms, Tracking, Transfer,
-    TransferOutcome, Withdrawal, check_amounts, check_answer, check_one_credit, member,
-    signing_input, validate_statement,
+    Direction, EvidenceGrade, EvidencePiece, Fee, HandOnStartOutcome, HoldOutcome,
+    HoldingBalanceOutcome, InnerSegmentsOutcome, Inputs, JudgementOutcome, JudgementRequest,
+    JudgementResult, KeyPurpose, NodeRef, OPERATION_SHAPE, Operation, OuterNode, PublicKey,
+    PublicTransaction, Refusal, ReserveMovementOutcome, ResultBody, Reversal,
+    ReversalConfirmationOutcome, ReversalConfirmationRequest, ReversalConfirmationResult,
+    ReversalOutcome, Signature, SignatureScheme, Slippage, StartRefusal, Statement, StatementShape,
+    StatusOutcome, Terms, Tracking, Transfer, TransferOutcome, Withdrawal, check_amounts,
+    check_answer, check_one_credit, member, signing_input, validate_statement,
 };
 
 /// An operation, the result that answers it, and the terms of the tuple it runs through.
@@ -87,6 +87,8 @@ enum Kind {
     Hold,
     /// The question of a private node's record (provider-role 4.0.0, `T-020-58`), which no stand-in role is asked yet.
     InnerSegmentsQuery,
+    /// A hand-on start request (provider-role 5.0.0, Shape A), which no stand-in role is asked yet.
+    HandOnStart,
 }
 
 /// A refusal's class, whichever kind of refusal it is (`REQ-CAT-18`).
@@ -103,6 +105,22 @@ impl From<&Refusal> for RefusalClass {
             Refusal::LiftsAtKnownTime(_) => Self::LiftsAtKnownTime,
             Refusal::WaitsOnPerson(_) => Self::WaitsOnPerson,
             Refusal::Final(_) => Self::Final,
+        }
+    }
+}
+
+impl From<&StartRefusal> for RefusalClass {
+    /// A hand-on start's four classes of its own are each a refusal that asks again only through a new decision, so the
+    /// suite reads them as final.
+    fn from(refusal: &StartRefusal) -> Self {
+        match refusal {
+            StartRefusal::LiftsAtKnownTime(_) => Self::LiftsAtKnownTime,
+            StartRefusal::WaitsOnPerson(_) => Self::WaitsOnPerson,
+            StartRefusal::Final(_)
+            | StartRefusal::NotHeld(_)
+            | StartRefusal::AnotherAmount(_)
+            | StartRefusal::AlreadyStarted(_)
+            | StartRefusal::NotNow(_) => Self::Final,
         }
     }
 }
@@ -196,6 +214,7 @@ fn kind_of(operation: &Operation) -> (Kind, Option<&str>) {
         Operation::StatusQuery(o) => (Kind::StatusQuery, Some(&o.transaction)),
         Operation::Hold(o) => (Kind::Hold, Some(&o.transaction)),
         Operation::InnerSegmentsQuery(o) => (Kind::InnerSegmentsQuery, Some(&o.transaction)),
+        Operation::HandOnStart(o) => (Kind::HandOnStart, Some(&o.transaction)),
     }
 }
 
@@ -312,6 +331,14 @@ fn view_of(body: &ResultBody) -> View {
                 InnerSegmentsOutcome::Answered(_) | InnerSegmentsOutcome::NotKnown(_) => {
                     Status::Answered
                 }
+            },
+        ),
+        ResultBody::HandOnStart(r) => (
+            Kind::HandOnStart,
+            Some(&r.transaction),
+            match &r.outcome {
+                HandOnStartOutcome::Refused(r) => Status::Refused((&r.refusal).into()),
+                HandOnStartOutcome::Started(_) => Status::Answered,
             },
         ),
         ResultBody::Hold(r) => (
