@@ -1,6 +1,23 @@
 # core-internal changelog
 
 ## 4.0.0
+- Within 4.0.0, before it is released (Shape A, lane A2: the reserve's own start of a route handed on, `REQ-ORD-40`,
+  `REQ-ORD-43`, `INV-5`): `What::ReserveStart` (`call: reserve_start`), the start proof of a linked order whose first
+  segment is the resting reserve's own tuple, with no withdrawal. It carries the linked `order`, `handed_on_from`, the
+  `part`, the `reserve`, the `node`, and three receipts: `into` (Core's log basis, the taken `segment_settled` input
+  that brought the value to the node), `effect` (the `resolve_stuck` hand-on, whose result is done) and `record` (the
+  reserve's own verified stated result), with the `publisher` whose word the record is and, at a public node whose
+  holding account is the reserve's own, the registered `account`. It is a core-written observed entry. Six new rows:
+  `reserve-start-rests-on-its-record`, `reserve-start-follows-its-done-hand-on`,
+  `reserve-start-rests-on-its-settled-into-segment`, `reserve-start-starts-a-handed-on-route`,
+  `one-reserve-start-per-record` and `one-start-per-resting-value`; three rows widened:
+  `one-start-per-linked-order` (a holding record and a reserve start of one order are two starts, in either order),
+  `handed-on-route-starts-on-its-holding-record` (a route handed on may start on a reserve start, and then its first
+  move is the reserve's own) and `hand-on-taken-back-rests-on-the-linked-orders-refusal` (a new field, `unstarted`).
+  `holder_of_the_order`, the reading of a handed-on order's parties and its reversal holder learn the kind. The
+  relation count is 132. Fixtures: valid `verified-entry-of-a-reserve-start` and `…-at-a-reserve-owned-public-node`;
+  invalid `…-without-its-into`, `…-part` and `…-publisher`; admission cases `world--reserve_start` and one refused
+  case per field of each row. Ignorable: no. (DEC-4, DEC-20, REQ-ORD-40)
 - Breaking, forced by module-interface 7.0.0 (`T-031-11`; the contract guard's major rule): its schemas reference module-interface's URNs and its Rust module uses `crate::module_interface`, so its shapes changed with module-interface's major (the declaration's required
   `response_cap_bytes`, `sensitive_response_headers` and `state`, the outbound call record's `response` and
   `state_writes`, the refusal reason `response_too_large`). No shape, type or rule of its own changed. `VERSION` is

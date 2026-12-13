@@ -141,6 +141,7 @@
             "confirm_outcome",
             "reversal_carrier",
             "holding_withdrawal",
+            "reserve_start",
             "input_not_taken",
             "decline_outcome",
             "notice_summary",
@@ -723,6 +724,21 @@
           },
           "then": {
             "$ref": "#/$defs/what_holding_withdrawal"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "call"
+            ],
+            "properties": {
+              "call": {
+                "const": "reserve_start"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/what_reserve_start"
           }
         },
         {
@@ -2541,6 +2557,69 @@
         "publisher": {
           "description": "At a private node, the node's publisher whose word the record is, labelled as such (REQ-ORD-40): the party the record's maker states for. Absent where it isn't a publisher's word.",
           "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "what_reserve_start": {
+      "description": "The reserve's own record of the start of a route handed on, where the value rests in that reserve's books (REQ-ORD-40, REQ-ORD-43, INV-5): the start proof of a linked order whose first segment is the reserve's own tuple, with no withdrawal. Core writes it only where its own log places the value at the node with that reserve and the reserve's own signed record says it holds that value for the linked order. The linked order's first move rests on it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call",
+        "order",
+        "handed_on_from",
+        "part",
+        "reserve",
+        "node",
+        "into",
+        "effect",
+        "record",
+        "publisher"
+      ],
+      "properties": {
+        "call": {
+          "const": "reserve_start"
+        },
+        "order": {
+          "description": "The linked order whose route it starts.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "handed_on_from": {
+          "description": "The stuck order whose value is handed on.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "part": {
+          "description": "The part of the stuck order handed on.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "reserve": {
+          "description": "The reserve holding the value: the effect's hand-on by, and the linked order's first segment's provider.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "node": {
+          "description": "The inner node the value rests at, where the linked order's route starts.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "into": {
+          "description": "Core's log basis: the receipt of the taken segment_settled input of the stuck order's segment that brought the value to the node (reserve-start-rests-on-its-settled-into-segment).",
+          "$ref": "urn:rutent:core-internal:receipt"
+        },
+        "effect": {
+          "description": "The receipt of the resolve_stuck effect, a hand-on by the reserve to the linked order, whose result is done (reserve-start-follows-its-done-hand-on).",
+          "$ref": "urn:rutent:core-internal:receipt"
+        },
+        "record": {
+          "description": "The receipt of the reserve's own record: its verified stated result, the signed answer to the operator's question (reserve-start-rests-on-its-record).",
+          "$ref": "urn:rutent:core-internal:receipt"
+        },
+        "publisher": {
+          "description": "Whose word the record is, labelled as such (REQ-ORD-40): the node's publisher at a private node; at a public node whose holding account is the reserve's own, the publisher of the reserve.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "account": {
+          "description": "At a public node whose holding account is the reserve's own, that account's address. Absent at a private node.",
+          "type": "string",
+          "minLength": 1
         }
       }
     },

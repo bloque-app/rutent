@@ -3530,6 +3530,42 @@ pub enum What {
         )]
         publisher: Option<Id>,
     },
+    /// The reserve's own record of the start of a route handed on, where the value rests in that reserve's books
+    /// (`REQ-ORD-40`, `REQ-ORD-43`, `INV-5`): the start proof of a linked order whose first segment is the reserve's
+    /// own tuple, with no withdrawal. Core writes it only when both halves hold: its own log places the value at the
+    /// node with that reserve (`into`), and the reserve's own signed record says it holds that value for the linked
+    /// order (`record`). The linked order's first move rests on it
+    /// (`handed-on-route-starts-on-its-holding-record`).
+    ReserveStart {
+        /// The linked order whose route it starts.
+        order: Id,
+        /// The stuck order whose value is handed on.
+        handed_on_from: Id,
+        /// The part of that order handed on.
+        part: Id,
+        /// The reserve holding the value: the effect's hand-on `by`, and the linked order's first segment's provider.
+        reserve: Id,
+        /// The inner node the value rests at, where the linked order's route starts.
+        node: Id,
+        /// Core's log basis: the taken `segment_settled` input of the stuck order's segment that brought the value to
+        /// the node.
+        into: Receipt,
+        /// The `resolve_stuck` effect (a hand-on by the reserve to the linked order) whose result is done.
+        effect: Receipt,
+        /// The reserve's own record: its verified stated result, the signed answer to the operator's question.
+        record: Receipt,
+        /// Whose word the record is, labelled as such (`REQ-ORD-40`): the node's publisher at a private node; at a
+        /// public node whose holding account is the reserve's own, the publisher of the reserve.
+        publisher: Id,
+        /// At a public node whose holding account is the reserve's own, that account's address. Absent at a private
+        /// node.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        account: Option<String>,
+    },
     /// An input recorded, but not taken: the state machine or the host refused it, so it moves no order, and the
     /// log keeps its trace (`REQ-AUD-1`) beside the inputs it took, which `standing` reads alone.
     InputNotTaken {
