@@ -560,3 +560,37 @@ pub fn on_platform_handing<'a, T>(
         .handing_on(hand);
     with(&mut parts, &mut delivering)
 }
+
+/// [`on_platform`], the mover also given the reserve arm's ports (Shape A, `REQ-ORD-40`) and, with them, nothing of
+/// the wallet's: a hand-on is the reserve arm's or it is refused.
+pub fn on_platform_reserving<'a, T>(
+    core: &'a mut Core,
+    catalogue: &'a rutent_prov::catalogue::Catalogue,
+    modules: &'a mut (dyn rutent_core_orch::segments::Modules + 'a),
+    mover: &'a mut Mover,
+    reserve: rutent_core_orch::stuck::ReserveHanding<'a>,
+    no_proxy: &'a mut rutent_core_orch::segments::NoProxy,
+    with: impl FnOnce(&mut Parts<'_>, &mut Delivering<'_>) -> T,
+) -> T {
+    let mut general = General(Rc::clone(&core.log));
+    let mut parts = Parts {
+        clock: &*core.clock,
+        log: &mut general,
+        fresh: &mut core.ids,
+        issued: &core.issued,
+        segments: &mut core.segments,
+        exposures: &mut core.exposures,
+    };
+    let mut delivering = mover
+        .on(Ports {
+            modules,
+            uses: no_proxy,
+            evidence: &mut core.store,
+            catalogue,
+            operator_key: &mut core.key,
+            bounds: &core.record.bounds,
+            operator: &core.operator,
+        })
+        .reserving(reserve);
+    with(&mut parts, &mut delivering)
+}

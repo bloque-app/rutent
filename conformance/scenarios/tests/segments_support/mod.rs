@@ -238,6 +238,8 @@ pub enum On {
     Start,
     /// A provider's reliance on a judgement (`T-020-23`).
     Reliance,
+    /// The result of any effect.
+    EffectResult,
 }
 
 impl On {
@@ -247,6 +249,7 @@ impl On {
             (On::EffectOf(segment), Entry::Verified(v)) => matches!(&v.what,
                 What::Effect { action: rutent_contracts::core_internal::Action::MoveValue { segment: s, .. }, .. }
                     if s.as_str() == segment),
+            (On::EffectResult, Entry::Verified(v)) => matches!(v.what, What::Result { .. }),
             (On::HandOver, Entry::Verified(v)) => matches!(v.what, What::HandOver { .. }),
             (On::Record, Entry::Verified(v)) => matches!(
                 v.what,

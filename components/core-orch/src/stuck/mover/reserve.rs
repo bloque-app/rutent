@@ -1735,6 +1735,36 @@ mod tests {
         assert_eq!(fake.asked, 1, "never asked again");
     }
 
+    /// A question handed over whose answer was lost, or never came, is unknown for good: the reserve may hold the
+    /// start, so it is kept unknown and never asked again, whatever it would answer a second time.
+    // verifies: INV-2, INV-8
+    #[test]
+    fn a_question_handed_over_whose_answer_is_lost_is_unknown_and_never_asked_again() {
+        for lost in [
+            ReserveStartError::NoAnswer,
+            ReserveStartError::Mismatch {
+                answer: b"not the answer".to_vec(),
+            },
+            ReserveStartError::NothingPassedOut(PlatformRefusal::DuplicateTransaction),
+        ] {
+            let mut fake = Fake {
+                asked: 0,
+                shows: true,
+                answer: Some(Err(lost.clone())),
+            };
+            let mut flight = flight();
+            let unavailable = std::cell::Cell::new(false);
+            let mut recorded = |_: &Id, _: &[u8]| true;
+            ask_once(&mut flight, &mut fake, &mut recorded, &unavailable).expect("asked");
+            assert!(flight.asked, "{lost:?}");
+            assert_eq!(flight.verdict, Some(Resolved::Unknown), "{lost:?}");
+            fake.answer = Some(Ok(started()));
+            ask_once(&mut flight, &mut fake, &mut recorded, &unavailable).expect("kept");
+            assert_eq!(fake.asked, 1, "never asked again: {lost:?}");
+            assert_eq!(flight.verdict, Some(Resolved::Unknown));
+        }
+    }
+
     /// A question the log doesn't record attributed is never shown to the reserve: it isn't handed anything, and the
     /// move fails.
     // verifies: REQ-MDL-8
