@@ -60,6 +60,7 @@ mod reserve;
 pub use reserve::{
     Facts, Guard, HandOnStartAsk, Held, Holder, Kind, LiveEntry, RefusalClass, ReserveHanding,
     ReserveReads, ReserveStartError, ReserveStarted, ReserveStarts, Reserved, ShowStart,
+    owns_private, private_to,
 };
 
 use super::handing::{AcceptedRoute, HandingOn};

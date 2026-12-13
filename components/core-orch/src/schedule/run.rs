@@ -1153,6 +1153,30 @@ impl Jobs<'_> {
             &mut |c| self.ports_mut().kept(c),
             effect,
         )?;
+        // The checks the catalogue makes: a public node's start rests on a holder whose publisher is the reserve's; a
+        // private node's, on a node the reserve's own publisher declares for it. Nothing else is rebuilt.
+        let catalogue = self.ports().catalogue();
+        let consistent = match (&rebuilt.account, &rebuilt.held) {
+            (
+                Some(_),
+                Some(rutent_contracts::core_internal::HeldAt {
+                    holder: rutent_contracts::core_internal::Holder::Reserve { publisher, .. },
+                    ..
+                }),
+            ) => {
+                catalogue
+                    .publishers()
+                    .publisher_of_provider(rebuilt.reserve.as_str())
+                    == Some(publisher.as_str())
+            }
+            (Some(_), _) => false,
+            (None, _) => {
+                crate::stuck::private_to(catalogue, rebuilt.reserve.as_str(), rebuilt.node.as_str())
+            }
+        };
+        if !consistent {
+            return None;
+        }
         let route = crate::hand_on::accepted_in_the_log(
             history,
             &mut |c| self.ports_mut().kept(c),
@@ -1166,7 +1190,7 @@ impl Jobs<'_> {
             into: rebuilt.into,
             record: rebuilt.record,
             publisher: rebuilt.publisher,
-            account: None,
+            account: rebuilt.account,
         })
     }
 
