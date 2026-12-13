@@ -2227,3 +2227,37 @@ mod held_by_tests {
         assert!(held_by(&resting, "ledger", "EUR").is_empty());
     }
 }
+
+#[cfg(test)]
+mod reserve_reading_tests {
+    use super::*;
+
+    fn held(amounts: &[&str]) -> Vec<(String, String)> {
+        amounts
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (format!("ord-{i}"), (*a).to_owned()))
+            .collect()
+    }
+
+    /// A reserve's own books hold others' value too, so its balance has to cover what Core's segments rest there, and
+    /// more is no difference (`REQ-AUD-15` amended, F-020 Shape A).
+    // verifies: REQ-AUD-15
+    #[test]
+    fn a_reserve_owned_reading_is_taken_as_met_where_the_balance_covers_what_core_rests() {
+        // More than is rested, and exactly it: met, compared as what Core rests.
+        assert_eq!(
+            covered("900", &held(&["300", "400"])).as_deref(),
+            Some("700")
+        );
+        assert_eq!(
+            covered("700", &held(&["300", "400"])).as_deref(),
+            Some("700")
+        );
+        // Nothing rested: any balance covers.
+        assert_eq!(covered("5", &held(&[])).as_deref(), Some("0"));
+        // Short, or not an amount: not covered, so the true balance is compared and raised.
+        assert_eq!(covered("699", &held(&["300", "400"])), None);
+        assert_eq!(covered("lots", &held(&["300"])), None);
+    }
+}
