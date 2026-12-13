@@ -520,6 +520,10 @@ pub struct NetworkListing {
 /// The rule a listing's spellings are held to ([`NetworkListing::check_spellings`]).
 pub const SPELLING_RULE: &str = "a listed network spells each asset as its reader takes it: an EVM network's as a lower-case 0x token address of 40 hexadecimal characters, a Substrate network's as its asset number in decimal";
 
+/// The rule that no two route assets a listing spells share one spelling: a token on chain is one asset, so a movement
+/// of it is never read as another's (the clean review of #639, finding 3).
+pub const DISTINCT_SPELLING_RULE: &str = "a listed network spells no two assets alike";
+
 /// Whether `spelling` is an EVM token's contract address as Core asks an EVM reader about it: `0x` and 40 lower-case
 /// hexadecimal characters.
 pub fn is_evm_token_address(spelling: &str) -> bool {
@@ -540,20 +544,29 @@ pub fn is_substrate_asset_number(spelling: &str) -> bool {
 impl NetworkListing {
     /// Holds each spelling the listing names to what the network's reader can take, by the network's kind as its
     /// identity says it: a chain id's reader is an EVM reader, which takes a token's lower-case `0x` address; a genesis
-    /// hash's is a Substrate reader, which takes a local asset's number in decimal ([`SPELLING_RULE`]).
+    /// hash's is a Substrate reader, which takes a local asset's number in decimal ([`SPELLING_RULE`]). No two route
+    /// assets share one spelling ([`DISTINCT_SPELLING_RULE`]).
     pub fn check_spellings(&self) -> Result<(), Violation> {
         let takes: fn(&str) -> bool = match self.identity {
             crate::reader::NetworkIdentity::ChainId { .. } => is_evm_token_address,
             crate::reader::NetworkIdentity::GenesisHash { .. } => is_substrate_asset_number,
         };
-        if self
+        if !self
             .assets
             .values()
             .all(|spelling| takes(spelling.as_str()))
         {
+            return Err(Violation(SPELLING_RULE));
+        }
+        let mut seen = alloc::collections::BTreeSet::new();
+        if self
+            .assets
+            .values()
+            .all(|spelling| seen.insert(spelling.as_str()))
+        {
             Ok(())
         } else {
-            Err(Violation(SPELLING_RULE))
+            Err(Violation(DISTINCT_SPELLING_RULE))
         }
     }
 

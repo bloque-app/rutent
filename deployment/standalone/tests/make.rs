@@ -512,8 +512,8 @@ fn prepare_that_cannot_write_the_configuration_puts_the_seeds_back() {
 }
 
 /// A run made with a network list configures exactly the readers its networks name and writes exactly its listings, one for
-/// each network (`T-030-11`, `REQ-CAT-22`); a network whose reader the run has no program for refuses the make; a run made
-/// with no list writes none.
+/// each network (`T-030-11`, `REQ-CAT-22`), with the spellings of the route assets its list names (`T-031-09`); a network
+/// whose reader the run has no program for refuses the make; a run made with no list writes none.
 // verifies: REQ-CAT-22, DEC-28
 #[test]
 fn make_with_a_network_list_configures_and_lists_exactly_its_networks() {
@@ -524,7 +524,8 @@ fn make_with_a_network_list_configures_and_lists_exactly_its_networks() {
         &list,
         r#"{"deployment":"test","networks":[{"network":"evm-a","identity":{"kind":"chain_id","id":"137"},
         "reader":{"name":"evm-reader","program":"evm-reader","version":"0.1.0"},
-        "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://a.example","https://b.example"]},"confirmations":3}]}"#,
+        "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://a.example","https://b.example"]},"confirmations":3,
+        "assets":{"USDC":"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"}}]}"#,
     )
     .unwrap();
     let run = made_with_networks("with-a-list", Some(list.clone()));
@@ -551,6 +552,11 @@ fn make_with_a_network_list_configures_and_lists_exactly_its_networks() {
         .collect();
     assert_eq!(networks, ["evm-a"], "exactly the list's networks");
     assert_eq!(listed[0]["listing"]["trust"]["quorum"], 2);
+    // The network's spellings, as its list names them, in the listing Core makes at the first start (`T-031-09`).
+    assert_eq!(
+        listed[0]["listing"]["assets"],
+        serde_json::json!({ "USDC": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913" })
+    );
     assert!(
         std::fs::read_to_string(run.join("secrets/reader-seeds.json"))
             .unwrap()

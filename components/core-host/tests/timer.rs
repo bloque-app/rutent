@@ -564,3 +564,146 @@ fn grading_outcomes_are_written_as_greppable_lines_once_per_reason() {
     assert!(line(&AnswerUnsettled::NotSettled).ends_with("outcome=not_settled reason=not_settled"));
     assert!(line(&AnswerUnsettled::Stuck).ends_with("outcome=not_settled reason=stuck"));
 }
+
+/// A failed segment's reversal Core asked a confirmation of is graded on the same greppable line (the clean review of
+/// #639, finding 1): `by=reversal`, a network listing that spells no such asset as `outcome=waits reason=no_spelling`
+/// with the network and asset filled in, once per reason. And the timer keeps a segment's last line only while the
+/// segment may still be graded (finding 4): a settlement is written and nothing of the segment is kept, and an order
+/// whose wait ended takes every line kept of it along.
+// verifies: REQ-ORD-3, REQ-OPS-1
+#[test]
+fn reversal_gradings_are_written_on_the_grading_line_and_finished_segments_are_not_kept() {
+    use rutent_core_orch::reversal::{Confirmation, NotCounted, ReversalError};
+    use rutent_core_orch::segments::{AnswerUnsettled, GradingOutcome, Short};
+    let id = |text: &str| rutent_contracts::router_api::Id::new(text).expect("an id");
+    let reversal = |segment: &str, why: NotCounted| rutent_core_orch::schedule::ReversalRan {
+        segment: id(segment),
+        owed: Err(ReversalError::NotOwed),
+        asked: None,
+        carried_on: None,
+        confirmed: Some(Ok(Confirmation::NotCompleted {
+            statement: None,
+            why,
+        })),
+    };
+    let part = |order: &str, reversed| rutent_core_orch::schedule::PartRan {
+        order: id(order),
+        part: id("p1"),
+        carried_on: Vec::new(),
+        ran: None,
+        recalculated: None,
+        no_route: None,
+        asked: Vec::new(),
+        reversed,
+    };
+    let no_spelling = || NotCounted::NoSpelling {
+        network: "kreivo".to_owned(),
+        asset: "USDC".to_owned(),
+    };
+    let receipt: rutent_contracts::core_internal::Receipt =
+        serde_json::from_value(serde_json::json!({
+            "log": "log-1",
+            "index": 7,
+            "entry": { "algorithm": "sha-256", "value": "ab".repeat(32) },
+        }))
+        .expect("a receipt");
+    let waits = AnswerUnsettled::Waits(Short::Unreadable);
+    let mut timer = Timer::new(&rutent_core_host::settings::Tick {
+        period_ms: 1000,
+        late_after_periods: 10,
+        failures_in_a_row: 3,
+    });
+    let round = |statuses, parts, ended| {
+        let mut round = Round {
+            statuses,
+            ended,
+            ..Round::default()
+        };
+        round.runs.parts = parts;
+        round
+    };
+    let first = timer
+        .turn(|| {
+            round(
+                vec![
+                    status_tried("ord-1", "p1-s1", unsettled(&waits)),
+                    status_tried("ord-2", "p1-s1", unsettled(&waits)),
+                ],
+                vec![part("ord-3", vec![reversal("p1-s1", no_spelling())])],
+                Vec::new(),
+            )
+        })
+        .clone();
+    assert_eq!(
+        first.gradings.iter().map(|g| g.line()).collect::<Vec<_>>(),
+        [
+            "rutent-core-host: grading order=ord-1 segment=p1-s1 network=- asset=- by=status outcome=waits reason=result_unreadable",
+            "rutent-core-host: grading order=ord-2 segment=p1-s1 network=- asset=- by=status outcome=waits reason=result_unreadable",
+            "rutent-core-host: grading order=ord-3 segment=p1-s1 network=kreivo asset=USDC by=reversal outcome=waits reason=no_spelling",
+        ]
+    );
+    assert_eq!(timer.graded_kept(), 3);
+    // The same reversal's wait again: nothing new. Its reason changed: written again.
+    let again = timer
+        .turn(|| {
+            round(
+                Vec::new(),
+                vec![part("ord-3", vec![reversal("p1-s1", no_spelling())])],
+                Vec::new(),
+            )
+        })
+        .clone();
+    assert!(again.gradings.is_empty(), "{:?}", again.gradings);
+    let changed = timer
+        .turn(|| {
+            round(
+                Vec::new(),
+                vec![part(
+                    "ord-3",
+                    vec![reversal("p1-s1", NotCounted::NotReturned)],
+                )],
+                Vec::new(),
+            )
+        })
+        .clone();
+    assert_eq!(
+        changed
+            .gradings
+            .iter()
+            .map(|g| g.line())
+            .collect::<Vec<_>>(),
+        [
+            "rutent-core-host: grading order=ord-3 segment=p1-s1 network=- asset=- by=reversal outcome=waits reason=not_returned"
+        ]
+    );
+    // ord-1's segment settles on its status answer: the line is written, and nothing of the segment is kept. ord-2's
+    // wait for its customer ends: nothing of it is kept either.
+    let settled = timer
+        .turn(|| {
+            round(
+                vec![status_tried(
+                    "ord-1",
+                    "p1-s1",
+                    Some((Ok(receipt.clone()), GradingOutcome::settled())),
+                )],
+                Vec::new(),
+                vec![id("ord-2")],
+            )
+        })
+        .clone();
+    assert_eq!(
+        settled
+            .gradings
+            .iter()
+            .map(|g| g.line())
+            .collect::<Vec<_>>(),
+        [
+            "rutent-core-host: grading order=ord-1 segment=p1-s1 network=- asset=- by=status outcome=settled reason=settled"
+        ]
+    );
+    assert_eq!(
+        timer.graded_kept(),
+        1,
+        "only ord-3's reversal, still waiting"
+    );
+}

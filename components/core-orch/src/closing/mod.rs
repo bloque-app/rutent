@@ -260,14 +260,18 @@ impl PublicNetwork for Network {
 }
 
 /// `net`, each movement of the token the network spells `spelled` read as the route's asset `asset`: what a replay of
-/// private nodes' records, which name the route's asset, holds the network's exit to. Any other token's movement stays
-/// as the network spells it, so it is still another asset than the route's.
+/// private nodes' records, which name the route's asset, holds the network's exit to. Any other token's movement is
+/// read under a name no route asset can take (its spelling behind a `~`, which no identifier holds), so it is still
+/// another asset than the route's, even where a route asset's id is itself another token's spelling on the network, as
+/// a Substrate asset number can be (the clean review of #639, finding 5).
 fn in_route_terms(mut net: Network, spelled: &str, asset: &str) -> Network {
     for status in net.statuses.values_mut() {
-        if let Status::Pending(movement) | Status::Final(movement) = status
-            && movement.asset == spelled
-        {
-            asset.clone_into(&mut movement.asset);
+        if let Status::Pending(movement) | Status::Final(movement) = status {
+            movement.asset = if movement.asset == spelled {
+                asset.to_owned()
+            } else {
+                format!("~{}", movement.asset)
+            };
         }
     }
     net
@@ -902,14 +906,17 @@ impl Evidenced<'_> {
         };
         // The reader is asked about the asset as the network spells it, as the network's listing in force names it:
         // the route's asset id is Core's own name for it, which no reader matches a token by. A listing that spells
-        // no such asset grades nothing here, never a guess and never a provider's word for the token.
+        // no such asset grades nothing here, never a guess and never a provider's word for the token. The route's asset
+        // id is held to an identifier first, as before the spelling: a malformed one is unreadable, never looked up and
+        // never written into an operator's line ([`Short::NoSpelling`]).
+        let asset = id(asset)?;
         let network = node_name(&side.node);
-        let asset = match self.records.spelling(network, asset) {
+        let asset = match self.records.spelling(network, asset.as_str()) {
             Ok(Some(spelled)) => spelled,
             Ok(None) => {
                 return Err(Short::NoSpelling {
                     network: network.to_owned(),
-                    asset: asset.to_owned(),
+                    asset: asset.as_str().to_owned(),
                 });
             }
             Err(unreadable) => return Err(Short::ReaderUnreadable(unreadable)),

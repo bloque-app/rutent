@@ -201,8 +201,8 @@ fn listed_by_its_genesis_hash() -> Value {
 
 /// A listing whose asset spelling its network's kind of reader can't take is refused as it is made, before policy is
 /// asked and before anything is recorded (the operator's addition to the ruling on the network asset spelling): an EVM
-/// network's must be a lower-case `0x` token address, a Substrate network's an asset number in decimal. The same
-/// listings, spelled as their readers take them, are listed.
+/// network's must be a lower-case `0x` token address, a Substrate network's an asset number in decimal, and no two route
+/// assets may share one spelling. The same listings, spelled as their readers take them, are listed.
 // verifies: DEC-28, REQ-CAT-22
 #[test]
 fn a_listing_spelling_an_asset_its_reader_cant_take_is_refused_as_it_is_made() {
@@ -230,6 +230,18 @@ fn a_listing_spelling_an_asset_its_reader_cant_take_is_refused_as_it_is_made() {
         ),
         (listed_by_its_genesis_hash(), json!({ "usdc": "usdc" })),
         (listed_by_its_genesis_hash(), json!({ "usdc": "07" })),
+        // Two route assets spelled alike: one token is one asset (the clean review of #639).
+        (
+            listed(),
+            json!({
+                "usdc": "0x2791bca1f2de4661ed88a30c99a7a9449aa84174",
+                "usdt": "0x2791bca1f2de4661ed88a30c99a7a9449aa84174",
+            }),
+        ),
+        (
+            listed_by_its_genesis_hash(),
+            json!({ "usdc": "1337", "usdt": "1337" }),
+        ),
     ] {
         let body = list(spelled(network, assets.clone()));
         let refused = call(&mut host, "operator-login", "list_public_network", &body);

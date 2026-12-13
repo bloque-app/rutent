@@ -2149,6 +2149,68 @@ fn reversal_back_into_a_held_public_node_is_confirmed_from_the_networks_reader()
         .core
         .world()
         .seed_state(&wallet.provider, &format!("reading/{tx}"), &planted);
+
+    // The node's network listed again without a spelling of the segment's asset: Core asks its reader nothing of the
+    // movement back and the wallet nothing, and the reversal waits, its reason naming the network and the asset, which
+    // the core host writes as `by=reversal outcome=waits reason=no_spelling` (the clean review of #639, finding 1).
+    let listed = stuck
+        .core
+        .public_networks()
+        .into_iter()
+        .find(|n| n.network.as_str() == NODE)
+        .expect("the node's network is listed");
+    let mut unspelled = listed.clone();
+    unspelled
+        .listing
+        .as_mut()
+        .expect("a listing")
+        .assets
+        .clear();
+    stuck
+        .core
+        .list_public_network(unspelled, "list-node-without-spellings")
+        .expect("listed without spellings");
+    let asked_before = stuck.core.confirmations_asked(&linked.order, &segment);
+    let answer = stuck
+        .core
+        .confirmed_on_tick(&linked.order, &segment)
+        .expect("the reversal is judged");
+    let no_spelling = NotCounted::NoSpelling {
+        network: NODE.to_owned(),
+        asset: "USDC".to_owned(),
+    };
+    assert_eq!(
+        answer,
+        Confirmation::NotCompleted {
+            statement: None,
+            why: no_spelling.clone(),
+        },
+        "no spelling, nothing asked"
+    );
+    assert_eq!(
+        stuck.core.confirmations_asked(&linked.order, &segment),
+        asked_before,
+        "the holding account isn't asked"
+    );
+    let line = rutent_core_orch::segments::GradingOutcome::of_not_counted(&no_spelling);
+    assert_eq!(
+        (
+            line.outcome,
+            line.reason,
+            line.network.as_deref(),
+            line.asset.as_deref()
+        ),
+        ("waits", "no_spelling", Some(NODE), Some("USDC"))
+    );
+    assert!(
+        stuck.core.owed_reversal(&linked.order, &segment).is_ok(),
+        "the reversal stays owed"
+    );
+    stuck
+        .core
+        .list_public_network(listed, "list-node-spelled-again")
+        .expect("listed with its spellings again");
+
     let answer = stuck
         .core
         .confirmed_on_tick(&linked.order, &segment)

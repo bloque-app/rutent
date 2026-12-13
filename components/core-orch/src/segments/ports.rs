@@ -426,9 +426,10 @@ pub enum Short {
     /// token and never a provider's word for it, so nothing is graded and the segment waits, its reason told to the
     /// operator, until a later listing of the network spells the asset.
     NoSpelling {
-        /// The network.
+        /// The network: a listed network's name, an identifier.
         network: String,
-        /// The route's asset id that has no spelling there.
+        /// The route's asset id that has no spelling there: held to an identifier before the spelling is looked up, so
+        /// it holds no space, `=` or line break.
         asset: String,
     },
 }

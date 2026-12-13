@@ -6230,7 +6230,7 @@ fn listing_a_public_network_names_its_identity_and_its_readers_endpoint_identity
 #[test]
 fn a_listing_spells_each_route_asset_as_its_networks_reader_takes_it() {
     use rutent_contracts::core_internal::{
-        NetworkListing, PublicNetwork, SPELLING_RULE, is_evm_token_address,
+        DISTINCT_SPELLING_RULE, NetworkListing, PublicNetwork, SPELLING_RULE, is_evm_token_address,
         is_substrate_asset_number,
     };
     let listing_in = |name: &str| -> NetworkListing {
@@ -6311,6 +6311,14 @@ fn a_listing_spells_each_route_asset_as_its_networks_reader_takes_it() {
         Id::new("0x833589FCD6EDB6E08F4C7C32D4F71B54BDA02913").unwrap(),
     );
     assert_eq!(wrong.check_spellings(), Err(Violation(SPELLING_RULE)));
+    // Two route assets spelled alike are refused: one token on chain is one asset (the clean review of #639).
+    let mut alike = evm.clone();
+    let spelled = alike.assets.values().next().expect("a spelling").clone();
+    alike.assets.insert("usdt".to_owned(), spelled);
+    assert_eq!(
+        alike.check_spellings(),
+        Err(Violation(DISTINCT_SPELLING_RULE))
+    );
     // The spellings each reader takes, and no other.
     assert!(is_evm_token_address(
         "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"

@@ -2974,11 +2974,16 @@ fn read_return(
 ) -> Result<Returned, NotCounted> {
     let network = target.node.as_deref().ok_or(NotCounted::NotReturned)?;
     // The asset as the network spells it, as its listing in force names it: what its reader is asked about, and what
-    // the movement back is held to. A listing that spells no such asset reads nothing back, never a guess.
+    // the movement back is held to. A listing that spells no such asset reads nothing back, never a guess. The
+    // segment's asset id is held to an identifier first, as before the spelling: a malformed one is never looked up.
+    let asset = Id::new(target.asset.as_str()).ok_or(NotCounted::NotReturned)?;
     let spelled = records
-        .spelling(network, target.asset.as_str())
+        .spelling(network, asset.as_str())
         .map_err(|_| NotCounted::ReaderUnreadable)?
-        .ok_or(NotCounted::NoSpelling)?;
+        .ok_or_else(|| NotCounted::NoSpelling {
+            network: network.to_owned(),
+            asset: asset.as_str().to_owned(),
+        })?;
     let matching = crate::closing::Matching {
         transaction: back.under.clone(),
         asset: spelled.clone(),

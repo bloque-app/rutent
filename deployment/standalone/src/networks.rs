@@ -6,7 +6,7 @@
 //! are `rutent-internal`'s. The production file is a template where a value isn't public yet: it writes `TBD` for it, which
 //! [`List::parse`] accepts there and [`List::resolved`] refuses, so `up` never lists a network from a template.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -87,6 +87,99 @@ pub struct Network {
     /// Confirmations before a movement is final, where the rule has them (an RPC pool's reader).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmations: Option<u32>,
+    /// How the network spells each route asset on chain, by the route asset's id: what the listing Core makes at the
+    /// first start names as its `assets`, so its reader can match a movement (`T-031-09`). Held to the rules Core's
+    /// `list_public_network` holds a listing's to ([`check_spellings`]): an EVM network's spelling is its token's
+    /// lower-case `0x` address, a Substrate network's its asset number in decimal; each route asset is an identifier,
+    /// named once, and no two share a spelling. Optional: a network with none is listed without, and grades nothing.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "spellings_named_once"
+    )]
+    pub assets: BTreeMap<String, String>,
+}
+
+/// Reads a network's spellings, refusing a route asset named twice, which a map would silently collapse to its last:
+/// as Core's `list_public_network` refuses it.
+fn spellings_named_once<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Spellings;
+
+    impl<'de> serde::de::Visitor<'de> for Spellings {
+        type Value = BTreeMap<String, String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map of route asset ids to the network's spellings")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut map: M,
+        ) -> Result<Self::Value, M::Error> {
+            let mut spellings = BTreeMap::new();
+            while let Some((asset, spelling)) = map.next_entry::<String, String>()? {
+                if spellings.insert(asset, spelling).is_some() {
+                    return Err(serde::de::Error::custom(
+                        "a listing spells each route asset once",
+                    ));
+                }
+            }
+            Ok(spellings)
+        }
+    }
+
+    deserializer.deserialize_map(Spellings)
+}
+
+/// Whether `text` is an identifier as Core takes a route asset id: 1 to 128 of `A-Z a-z 0-9 . _ : -`, starting with a
+/// letter or digit.
+fn is_identifier(text: &str) -> bool {
+    let b = text.as_bytes();
+    !b.is_empty()
+        && b.len() <= 128
+        && b[0].is_ascii_alphanumeric()
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b':' | b'-'))
+}
+
+/// Holds `network`'s spellings to the rules Core's `list_public_network` holds a listing's to (`T-031-09`, the clean
+/// review of #639): each route asset an identifier; each spelling one the network's kind of reader takes, by its
+/// identity (a chain id's EVM reader takes a token's `0x` and 40 lower-case hexadecimal characters, a genesis hash's
+/// Substrate reader an unsigned 128-bit asset number in decimal, no sign and no leading zero); no two alike.
+fn check_spellings(network: &Network) -> Result<(), &'static str> {
+    let evm = |s: &str| {
+        s.strip_prefix("0x").is_some_and(|hex| {
+            hex.len() == 40 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+    };
+    let substrate = |s: &str| {
+        !s.is_empty()
+            && s.bytes().all(|b| b.is_ascii_digit())
+            && (s == "0" || !s.starts_with('0'))
+            && s.parse::<u128>().is_ok()
+    };
+    let mut seen = BTreeSet::new();
+    for (asset, spelling) in &network.assets {
+        if !is_identifier(asset) {
+            return Err("a route asset it spells is an identifier");
+        }
+        let takes = match network.identity {
+            Identity::ChainId { .. } => evm(spelling),
+            Identity::GenesisHash { .. } => substrate(spelling),
+        };
+        if !takes {
+            return Err(
+                "a listed network spells each asset as its reader takes it: an EVM network's as a lower-case 0x token address of 40 hexadecimal characters, a Substrate network's as its asset number in decimal",
+            );
+        }
+        if !seen.insert(spelling.as_str()) {
+            return Err("a listed network spells no two assets alike");
+        }
+    }
+    Ok(())
 }
 
 /// A network's identity.
@@ -235,6 +328,7 @@ impl List {
             if network.reader.name.is_empty() || network.reader.version.is_empty() {
                 return refuse(at("its reader names no name or version"));
             }
+            check_spellings(network).map_err(|why| Refused(at(why)))?;
             if !PROGRAMS.contains(&network.reader.program.as_str()) {
                 return refuse(at(&format!(
                     "its reader runs `{}`, which is none of {PROGRAMS:?}",
@@ -394,6 +488,8 @@ impl List {
             base.identity = over.identity.clone();
             base.trust = over.trust.clone();
             base.confirmations = over.confirmations;
+            // A spelling the overlay names (a token address `rutent-internal` keeps) is written over the list's.
+            base.assets.extend(over.assets.clone());
         }
         merged.check()?;
         Ok(merged)
@@ -505,6 +601,76 @@ mod tests {
         assert!(List::parse(&twice).is_err(), "one chain id twice");
         let same_name = twice.replace(r#""network":"m""#, r#""network":"n""#).replace("\"id\":\"137\"},\"reader\":{\"name\":\"r\",\"version\":\"0.1.0\"},\"trust\":{\"rule\":\"rpc_pool\",\"quorum\":2,\"endpoints\":[\"https://a.example\",\"https://b.example\"]}}]}", "\"id\":\"138\"},\"reader\":{\"name\":\"r\",\"version\":\"0.1.0\"},\"trust\":{\"rule\":\"rpc_pool\",\"quorum\":2,\"endpoints\":[\"https://a.example\",\"https://b.example\"]}}]}");
         assert!(List::parse(&same_name).is_err(), "one name twice");
+    }
+
+    /// A network's spellings are held to the rules Core's `list_public_network` holds a listing's to, as the list is read
+    /// (the clean review of #639): an EVM network's spelling is a lower-case `0x` token address, a Substrate network's an
+    /// asset number in decimal, each route asset an identifier named once, no two spelled alike.
+    // verifies: REQ-CAT-22, DEC-28
+    #[test]
+    fn a_networks_spellings_are_held_to_the_listings_rules_as_the_list_is_read() {
+        let pool = r#"{"rule":"rpc_pool","quorum":2,"endpoints":["https://a.example","https://b.example"]}"#;
+        let token = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+        let spelled = |assets: &str| evm(pool, &format!(r#","assets":{assets}"#));
+        let list = List::parse(&spelled(&format!(r#"{{"USDC":"{token}"}}"#))).expect("spelled");
+        assert_eq!(list.networks[0].assets["USDC"], token);
+        assert!(
+            List::parse(&evm(pool, "")).expect("none").networks[0]
+                .assets
+                .is_empty()
+        );
+        let other = "0x1111111111111111111111111111111111111111";
+        for (assets, why) in [
+            (
+                format!(r#"{{"USDC":"{token}","USDC":"{other}"}}"#),
+                "one route asset twice",
+            ),
+            (
+                format!(r#"{{"USDC":"{token}","USDT":"{token}"}}"#),
+                "two alike",
+            ),
+            (
+                format!(
+                    r#"{{"USDC":"{}"}}"#,
+                    token.to_uppercase().replace("0X", "0x")
+                ),
+                "upper case",
+            ),
+            (
+                r#"{"USDC":"1337"}"#.to_owned(),
+                "a number on an EVM network",
+            ),
+            (
+                format!(r#"{{"US DC":"{token}"}}"#),
+                "a route asset no identifier",
+            ),
+            (
+                format!(
+                    r#"{{"USDC
+reason=settled":"{token}"}}"#
+                ),
+                "a route asset with a line break",
+            ),
+            (
+                format!(r#"{{"USDC":{token:?}, "COP":7}}"#),
+                "a spelling no string",
+            ),
+        ] {
+            assert!(List::parse(&spelled(&assets)).is_err(), "{why}");
+        }
+        let light = |assets: &str| {
+            format!(
+                r#"{{"deployment":"test","networks":[{{"network":"k","identity":{{"kind":"genesis_hash","hash":"{GENESIS}"}},
+                "reader":{{"name":"r","program":"evm-reader","version":"0.1.0"}},"trust":{{"rule":"light_client"}},"assets":{assets}}}]}}"#
+            )
+        };
+        assert!(List::parse(&light(r#"{"USDC":"1337","COP":"0"}"#)).is_ok());
+        for bad in [
+            format!(r#"{{"USDC":"{token}"}}"#),
+            r#"{"USDC":"01337"}"#.to_owned(),
+        ] {
+            assert!(List::parse(&light(&bad)).is_err(), "{bad}");
+        }
     }
 
     // verifies: REQ-PRT-1

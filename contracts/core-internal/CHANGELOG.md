@@ -34,7 +34,8 @@
   `network_listing` gains `assets`, an object from each route asset id to the network's own spelling of it on chain,
   which Core asks the network's reader about and holds the movement it answers to. A chain id's spelling is the token's
   contract address, `0x` and 40 lower-case hexadecimal characters; a genesis hash's is the local asset's number in
-  decimal, as its reader takes it (`NetworkListing::check_spellings`, which `Action::check` applies). Optional, with an
+  decimal, as its reader takes it; and no two route assets share one spelling (`NetworkListing::check_spellings`, which
+  `Action::check` applies). Optional, with an
   empty default, so a listing a log already holds still reads, and writes back without the field; a later
   `list_public_network` of the network takes its place and sets them. A body naming one route asset twice is refused as
   it is read (a schema can't say so; the Rust types do). Fixtures: valid

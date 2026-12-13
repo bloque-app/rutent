@@ -167,6 +167,8 @@ struct Networks {
     /// Each network's listing's spellings, by route asset, where a test lists them: a network with none listed here
     /// spells each asset as the route names it, as these networks record their movements.
     spellings: BTreeMap<String, BTreeMap<String, String>>,
+    /// Each spelling Core looked up, by network and route asset id.
+    spellings_asked: RefCell<Vec<(String, String)>>,
 }
 
 impl Networks {
@@ -263,6 +265,9 @@ impl PublicRecords for Networks {
     }
 
     fn spelling(&self, network: &str, asset: &str) -> Result<Option<Id>, Unreadable> {
+        self.spellings_asked
+            .borrow_mut()
+            .push((network.to_owned(), asset.to_owned()));
         Ok(match self.spellings.get(network) {
             Some(listed) => listed.get(asset).map(|spelled| id(spelled)),
             None => Some(id(asset)),
@@ -955,6 +960,15 @@ fn deposit_graded_on_a_listing(
     spelled: &[(&str, &str)],
     recorded_as: &str,
 ) -> (Graded, Networks, Log) {
+    deposit_graded_on_a_listing_ending_in("USDC", spelled, recorded_as)
+}
+
+/// [`deposit_graded_on_a_listing`], the part's end in `end_asset`.
+fn deposit_graded_on_a_listing_ending_in(
+    end_asset: &str,
+    spelled: &[(&str, &str)],
+    recorded_as: &str,
+) -> (Graded, Networks, Log) {
     let route = route(None);
     let (catalogue, mut nets, books) = fixture_world();
     nets.spellings.insert(
@@ -969,7 +983,7 @@ fn deposit_graded_on_a_listing(
     let part = Part::new(
         "ord-1",
         &route,
-        end("polygon", "acct-9", ("USDC", 6), D.1),
+        end("polygon", "acct-9", (end_asset, 6), D.1),
         &log,
     );
     let mut closing = Closing::new();
@@ -1100,6 +1114,86 @@ fn a_network_listed_without_the_assets_spelling_grades_nothing_and_says_why() {
     assert!(
         matches!(&graded, Graded::Waits(Short::NoSpelling { asset, .. }) if asset == "USDC"),
         "{graded:?}"
+    );
+}
+
+/// A route asset id that is no identifier (a space, a `=`, a line break) is unreadable before its spelling is looked up
+/// (the clean review of #639, finding 2): the grading waits on `Unreadable`, Core looks up no spelling of it and asks
+/// the reader nothing, so the id never reaches an operator's line.
+// verifies: REQ-ORD-33, DEC-28
+#[test]
+fn a_route_asset_id_that_is_no_identifier_is_unreadable_before_its_spelling_is_looked_up() {
+    for malformed in [
+        "US DC",
+        "USDC reason=settled",
+        "USDC\noutcome=settled",
+        "USDC\n",
+    ] {
+        let (graded, nets, _log) = deposit_graded_on_a_listing_ending_in(
+            malformed,
+            &[("USDC", USDC_ON_POLYGON), (malformed, USDC_ON_POLYGON)],
+            USDC_ON_POLYGON,
+        );
+        assert_eq!(graded, Graded::Waits(Short::Unreadable), "{malformed:?}");
+        assert!(
+            !nets
+                .spellings_asked
+                .borrow()
+                .iter()
+                .any(|(_, asset)| asset == malformed),
+            "{malformed:?}: never looked up"
+        );
+        assert!(
+            asked_of(&nets, "polygon").is_empty(),
+            "{malformed:?}: the reader is asked nothing"
+        );
+    }
+}
+
+/// A segment short of the part's final deposit, on a network listed without a spelling of its asset, waits as the final
+/// deposit does (the clean review of #639, finding 6): `NoSpelling`, naming the network and the asset, which the core
+/// host writes as `outcome=waits reason=no_spelling` with both filled in; its reader is asked nothing.
+// verifies: REQ-ORD-33, DEC-28
+#[test]
+fn a_segment_before_the_final_deposit_on_a_listing_without_its_spelling_waits_and_says_why() {
+    use rutent_core_orch::segments::GradingOutcome;
+    let route = route(None);
+    let (catalogue, mut nets, books) = fixture_world();
+    nets.spellings.insert("co-ach".to_owned(), BTreeMap::new());
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("polygon", "acct-9", ("USDC", 6), D.1),
+        &log,
+    );
+    let mut closing = Closing::new();
+    let w = withdrawal("tx-w", json!([piece(3, "book-w", "reserve-bank-co")]));
+    let graded = part.grade(
+        &mut grading(&catalogue, &nets, &books, &mut closing),
+        0,
+        "reserve-bank-co",
+        "tx-w",
+        &w,
+        W.1,
+    );
+    let short = Short::NoSpelling {
+        network: "co-ach".to_owned(),
+        asset: "COP".to_owned(),
+    };
+    assert_eq!(graded, Graded::Waits(short.clone()));
+    assert!(
+        asked_of(&nets, "co-ach").is_empty(),
+        "its reader is asked nothing"
+    );
+    assert_eq!(
+        GradingOutcome::of_short(&short),
+        GradingOutcome {
+            outcome: "waits",
+            reason: "no_spelling",
+            network: Some("co-ach".to_owned()),
+            asset: Some("COP".to_owned()),
+        }
     );
 }
 

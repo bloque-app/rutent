@@ -496,7 +496,8 @@ pub struct GradingOutcome {
     /// `settled`, `waits`, `below_floor`, `not_settled` or `unrecorded`.
     pub outcome: &'static str,
     /// Why, as one token: `settled` for a settlement; for a wait, its [`Short`]'s ([`GradingOutcome::of_short`]);
-    /// `below_floor`; `stuck`, `not_settled` or `not_counted` for an answer that settled nothing; `unrecorded`.
+    /// `below_floor`; `stuck`, `not_settled` or `not_counted` for an answer that settled nothing; `unrecorded`; for a
+    /// reversal's confirmation, its own ([`GradingOutcome::of_not_counted`]).
     pub reason: &'static str,
     /// The network the reason names, where it names one (`no_spelling`).
     pub network: Option<String>,
@@ -542,6 +543,45 @@ impl GradingOutcome {
             }
         };
         Self::plain("waits", reason)
+    }
+
+    /// A reversal's confirmation that completed nothing, for `why` ([`crate::reversal::Reversals::confirm_reversal`]):
+    /// `waits` where Core's own reading or question is still to come right (`no_spelling`, its network and asset filled
+    /// in; `reader_unreadable`, `not_returned`, `not_final`, `reading_not_kept`, `unanswered`, `unasked`), `not_settled`
+    /// where an answer came and doesn't count, with its reason in snake case (`not_confirmed`, `another_asset`,
+    /// `answer_unreadable`, …).
+    pub fn of_not_counted(why: &crate::reversal::NotCounted) -> Self {
+        use crate::reversal::NotCounted as N;
+        let (outcome, reason) = match why {
+            N::NoSpelling { network, asset } => {
+                return GradingOutcome {
+                    outcome: "waits",
+                    reason: "no_spelling",
+                    network: Some(network.clone()),
+                    asset: Some(asset.clone()),
+                };
+            }
+            N::ReaderUnreadable => ("waits", "reader_unreadable"),
+            N::NotReturned => ("waits", "not_returned"),
+            N::NotFinal => ("waits", "not_final"),
+            N::ReadingNotKept => ("waits", "reading_not_kept"),
+            N::Unanswered => ("waits", "unanswered"),
+            N::Unasked => ("waits", "unasked"),
+            N::Unattributable => ("not_settled", "unattributable"),
+            N::Unreadable => ("not_settled", "answer_unreadable"),
+            N::FailedProvidersOwn => ("not_settled", "failed_providers_own"),
+            N::NotTheOriginReserve => ("not_settled", "not_the_origin_reserve"),
+            N::SamePublisher => ("not_settled", "same_publisher"),
+            N::NoPublisher => ("not_settled", "no_publisher"),
+            N::AnotherQuestion => ("not_settled", "another_question"),
+            N::NotConfirmed => ("not_settled", "not_confirmed"),
+            N::Refused => ("not_settled", "refused"),
+            N::NotItsOwn => ("not_settled", "not_its_own"),
+            N::AnotherSegment => ("not_settled", "another_segment"),
+            N::AnotherAsset => ("not_settled", "another_asset"),
+            N::NotInFull { .. } => ("not_settled", "not_in_full"),
+        };
+        Self::plain(outcome, reason)
     }
 
     /// A status answer that settled nothing, for `why` ([`Segments::answer_settles`]).
