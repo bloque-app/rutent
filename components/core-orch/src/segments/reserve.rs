@@ -361,4 +361,43 @@ mod tests {
         );
         let _ = canonical_address(ADDRESS);
     }
+
+    fn fixture(name: &str) -> Entry {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../contracts/core-internal/fixtures/valid")
+            .join(format!("{name}.json"));
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn receipt(index: u64) -> Receipt {
+        serde_json::from_value(serde_json::json!({
+            "log": "log-main",
+            "index": index,
+            "entry": { "algorithm": "sha-256", "value": format!("{index:064x}") },
+        }))
+        .unwrap()
+    }
+
+    /// The kept holder is what the log's evidence entry keeps, taken the same way as a settling segment appends it and
+    /// as a Core that reopens reads the log: by order and node, with the entry that keeps it (F1).
+    // verifies: REQ-CAT-23
+    #[test]
+    fn the_kept_holder_is_what_the_logs_evidence_keeps_by_order_and_node() {
+        let kept = fixture("verified-entry-of-evidence-held-at-a-reserve-owned-node");
+        let plain = fixture("verified-entry-of-evidence-held-at-an-operator-held-node");
+        let mut segments = Segments::new();
+        segments.note_kept([(&plain, &receipt(1)), (&kept, &receipt(2))].into_iter());
+        let found = segments.kept_holder("ord-17", "ledger-in").expect("kept");
+        assert_eq!(found.evidence, receipt(2));
+        assert!(matches!(found.held.holder, Holder::Reserve { .. }));
+        assert!(segments.kept_holder("ord-17", "elsewhere").is_none());
+        assert!(segments.kept_holder("ord-18", "ledger-in").is_none());
+        // Reopened, from the same log: the same.
+        let mut again = Segments::new();
+        again.note_kept([(&plain, &receipt(1)), (&kept, &receipt(2))].into_iter());
+        assert_eq!(
+            again.kept_holder("ord-17", "ledger-in"),
+            segments.kept_holder("ord-17", "ledger-in")
+        );
+    }
 }

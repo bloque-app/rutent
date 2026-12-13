@@ -3253,9 +3253,55 @@ fn key(order: &Id, segment: &Id) -> (String, String) {
 mod tests {
     use rutent_contracts::state_machine::{Segment, SegmentPlan, SegmentState};
 
-    use super::{held_to_its_question, starts_where_withdrawn};
+    use super::{confirmer_under, held_to_its_question, starts_where_withdrawn};
     use rutent_contracts::router_api::Id;
+    use rutent_prov::catalogue::HoldingSource;
     use serde_json::json;
+
+    fn reserve_source(owner: &str) -> HoldingSource {
+        HoldingSource::Reserve {
+            owner: owner.into(),
+            publisher: "acme".into(),
+            asset: "USDC".into(),
+        }
+    }
+
+    /// F9: a reversal back into a node a reserve owns is never confirmed by the provider that delivered the value there
+    /// (the ramp, say), and only the owner confirms it, when it isn't the provider that failed. At any other kind of node
+    /// the deliverer confirms as before (`REQ-ORD-3`, `DEC-24`, `INV-2`).
+    // verifies: REQ-ORD-3, REQ-CAT-23
+    #[test]
+    fn a_reversal_into_a_reserve_owned_node_is_confirmed_by_its_owner_and_never_by_the_deliverer() {
+        let id = |text: &str| Id::new(text).unwrap();
+        let (ramp, owner, failed_other) = (id("ramp"), id("owner"), id("someone"));
+        // The deliverer is the ramp: not it, the owner; and none where the owner is the failed provider.
+        assert_eq!(
+            confirmer_under(&reserve_source("owner"), Some(ramp.clone()), &failed_other),
+            Some(owner.clone())
+        );
+        assert_eq!(
+            confirmer_under(&reserve_source("owner"), Some(ramp.clone()), &owner),
+            None
+        );
+        // No deliverer at all changes nothing for a reserve's node: the owner still answers.
+        assert_eq!(
+            confirmer_under(&reserve_source("owner"), None, &failed_other),
+            Some(owner)
+        );
+        // Another kind of holding account: the deliverer, unless it is the failed one, as before.
+        assert_eq!(
+            confirmer_under(&HoldingSource::Operator, Some(ramp.clone()), &failed_other),
+            Some(ramp.clone())
+        );
+        assert_eq!(
+            confirmer_under(&HoldingSource::Operator, Some(ramp.clone()), &ramp),
+            None
+        );
+        assert_eq!(
+            confirmer_under(&HoldingSource::Operator, None, &failed_other),
+            None
+        );
+    }
 
     fn envelope(statement: serde_json::Value) -> serde_json::Value {
         let key = "A".repeat(43);

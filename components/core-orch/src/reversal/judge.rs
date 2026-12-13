@@ -346,6 +346,28 @@ pub(super) fn judge_reversal(
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
+
+    /// F9: the failed provider's answer about a reversal into a reserve-owned node counts only for the owner, as its
+    /// publisher's word; another provider's never does, and a publisher's node never counts for a reserve.
+    // verifies: REQ-ORD-3, REQ-CAT-23
+    #[test]
+    fn a_reserve_owned_node_counts_only_for_its_owner() {
+        let reserve = HoldingSource::Reserve {
+            owner: "owner".into(),
+            publisher: "acme".into(),
+            asset: "USDC".into(),
+        };
+        assert!(holds_for(&reserve, "owner", "acme"));
+        assert!(!holds_for(&reserve, "ramp", "acme"));
+        assert!(!holds_for(&reserve, "owner", "other-publisher"));
+        assert!(holds_for(
+            &HoldingSource::Publisher("acme".into()),
+            "owner",
+            "acme"
+        ));
+        assert!(!holds_for(&HoldingSource::Operator, "owner", "acme"));
+    }
+
     use rutent_contracts::provider_role::{Deployment, RESULT_SHAPE, VERSION, signing_input};
 
     fn base64url(bytes: &[u8]) -> String {
