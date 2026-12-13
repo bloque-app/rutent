@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use rutent_contracts::core_internal::Entry;
+use rutent_contracts::core_internal::{Entry, Receipt, What};
 use rutent_contracts::module_interface::PlatformRefusal;
 use rutent_contracts::provider_role::{HandOnStart, Operation, StartRefusal};
 use rutent_contracts::router_api::PolicyBounds;
@@ -14,16 +14,17 @@ use rutent_contracts::state_machine::SegmentPlan;
 use rutent_core_orch::segments::{Landed, Landings};
 use rutent_core_orch::snapshot::Clock;
 use rutent_core_orch::stuck::{
-    HandOnStartAsk, LogRead, OperatorSigns, RefusalClass, ReserveStartError, ReserveStarted,
-    ReserveStarts, Show, ShowStart, Wallets, Withdrawals,
+    HandOnStartAsk, Held, LiveEntry, LogRead, OperatorSigns, RefusalClass, ReserveReads,
+    ReserveStartError, ReserveStarted, ReserveStarts, Show, ShowStart, Wallets, Withdrawals,
 };
-use rutent_prov::catalogue::Catalogue;
+use rutent_prov::catalogue::{Catalogue, HoldingSource, canonical_address};
 use rutent_prov::holding::wallet::{HandedOnStart, Holdings, Operator, StartError, WalletError};
 use rutent_prov::module::platform::{Platform, World};
 use rutent_prov::reserve::start::{Asked, ask as ask_reserve};
 
 use crate::platform::Running;
 use crate::stores::CoreLog;
+use rutent_contracts::router_api::Id;
 
 /// The log, as the mover reads it: the log's own handle, so every read is of the log as it stands then.
 pub struct LogHandle(pub std::rc::Rc<RefCell<CoreLog>>);
@@ -286,5 +287,130 @@ fn refusal_class(refusal: &StartRefusal) -> RefusalClass {
         | StartRefusal::LiftsAtKnownTime(_)
         | StartRefusal::WaitsOnPerson(_)
         | StartRefusal::Final(_) => RefusalClass::NotNow,
+    }
+}
+
+/// What the reserve arm of a hand-on reads beyond Core's segments (design note 8.3.3): the log as it stands, the
+/// operator's wallet register and the catalogue's holding entries, and each reserve's accepted declaration. Nothing of
+/// it asks an account what it holds.
+pub struct ReserveBooks<'a> {
+    /// The log's own handle.
+    pub log: LogHandle,
+    /// The operator's holding accounts, the wallet register.
+    pub holdings: &'a RefCell<Holdings>,
+    /// The catalogue: the holding entries and the accepted advertisements.
+    pub catalogue: &'a Catalogue,
+    /// The segments whose landing is in any state at all, taken from Core's segments before the mover runs.
+    pub landings: std::collections::BTreeSet<(String, String)>,
+}
+
+impl ReserveBooks<'_> {
+    /// Where the log kept the value of segment `into` of `order`: the holder named on the public movement Core checked
+    /// for that segment, the last one the log holds.
+    fn logged(&self, order: &Id, into: &Id) -> Option<Held> {
+        self.log
+            .0
+            .borrow()
+            .entries()
+            .iter()
+            .rev()
+            .find_map(|(_, entry)| match entry {
+                Entry::Verified(v) => match &v.what {
+                    What::Evidence {
+                        order: o,
+                        segment,
+                        movement: Some(movement),
+                        ..
+                    } if o == order && segment == into => movement.held.as_deref().cloned(),
+                    _ => None,
+                },
+                Entry::Stated(_) => None,
+            })
+    }
+}
+
+impl ReserveReads for ReserveBooks<'_> {
+    fn history(&self) -> Vec<(Receipt, Entry)> {
+        self.log.0.borrow().entries().to_vec()
+    }
+
+    fn wallet_holder(&self, node: &str) -> Option<String> {
+        self.holdings
+            .borrow()
+            .account(node)
+            .map(|account| account.provider().to_owned())
+    }
+
+    fn catalogue_holding_is_operator(&self, node: &str) -> bool {
+        self.catalogue
+            .nodes()
+            .holding(node)
+            .is_some_and(|account| matches!(account.source, HoldingSource::Operator))
+    }
+
+    fn kept_holder(&self, order: &Id, into: &Id) -> Option<Held> {
+        self.logged(order, into)
+    }
+
+    fn landing_known(&self, order: &Id, into: &Id) -> bool {
+        self.landings
+            .contains(&(order.as_str().to_owned(), into.as_str().to_owned()))
+    }
+
+    fn live_entry(&self, node: &str) -> Option<LiveEntry> {
+        let account = self.catalogue.nodes().holding(node)?;
+        match (&account.source, &account.address) {
+            (HoldingSource::Reserve { owner, asset, .. }, Some(address)) => Some(LiveEntry {
+                owner: owner.clone(),
+                address: address.clone(),
+                asset: asset.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    fn declared(&self, provider: &str, node: &str) -> Option<(String, String)> {
+        let ad = self.catalogue.accepted_advertisement(provider)?;
+        let declared = ad
+            .statement
+            .offers
+            .reserve
+            .as_ref()?
+            .declaration
+            .holding_accounts
+            .as_ref()?;
+        declared
+            .iter()
+            .find(|d| d.node == node)
+            .map(|d| (canonical_address(&d.address), d.asset.clone()))
+    }
+
+    fn address_elsewhere(&self, address: &str, provider: &str) -> bool {
+        let address = canonical_address(address);
+        let declared_by_another = self
+            .catalogue
+            .accepted_advertisements()
+            .filter(|(other, _)| *other != provider)
+            .any(|(_, ad)| {
+                ad.statement
+                    .offers
+                    .reserve
+                    .as_ref()
+                    .and_then(|r| r.declaration.holding_accounts.as_ref())
+                    .is_some_and(|list| {
+                        list.iter()
+                            .any(|d| canonical_address(&d.address) == address)
+                    })
+            });
+        // A holding-account entry of the register that isn't this reserve's own.
+        let in_another_entry = self.catalogue.nodes().holders().any(|(_, account)| {
+            account.address.as_deref() == Some(address.as_str())
+                && !matches!(&account.source, HoldingSource::Reserve { owner, .. } if owner == provider)
+        });
+        declared_by_another || in_another_entry
+    }
+
+    fn logged_held(&self, order: &Id, into: &Id) -> Option<Held> {
+        self.logged(order, into)
     }
 }

@@ -545,7 +545,9 @@ impl Ports for Due<'_> {
         let operator = host.operator.clone();
         let mut policy = host.policy.clone();
         let resting = host.segments.resting_totals();
+        let landings = host.segments.landings_known();
         let key = host.signer.clone();
+        let reserve_key = host.signer.clone();
         let running = RefCell::new(Running {
             platform: &mut host.platform,
         });
@@ -570,6 +572,22 @@ impl Ports for Due<'_> {
             resting,
         };
         let log = crate::holding::LogHandle(Rc::clone(&host.log));
+        // The reserves a hand-on may start a route at, lent with what the arm reads: with them the reserve arm runs, and
+        // without them it refuses every hand-on (G1).
+        let mut reserves = crate::holding::HeldReserves {
+            running: &running,
+            key: reserve_key,
+            bounds: &host.bounds,
+            maker: host.operator.acts.clone(),
+            clock: &host.clock,
+            catalogue: &host.catalogue,
+        };
+        let books = crate::holding::ReserveBooks {
+            log: crate::holding::LogHandle(Rc::clone(&host.log)),
+            holdings: &host.holdings,
+            catalogue: &host.catalogue,
+            landings,
+        };
         let mut delivering = host
             .mover
             .on(rutent_core_orch::stuck::Ports {
@@ -585,6 +603,11 @@ impl Ports for Due<'_> {
                 withdrawals: &mut wallets,
                 routes: &host.linked,
                 log: &log,
+            })
+            .reserving(rutent_core_orch::stuck::ReserveHanding {
+                starts: &mut reserves,
+                routes: &host.linked,
+                reads: &books,
             });
         with(
             &mut host.stuck,
