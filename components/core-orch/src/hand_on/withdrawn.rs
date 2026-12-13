@@ -357,7 +357,10 @@ pub fn reserve_started_in_the_log(
     let held = history[..at].iter().rev().find_map(|(_, e)| {
         holds(e)
             .filter(|(o, segment, _)| {
-                *o == order && into_segment.as_ref().is_some_and(|i| i == *segment)
+                *o == order
+                    && into_segment
+                        .as_ref()
+                        .is_some_and(|i| i.as_str() == segment.as_str())
             })
             .map(|(_, _, h)| h.clone())
     });
