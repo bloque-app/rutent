@@ -1837,6 +1837,71 @@ mod refused_in_log_tests {
         );
     }
 
+    fn valid(name: &str) -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../contracts/core-internal/fixtures/valid")
+            .join(format!("{name}.json"));
+        serde_json::from_slice(&std::fs::read(path).expect("the fixture")).expect("JSON")
+    }
+
+    /// The log's own entry of the raise Core made about a reserve-owned node.
+    fn reserve_raise(order: &str, why: &str) -> Entry {
+        let mut raise = valid("raise-of-a-reserve-holding-settled-into-without-a-kept-holder");
+        raise["difference"]["order"] = json!(order);
+        raise["difference"]["why"] = json!(why);
+        let mut entry = fixture();
+        entry["what"] = json!({ "call": "raise", "raise": raise });
+        entry["outcome"] = json!({ "status": "done" });
+        serde_json::from_value(entry).expect("a raise entry")
+    }
+
+    /// A Core that reopens on a log that holds a reserve refusal doesn't raise it again: L2.
+    // verifies: REQ-CAT-23
+    #[test]
+    fn a_reserve_refusal_the_log_holds_is_not_raised_again_after_a_reopen() {
+        use rutent_contracts::core_internal::ReserveHolding;
+        let segments = reopened(vec![
+            reserve_raise("ord-17", "held_not_kept"),
+            reserve_raise("ord-18", "kept_not_live"),
+        ]);
+        let held = |order: &str, why| {
+            segments
+                .reserve_raised
+                .contains(&(order.to_owned(), "polygon".to_owned(), why))
+        };
+        assert!(held("ord-17", ReserveHolding::HeldNotKept));
+        assert!(held("ord-18", ReserveHolding::KeptNotLive));
+        assert!(!held("ord-17", ReserveHolding::KeptNotLive));
+        assert!(!held("ord-19", ReserveHolding::HeldNotKept));
+    }
+
+    /// A real reopen, not `note_kept` called by hand: the holder each segment's evidence kept is back, by order, segment
+    /// and node, with the entry that keeps it (F1, M1).
+    // verifies: REQ-CAT-23
+    #[test]
+    fn a_reopened_core_has_the_holder_each_segments_evidence_kept() {
+        let mut evidence = valid("verified-entry-of-evidence-held-at-a-reserve-owned-node");
+        let mut again = evidence.clone();
+        evidence["what"]["segment"] = json!("seg-a");
+        again["what"]["segment"] = json!("seg-b");
+        again["what"]["movement"]["held"]["holder"] =
+            json!({ "kind": "operator", "reference": "wallet-module" });
+        let to_entry = |v: Value| serde_json::from_value::<Entry>(v).expect("an evidence entry");
+        let segments = reopened(vec![to_entry(evidence), to_entry(again)]);
+        let kept = |segment| segments.kept_holder("ord-17", "ledger-in", Some(segment));
+        assert_eq!(kept("seg-a").map(|k| k.evidence.clone()), Some(receipt(0)));
+        assert_eq!(kept("seg-b").map(|k| k.evidence.clone()), Some(receipt(1)));
+        assert!(matches!(
+            kept("seg-a").map(|k| &k.held.holder),
+            Some(rutent_contracts::core_internal::Holder::Reserve { .. })
+        ));
+        assert!(matches!(
+            kept("seg-b").map(|k| &k.held.holder),
+            Some(rutent_contracts::core_internal::Holder::Operator { .. })
+        ));
+        assert!(segments.holds_kept_reserve("ord-17", "ledger-in"));
+    }
+
     /// With no hand-over after it, the refusal stands: it is the answer while the guard refuses the same route.
     // verifies: NFR-6, INV-8
     #[test]
