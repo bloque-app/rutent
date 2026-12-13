@@ -390,7 +390,7 @@ type SchemaRule = (
 /// The rule a listing's spellings are held to (`SPELLING_RULE`).
 const RULE_SPELLING: &str = "a listed network spells each asset as its reader takes it: an EVM network's as a lower-case 0x token address of 40 hexadecimal characters, a Substrate network's as its asset number in decimal";
 
-const SCHEMA_RULES: [SchemaRule; 188] = [
+const SCHEMA_RULES: [SchemaRule; 191] = [
     (
         "grant-terms-for-no-effect",
         &[("/effects", "minItems")],
@@ -792,6 +792,21 @@ const SCHEMA_RULES: [SchemaRule; 188] = [
         "verified-entry-of-a-holding-withdrawal-without-its-node",
         &[("/what", "required")],
         "missing field `node`",
+    ),
+    (
+        "verified-entry-of-a-reserve-start-without-its-into",
+        &[("/what", "required")],
+        "missing field `into`",
+    ),
+    (
+        "verified-entry-of-a-reserve-start-without-its-part",
+        &[("/what", "required")],
+        "missing field `part`",
+    ),
+    (
+        "verified-entry-of-a-reserve-start-without-its-publisher",
+        &[("/what", "required")],
+        "missing field `publisher`",
     ),
     (
         "decision-request-to-ask-a-late-status-without-its-segment",
@@ -3884,6 +3899,122 @@ fn holding_account_withdrawal_record_without_its_node_is_invalid() {
     assert_case_refused("holding-withdrawal-starts-a-handed-on-route--node");
     assert_case("holding-withdrawal-rests-on-its-record--labelled-its-publishers-word");
     assert_case_refused("holding-withdrawal-rests-on-its-record--publisher");
+}
+
+// verifies: REQ-ORD-40, REQ-ORD-43, INV-5
+#[test]
+fn reserve_start_without_the_log_basis_or_the_reserves_label_is_invalid() {
+    assert_accepted_by_both("verified-entry-of-a-reserve-start");
+    assert_accepted_by_both("verified-entry-of-a-reserve-start-at-a-reserve-owned-public-node");
+    assert_rejected("verified-entry-of-a-reserve-start-without-its-into");
+    assert_rejected("verified-entry-of-a-reserve-start-without-its-part");
+    assert_rejected("verified-entry-of-a-reserve-start-without-its-publisher");
+}
+
+// verifies: REQ-ORD-40, REQ-ORD-43, INV-5
+#[test]
+fn a_reserve_start_is_written_once_its_record_its_done_hand_on_and_its_settled_into_segment_are_in_the_log()
+ {
+    assert_case("world--reserve_start");
+    assert_case("reserve-start-rests-on-its-record--at-a-reserve-owned-public-node");
+}
+
+// verifies: REQ-ORD-40, REQ-AUD-2, INV-5
+#[test]
+fn reserve_start_whose_record_is_not_the_reserves_own_answer_to_the_operators_question_is_refused()
+{
+    // The record is another provider's, about another order, bound to no question, labelled for another publisher.
+    for case in [
+        "reserve-start-rests-on-its-record--missing",
+        "reserve-start-rests-on-its-record--verified",
+        "reserve-start-rests-on-its-record--result",
+        "reserve-start-rests-on-its-record--maker",
+        "reserve-start-rests-on-its-record--order",
+        "reserve-start-rests-on-its-record--transaction",
+        "reserve-start-rests-on-its-record--publisher",
+    ] {
+        assert_case_refused(case);
+    }
+}
+
+// verifies: REQ-ORD-43, REQ-ORD-40, REQ-AUZ-4
+#[test]
+fn reserve_start_that_follows_no_done_hand_on_by_its_reserve_to_its_order_is_refused() {
+    // The effect failed or its outcome is unknown, is by another provider, or links another order.
+    for case in [
+        "reserve-start-follows-its-done-hand-on--missing",
+        "reserve-start-follows-its-done-hand-on--order",
+        "reserve-start-follows-its-done-hand-on--by",
+        "reserve-start-follows-its-done-hand-on--linked_order",
+        "reserve-start-follows-its-done-hand-on--done",
+    ] {
+        assert_case_refused(case);
+    }
+}
+
+// verifies: REQ-ORD-40, INV-5
+#[test]
+fn reserve_start_not_resting_on_the_stuck_parts_settled_into_segment_is_refused() {
+    // `into` is not the part's, does not go into the node, or a later input moved the value.
+    for case in [
+        "reserve-start-rests-on-its-settled-into-segment--missing",
+        "reserve-start-rests-on-its-settled-into-segment--order",
+        "reserve-start-rests-on-its-settled-into-segment--node",
+        "reserve-start-rests-on-its-settled-into-segment--later",
+    ] {
+        assert_case_refused(case);
+    }
+}
+
+// verifies: REQ-ORD-40, REQ-ORD-43
+#[test]
+fn reserve_start_without_a_route_handed_on_that_starts_with_the_reserves_own_segment_is_refused() {
+    for case in [
+        "reserve-start-starts-a-handed-on-route--missing",
+        "reserve-start-starts-a-handed-on-route--node",
+        "reserve-start-starts-a-handed-on-route--provider",
+    ] {
+        assert_case_refused(case);
+    }
+}
+
+// verifies: REQ-ORD-40, INV-5, INV-4
+#[test]
+fn a_reserves_record_or_a_settlement_into_a_node_starts_one_linked_route_only() {
+    assert_case_refused("one-reserve-start-per-record--conflict");
+    assert_case("one-reserve-start-per-record--the-same-start-again");
+    assert_case_refused("one-start-per-resting-value--conflict");
+    assert_case("one-start-per-resting-value--the-same-start-again");
+    // A holding record and a reserve start of one linked order are two starts, in either order.
+    assert_case_refused("one-start-per-linked-order--a-reserve-start-after-a-holding-record");
+    assert_case_refused("one-start-per-linked-order--a-holding-record-after-a-reserve-start");
+}
+
+// verifies: REQ-ORD-40, REQ-ORD-43, INV-5
+#[test]
+fn route_handed_on_starts_on_a_reserve_start_only_with_the_reserves_own_first_move() {
+    assert_case(
+        "handed-on-route-starts-on-its-holding-record--a-reserve-start-and-the-reserves-own-first-move",
+    );
+    // The first move is run by another provider, the start's reserve is not the hand-on's, or the node differs.
+    assert_case_refused(
+        "handed-on-route-starts-on-its-holding-record--a-reserve-start-and-a-first-move-by-another-provider",
+    );
+    assert_case_refused(
+        "handed-on-route-starts-on-its-holding-record--a-reserve-start-for-a-reserve-the-hand-on-did-not-name",
+    );
+    assert_case_refused(
+        "handed-on-route-starts-on-its-holding-record--a-reserve-start-at-another-node",
+    );
+}
+
+// verifies: REQ-ORD-43, REQ-ORD-40
+#[test]
+fn hand_on_is_not_taken_back_once_the_reserve_has_stated_its_start() {
+    assert_case(
+        "hand-on-taken-back-rests-on-the-linked-orders-refusal--on-the-linked-orders-refusal",
+    );
+    assert_case_refused("hand-on-taken-back-rests-on-the-linked-orders-refusal--unstarted");
 }
 
 // verifies: REQ-ORD-40, INV-5, INV-4
