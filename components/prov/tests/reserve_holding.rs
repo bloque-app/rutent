@@ -122,7 +122,7 @@ fn a_reserve_owned_entry_is_refused_for_a_node_off_the_list_an_address_held_or_a
     );
 }
 
-// verifies: REQ-CAT-23, THR-138
+// verifies: REQ-CAT-23
 #[test]
 fn routing_out_of_a_reserve_owned_node_admits_only_its_owners_tuples() {
     let mut catalogue = catalogue_without_a_holding_at_polygon();
@@ -275,7 +275,7 @@ fn a_reserve_owned_entry_is_taken_only_where_the_owner_declares_its_exact_node_a
     assert!(inert.nodes().holding("polygon").is_none());
 }
 
-// verifies: REQ-CAT-23, THR-138
+// verifies: REQ-CAT-23
 #[test]
 fn a_reserve_owned_entry_whose_address_another_provider_declares_is_left_out() {
     // A second provider carries a reserve offer too, and declares the owner's address (on another node).
