@@ -13,12 +13,21 @@ use rutent_prov::catalogue::{
 
 const NOW: Instant = Instant(2_000);
 const OWNER: &str = "polygon-wallet-reserve";
+const OWNER_STATIC: &str = "polygon-wallet-reserve";
 const ADDRESS: &str = "0x00000000000000000000000000000000000a11ce";
+const ASSET: &str = "USDC";
 
 /// The three `acme` providers over `polygon`, with no holding account registered there yet: the ramp `bridge-pay`
 /// (into `polygon`'s neighbour and out of `polygon`), the reserve `polygon-wallet-reserve` (into and out of it) and the
 /// exchange `dex-pool` (inside it).
 fn catalogue_without_a_holding_at_polygon() -> Catalogue {
+    catalogue_declaring(|_, _| {})
+}
+
+/// The same, with `edit` run on each advertisement (given its provider) before it joins.
+fn catalogue_declaring(
+    edit: impl Fn(&str, &mut rutent_contracts::provider_role::Advertisement),
+) -> Catalogue {
     let mut catalogue = Catalogue::new();
     catalogue.add_public_node("polygon").unwrap();
     for (i, ad) in [
@@ -26,9 +35,12 @@ fn catalogue_without_a_holding_at_polygon() -> Catalogue {
         reserve_advertisement(),
         exchange_advertisement(),
     ]
-    .iter()
+    .into_iter()
     .enumerate()
     {
+        let mut ad = ad;
+        edit(&ad.provider.clone(), &mut ad);
+        let ad = &ad;
         let keys = tuples_of(ad);
         catalogue
             .grant(grant(
@@ -60,14 +72,15 @@ fn catalogue_without_a_holding_at_polygon() -> Catalogue {
 fn a_reserve_owned_entry_is_a_holding_source_of_its_own_carrying_the_entrys_address() {
     let mut catalogue = catalogue_without_a_holding_at_polygon();
     catalogue
-        .register_reserve_holding("polygon", OWNER, ADDRESS)
+        .register_reserve_holding("polygon", OWNER, ADDRESS, ASSET)
         .unwrap();
     let account = catalogue.nodes().holding("polygon").unwrap();
     assert_eq!(
         account.source,
         HoldingSource::Reserve {
             owner: OWNER.into(),
-            publisher: "acme".into()
+            publisher: "acme".into(),
+            asset: ASSET.into()
         }
     );
     assert_eq!(account.address.as_deref(), Some(ADDRESS));
@@ -79,27 +92,28 @@ fn a_reserve_owned_entry_is_refused_for_a_node_off_the_list_an_address_held_or_a
 {
     let mut catalogue = catalogue_without_a_holding_at_polygon();
     assert_eq!(
-        catalogue.register_reserve_holding("ethereum", OWNER, ADDRESS),
+        catalogue.register_reserve_holding("ethereum", OWNER, ADDRESS, ASSET),
         Err(NodeError::NotPublic("ethereum".into()))
     );
     assert_eq!(
-        catalogue.register_reserve_holding("polygon", "nobody", ADDRESS),
+        catalogue.register_reserve_holding("polygon", "nobody", ADDRESS, ASSET),
         Err(NodeError::NotAProvider("nobody".into()))
     );
     assert_eq!(
-        catalogue.register_reserve_holding("polygon", OWNER, " "),
+        catalogue.register_reserve_holding("polygon", OWNER, " ", ASSET),
         Err(NodeError::NoAddress("polygon".into()))
     );
     catalogue.add_public_node("ethereum").unwrap();
     catalogue
-        .register_reserve_holding("ethereum", OWNER, ADDRESS)
+        .register_reserve_holding("ethereum", OWNER, ADDRESS, ASSET)
         .unwrap();
     // One address is held once across the list, in either kind of entry, in any casing.
     assert_eq!(
         catalogue.register_reserve_holding(
             "polygon",
             OWNER,
-            &ADDRESS.to_uppercase().replace("0X", "0x")
+            &ADDRESS.to_uppercase().replace("0X", "0x"),
+            ASSET
         ),
         Err(NodeError::AddressTaken {
             address: ADDRESS.into(),
@@ -113,7 +127,7 @@ fn a_reserve_owned_entry_is_refused_for_a_node_off_the_list_an_address_held_or_a
 fn routing_out_of_a_reserve_owned_node_admits_only_its_owners_tuples() {
     let mut catalogue = catalogue_without_a_holding_at_polygon();
     catalogue
-        .register_reserve_holding("polygon", OWNER, ADDRESS)
+        .register_reserve_holding("polygon", OWNER, ADDRESS, ASSET)
         .unwrap();
     let built = catalogue.snapshot("snap-1", NOW).unwrap();
     let kept: Vec<String> = built
@@ -167,5 +181,140 @@ fn routing_out_of_a_reserve_owned_node_admits_only_its_owners_tuples() {
             .left_out
             .iter()
             .all(|l| !matches!(l.reason, LeftOutReason::NotTheHoldersTuple { .. }))
+    );
+}
+
+/// The owner's advertisement declares `(node, address, asset)` among its holding accounts.
+fn declares(
+    node: &str,
+    address: &str,
+    asset: &str,
+) -> rutent_contracts::provider_role::DeclaredHoldingAccount {
+    rutent_contracts::provider_role::DeclaredHoldingAccount {
+        node: node.into(),
+        address: address.into(),
+        asset: asset.into(),
+    }
+}
+
+fn declare_for(
+    provider: &'static str,
+    accounts: Vec<rutent_contracts::provider_role::DeclaredHoldingAccount>,
+) -> impl Fn(&str, &mut rutent_contracts::provider_role::Advertisement) {
+    move |who, ad| {
+        if who == provider {
+            ad.offers
+                .reserve
+                .as_mut()
+                .expect("a reserve offer")
+                .declaration
+                .holding_accounts = Some(accounts.clone());
+        }
+    }
+}
+
+fn reasons_at_polygon(catalogue: &Catalogue) -> Vec<LeftOutReason> {
+    catalogue
+        .snapshot("snap-r", NOW)
+        .unwrap()
+        .left_out
+        .into_iter()
+        .map(|l| l.reason)
+        .collect()
+}
+
+// verifies: REQ-CAT-23, REQ-CAT-6
+#[test]
+fn a_reserve_owned_entry_is_taken_only_where_the_owner_declares_its_exact_node_address_and_asset() {
+    // Declared exactly (the address in another casing): nothing about the entry is left out.
+    let mut ok = catalogue_declaring(declare_for(
+        OWNER_STATIC,
+        vec![declares(
+            "polygon",
+            &ADDRESS.to_uppercase().replace("0X", "0x"),
+            ASSET,
+        )],
+    ));
+    ok.register_reserve_holding("polygon", OWNER, ADDRESS, ASSET)
+        .unwrap();
+    assert!(
+        reasons_at_polygon(&ok)
+            .iter()
+            .all(|r| !matches!(r, LeftOutReason::ReserveHoldingNotDeclared { .. })),
+        "{:?}",
+        reasons_at_polygon(&ok)
+    );
+    // No declaration, another node, another address, another asset: the entry is left out, and says so.
+    for accounts in [
+        vec![],
+        vec![declares("ethereum", ADDRESS, ASSET)],
+        vec![declares(
+            "polygon",
+            "0x00000000000000000000000000000000000b0b00",
+            ASSET,
+        )],
+        vec![declares("polygon", ADDRESS, "EURC")],
+    ] {
+        let mut c = catalogue_declaring(declare_for(OWNER_STATIC, accounts.clone()));
+        c.register_reserve_holding("polygon", OWNER, ADDRESS, ASSET)
+            .unwrap();
+        assert!(
+            reasons_at_polygon(&c).contains(&LeftOutReason::ReserveHoldingNotDeclared {
+                node: "polygon".into(),
+                owner: OWNER.into()
+            }),
+            "{accounts:?}: {:?}",
+            reasons_at_polygon(&c)
+        );
+    }
+    // A declaration with no entry is inert: the node has no holding account, and nothing is created from it.
+    let inert = catalogue_declaring(declare_for(
+        OWNER_STATIC,
+        vec![declares("polygon", ADDRESS, ASSET)],
+    ));
+    assert!(inert.nodes().holding("polygon").is_none());
+}
+
+// verifies: REQ-CAT-23, THR-138
+#[test]
+fn a_reserve_owned_entry_whose_address_another_provider_declares_is_left_out() {
+    // A second provider carries a reserve offer too, and declares the owner's address (on another node).
+    let mut c = catalogue_declaring(|who, ad| {
+        if who == OWNER {
+            ad.offers
+                .reserve
+                .as_mut()
+                .unwrap()
+                .declaration
+                .holding_accounts = Some(vec![declares("polygon", ADDRESS, ASSET)]);
+        } else if who == "dex-pool" {
+            let mut reserve = reserve_advertisement().offers.reserve.unwrap();
+            reserve.declaration.holding_accounts = Some(vec![declares("ethereum", ADDRESS, ASSET)]);
+            ad.offers.reserve = Some(reserve);
+        }
+    });
+    c.register_reserve_holding("polygon", OWNER, ADDRESS, ASSET)
+        .unwrap();
+    assert!(
+        reasons_at_polygon(&c).contains(&LeftOutReason::ReserveAddressDeclaredByAnother {
+            node: "polygon".into(),
+            owner: OWNER.into(),
+            other: "dex-pool".into()
+        }),
+        "{:?}",
+        reasons_at_polygon(&c)
+    );
+    // Without the second declaration, the owner's own passes.
+    let mut alone = catalogue_declaring(declare_for(
+        OWNER_STATIC,
+        vec![declares("polygon", ADDRESS, ASSET)],
+    ));
+    alone
+        .register_reserve_holding("polygon", OWNER, ADDRESS, ASSET)
+        .unwrap();
+    assert!(
+        reasons_at_polygon(&alone)
+            .iter()
+            .all(|r| !matches!(r, LeftOutReason::ReserveAddressDeclaredByAnother { .. }))
     );
 }
