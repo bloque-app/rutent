@@ -513,6 +513,15 @@ pub fn shape_of(provider: &str) -> Shape {
             public_node: true,
             ..Shape::default()
         },
+        // A reserve of another publisher on `sim-duo-in`'s public ledger whose deposit goes out to `sim-duo-in`'s own
+        // bank: two reserves on one bank network, so a deposit tuple to an end's network is no proof that its provider
+        // is the end's reserve.
+        "sim-duo-out-same-bank" => Shape {
+            node: Some("sim-duo-in-ledger".to_owned()),
+            public_node: true,
+            outer: Some("sim-duo-in-bank".to_owned()),
+            ..Shape::default()
+        },
         // An exchange of a third publisher at the public ledger `sim-duo-in-ledger`, from COP to USD, and a reserve of a
         // fourth, in USD, between that ledger and its own bank (`T-024-23`): a route that withdraws at `sim-duo-in`,
         // converts at the exchange and deposits at the reserve has a failing segment whose provider is not its origin
