@@ -914,6 +914,11 @@ impl CoreHost {
                 let _ =
                     catalogue.register_public_holding(node, &account.provider, &account.address);
             }
+            // A reserve's own account is a public node of its own too; the account itself is registered as its owner's
+            // advertisement is listed ([`crate::grants::hold_private_nodes`]), never a wallet's.
+            for node in registers.reserve_holding_accounts.keys() {
+                let _ = catalogue.add_public_node(node);
+            }
             for account in registers.publisher_accounts.values() {
                 let _ = catalogue.register_private_holding(
                     &account.node,

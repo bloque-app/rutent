@@ -137,6 +137,9 @@ pub struct Registers {
     /// The register of holding accounts at public nodes: node, then the provider whose wallet holds it, its asset and
     /// the asset's decimals (`REQ-CAT-23`, `T-020-63`, `T-024-21`).
     pub holding_accounts: BTreeMap<String, settings::HoldingAccount>,
+    /// The register of public nodes' holding accounts that a reserve owns, by node, kept apart from `holding_accounts`
+    /// and every reader of it (`REQ-CAT-23`, F-020 Shape A).
+    pub reserve_holding_accounts: BTreeMap<String, settings::ReserveHoldingAccount>,
     /// The register's private nodes' accounts, by node.
     pub publisher_accounts: BTreeMap<String, rutent_core_orch::schedule::PublisherAccount>,
     /// The operator's party, which `OfOperator` and `MeetsBelowOperator` are asked about.
@@ -217,6 +220,47 @@ impl Registers {
             {
                 return Err(RegistersRefused(format!(
                     "the holding account at {} is registered twice",
+                    account.node
+                )));
+            }
+        }
+        for account in &settings.reserve_holding_accounts {
+            if !is_canonical_address(&account.address) {
+                return Err(RegistersRefused(format!(
+                    "the reserve's holding account at {} names no address in its canonical form: {:?}",
+                    account.node, account.address
+                )));
+            }
+            if registers.holding_accounts.contains_key(&account.node) {
+                return Err(RegistersRefused(format!(
+                    "the node {} is in both registers of holding accounts",
+                    account.node
+                )));
+            }
+            if let Some(taken) = registers
+                .holding_accounts
+                .values()
+                .map(|held| (held.node.as_str(), held.address.as_str()))
+                .chain(
+                    registers
+                        .reserve_holding_accounts
+                        .values()
+                        .map(|held| (held.node.as_str(), held.address.as_str())),
+                )
+                .find(|(node, address)| *address == account.address && *node != account.node)
+            {
+                return Err(RegistersRefused(format!(
+                    "the holding accounts at {} and {} name one address, {:?}",
+                    taken.0, account.node, account.address
+                )));
+            }
+            if registers
+                .reserve_holding_accounts
+                .insert(account.node.clone(), account.clone())
+                .is_some()
+            {
+                return Err(RegistersRefused(format!(
+                    "the reserve's holding account at {} is registered twice",
                     account.node
                 )));
             }

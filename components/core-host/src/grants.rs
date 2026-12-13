@@ -162,6 +162,19 @@ pub(crate) fn hold_private_nodes(
             );
         }
     }
+    // The reserve-owned entries the register names for this provider, once it has joined (the catalogue refuses an
+    // owner that isn't a provider). Each is the operator's alone; the advertisement only has to declare it, and the
+    // snapshot leaves the entry out where it doesn't (`REQ-CAT-6`, `REQ-CAT-23`).
+    for account in registers.reserve_holding_accounts.values() {
+        if account.reserve == ad.statement.provider {
+            let _ = catalogue.register_reserve_holding(
+                &account.node,
+                &account.reserve,
+                &account.address,
+                &account.asset,
+            );
+        }
+    }
 }
 
 impl CoreHost {
