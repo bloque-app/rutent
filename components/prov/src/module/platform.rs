@@ -2750,14 +2750,17 @@ fn is_an_answer(handled: &Handled) -> bool {
 
 /// The kinds that only ask: they move nothing, so asking one again, under the same transaction, is no repeat. A hold
 /// request among them (`T-020-56`'s review, finding 2): a held quote binds no provider and moves nothing, so the
-/// platform keeps no carried record of it, which no evidence window would ever free.
-const READ_ONLY_KINDS: [&str; 6] = [
+/// platform keeps no carried record of it, which no evidence window would ever free. A hand-on start request is one
+/// too (provider-role 5.0.0): it moves no value out of the reserve's books, and the reserve answers the same request
+/// the same way, by its own reference.
+const READ_ONLY_KINDS: [&str; 7] = [
     "balance_verification",
     "judgement",
     "holding_balance",
     "status_query",
     "hold",
     "inner_segments_query",
+    "hand_on_start",
 ];
 
 /// The transaction an operation is a repeat under, if the platform carries out one operation of it only once: one
@@ -3365,6 +3368,16 @@ impl<W: World> Platform<W> {
         }
         let in_force = self.lifecycle.version_for(provider, None).ok()?;
         (in_force != own && self.handles_status(provider, &in_force)).then_some(in_force)
+    }
+
+    /// Whether the provider's release in force lists `kind` in its sandboxed `handles`: the kinds of question the
+    /// operator may put to it. A provider with no release in force, or one marked exploited, handles none.
+    pub fn handles(&self, provider: &str, kind: OperationKind) -> bool {
+        let Ok(in_force) = self.lifecycle.version_for(provider, None) else {
+            return false;
+        };
+        self.declaration_of(provider, &in_force)
+            .is_some_and(|d| d.sandboxed.handles.contains(&kind))
     }
 
     /// Whether the provider's release of `version` lists `status_query` in its sandboxed `handles`.

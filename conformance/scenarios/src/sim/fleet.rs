@@ -39,7 +39,7 @@ use super::world::SimWorld;
 /// as the role asks. A hold request among them (`T-020-56`): only a reserve whose declaration says it answers them holds
 /// the quote asked, and Core asks no other; and the question of a private node's record (`T-020-58`): only a provider
 /// that serves in the node answers it.
-pub const KINDS: [&str; 11] = [
+pub const KINDS: [&str; 12] = [
     "withdrawal",
     "deposit",
     "transfer",
@@ -51,6 +51,7 @@ pub const KINDS: [&str; 11] = [
     "status_query",
     "hold",
     "inner_segments_query",
+    "hand_on_start",
 ];
 
 /// The clock the admissions are judged at: 2026-11-07T00:00:00Z.

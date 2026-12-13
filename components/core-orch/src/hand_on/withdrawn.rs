@@ -6,7 +6,8 @@ use rutent_contracts::core_internal::{
 };
 use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::{
-    NodeRef, RESULT_SHAPE, ReserveMovementOutcome, ResultBody, Statement,
+    HandOnStartOutcome, NodeRef, OPERATION_SHAPE, Operation, RESULT_SHAPE, ReserveMovementOutcome,
+    ResultBody, Statement, check_hand_on_start_answer,
 };
 use rutent_contracts::router_api::Id;
 use rutent_contracts::state_machine::{self as stm, PartPlan, SegmentPlan};
@@ -177,6 +178,8 @@ pub struct ReserveStartInLog {
     pub effect: Receipt,
     /// The reserve's signed answer, as the log holds it verified.
     pub record: Receipt,
+    /// The party the answer's maker states for: whose word the record is.
+    pub publisher: Id,
 }
 
 /// Rebuilds, from the log alone, the start of the linked order the done hand-on `effect` handed value on to
@@ -186,6 +189,8 @@ pub struct ReserveStartInLog {
 /// isn't verified as the reserve's own, or no taken `segment_settled` of the part precedes the effect.
 pub fn reserve_started_in_the_log(
     history: &[(Receipt, Entry)],
+    operator: &Id,
+    kept: &mut dyn FnMut(&Digest) -> Option<Vec<u8>>,
     effect: &Receipt,
 ) -> Option<ReserveStartInLog> {
     let at = history.iter().position(|(r, _)| r == effect)?;
@@ -208,27 +213,47 @@ pub fn reserve_started_in_the_log(
     else {
         return None;
     };
-    let done = history.iter().any(|(_, e)| {
+    let result_at = history.iter().position(|(_, e)| {
         matches!(e, Entry::Verified(v) if matches!(&v.what, What::Result { effect: of } if of == effect)
             && matches!(v.outcome, Outcome::Done {}))
-    });
-    if !done {
+    })?;
+    if result_at <= at {
         return None;
     }
     let after = &history[at + 1..];
-    // The question this effect asked: the first statement about the linked order after it that isn't the reserve's.
-    let (asked, transaction) = after.iter().enumerate().find_map(|(i, (_, e))| match e {
-        Entry::Stated(s)
-            if matches!(&s.attribution, Attribution::Verified { who } if who.acts != *by) =>
-        {
-            let about = s.about.as_ref()?;
-            (about.order.as_ref() == Some(linked_order))
-                .then(|| about.transaction.clone().map(|t| (i, t)))
-                .flatten()
-        }
-        _ => None,
-    })?;
-    let record = after[asked + 1..].iter().find_map(|(r, e)| match e {
+    // The question this effect asked: the operator's own statement about the linked order, after the effect and
+    // before its result, kept as the evidence store holds it, and a `hand_on_start` of this reserve for this order.
+    let (asked, transaction, question) = history[at + 1..result_at]
+        .iter()
+        .enumerate()
+        .find_map(|(i, (_, e))| match e {
+            Entry::Stated(s)
+                if s.what.statement.as_str() == OPERATION_SHAPE
+                    && matches!(&s.attribution, Attribution::Verified { who } if who.acts == *operator)
+                    && s.about
+                        .as_ref()
+                        .is_some_and(|a| a.order.as_ref() == Some(linked_order)) =>
+            {
+                let transaction = s.about.as_ref()?.transaction.clone()?;
+                Some((i, transaction, s.commitment.clone()))
+            }
+            _ => None,
+        })?;
+    let question: Statement<Operation> = serde_json::from_slice(&kept(&question)?).ok()?;
+    let Operation::HandOnStart(asked_of) = &question.statement else {
+        return None;
+    };
+    if question.maker != operator.as_str()
+        || asked_of.provider != by.as_str()
+        || asked_of.to_order != linked_order.as_str()
+        || asked_of.transaction != transaction.as_str()
+    {
+        return None;
+    }
+    // The reserve's first statement under that transaction after the question is the answer, and it is read as it
+    // was made: held to the question by the contract's check, and a `started` one. A later statement of the reserve
+    // is never taken in its place, so a statement that landed first starts nothing.
+    let (record, publisher, answer) = after[asked + 1..].iter().find_map(|(r, e)| match e {
         Entry::Stated(s)
             if s.what.statement.as_str() == RESULT_SHAPE
                 && matches!(&s.attribution, Attribution::Verified { who } if who.acts == *by)
@@ -237,10 +262,21 @@ pub fn reserve_started_in_the_log(
                         && a.transaction.as_ref() == Some(&transaction)
                 }) =>
         {
-            Some(r.clone())
+            let Attribution::Verified { who } = &s.attribution else {
+                return None;
+            };
+            Some((r.clone(), who.party.clone(), s.commitment.clone()))
         }
         _ => None,
     })?;
+    let answer: Statement<ResultBody> = serde_json::from_slice(&kept(&answer)?).ok()?;
+    check_hand_on_start_answer(&question, &answer).ok()?;
+    let ResultBody::HandOnStart(answered) = &answer.statement else {
+        return None;
+    };
+    if !matches!(answered.outcome, HandOnStartOutcome::Started { .. }) {
+        return None;
+    }
     // The part handed on, and the settled segment that brought the value where the route starts.
     let part = history[..at]
         .iter()
@@ -299,5 +335,6 @@ pub fn reserve_started_in_the_log(
         into,
         effect: effect.clone(),
         record,
+        publisher,
     })
 }

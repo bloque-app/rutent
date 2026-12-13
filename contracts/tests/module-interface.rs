@@ -22,7 +22,7 @@ const TAKEN_AT: &str = "2026-11-06T15:04:05Z";
 
 /// Every schema the contract's shapes reach, by contract and name; each is registered by its `$id`,
 /// `urn:rutent:<contract>:<name>`. The provider-role schemas are referred to, never copied.
-const SCHEMAS: [(&str, &str); 22] = [
+const SCHEMAS: [(&str, &str); 23] = [
     ("module-interface", "common"),
     ("module-interface", "declaration"),
     ("module-interface", "outside-request"),
@@ -44,6 +44,7 @@ const SCHEMAS: [(&str, &str); 22] = [
     ("provider-role", "reversal-confirmation"),
     ("provider-role", "terms"),
     ("provider-role", "hold"),
+    ("provider-role", "reserve-record"),
     ("provider-role", "inner-segments"),
 ];
 
@@ -500,6 +501,10 @@ fn rust_rule_fixtures() -> Vec<(&'static str, String)> {
         ),
         (
             "declaration-call-of-inner-segments-query",
+            one(RuleViolation::DeclaredCallOfAnOperatorsQuestion { call: 0 }),
+        ),
+        (
+            "declaration-call-of-hand-on-start",
             one(RuleViolation::DeclaredCallOfAnOperatorsQuestion { call: 0 }),
         ),
         (

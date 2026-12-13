@@ -1631,6 +1631,12 @@ impl Segments {
             .is_placed(&(order.as_str().to_owned(), segment.as_str().to_owned()))
     }
 
+    /// The `(order, segment)` of every segment whose landing is in any state at all: owed, placed, released,
+    /// unconfirmed or passed. The reserve arm of a hand-on takes none of these as the reserve's (`REQ-ORD-40`).
+    pub fn landings_known(&self) -> std::collections::BTreeSet<(String, String)> {
+        self.landing.known()
+    }
+
     /// How many landings the wallet didn't confirm, which are never asked again: the operator's reading of the
     /// account shows what the account holds.
     pub fn landings_unconfirmed(&self) -> usize {

@@ -12,17 +12,19 @@ use rutent_contracts::provider_role::{
     RuleViolation, Statement, StatementShape, Terms, TermsViolation, TransferOutcome, TupleTerms,
 };
 use rutent_contracts::provider_role::{
-    DepositDestination, HoldMismatch, HoldOutcome, HoldRequest, InnerSegmentsMismatch,
-    InnerSegmentsOutcome, InnerSegmentsQuery, ProtocolVersions, StatusMismatch, StatusOutcome,
-    StatusQuery,
+    DepositDestination, HandOnStartMismatch, HoldMismatch, HoldOutcome, HoldRequest,
+    InnerSegmentsMismatch, InnerSegmentsOutcome, InnerSegmentsQuery, ProtocolVersions,
+    StatusMismatch, StatusOutcome, StatusQuery,
 };
-use rutent_contracts::provider_role::{InnerSegments, InnerSegmentsViolation, Standing};
+use rutent_contracts::provider_role::{
+    InnerSegments, InnerSegmentsViolation, ReserveRecord, Standing,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Every schema of the contract, registered by `$id` as `urn:rutent:provider-role:<name>`.
-const SCHEMAS: [&str; 15] = [
+const SCHEMAS: [&str; 16] = [
     "common",
     "declarations",
     "reserve-declaration",
@@ -34,6 +36,7 @@ const SCHEMAS: [&str; 15] = [
     "reversal-confirmation",
     "terms",
     "hold",
+    "reserve-record",
     "arrival-notice",
     "arrival-question",
     "arrival-answer",
@@ -44,13 +47,14 @@ const SCHEMAS: [&str; 15] = [
 /// followed by `-`. `successive-advertisements`, `answered-operation`, `arrival-notices` and
 /// `answered-arrival-question` are bundles of values, not schemas of their own: see [`SuccessiveAdvertisements`],
 /// [`AnsweredOperation`], [`ArrivalNotices`] and [`AnsweredArrivalQuestion`].
-const SHAPES: [&str; 18] = [
+const SHAPES: [&str; 20] = [
     "advertisement",
     "statement-envelope",
     "operation",
     "result",
     "terms",
     "hold",
+    "reserve-record",
     "arrival-notice",
     "arrival-question",
     "arrival-answer",
@@ -63,6 +67,7 @@ const SHAPES: [&str; 18] = [
     "answered-status-query",
     "answered-hold",
     "answered-inner-segments-query",
+    "answered-hand-on-start",
 ];
 
 /// The members of an `answered-status-query` bundle: the operator's enveloped status question and the provider's
@@ -85,6 +90,28 @@ const ANSWERED_INNER_SEGMENTS_QUERY_MEMBERS: [(&str, &str); 2] = [
     ("question", "urn:rutent:provider-role:operation"),
     ("answer", "urn:rutent:provider-role:result"),
 ];
+
+/// The members of an `answered-hand-on-start` bundle: the operator's enveloped hand-on start question and the reserve's
+/// enveloped answer (`check_hand_on_start_answer`, 5.0.0, Shape A).
+const ANSWERED_HAND_ON_START_MEMBERS: [(&str, &str); 2] = [
+    ("question", "urn:rutent:provider-role:operation"),
+    ("answer", "urn:rutent:provider-role:result"),
+];
+
+/// An `answered-hand-on-start` fixture.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnsweredHandOnStart {
+    question: Statement<Operation>,
+    answer: Statement<ResultBody>,
+}
+
+impl AnsweredHandOnStart {
+    fn check(&self) -> Result<(), String> {
+        provider_role::check_hand_on_start_answer(&self.question, &self.answer)
+            .map_err(|v| format!("{v:?}"))
+    }
+}
 
 /// An `answered-inner-segments-query` fixture.
 #[derive(Debug, Serialize, Deserialize)]
@@ -895,6 +922,42 @@ fn schema_rule_fixtures() -> Vec<(&'static str, Vec<(&'static str, &'static str)
             )],
         ),
         (
+            "operation-hand-on-start-without-its-first-segment",
+            vec![("/statement", "required")],
+        ),
+        (
+            "operation-hand-on-start-of-a-zero-amount",
+            vec![("/statement/amount", "pattern")],
+        ),
+        (
+            "operation-hand-on-start-as-a-dry-run",
+            vec![("/statement", "additionalProperties")],
+        ),
+        (
+            "operation-hand-on-start-with-a-null-account",
+            vec![("/statement/account", "type")],
+        ),
+        (
+            "result-hand-on-start-started-without-its-record",
+            vec![("/statement/outcome", "required")],
+        ),
+        (
+            "result-hand-on-start-refused-in-an-unknown-class",
+            vec![("/statement/outcome/refusal/class", "enum")],
+        ),
+        (
+            "reserve-record-without-its-reference",
+            vec![("/statement", "required")],
+        ),
+        (
+            "reserve-record-with-a-null-account",
+            vec![("/statement/account", "type")],
+        ),
+        (
+            "reserve-record-without-the-order-it-is-for",
+            vec![("/statement", "required")],
+        ),
+        (
             "advertisement-with-a-null-offer",
             vec![("/statement/offers/exchange", "type")],
         ),
@@ -924,7 +987,32 @@ fn rust_rule_fixtures() -> Vec<(&'static str, String)> {
     let status = |v: StatusMismatch| format!("{:?}", vec![v]);
     let hold = |v: HoldMismatch| format!("{:?}", vec![v]);
     let record = |v: InnerSegmentsMismatch| format!("{:?}", vec![v]);
+    let started = |v: HandOnStartMismatch| format!("{:?}", vec![v]);
     vec![
+        (
+            "answered-hand-on-start-under-another-transaction",
+            started(HandOnStartMismatch::AnswersAnotherQuestion),
+        ),
+        (
+            "answered-hand-on-start-carrying-another-providers-record",
+            "NestedMaker".to_owned(),
+        ),
+        (
+            "answered-hand-on-start-recording-another-amount",
+            started(HandOnStartMismatch::RecordsAnotherStart),
+        ),
+        (
+            "answered-hand-on-start-recording-another-node",
+            started(HandOnStartMismatch::RecordsAnotherStart),
+        ),
+        (
+            "answered-hand-on-start-recording-another-account",
+            started(HandOnStartMismatch::RecordsAnotherStart),
+        ),
+        (
+            "answered-hand-on-start-by-an-answer-to-another-question",
+            started(HandOnStartMismatch::NotAHandOnStart),
+        ),
         (
             "result-inner-segments-query-carrying-another-makers-record",
             "NestedMaker".to_owned(),
@@ -1329,6 +1417,20 @@ fn rust_rules(shape: &str, value: &Value) -> Result<(), String> {
                 .map_err(|e| context_rule(&e))?;
             bundle.check()
         }
+        "answered-hand-on-start" => {
+            let bundle: AnsweredHandOnStart =
+                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            bundle
+                .question
+                .check_signed_by_operator()
+                .map_err(|_| "NotSignedByOperator".to_owned())?;
+            let (versions, at) = own_context(&bundle.answer);
+            bundle
+                .answer
+                .check_context(&bundle.answer.deployment, &versions, &at)
+                .map_err(|e| context_rule(&e))?;
+            bundle.check()
+        }
         "answered-hold" => {
             let bundle: AnsweredHold =
                 serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
@@ -1361,6 +1463,10 @@ fn context_rule(e: &ContextMismatch) -> String {
 /// reject it. Every other schema-rejected fixture must fail to deserialise.
 fn rust_accepts() -> Vec<(&'static str, &'static str)> {
     vec![
+        (
+            "operation-hand-on-start-of-a-zero-amount",
+            "pattern: amounts are strings in Rust",
+        ),
         (
             "result-deposit-naming-its-public-transaction-in-upper-case",
             "pattern: a hash is a string in Rust, held to its spelling by PublicTransaction::is_canonical",
@@ -1563,6 +1669,7 @@ fn shape_errors(shape: &str, instance: &Value) -> Vec<(String, String)> {
         "published-inner-segments" => &PUBLISHED_INNER_SEGMENTS_MEMBERS,
         "answered-status-query" => &ANSWERED_STATUS_QUERY_MEMBERS,
         "answered-hold" => &ANSWERED_HOLD_MEMBERS,
+        "answered-hand-on-start" => &ANSWERED_HAND_ON_START_MEMBERS,
         "answered-inner-segments-query" => &ANSWERED_INNER_SEGMENTS_QUERY_MEMBERS,
         _ => return schema_errors(&validator(shape), instance),
     };
@@ -1617,6 +1724,7 @@ fn through_rust(shape: &str, value: &Value) -> Result<Value, String> {
         "result" => checked_round_trip::<ResultBody>(value),
         "terms" => checked_round_trip::<TupleTerms>(value),
         "hold" => checked_round_trip::<Hold>(value),
+        "reserve-record" => checked_round_trip::<ReserveRecord>(value),
         "arrival-notice" => checked_round_trip::<ArrivalNotice>(value),
         "arrival-question" => checked_round_trip::<ArrivalQuestion>(value),
         "arrival-answer" => checked_round_trip::<ArrivalAnswer>(value),
@@ -1670,6 +1778,16 @@ fn through_rust(shape: &str, value: &Value) -> Result<Value, String> {
         }
         "answered-inner-segments-query" => {
             let bundle: AnsweredInnerSegmentsQuery =
+                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            bundle
+                .question
+                .check_shape()
+                .map_err(|e| format!("{e:?}"))?;
+            bundle.answer.check_shape().map_err(|e| format!("{e:?}"))?;
+            serde_json::to_value(&bundle).map_err(|e| e.to_string())
+        }
+        "answered-hand-on-start" => {
+            let bundle: AnsweredHandOnStart =
                 serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
             bundle
                 .question
@@ -2997,6 +3115,176 @@ fn status_question_is_answered_by_the_providers_own_result_for_the_transaction_a
         {
             assert_rule_rejects(name, &rule);
         }
+    }
+}
+
+/// An answer to a hand-on start question as the reserve gave it, and the question it answers.
+fn answered_hand_on_start(name: &str) -> AnsweredHandOnStart {
+    serde_json::from_value(fixture("valid", name)).expect("deserialises")
+}
+
+/// The reserve's record inside an answer to a hand-on start question, for a test to change.
+fn started_record(answer: &mut Statement<ResultBody>) -> &mut Statement<ReserveRecord> {
+    let ResultBody::HandOnStart(result) = &mut answer.statement else {
+        panic!("a hand-on start answer");
+    };
+    let provider_role::HandOnStartOutcome::Started(started) = &mut result.outcome else {
+        panic!("a started answer");
+    };
+    &mut started.record
+}
+
+/// What `check_hand_on_start_answer` finds in the answer once `change` has been made to it.
+fn hand_on_start_findings(
+    name: &str,
+    change: impl FnOnce(&mut AnsweredHandOnStart),
+) -> Result<(), Vec<HandOnStartMismatch>> {
+    let mut answered = answered_hand_on_start(name);
+    change(&mut answered);
+    provider_role::check_hand_on_start_answer(&answered.question, &answered.answer)
+}
+
+/// A reserve's answer to a hand-on start question holds only where it is the reserve asked's own, under the question's
+/// transaction, with a record of that reserve, in the answer's own context, that repeats every field of the question and
+/// carries a reference of the reserve's own. Each way it fails is one mismatch (`REQ-ORD-16`, `REQ-ORD-40`, design note
+/// 8.4.1, F6). Red first: each case below is the one mismatch it names and no other.
+// verifies: REQ-ORD-16, REQ-ORD-40
+#[test]
+fn hand_on_start_answer_is_held_to_the_question_by_exactly_the_listed_mismatches() {
+    for name in [
+        "answered-hand-on-start-by-the-reserves-record",
+        "answered-hand-on-start-at-a-reserve-owned-public-node",
+        "answered-hand-on-start-refused-as-not-held",
+    ] {
+        assert_eq!(hand_on_start_findings(name, |_| {}), Ok(()), "{name}");
+    }
+    let base = "answered-hand-on-start-by-the-reserves-record";
+    let one = |v| Err(vec![v]);
+    // NotAHandOnStart: the question, or the answer, is of another kind.
+    assert_eq!(
+        hand_on_start_findings(base, |a| {
+            a.question = serde_json::from_value(fixture("valid", "operation-holding-balance"))
+                .expect("deserialises");
+        }),
+        one(HandOnStartMismatch::NotAHandOnStart)
+    );
+    // OfAnotherReserve: the outer answer's maker is not the provider asked.
+    assert_eq!(
+        hand_on_start_findings(base, |a| a.answer.maker = "reserve-eu-bank".to_owned()),
+        one(HandOnStartMismatch::OfAnotherReserve)
+    );
+    // RecordOfAnotherProvider: another provider's record inside the reserve's answer (F6).
+    assert_eq!(
+        hand_on_start_findings(base, |a| started_record(&mut a.answer).maker =
+            "reserve-eu-bank".to_owned()),
+        one(HandOnStartMismatch::RecordOfAnotherProvider)
+    );
+    // RecordOutOfContext: another deployment, another protocol version, or another shape than the answer's (F6).
+    assert_eq!(
+        hand_on_start_findings(base, |a| started_record(&mut a.answer).deployment.name =
+            "another-deployment".to_owned()),
+        one(HandOnStartMismatch::RecordOutOfContext)
+    );
+    assert_eq!(
+        hand_on_start_findings(base, |a| started_record(&mut a.answer).protocol_version =
+            "2.0.0".to_owned()),
+        one(HandOnStartMismatch::RecordOutOfContext)
+    );
+    assert_eq!(
+        hand_on_start_findings(base, |a| started_record(&mut a.answer).shape =
+            provider_role::HOLD_SHAPE.to_owned()),
+        one(HandOnStartMismatch::RecordOutOfContext)
+    );
+    // AnswersAnotherQuestion: the answer's transaction, or the record's, is not the question's.
+    assert_eq!(
+        hand_on_start_findings(base, |a| {
+            let ResultBody::HandOnStart(r) = &mut a.answer.statement else {
+                panic!("an answer");
+            };
+            r.transaction = "tx-start-2".to_owned();
+        }),
+        one(HandOnStartMismatch::AnswersAnotherQuestion)
+    );
+    assert_eq!(
+        hand_on_start_findings(base, |a| started_record(&mut a.answer)
+            .statement
+            .transaction = "tx-start-2".to_owned()),
+        one(HandOnStartMismatch::AnswersAnotherQuestion)
+    );
+    // RecordsAnotherStart: any one field of the record is not the question's.
+    for field in [
+        "provider",
+        "node",
+        "asset",
+        "amount",
+        "from_order",
+        "into",
+        "to_order",
+        "account",
+    ] {
+        assert_eq!(
+            hand_on_start_findings(base, |a| {
+                let record = &mut started_record(&mut a.answer).statement;
+                let other = "another-value".to_owned();
+                match field {
+                    "provider" => record.provider = other,
+                    "node" => record.node = other,
+                    "asset" => record.asset = other,
+                    "amount" => record.amount = "1".to_owned(),
+                    "from_order" => record.from_order = other,
+                    "into" => record.into = other,
+                    "to_order" => record.to_order = other,
+                    _ => record.account = Some(other),
+                }
+            }),
+            one(HandOnStartMismatch::RecordsAnotherStart),
+            "{field}"
+        );
+    }
+    // NoReference: the reserve gave no reference of its own.
+    assert_eq!(
+        hand_on_start_findings(base, |a| started_record(&mut a.answer)
+            .statement
+            .reference = String::new()),
+        one(HandOnStartMismatch::NoReference)
+    );
+    // A refusal carries no record to check: only the maker and the transaction are held.
+    assert_eq!(
+        hand_on_start_findings("answered-hand-on-start-refused-as-not-held", |a| a
+            .answer
+            .maker =
+            "reserve-eu-bank".to_owned()),
+        one(HandOnStartMismatch::OfAnotherReserve)
+    );
+    for (name, rule) in rust_rule_fixtures() {
+        if name.starts_with("answered-hand-on-start-") {
+            assert_rule_rejects(name, &rule);
+        }
+    }
+}
+
+/// The hand-on start question is an operation of its own: it reads as its Rust type with the optional account, is a
+/// kind a module's `handles` may list, and is never a dry run (`REQ-ORD-16`).
+// verifies: REQ-ORD-16
+#[test]
+fn hand_on_start_is_an_operation_of_its_own_with_an_optional_account() {
+    for (name, account) in [
+        ("operation-hand-on-start", None),
+        (
+            "operation-hand-on-start-at-a-reserve-owned-public-node",
+            Some("0x00000000000000000000000000000000000000a1"),
+        ),
+    ] {
+        let question: Statement<Operation> =
+            serde_json::from_value(fixture("valid", name)).expect("deserialises");
+        let Operation::HandOnStart(asked) = &question.statement else {
+            panic!("{name} isn't a hand-on start");
+        };
+        assert_eq!(asked.account.as_deref(), account, "{name}");
+        assert_eq!(
+            rutent_contracts::module_interface::OperationKind::of(&question.statement),
+            rutent_contracts::module_interface::OperationKind::HandOnStart
+        );
     }
 }
 

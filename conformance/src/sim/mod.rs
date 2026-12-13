@@ -602,6 +602,10 @@ pub fn shape_of(provider: &str) -> Shape {
             holds: true,
             ..Shape::default()
         },
+        "sim-reserve-starting" => Shape {
+            starts: true,
+            ..Shape::default()
+        },
         "sim-reserve-holding-briefly" => Shape {
             holds: true,
             holds_for: Some(BRIEF_HOLD_SECONDS),
@@ -1099,6 +1103,17 @@ impl Simulated {
                 movements: Vec::new(),
             };
         }
+        // A hand-on start request moves nothing: the reserve that holds the value starts the linked order's route from it,
+        // with its own record of exactly the request's fields and a reference of its own, nested in its answer for the
+        // platform to sign; a reserve that doesn't says it holds no such value (Shape A, `REQ-ORD-16`).
+        if let Operation::HandOnStart(q) = &operation.statement {
+            let body = self.hand_on_start(operation, q);
+            return Answer {
+                body: serde_json::to_vec(&body).expect("a result serialises"),
+                entry: None,
+                movements: Vec::new(),
+            };
+        }
         let before = self.provider.state();
         let mut credited = false;
         if behaviour.reversal_credited
@@ -1315,6 +1330,53 @@ impl Simulated {
             "kind": "inner_segments_query",
             "transaction": question.transaction,
             "node": question.node,
+            "outcome": outcome,
+        })
+    }
+
+    /// The answer to a hand-on start request: the reserve's own record of the start where it starts routes, is the
+    /// reserve asked, and holds the value the request names, with a reference of its own for the transaction asked;
+    /// `not_held` otherwise. The reserve keeps its books by the transaction of each operation it carried out (design
+    /// note 8.4.2), so it holds the value only where `into` is one it served: a request that names the segment's id,
+    /// or any transaction it never ran, is `not_held`. Nothing of the request is taken on trust.
+    fn hand_on_start(
+        &self,
+        operation: &Statement<Operation>,
+        request: &rutent_contracts::provider_role::HandOnStart,
+    ) -> Value {
+        let starts = self.spec.role == Role::Reserve
+            && shape_of(&self.spec.provider).starts
+            && request.provider == self.spec.provider
+            && self.seen.contains(&request.into);
+        let outcome = if starts {
+            let mut record = serde_json::json!({
+                "transaction": request.transaction,
+                "provider": request.provider,
+                "node": request.node,
+                "asset": request.asset,
+                "amount": request.amount,
+                "from_order": request.from_order,
+                "into": request.into,
+                "to_order": request.to_order,
+                "reference": format!("{}-start-{}", self.spec.provider, request.transaction),
+            });
+            if let Some(account) = &request.account {
+                record["account"] = account.clone().into();
+            }
+            serde_json::json!({
+                "status": "started",
+                "record": self.nested(
+                    operation,
+                    rutent_contracts::provider_role::RESERVE_RECORD_SHAPE,
+                    record,
+                ),
+            })
+        } else {
+            serde_json::json!({ "status": "refused", "refusal": { "class": "not_held" } })
+        };
+        serde_json::json!({
+            "kind": "hand_on_start",
+            "transaction": request.transaction,
             "outcome": outcome,
         })
     }

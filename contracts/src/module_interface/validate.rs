@@ -50,7 +50,7 @@ pub enum RuleViolation {
         /// Index into `outside.calls`.
         call: usize,
     },
-    /// A declared call lists `status_query`, `hold` or `inner_segments_query` among its kinds (5.0.0). Each is the
+    /// A declared call lists `status_query`, `hold`, `inner_segments_query` or `hand_on_start` among its kinds (5.0.0). Each is the
     /// operator's own question, a status question about a transaction it handed the provider, a request to hold a quote
     /// it chose or the question of a private node's record, so a module may not ask it of another module (`REQ-ORD-1`,
     /// `REQ-QTE-15`, `REQ-ORD-41`).
@@ -365,6 +365,7 @@ pub fn validate_declaration(declaration: &Declaration) -> Result<(), Vec<RuleVio
                 OperationKind::StatusQuery
                     | OperationKind::Hold
                     | OperationKind::InnerSegmentsQuery
+                    | OperationKind::HandOnStart
             )
         }) {
             violations.push(RuleViolation::DeclaredCallOfAnOperatorsQuestion { call: i });

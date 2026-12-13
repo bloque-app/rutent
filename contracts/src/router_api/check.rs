@@ -148,7 +148,10 @@ impl Operation {
         if self.calls.iter().any(|c| {
             matches!(
                 c.kind,
-                CallKind::StatusQuery | CallKind::Hold | CallKind::InnerSegmentsQuery
+                CallKind::StatusQuery
+                    | CallKind::Hold
+                    | CallKind::InnerSegmentsQuery
+                    | CallKind::HandOnStart
             )
         }) {
             broke("an operation names no call for a status question or a hold")?;
@@ -756,7 +759,10 @@ impl CatalogueSnapshot {
                     c.kinds.iter().any(|k| {
                         matches!(
                             k,
-                            CallKind::StatusQuery | CallKind::Hold | CallKind::InnerSegmentsQuery
+                            CallKind::StatusQuery
+                                | CallKind::Hold
+                                | CallKind::InnerSegmentsQuery
+                                | CallKind::HandOnStart
                         )
                     })
                 }) {

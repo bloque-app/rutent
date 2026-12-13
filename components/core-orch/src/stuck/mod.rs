@@ -144,7 +144,7 @@ pub use command::{
 };
 pub use handing::{
     AcceptedRoute, HandingOn, Linked, LinkedRoutes, LogRead, OperatorSigns, Show, Wallets,
-    Withdrawals,
+    Withdrawals, ask_the_reserve, refusal_class,
 };
 pub use journal::{APPEND_TRIES, is_receipt_of};
 use journal::{NO_TIME, Step};

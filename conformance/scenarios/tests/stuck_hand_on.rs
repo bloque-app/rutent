@@ -45,6 +45,8 @@ use segments_support::resolving::{
     staff,
 };
 use segments_support::*;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 const LINKED: &str = "ord-2";
 const SEGMENT: &str = "p1-s1-of-2";
@@ -3000,4 +3002,274 @@ fn the_question_names_the_transaction_core_signed_for_the_into_segment() {
         .expect("Core signed an operation for it");
     assert_eq!(into, transaction, "the transaction, not the segment id");
     assert_ne!(into, &settled);
+}
+
+/// The reserve the operator's question goes to, over the one platform the mover's calls go to: the question signed as
+/// the host signs it ([`rutent_core_orch::stuck::ask_the_reserve`], the same function), the answer held to it by the
+/// contract's check and its record verified by the catalogue. It records each question asked.
+struct SimReserves<'a, 'p> {
+    watched: &'a RefCell<Watched<'p>>,
+    key: TestKey,
+    bounds: PolicyBounds,
+    maker: Id,
+    clock: Rc<TestClock>,
+    catalogue: &'a rutent_prov::catalogue::Catalogue,
+    asks: Vec<HandOnStartAsk>,
+}
+
+impl ReserveStarts for SimReserves<'_, '_> {
+    fn handles(&self, provider: &str) -> bool {
+        rutent_prov::reserve::start::handles(&*self.watched.borrow().platform, provider)
+    }
+
+    fn ask(
+        &mut self,
+        ask: &HandOnStartAsk,
+        shown: &mut ShowStart<'_>,
+    ) -> Result<ReserveStarted, ReserveStartError> {
+        self.asks.push(ask.clone());
+        let now = self.clock.now();
+        let made_at = now.timestamp().expect("a clock that tells the time");
+        let at = now.floor();
+        let catalogue = self.catalogue;
+        let verifies = |received: &[u8]| catalogue.verify_statement(received, at).is_ok();
+        let operator = OperatorSigns::new(&mut self.key, &self.bounds, self.maker.clone(), made_at);
+        let mut watched = self.watched.borrow_mut();
+        rutent_core_orch::stuck::ask_the_reserve(
+            &mut *watched.platform,
+            &operator,
+            ask,
+            shown,
+            &verifies,
+        )
+    }
+}
+
+/// What the lent reserve arm did, run whole over the strict simulated reserve ([`ReserveOwnedWorld`] for the books it
+/// reads): the move, the mover, the questions asked, the balance questions put to a module, and the operations carried.
+struct Arm {
+    world: World,
+    core: Core,
+    mover: Mover,
+    effect: Receipt,
+    resolved: Resolved,
+    asks: Vec<HandOnStartAsk>,
+    balances: usize,
+    carried_before: usize,
+    carried_after: usize,
+    bob: Actor,
+}
+
+fn reserve_arm_over_the_strict_sim() -> Arm {
+    let (mut world, mut core, mut stuck) =
+        stuck_with_a_linked_order_in(World::of(&["sim-reserve-starting", OTHER_RESERVE]));
+    let mut mover = Mover::new();
+    let mut policy = PermitsEveryStep::new(&core.log);
+    let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+    let carries_out = decide(&mut core, &mut stuck, &mut policy, &alice);
+    let routes = Routes(Some(accepted(&core)));
+    let publisher = world
+        .catalogue
+        .publishers()
+        .publisher_of_provider(origin_reserve())
+        .expect("the reserve has a publisher")
+        .to_owned();
+    let reads = ReserveOwnedWorld {
+        history: recorded_with_receipts(&core),
+        owner: origin_reserve().to_owned(),
+        publisher,
+        node: ledger_node(),
+    };
+    let (order, actor) = (id(ORDER), segments_support::core());
+    let watched = RefCell::new(Watched::new(&mut world.fleet.platform));
+    let carried_before = watched.borrow().carried.len();
+    let mut modules = Sharing::new(&watched);
+    let mut reserves = SimReserves {
+        watched: &watched,
+        key: TestKey(core.key.0.clone()),
+        bounds: core.record.bounds.clone(),
+        maker: core.operator.acts.clone(),
+        clock: Rc::clone(&core.clock),
+        catalogue: &world.catalogue,
+        asks: Vec::new(),
+    };
+    let mut no_proxy = NoProxy;
+    let moved = on_platform_reserving(
+        &mut core,
+        &world.catalogue,
+        &mut modules,
+        &mut mover,
+        ReserveHanding {
+            starts: &mut reserves,
+            routes: &routes,
+            reads: &reads,
+        },
+        &mut no_proxy,
+        |parts, delivering| {
+            stuck.carry_out(
+                parts,
+                &mut policy,
+                delivering,
+                Moving {
+                    order: &order,
+                    carries_out: &carries_out,
+                    mover: &bob,
+                    core: &actor,
+                },
+            )
+        },
+    );
+    let (effect, resolved) = carried_out(moved);
+    let (asks, balances) = (reserves.asks, modules.balances.get());
+    let carried_after = watched.borrow().carried.len();
+    drop(watched);
+    Arm {
+        world,
+        core,
+        mover,
+        effect,
+        resolved,
+        asks,
+        balances,
+        carried_before,
+        carried_after,
+        bob,
+    }
+}
+
+/// The lent arm, whole: the guards read the books, the reserve is asked its own record of the start by the transaction
+/// Core signed for the segment that brought the value (and the simulated reserve, which keeps its books by that
+/// transaction and echoes nothing of the request, answers `started` only for it), the answer is read, and the part is
+/// handed on and the `reserve_start` written once, on the answer the log holds, however often it is proven.
+// verifies: REQ-ORD-40, REQ-ORD-43, REQ-ORD-16, INV-5
+#[test]
+fn the_lent_arm_starts_the_route_on_a_strict_reserves_record_and_writes_the_start_once() {
+    let mut arm = reserve_arm_over_the_strict_sim();
+    assert_eq!(arm.resolved, Resolved::Done);
+    assert_eq!(arm.asks.len(), 1, "the reserve was asked once");
+    let reserved = arm.mover.reserved(&arm.effect).expect("a start by record");
+    let (linked, from, part) = (
+        reserved.linked.clone(),
+        reserved.from.clone(),
+        reserved.part.clone(),
+    );
+    let (reserve, node) = (reserved.reserve.clone(), reserved.node.clone());
+    let (into, record) = (reserved.into.clone(), reserved.record.clone());
+    let (publisher, plan) = (reserved.publisher.clone(), reserved.route.plan.clone());
+    assert_eq!(reserve.as_str(), origin_reserve());
+    let mut hand_on = HandOn::new();
+    let actor = segments_support::core();
+    operator_hand_on(&mut arm.core, &mut hand_on, &plan, &arm.effect, &arm.bob).expect("handed on");
+    let proves = |core: &mut Core, hand_on: &mut HandOn| {
+        hand_parts(core, &mut Stuck::new(), |parts| {
+            hand_on.prove_reserve_start(
+                parts,
+                ReserveStartProof {
+                    linked: &linked,
+                    from: &from,
+                    part: &part,
+                    reserve: &reserve,
+                    node: &node,
+                    into: &into,
+                    effect: &arm.effect,
+                    record: &record,
+                    publisher: &publisher,
+                    account: None,
+                    core: &actor,
+                },
+            )
+        })
+    };
+    let first = proves(&mut arm.core, &mut hand_on).expect("the start is proven by the record");
+    assert_eq!(
+        proves(&mut arm.core, &mut hand_on),
+        Ok(first),
+        "proven again, it is the one start"
+    );
+    assert_eq!(
+        count(&arm.core, |w| matches!(w, What::ReserveStart { .. })),
+        1
+    );
+}
+
+/// A reserve keeps its books by the operation's transaction: asked about the segment's id, or any transaction it never
+/// ran, the strict simulated reserve answers `not_held`, never a record that echoes the request (design note 8.4.2).
+// verifies: REQ-ORD-40, INV-5
+#[test]
+fn the_strict_sim_reserve_refuses_a_value_named_by_anything_but_a_transaction_it_ran() {
+    let arm = reserve_arm_over_the_strict_sim();
+    assert_eq!(arm.asks.len(), 1);
+    let transaction = arm.asks[0].into.clone();
+    let segment = arm
+        .core
+        .segments
+        .order(&id(ORDER))
+        .expect("the order")
+        .parts
+        .iter()
+        .find(|p| p.part_id.as_str() == PART)
+        .and_then(|p| {
+            p.segments
+                .iter()
+                .find(|s| {
+                    arm.core
+                        .segments
+                        .sent(&id(ORDER), &id(s.segment_id.as_str()))
+                        .is_some_and(|(t, _)| *t == transaction)
+                })
+                .map(|s| id(s.segment_id.as_str()))
+        })
+        .expect("the segment that ran under the transaction");
+    assert_ne!(transaction, segment);
+    let mut world = arm.world;
+    let watched = RefCell::new(Watched::new(&mut world.fleet.platform));
+    let again = |into: &Id| {
+        let mut reserves = SimReserves {
+            watched: &watched,
+            key: TestKey(arm.core.key.0.clone()),
+            bounds: arm.core.record.bounds.clone(),
+            maker: arm.core.operator.acts.clone(),
+            clock: Rc::clone(&arm.core.clock),
+            catalogue: &world.catalogue,
+            asks: Vec::new(),
+        };
+        let mut ask = arm.asks[0].clone();
+        ask.into = into.clone();
+        reserves.ask(&ask, &mut |_, _| true)
+    };
+    assert!(
+        matches!(
+            again(&segment),
+            Err(ReserveStartError::Refused {
+                class: rutent_core_orch::stuck::RefusalClass::NotHeld,
+                ..
+            })
+        ),
+        "the segment's id names nothing the reserve ran"
+    );
+    assert!(
+        matches!(
+            again(&id("tx-it-never-ran")),
+            Err(ReserveStartError::Refused {
+                class: rutent_core_orch::stuck::RefusalClass::NotHeld,
+                ..
+            })
+        ),
+        "nor does a transaction it never ran"
+    );
+}
+
+/// Rule-off: a reserve hand-on reads no holding account's balance and carries no operation to a module. The reserve
+/// is asked its own record, and the books the guards read are Core's own (`REQ-ORD-40`, `REQ-MDL-8`).
+// verifies: REQ-ORD-40, REQ-MDL-8
+#[test]
+fn reserve_hand_on_reads_no_holding_balance() {
+    let arm = reserve_arm_over_the_strict_sim();
+    assert_eq!(arm.resolved, Resolved::Done);
+    assert_eq!(arm.asks.len(), 1);
+    assert_eq!(arm.balances, 0, "no balance question reached a module");
+    assert_eq!(
+        arm.carried_after, arm.carried_before,
+        "no operation was carried to a module: the question passes as the reserve's own, and moves no value"
+    );
 }

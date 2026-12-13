@@ -1,6 +1,25 @@
 # provider-role changelog
 
 ## 5.0.0
+- A reserve starts a linked order's route from value it holds for a stuck order, on a transport call of its own
+  (`REQ-ORD-16`, `REQ-ORD-40`; Shape A, lane A3). Part of the unreleased 5.0.0, so no major is added. Ignorable: no, since
+  `Operation`, `ResultBody` and the refusal are closed.
+  - `Operation::HandOnStart(HandOnStart {transaction, provider, node, asset, amount, from_order, into, to_order,
+    first_segment, account?})` (`hand_on_start`): the operator's request that the reserve holding the value start the
+    linked order's route from it. Never a dry run, and it moves no value out of the reserve's books. `account` is the
+    registered account's address at a public node whose holding account is the reserve's own, and absent otherwise.
+  - `ResultBody::HandOnStart(HandOnStartResult {transaction, outcome})`: `started`, carrying the reserve's own
+    `Statement<ReserveRecord>` (a new shape, `urn:rutent:provider-role:reserve-record`, `reserve-record.schema.json`,
+    `RESERVE_RECORD_SHAPE`: every field of the request but `first_segment` and the reserve's own `reference`), or `refused` with a
+    `StartRefusal`: the three classes every refusal has, and `not_held`, `another_amount`, `already_started` and
+    `not_now`.
+  - `check_hand_on_start_answer(question, answer)` returns a `Vec<HandOnStartMismatch>`: `NotAHandOnStart`,
+    `OfAnotherReserve`, `RecordOfAnotherProvider`, `RecordOutOfContext`, `AnswersAnotherQuestion`,
+    `RecordsAnotherStart` and `NoReference`. The record's signature is verified outside this pure check.
+  - Valid fixtures: the request at a private node and at a reserve-owned public node, the record at each, the started
+    answer, each refusal class, and three answered bundles. Invalid fixtures: nine that break a schema rule and six
+    answered bundles that break one rule of the check; the check's own test holds the other mismatches.
+  (DEC-4, DEC-20, REQ-ORD-16, REQ-ORD-40)
 - A reserve declaration may list the holding accounts it owns (`REQ-CAT-6`, `REQ-CAT-23`; Shape A, lane A3):
   `holding_accounts` is a new optional list of `{node, address, asset}` in `ReserveDeclaration`
   (`reserve-declaration.schema.json`, `DeclaredHoldingAccount`), each the account of one public node that the reserve

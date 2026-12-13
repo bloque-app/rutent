@@ -2643,6 +2643,137 @@ impl Modules for Watched<'_> {
     }
 }
 
+/// The platform a test's [`Watched`] holds, shared: the mover's calls to the modules and a reserve's answer to the
+/// operator's question go to the one platform, one call at a time, as the core host's do (`Shared`). `balances` counts
+/// the balance questions put to a holding account's module, which a reserve hand-on never asks.
+pub struct Sharing<'a, 'p> {
+    pub watched: &'a RefCell<Watched<'p>>,
+    pub balances: std::cell::Cell<usize>,
+}
+
+impl<'a, 'p> Sharing<'a, 'p> {
+    pub fn new(watched: &'a RefCell<Watched<'p>>) -> Self {
+        Self {
+            watched,
+            balances: std::cell::Cell::new(0),
+        }
+    }
+}
+
+impl Modules for Sharing<'_, '_> {
+    fn begin_segment(
+        &mut self,
+        provider: &Id,
+        transaction: &Identifier,
+    ) -> Result<String, PlatformRefusal> {
+        Modules::begin_segment(&mut *self.watched.borrow_mut(), provider, transaction)
+    }
+
+    fn name_calls(
+        &mut self,
+        transaction: &Identifier,
+        record: &DecisionRecord,
+        at: (usize, usize),
+        segment: &Identifier,
+    ) -> Result<usize, RouteNotNamed> {
+        Modules::name_calls(
+            &mut *self.watched.borrow_mut(),
+            transaction,
+            record,
+            at,
+            segment,
+        )
+    }
+
+    fn carry_out(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        operation: &Statement<ProviderOperation>,
+    ) -> Answered {
+        Modules::carry_out(&mut *self.watched.borrow_mut(), effect, provider, operation)
+    }
+
+    fn status(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        asking: &Id,
+        about: &Statement<ProviderOperation>,
+    ) -> Answered {
+        Modules::status(
+            &mut *self.watched.borrow_mut(),
+            effect,
+            provider,
+            asking,
+            about,
+        )
+    }
+
+    fn ask_for_record(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        question: &Statement<ProviderOperation>,
+    ) -> Answered {
+        Modules::ask_for_record(&mut *self.watched.borrow_mut(), effect, provider, question)
+    }
+
+    fn ask_for_balance(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        question: &Statement<ProviderOperation>,
+    ) -> Answered {
+        self.balances.set(self.balances.get() + 1);
+        Modules::ask_for_balance(&mut *self.watched.borrow_mut(), effect, provider, question)
+    }
+
+    fn repeat_operation(&mut self, effect: &Effect, provider: &Id, transaction: &Id) -> Answered {
+        Modules::repeat_operation(
+            &mut *self.watched.borrow_mut(),
+            effect,
+            provider,
+            transaction,
+        )
+    }
+
+    fn recorded_answer(&mut self, effect: &Effect, provider: &Id, transaction: &Id) -> Answered {
+        Modules::recorded_answer(
+            &mut *self.watched.borrow_mut(),
+            effect,
+            provider,
+            transaction,
+        )
+    }
+
+    fn take_events(&mut self) -> Events {
+        Modules::take_events(&mut *self.watched.borrow_mut())
+    }
+
+    fn end_segment(&mut self, transaction: &Identifier) -> Option<SegmentRecord> {
+        Modules::end_segment(&mut *self.watched.borrow_mut(), transaction)
+    }
+
+    fn end_calls(&mut self, transaction: &Identifier) {
+        Modules::end_calls(&mut *self.watched.borrow_mut(), transaction)
+    }
+
+    fn staged(&self, provider: &Id) -> Option<String> {
+        Modules::staged(&*self.watched.borrow(), provider)
+    }
+
+    fn promote(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        by: &Id,
+        at: Instant,
+    ) -> Result<String, LifecycleRefusal> {
+        Modules::promote(&mut *self.watched.borrow_mut(), effect, provider, by, at)
+    }
+}
+
 /// The grading the platform tests that aren't about closing run under (`T-020-09`): a segment on its provider's
 /// word, as [`ProvidersWord`] grades it, and a part's final deposit on the movement the simulated reserve records on
 /// its destination's network, which it names by the segment's transaction (`rutent_conformance::sim::movements_of`),
