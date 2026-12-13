@@ -1743,7 +1743,8 @@ fn a_stuck_order_is_told_stuck_with_its_class_and_once_settled_its_resolution() 
         rutent_core_orch::intake::standing(&order, OrderState::Stuck, &stuck),
         Some(Told::Stuck {
             class: StuckClass::Dispute,
-            resolution: None
+            resolution: None,
+            linked_orders: Vec::new(),
         })
     );
     // The operators settle it back to its origin: the order ended, and the resolution is told.
@@ -1771,6 +1772,7 @@ fn a_stuck_order_is_told_stuck_with_its_class_and_once_settled_its_resolution() 
     let Some(Told::Stuck {
         class,
         resolution: Some(Resolution { to, evidence, at }),
+        ..
     }) = told
     else {
         panic!("not told stuck and settled: {told:?}");
@@ -1804,4 +1806,64 @@ fn a_stuck_order_is_told_stuck_with_its_class_and_once_settled_its_resolution() 
         rutent_core_orch::intake::standing(&order, OrderState::Complete, &onward),
         Some(Told::Delivered { evidence, .. }) if evidence.as_str() == "evd-on"
     ));
+}
+
+/// The review of #641, L1: a stuck order whose value the operators handed on to a linked order is told handed on,
+/// naming the linked order, so a customer whose answer to `accept_linked` was lost finds the order its value went to;
+/// a hand-on taken back names none, and the order is told stuck as it was.
+// verifies: REQ-ORD-43, REQ-ORD-6
+#[test]
+fn a_handed_on_order_is_told_handed_on_naming_its_linked_order() {
+    use rutent_contracts::intake::{Status as Told, StuckClass};
+    use rutent_contracts::state_machine::{Id as StmId, Observed, OrderState, StuckReason};
+    let mut env = Env::new();
+    let mut sim = env.sim();
+    let order = accepted_order(&mut env, &mut sim);
+    let declared = || {
+        (
+            Observed::StuckDeclared {
+                reason: StuckReason::OverTime,
+            },
+            "2026-12-08T10:00:00Z",
+        )
+    };
+    let handed_on = || {
+        (
+            Observed::HandedOn {
+                linked_order: StmId::new("ord-linked").unwrap(),
+                acceptance: StmId::new("acc-linked").unwrap(),
+            },
+            "2026-12-08T10:30:00Z",
+        )
+    };
+    let handed = followed_in_the_log(&mut env, &order, vec![declared(), handed_on()]);
+    assert_eq!(
+        rutent_core_orch::intake::standing(&order, OrderState::HandedOn, &handed),
+        Some(Told::HandedOn {
+            linked_orders: vec![Id::new("ord-linked").unwrap()],
+        })
+    );
+    let taken_back = followed_in_the_log(
+        &mut env,
+        &order,
+        vec![
+            declared(),
+            handed_on(),
+            (
+                Observed::HandOnTakenBack {
+                    linked_order: StmId::new("ord-linked").unwrap(),
+                },
+                "2026-12-08T10:45:00Z",
+            ),
+        ],
+    );
+    assert_eq!(
+        rutent_core_orch::intake::standing(&order, OrderState::Stuck, &taken_back),
+        Some(Told::Stuck {
+            class: StuckClass::OverTime,
+            resolution: None,
+            linked_orders: Vec::new(),
+        }),
+        "a hand-on taken back names no linked order"
+    );
 }

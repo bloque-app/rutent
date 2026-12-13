@@ -188,6 +188,36 @@
             "resolution": {
               "description": "How the operators settled it, once they have; absent while it is stuck.",
               "$ref": "#/$defs/resolution"
+            },
+            "linked_orders": {
+              "description": "The linked orders a part's value was handed on to, where the order is stuck still in another part or was settled to its origin; a hand-on taken back names none. Absent where none was, never present and empty.",
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+              }
+            }
+          }
+        },
+        {
+          "description": "Handed on: its stuck value went on to linked orders the customer accepted, which carry it from there, each followed by its own told.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "linked_orders"
+          ],
+          "properties": {
+            "status": {
+              "const": "handed_on"
+            },
+            "linked_orders": {
+              "description": "The linked orders, at least one; a hand-on taken back names none.",
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+              }
             }
           }
         }

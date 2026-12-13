@@ -1,7 +1,8 @@
 # The intake contract
 
 Core's order intake on the core host's transport (`T-030-15`): the surface an integrator's SDK pins to. An integrator
-opens a session, files an order under its own key and follows it through five calls, each a JSON body sent as
+opens a session, files an order under its own key and follows it through five calls, and hands a stuck order's value on
+through a sixth (`accept_linked`, #635), each a JSON body sent as
 `POST /v1/<call>` on the core host's authenticated transport (`T-030-03`). The contract is the eighth, versioned under
 `DEC-4` from 1.0.0 on its own: it names none of Core's internal types or URNs, so Core's internal contract changes
 without moving an integrator. It names provider-role's, router-api's and module-interface's shapes.
@@ -20,6 +21,8 @@ Rust: `contracts/src/intake/` (`rutent_contracts::intake`).
 | A `told` call | `urn:rutent:intake:told-request` | `ToldRequest` |
 | What an order call is told | `urn:rutent:intake:told` | `Told`, `Status`, `Wait` |
 | Why nothing is told | `urn:rutent:intake:not-told` | `NotTold` |
+| An `accept_linked` call | `urn:rutent:intake:accept-linked-request` | `AcceptLinkedRequest`, `LinkedRouteAsked` |
+| What `accept_linked` is told | `urn:rutent:intake:linked-told` | `LinkedTold`, `LinkedRefusal`, `LogReceipt` |
 | The shared atoms, the quote and its price | `urn:rutent:intake:common` | `Parties`, `Destination`, `RouteAsked`, `Need`, `RefusalClass`, `ShownAs`, `Quote`, `Price`, `SegmentPrice`, `HeldTo`, `ReportedWithin`, `OperatorFee`, `SlowSegment` |
 
 ## The calls
@@ -39,6 +42,22 @@ key under the party the caller acts for: one caller's keys say nothing of anothe
   waits on its confirmation, and a reserve's hold where the acceptance redeems one (`REQ-QTE-15`). A repeat after a
   lost answer records nothing more and starts the order once.
 - `told` asks what became of the order filed under a key, for a caller that lost its answer.
+- `accept_linked` (#635) hands the value of a stuck part of the caller's own order on to a linked order, from the
+  holding account where the value rests: the original order (`from`), the holding account's provider (`holder`), the
+  caller's open session, the linked route (`from`, where the value rests; `to`, the original order's destination node
+  and to asset; `objective`), any inputs, and the caller's floor, which is required. Core holds it to its own records
+  before anything is routed: the caller the transport authenticated is the original order's requester, in the
+  customer's role; the session is one policy opened for that requester, still open; exactly one part of the order
+  stands stuck with its value at that holder's account; the route starts there and ends at the original order's end.
+  The body names no amount: the linked order's input is exactly the value resting there, from Core's records, and a
+  body naming one is refused. Each stuck part has one linked order at most: a second call for the part is told
+  `already_linked` with the order it has, before or after Core reopens. Nothing moves on the call: the linked order
+  starts once the operators hand the value on to it (`decide_stuck` with a hand-on naming it, then `move_stuck`). It is
+  told `accepted` (the linked order, the acceptance, the quote's digest and where the log holds the acceptance),
+  `already_linked`, or `refused` with its reason. Where policy permits no authorisation for the linked order, it is
+  refused `not_authorised` and Core records nothing of the linked order, so a later call for the part is asked again.
+  Once the operators hand the value on, the original order is told `handed_on` naming its `linked_orders`, so a caller
+  whose answer was lost still finds the order its value went to.
 
 ## The answers
 
@@ -47,11 +66,13 @@ class, or `exists`, with the order and its status: `outcome_to_come`, `quoted` (
 anything bounds it, until when it is valid), `waiting` (why), `cant_proceed` (its class), `accepted` (the
 acceptance), `delivered` (the evidence the arrival rests on, and when the log recorded it) or `stuck` (its class
 `over_time` or `dispute`, and, once the operators have settled it, the resolution: where the value went, the
-evidence and when). An order is told `accepted` until it is delivered or stuck.
+evidence and when; and, where a part's value was handed on and the order is stuck still in another part or was settled
+to its origin, the `linked_orders` it went to) or `handed_on` (the `linked_orders` its stuck value went on to, each
+followed by its own `told`). An order is told `accepted` until it is delivered, stuck or handed on.
 
 **A new output variant is breaking.** From release, a new `Status` or `NotTold` tag is a major change: intake holds its
 clients to the closed lists, so a strict client rejects a tag it doesn't know, and the contract does not tell clients to
-ignore unknown tags. `delivered` and `stuck` are inside the unreleased 2.0.0 for that reason. `NotTold` says why nothing is told, and nothing after the failing step was recorded: `conflicting`,
+ignore unknown tags. `delivered`, `stuck` and `handed_on` are inside the unreleased 2.0.0 for that reason. `NotTold` says why nothing is told, and nothing after the failing step was recorded: `conflicting`,
 `no_such_order`, `not_the_requester`, `read_refused`, `other_actor`, `refused` (its class), `not_the_quote_shown`,
 `not_now`, `unofferable`, `hold_not_redeemed`, or `unavailable` (send the same call again).
 
@@ -66,6 +87,7 @@ session opened. A class Core adds reaches an integrator only under a version of 
 | Rule | Schema | Rust |
 |---|---|---|
 | No body names its caller | `additionalProperties: false` | `deny_unknown_fields` |
+| An `accept_linked` names no amount, and names its floor | `accept-linked-request`'s `linked_route` (`additionalProperties: false`) and `required` | `LinkedRouteAsked`, `AcceptLinkedRequest` |
 | An open names its key, the caller's own | `open-request`'s `required` | `OpenRequest` |
 | A key, an order, a party, a session, a need's subject and class are provider-role's identifiers: 1 to 128 of `A-Z a-z 0-9 . _ : -`, starting with a letter or digit. A need's subject and class take the grammar provider-role's judgement names them in | `identifier` | `Id` |
 | An input is named by lower-case words joined by `.`, up to 128 characters, and carries 1 to 1024 characters, as provider-role's operations hold an input | `inputs`' `propertyNames` and `additionalProperties` | `OpenRequest::check` (`is_input_name`, `is_input_value`) |

@@ -1,6 +1,9 @@
 # operator-transport changelog
 
 ## 1.1.0
+- The catalogue's `intake` list names `accept_linked`, the sixth order call (#635), which is `intake`'s: no operator
+  call is added or changed, and its `intake_note` says the call is the original order's requester's alone, held by
+  Core to the authenticated caller. Ignorable: yes. (DEC-4, REQ-ORD-43, #635)
 - Additive (`T-031-11` piece 3; the engineer's ruling of 2026-12-07): the call `takeover` (`{role, copy}`), the manual
   operator action that takes the providers' state journal over on this host's copy by raising its term. Core's policy
   decides it under the `takeover` permission, the deployment operator's login alone, one login for each takeover, no

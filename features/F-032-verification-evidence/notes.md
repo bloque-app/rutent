@@ -33,11 +33,11 @@ The `M3` originals each start from an accepted order; on the deployment they sta
 
 ### `M3`'s scenarios not run yet, by file
 
-652 scenarios in 61 files: the three above, run here partly, and 649 that don't run through the transport alone
-today. Of those 649, 25 need an order run end to end, 426 need simulated providers, readers, faults or a clock set up
-from outside, and 198 read or tamper with Core's internals (`assembly_policy.rs`'s other 15 among them). The table
+658 scenarios in 61 files: the three above, run here partly, and 655 that don't run through the transport alone
+today. Of those 655, 25 need an order run end to end, 426 need simulated providers, readers, faults or a clock set up
+from outside, and 204 read or tamper with Core's internals (`assembly_policy.rs`'s other 15 among them). The table
 gives each file's scenarios by what they need, one row per need, so `assembly_policy.rs`'s 18 include the three run
-here, and its "Needs" totals come to 652. The suite's named test holds the table to the files: every file listed, its
+here, and its "Needs" totals come to 658. The suite's named test holds the table to the files: every file listed, its
 rows together holding as many scenarios as it does, and each internal one of a file that also has another row named
 below. `T-032-05` makes the simulated ones runnable from outside; the order ones run once `T-030-16`'s later parts and
 `T-030-02`'s end-to-end order land; the internal ones stay in-process, where `M3` runs them.
@@ -52,7 +52,7 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `assembly_intake.rs` | 8 | order | an order quoted and run end to end (`T-030-16`'s later parts, then `T-030-02`'s end-to-end order); its three intake refusals need a customer login the deployment's registers don't list |
 | `assembly_policy.rs` | 18 | internal | 15 start from an accepted order and call policy beside the engine; 3 run here partly (above) |
 | `assembly_real_wallet.rs` | 37 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `assembly_real_wallet.rs` | 1 | internal | the one named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
+| `assembly_real_wallet.rs` | 7 | internal | the 7 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `assembly_stuck.rs` | 4 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `assembly_stuck_parties.rs` | 2 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `assembly_wiring.rs` | 11 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
@@ -148,6 +148,14 @@ tampering with Core's internals, or none of Core at all: all of `closing.rs`, `r
 - `stuck_mover.rs`: `stalled_move_before_any_hand_over_is_dropped_when_the_customer_replaced_the_destination`, `stuck_delivery_of_an_input_resting_on_a_judgement_leaves_a_reliance_before_the_send`, `stuck_delivery_whose_reliance_the_log_refuses_sends_nothing`, `stuck_resolved_cites_an_evidence_entry_the_log_holds`
 
 Of the requirements these 80 verify, no test run against the deployment verifies `AC-12`, `AC-30`, `REQ-AUD-2`, `REQ-AUD-6`, `REQ-AUD-11`, `REQ-AUZ-3`, `REQ-AUZ-4`, `REQ-CAT-11`, `REQ-CPL-11`, `REQ-CPL-12`, `REQ-MDL-4`, `REQ-MOD-3`, `REQ-ORD-2`, `REQ-ORD-3`, `REQ-ORD-4`, `REQ-ORD-8`, `REQ-ORD-9`, `REQ-ORD-22`, `REQ-ORD-23`, `REQ-ORD-27`, `REQ-ORD-28`, `REQ-ORD-33`, `REQ-ORD-39`, `REQ-ORD-41`, `REQ-ORD-43`, `REQ-QTE-5`, `REQ-QTE-6` yet: `T-032-01`'s table keeps them short of the deployment's evidence until another test does.
+
+#### Internal from the start (#635)
+
+The customer's `accept_linked` call (#635) added six scenarios to `assembly_real_wallet.rs` that read Core's log and its
+register of linked routes directly, or reopen Core in-process: no transport equivalent yet, covered in-process. The
+call's transport is tested on the core host (`components/core-host/tests/accept_linked.rs`).
+
+- `assembly_real_wallet.rs`: `customers_accept_linked_call_hands_a_stuck_part_on_and_the_linked_order_completes`, `second_accept_linked_call_for_the_same_stuck_part_opens_no_second_linked_order`, `accept_linked_call_from_another_customer_is_refused`, `accept_linked_call_is_refused_off_a_stuck_part_at_its_holder`, `accept_linked_call_then_a_reopen_then_the_hand_on_carries_out_once`, `accept_linked_call_policy_refuses_records_nothing_and_an_authorised_retry_links_once`
 
 ### The row's named tests that wait
 

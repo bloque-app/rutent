@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 
 use jsonschema::{Registry, Validator};
 use rutent_contracts::intake::{
-    AcceptRequest, DELIVERS_WHAT_ARRIVES, INPUT_RULE, NotTold, OpenRequest, OpenSessionRequest,
-    PRESENT_AND_EMPTY, QUOTE_OF_THE_ORDER, QuoteRequest, RefusalClass, SECONDS_RULE,
-    SHOWN_AS_ITS_PRICE, SessionRefusal, SessionTold, ShownAs, Status, Told, ToldRequest, VERSION,
+    AcceptLinkedRequest, AcceptRequest, DELIVERS_WHAT_ARRIVES, INPUT_RULE, LinkedTold, NotTold,
+    OpenRequest, OpenSessionRequest, PRESENT_AND_EMPTY, QUOTE_OF_THE_ORDER, QuoteRequest,
+    RefusalClass, SECONDS_RULE, SHOWN_AS_ITS_PRICE, SessionRefusal, SessionTold, ShownAs, Status,
+    Told, ToldRequest, VERSION,
 };
 use rutent_contracts::rule_switch::without_rule;
 use serde::Serialize;
@@ -16,7 +17,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 /// The contract's shapes; each has `schemas/<shape>.schema.json` and the `$id` `urn:rutent:intake:<shape>`.
-const SHAPES: [&str; 9] = [
+const SHAPES: [&str; 11] = [
     "common",
     "open-session-request",
     "session-told",
@@ -26,6 +27,8 @@ const SHAPES: [&str; 9] = [
     "told-request",
     "told",
     "not-told",
+    "accept-linked-request",
+    "linked-told",
 ];
 
 /// The other contracts whose shapes these schemas refer to by `$id`.
@@ -53,7 +56,7 @@ const NULL: &str = "invalid type: null";
 
 /// Every invalid fixture: the valid fixture it is made from, by one change, and the refusal the Rust types give it,
 /// which names the rule it breaks.
-const INVALID: [(&str, &str, &str); 47] = [
+const INVALID: [(&str, &str, &str); 55] = [
     (
         "open-session-request-without-its-until",
         "open-session-request-on-the-callers-own-account",
@@ -215,6 +218,16 @@ const INVALID: [(&str, &str, &str); 47] = [
         NULL,
     ),
     (
+        "told-exists-stuck-with-its-linked-orders-written-empty",
+        "told-exists-stuck",
+        PRESENT_AND_EMPTY,
+    ),
+    (
+        "told-exists-handed-on-without-its-linked-orders",
+        "told-exists-handed-on",
+        "missing field `linked_orders`",
+    ),
+    (
         "told-exists-of-an-unknown-status",
         "told-exists-with-its-outcome-to-come",
         "unknown variant `pending`",
@@ -288,6 +301,36 @@ const INVALID: [(&str, &str, &str); 47] = [
         "not-told-no-such-order-naming-the-order",
         "not-told-no-such-order",
         "unknown field `order`",
+    ),
+    (
+        "accept-linked-request-without-its-floor",
+        "accept-linked-request-with-inputs",
+        "missing field `floor`",
+    ),
+    (
+        "accept-linked-request-naming-an-amount",
+        "accept-linked-request-with-inputs",
+        "unknown field `amount`",
+    ),
+    (
+        "accept-linked-request-naming-its-caller",
+        "accept-linked-request-with-inputs",
+        "unknown field `by`",
+    ),
+    (
+        "accept-linked-request-with-a-floor-of-zero",
+        "accept-linked-request-with-inputs",
+        "a positive amount is",
+    ),
+    (
+        "linked-told-accepted-without-its-receipt",
+        "linked-told-accepted",
+        "missing field `receipt`",
+    ),
+    (
+        "linked-told-refused-of-an-unknown-reason",
+        "linked-told-refused-not-stuck-there",
+        "unknown variant `too_late`",
     ),
 ];
 
@@ -389,6 +432,8 @@ fn through_rust(shape: &str, value: &Value) -> Result<Value, String> {
         "told-request" => round_trip::<ToldRequest>(value),
         "told" => round_trip::<Told>(value),
         "not-told" => round_trip::<NotTold>(value),
+        "accept-linked-request" => round_trip::<AcceptLinkedRequest>(value),
+        "linked-told" => round_trip::<LinkedTold>(value),
         other => Err(format!("no Rust type for {other}")),
     }
 }
@@ -659,6 +704,7 @@ fn no_intake_request_names_its_caller() {
             "accept-request-confirming-a-new-owner-and-redeeming-a-hold",
         ),
         ("told-request", "told-request-by-its-key"),
+        ("accept-linked-request", "accept-linked-request-with-inputs"),
     ] {
         let schema = schema(shape);
         let properties = schema["properties"].as_object().unwrap();

@@ -245,8 +245,14 @@ pub trait Ports {
 
     /// Lends intake, to hold what an order Core started runs on (`T-020-61`).
     fn with_intake(&mut self, with: &mut dyn FnMut(&mut Intake));
-    /// Lends policy's authorisations, to register a linked order's authorisation as its acceptance names it.
-    fn with_authorisations(&mut self, with: &mut dyn FnMut(&mut dyn Authorisations));
+    /// Lends policy's authorisations, to register a linked order's authorisation as its acceptance names it, with the
+    /// register of the orders' records handed over before the log holds them ([`crate::arrival::FiledOrders`]): a
+    /// linked order is authorised before anything of it is recorded (the review of #641, M1), so its record is handed
+    /// over for policy to read its parties from, and withdrawn once policy answered.
+    fn with_authorisations(
+        &mut self,
+        with: &mut dyn FnMut(&mut dyn Authorisations, &mut dyn crate::arrival::FiledOrders),
+    );
     /// Lends Core's own register of the routes linked orders were accepted on, for Core to keep one in as it accepts
     /// the order ([`crate::intake::linked::accept_linked`], `T-020-68`): the register the mover holds a hand-on's route
     /// to. A deployment that lends none accepts no linked order.
@@ -1695,7 +1701,11 @@ mod tests {
             &self.mover
         }
         fn with_intake(&mut self, _: &mut dyn FnMut(&mut Intake)) {}
-        fn with_authorisations(&mut self, _: &mut dyn FnMut(&mut dyn Authorisations)) {}
+        fn with_authorisations(
+            &mut self,
+            _: &mut dyn FnMut(&mut dyn Authorisations, &mut dyn crate::arrival::FiledOrders),
+        ) {
+        }
         fn with_linked(&mut self, _: &mut dyn FnMut(&mut crate::stuck::Linked)) {}
         fn with_recalculations(&mut self, _: &mut RecalculationsLent<'_>) {}
         fn with_hand_on(&mut self, _: &mut dyn FnMut(&mut HandOn, &mut HandParts<'_>)) {}
@@ -2121,6 +2131,62 @@ mod tests {
         assert_eq!(round.holding[0].node, "bank-ledger");
         assert!(round.holding[0].reading.is_err(), "{:?}", round.holding);
         assert_eq!(deployment.told.unread.len(), 1);
+    }
+
+    /// Policy's session register, holding every session open for `party` until far ahead: so the only thing a call
+    /// over [`Bare`] can be refused for is what the test asks.
+    struct OpenFor;
+
+    impl crate::intake::SessionRegister for OpenFor {
+        fn held(&mut self, _: &Id) -> Option<crate::intake::HeldSession> {
+            Some(crate::intake::HeldSession {
+                holder: id("customer-party").unwrap(),
+                expires_at: rutent_contracts::router_api::Timestamp::new("2999-01-01T00:00:00Z")
+                    .unwrap(),
+            })
+        }
+        fn unread(&mut self) -> bool {
+            false
+        }
+    }
+
+    /// The customer's `accept_linked` call over a deployment that lends no register of linked routes is refused before
+    /// anything is read, routed, shown or appended (#635): Core keeps the accepted route in its own register, and
+    /// without it the mover could hold no hand-on to the route.
+    // verifies: REQ-ORD-43
+    #[test]
+    fn accept_linked_call_over_a_deployment_lending_no_register_is_refused_first() {
+        use crate::intake::linked::{LinkedCall, LinkedCallError, LinkedError, accept_linked_call};
+        let endpoint = |node: serde_json::Value| -> rutent_contracts::router_api::Endpoint {
+            serde_json::from_value(serde_json::json!({
+                "node": node, "asset": { "id": "USDC", "decimals": 2 }
+            }))
+            .unwrap()
+        };
+        let call = LinkedCall {
+            from: id("ord-1").unwrap(),
+            holder: id("operator-wallet").unwrap(),
+            session: id("session-1").unwrap(),
+            start: endpoint(serde_json::json!("ledger")),
+            to: endpoint(serde_json::json!({ "network": "chain" })),
+            objective: serde_json::from_value(serde_json::json!({ "kind": "lowest_total_cost" }))
+                .unwrap(),
+            inputs: BTreeMap::new(),
+            floor: rutent_contracts::router_api::PositiveAmount::new("1").unwrap(),
+        };
+        let customer = Actor {
+            party: id("customer-party").unwrap(),
+            acts: id("alice").unwrap(),
+            role: Role::Customer,
+            kind: ActorKind::Person,
+        };
+        let mut ports = bare();
+        assert_eq!(
+            accept_linked_call(&mut ports, &mut OpenFor, &customer, &call).err(),
+            Some(LinkedCallError::Linked(LinkedError::Unrecorded(
+                "the register of linked routes"
+            )))
+        );
     }
 }
 

@@ -1,6 +1,24 @@
 # intake changelog
 
 ## 2.0.0
+- Additive, folded into this unreleased major (#635): the call `accept_linked`, by which the customer hands the value of
+  a stuck part of its own order on to a linked order, from the holding account where the value rests, in its open
+  session. Its body is `AcceptLinkedRequest` (`accept-linked-request.schema.json`): `from` (the original order),
+  `holder`, `session`, `route` (`LinkedRouteAsked`: `from`, `to`, `objective`, and no amount), optional `inputs`, and
+  `floor`, required. Core takes the amount from its own record of the value resting there, so a body naming one is
+  refused, and holds the caller the transport authenticated to the original order's requester. Its answer is
+  `LinkedTold` (`linked-told.schema.json`, tag `linked`): `accepted` (the linked order, the acceptance, the quote's
+  digest and the acceptance's `LogReceipt`), `already_linked` (the order the stuck part has: one per part), or
+  `refused` with a `LinkedRefusal`. Fixtures: 5 valid and 6 invalid added, each invalid one breaking one rule.
+  (DEC-4, REQ-ORD-43, REQ-AUZ-1, #635)
+- Folded into this unreleased major (#635, the review of #641, L1; a new output variant belongs in a major, as
+  `delivered` and `stuck` do): a new `Status`, `handed_on`, with `linked_orders`, required and never empty: the linked
+  orders an order's stuck value went on to, once the operators handed it on. Such an order was told `accepted` before,
+  so a customer whose answer to `accept_linked` was lost couldn't find the order its value went to once the hand-on
+  completed. `stuck` gains the optional `linked_orders` too, for an order stuck still in another part or settled to its
+  origin after a part was handed on; absent where none was, never present and empty. A hand-on taken back names none.
+  Rust: `Status::HandedOn`, and `linked_orders` on `Status::Stuck`. Fixtures: 2 valid and 2 invalid added, each
+  invalid one breaking one rule. (DEC-4, REQ-ORD-43, #635)
 - Breaking, forced by module-interface 7.0.0 (`T-031-11`; the contract guard's major rule): its schemas reference module-interface's URNs and its Rust module uses `crate::module_interface`, so its shapes changed with module-interface's major (the declaration's required
   `response_cap_bytes`, `sensitive_response_headers` and `state`, the outbound call record's `response` and
   `state_writes`, the refusal reason `response_too_large`). No shape, type or rule of its own changed. `VERSION` is

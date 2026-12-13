@@ -3,7 +3,7 @@
 Every call of the core host's authenticated transport that is not an order's (`T-030-20`, the milestone reviewer's
 addition of 2026-12-07): the operator's, a regulator's or a checker's, and the provider's own two (`grant` and
 `advertise` by the operator's login). Each is a JSON body sent as `POST /v1/<call>` (`T-030-03`). The contract is the
-ninth, versioned under `DEC-4` from 1.0.0 on its own. The five order calls are `intake`'s and are only named in the
+ninth, versioned under `DEC-4` from 1.0.0 on its own. The six order calls are `intake`'s and are only named in the
 catalogue.
 
 Rust: `contracts/src/operator_transport/` (`rutent_contracts::operator_transport`): the catalogue, parsed.

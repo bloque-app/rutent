@@ -16,7 +16,7 @@ use crate::kit;
 
 /// Core's sources' records of the orders a filing opens before the log holds them, as the filing hands them over
 /// (`FiledOrders`, `T-020-55`).
-struct FiledOn(rutent_core_authz::core_sources::OpenedOrders);
+pub(crate) struct FiledOn(pub(crate) rutent_core_authz::core_sources::OpenedOrders);
 
 impl FiledOrders for FiledOn {
     fn opened(&mut self, record: &OrderRecord) {
