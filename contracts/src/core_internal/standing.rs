@@ -36,9 +36,9 @@ pub fn resting_node(order: &str, part: &str, history: &History) -> Option<String
 /// Whether `by` is a holder `order` involves by what `history` holds, a decide step's or a resolution's mover aside
 /// (`T-021-16`): its origin reserve, which an acceptance of the order names; a provider of a segment on a route the
 /// log gave it, chosen, recalculated or with its destination changed; the reserve of an arrival held against it; or a
-/// holding withdrawal's holder of it or of the order it was handed on from. Never by a decide step's or a
-/// `resolve_stuck` effect's mover, so a provider no other entry ties to the order never becomes one by being named a
-/// mover; nor by another order's route.
+/// holding withdrawal's holder of it or of the order it was handed on from, or a reserve start's reserve of either.
+/// Never by a decide step's or a `resolve_stuck` effect's mover, so a provider no other entry ties to the order never
+/// becomes one by being named a mover; nor by another order's route.
 ///
 /// The one reading of it (`T-020-55`): the log's (`stuck-decide-held-at-is-a-held-node`, the narrowed party rule),
 /// policy's (R-MOVER, core-authz's `stuck`) and orchestration's port of the log's party reading (core-orch's
@@ -76,6 +76,12 @@ pub fn holder_of_the_order(
                 holder,
                 ..
             } => (o == order || handed_on_from == order) && holder == by,
+            What::ReserveStart {
+                order: o,
+                handed_on_from,
+                reserve,
+                ..
+            } => (o == order || handed_on_from == order) && reserve == by,
             _ => false,
         }
     })

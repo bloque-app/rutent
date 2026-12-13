@@ -548,6 +548,7 @@ impl What {
             | What::Reliance { .. }
             | What::Refiling { .. }
             | What::HoldingWithdrawal { .. }
+            | What::ReserveStart { .. }
             | What::ReversalCarrier { .. }
             | What::InputNotTaken { .. }
             | What::NoticeSummary { .. }
@@ -768,6 +769,7 @@ impl What {
             | What::DeclineOutcome { .. }
             | What::NoticeSummary { .. }
             | What::HoldingWithdrawal { .. }
+            | What::ReserveStart { .. }
             | What::InputNotTaken { .. }
             | What::WaitEnded { .. }
             | What::OrderOpened { .. }

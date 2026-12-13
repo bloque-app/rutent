@@ -1001,7 +1001,8 @@ impl Jobs<'_> {
             });
             let proven = history.iter().any(|(_, e)| {
                 matches!(e, Entry::Verified(v)
-                    if matches!(&v.what, What::HoldingWithdrawal { order: o, .. } if o == linked_order))
+                    if matches!(&v.what, What::HoldingWithdrawal { order: o, .. }
+                        | What::ReserveStart { order: o, .. } if o == linked_order))
             });
             if !done || proven {
                 continue;
@@ -1035,6 +1036,11 @@ impl Jobs<'_> {
             .and_then(Started::first)
             .ok_or("the order handed on started")?
             .part;
+        // A hand-on by the reserve that holds the value, with no withdrawal (`ReserveStart`): from the mover's record
+        // of it, or, for a Core that reopened, from the log alone.
+        if let Some(reserved) = self.reserved_hand_on(effect, history) {
+            return self.hand_on_reserved(order, &part, effect, by, history, reserved);
+        }
         let in_memory = self.ports().mover().withdrawn(effect).map(|withdrawn| {
             (
                 withdrawn.linked.clone(),
@@ -1094,6 +1100,104 @@ impl Jobs<'_> {
                                 statement: &statement,
                                 core: &core,
                                 publisher: publisher.as_ref(),
+                            },
+                        )
+                        .map(|_| handed)
+                })
+                .map_err(|why| format!("{why:?}"));
+        });
+        self.ports_mut().fed();
+        done
+    }
+}
+
+/// What a start by the reserve's own record rests on, as the mover kept it or the log rebuilds it.
+struct ReservedHandOn {
+    linked: Id,
+    route: crate::stuck::AcceptedRoute,
+    reserve: Id,
+    node: Id,
+    into: Receipt,
+    record: Receipt,
+    publisher: Id,
+    account: Option<String>,
+}
+
+impl Jobs<'_> {
+    /// The reserve hand-on `effect` carried out, if it was one and is done.
+    fn reserved_hand_on(
+        &mut self,
+        effect: &Receipt,
+        history: &[(Receipt, Entry)],
+    ) -> Option<ReservedHandOn> {
+        if let Some(r) = self.ports().mover().reserved(effect) {
+            return Some(ReservedHandOn {
+                linked: r.linked.clone(),
+                route: r.route.clone(),
+                reserve: r.reserve.clone(),
+                node: r.node.clone(),
+                into: r.into.clone(),
+                record: r.record.clone(),
+                publisher: r.publisher.clone(),
+                account: r.account.map(str::to_owned),
+            });
+        }
+        // No log-only rebuild in A2: a Core that reopened holds no mover's record, and the log of a WALLET withdrawal
+        // (a question about the linked order with the wallet's transaction, the holder's own answer) reads as a
+        // reserve's start, where `withdrawn_in_the_log` (`T-020-46`) writes the holding account's record. Lane A3
+        // turns the rebuild back on (`reserve_started_in_the_log`, `accepted_in_the_log`) with the started-answer
+        // check (`check_hand_on_start_answer`, started answers only), the answer taken against the logged question,
+        // the publisher from the answer's maker, and the ports lent.
+        let _ = history;
+        None
+    }
+
+    /// Hands the part on to its linked order and proves the start by the reserve's own record.
+    fn hand_on_reserved(
+        &mut self,
+        order: &Id,
+        part: &Id,
+        effect: &Receipt,
+        by: &Actor,
+        history: &[(Receipt, Entry)],
+        reserved: ReservedHandOn,
+    ) -> Result<HandedOn, String> {
+        let core = self.ports().actors().core;
+        let mut done = Err("the hand-ons weren't lent".to_owned());
+        self.ports_mut().with_hand_on(&mut |hand_on, parts| {
+            hand_on.hold_reserve(&reserved.linked);
+            done = hand_on
+                .hand_on(
+                    parts,
+                    Handing {
+                        order,
+                        part,
+                        linked: &reserved.linked,
+                        decision_record: &reserved.route.decision_record,
+                        plan: &reserved.route.plan,
+                        acceptance: &reserved.route.acceptance,
+                        basis: Basis::Resolution { effect },
+                        recorded: history,
+                        by,
+                        core: &core,
+                    },
+                )
+                .and_then(|handed| {
+                    hand_on
+                        .prove_reserve_start(
+                            parts,
+                            crate::hand_on::ReserveStartProof {
+                                linked: &reserved.linked,
+                                from: order,
+                                part,
+                                reserve: &reserved.reserve,
+                                node: &reserved.node,
+                                into: &reserved.into,
+                                effect,
+                                record: &reserved.record,
+                                publisher: &reserved.publisher,
+                                account: reserved.account.as_deref(),
+                                core: &core,
                             },
                         )
                         .map(|_| handed)

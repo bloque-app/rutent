@@ -641,6 +641,9 @@ fn kind(entry: &Entry) -> &'static str {
         What::RevokedCall { .. } => "revoked_call",
         // `T-030-06`'s, an order held since the state machine's restore: no world holds one.
         What::OrderHeld { .. } => "order_held",
+        // A reserve's start, written by Core once it proves a handed-on route began on the reserve's own holding: no
+        // world holds one.
+        What::ReserveStart { .. } => "reserve_start",
     }
 }
 

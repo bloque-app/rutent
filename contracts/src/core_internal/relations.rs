@@ -669,7 +669,7 @@ fn statement_about(
 }
 
 /// The citation table, in the order the engine reads it. `contracts/core-internal/README.md` lists it.
-pub static RELATIONS: [Relation; 126] = [
+pub static RELATIONS: [Relation; 132] = [
     Relation {
         name: "effect-permits-a-decided-action",
         spec: &["REQ-AUZ-1"],
@@ -897,6 +897,51 @@ pub static RELATIONS: [Relation; 126] = [
                                     if n.as_str() == node.as_str())
                             }),
                             plan.is_some_and(|s| s.provider.as_str() == provider.as_str()),
+                        ],
+                    )
+                }
+                // A reserve start proves the start where the value rests in the reserve's own books: the reserve is
+                // the one the operator's hand-on named, the move starts from the node it names, and the move is run
+                // by the reserve itself, which is also the provider the linked route's own plan names for it: one
+                // party's word covers the start and the first move (`REQ-ORD-40`, `INV-5`).
+                Some(What::ReserveStart {
+                    order: o,
+                    handed_on_from,
+                    reserve,
+                    node,
+                    ..
+                }) => {
+                    let plan = h.iter().find_map(|(_, x)| {
+                        verified(x)
+                            .and_then(input)
+                            .filter(|i| i.subject.order.as_str() == order.as_str())
+                            .and_then(|i| planned(i, segment.as_str()))
+                    });
+                    let named = h.iter().any(|(_, x)| {
+                        matches!(
+                            verified(x).and_then(effect_action),
+                            Some((
+                                Action::ResolveStuck {
+                                    order: from,
+                                    resolution: Resolution::HandOn { by, linked_order, .. },
+                                    ..
+                                },
+                                _,
+                            )) if from == handed_on_from && linked_order == order && by == reserve
+                        )
+                    });
+                    judge(
+                        o == order
+                            && handed_on_from_of(order.as_str(), h)
+                                == Some(handed_on_from.as_str()),
+                        &[
+                            named,
+                            plan.is_some_and(|s| {
+                                matches!(&s.from.node, crate::provider_role::NodeRef::Inner(n)
+                                    if n.as_str() == node.as_str())
+                            }),
+                            reserve == provider
+                                && plan.is_some_and(|s| s.provider.as_str() == provider.as_str()),
                         ],
                     )
                 }
@@ -2427,10 +2472,16 @@ pub static RELATIONS: [Relation; 126] = [
         spec: &["REQ-ORD-43", "REQ-ORD-18"],
         quantifier: Quantifier::Exists,
         refusal: "a hand-on is taken back only on the linked order's refusal in this log",
-        fields: &[(
-            "unopened",
-            "a hand-on is taken back only while its linked order never opened",
-        )],
+        fields: &[
+            (
+                "unopened",
+                "a hand-on is taken back only while its linked order never opened",
+            ),
+            (
+                "unstarted",
+                "a hand-on is taken back only while no reserve has stated that it started the linked order's route: its word ties the value to that order",
+            ),
+        ],
         cites: |e, _| match input(e).map(|i| &i.observed) {
             Some(Observed::HandOnTakenBack { .. }) => by_fields(0),
             _ => none(),
@@ -2443,7 +2494,10 @@ pub static RELATIONS: [Relation; 126] = [
             match verified(t).map(|t| &t.what) {
                 Some(What::OrderRefusal { order: Some(o), .. }) => judge(
                     o.as_str() == linked_order.as_str(),
-                    &[!opened(linked_order.as_str(), h)],
+                    &[
+                        !opened(linked_order.as_str(), h),
+                        !reserve_started(linked_order.as_str(), h),
+                    ],
                 ),
                 _ => Match::NotTarget,
             }
@@ -5797,29 +5851,346 @@ pub static RELATIONS: [Relation; 126] = [
         name: "one-start-per-linked-order",
         spec: &["REQ-ORD-40", "INV-5", "INV-4"],
         quantifier: Quantifier::NoneOther,
-        refusal: "a handed-on order starts once: no other holding record, of another withdrawal, starts the same order",
+        refusal: "a handed-on order starts once: no other holding record or reserve start, of another start, starts the same order",
         fields: &[],
         // One start per record is `one-start-per-holding-record`'s; this is one per linked order: another record of
         // another transaction for the same order is a second start. The same record again, or the same entry, is the
-        // first row's and a retry's. A record naming no transaction proves no start, so it conflicts with none.
+        // first row's and a retry's. A record naming no transaction proves no start, so it conflicts with none. A
+        // holding record and a reserve start of one linked order, in either order, are two starts, whatever their
+        // records.
         cites: |e, _| match &e.what {
-            What::HoldingWithdrawal { .. } => by_fields(0),
+            What::HoldingWithdrawal { .. } | What::ReserveStart { .. } => by_fields(0),
+            _ => none(),
+        },
+        answers: |e, _, t, h| {
+            let (Some(ours), Some(theirs)) = (
+                start_of(&e.what, h),
+                verified(t).and_then(|t| start_of(&t.what, h)),
+            ) else {
+                return Match::NotTarget;
+            };
+            judge(
+                ours.order == theirs.order
+                    && if ours.is_reserve == theirs.is_reserve {
+                        ours.transaction.is_some()
+                            && theirs.transaction.is_some()
+                            && ours.transaction != theirs.transaction
+                    } else {
+                        true
+                    },
+                &[],
+            )
+        },
+    },
+    Relation {
+        name: "reserve-start-rests-on-its-record",
+        spec: &["REQ-ORD-40", "REQ-AUD-2", "INV-5"],
+        quantifier: Quantifier::Exists,
+        refusal: "a reserve start rests on its reserve's own record, a stated entry of this log",
+        fields: &[
+            (
+                "verified",
+                "a reserve's start record is a verified statement",
+            ),
+            (
+                "result",
+                "a reserve's start record is its provider's result",
+            ),
+            (
+                "maker",
+                "a reserve's start record is made by the reserve the start names",
+            ),
+            (
+                "order",
+                "a reserve's start record is about the linked order whose route it starts",
+            ),
+            (
+                "transaction",
+                "a reserve's start record names the transaction the operator's question bound to the linked order, after its hand-on's effect and before that effect's result",
+            ),
+            (
+                "publisher",
+                "a reserve's start record states for the publisher the start labels it with",
+            ),
+        ],
+        cites: |e, _| match &e.what {
+            What::ReserveStart { record, .. } => alloc::vec![by_receipt(record, 0)],
+            _ => none(),
+        },
+        answers: |e, _, t, h| match (&e.what, stated(t)) {
+            (
+                What::ReserveStart {
+                    order,
+                    reserve,
+                    effect,
+                    publisher,
+                    ..
+                },
+                Some(s),
+            ) => judge(
+                true,
+                &[
+                    matches!(s.attribution, Attribution::Verified { .. }),
+                    s.what.statement.as_str() == crate::provider_role::RESULT_SHAPE,
+                    maker_provider(s) == reserve,
+                    s.about.as_ref().and_then(|a| a.order.as_ref()) == Some(order),
+                    about_the_linked_order(
+                        &Evidence {
+                            statement: s,
+                            effect,
+                            operator: &e.operator.maker,
+                        },
+                        order,
+                        h,
+                    ),
+                    &s.attribution.maker().party == publisher,
+                ],
+            ),
+            _ => Match::NotTarget,
+        },
+    },
+    Relation {
+        name: "reserve-start-follows-its-done-hand-on",
+        spec: &["REQ-ORD-43", "REQ-ORD-40", "REQ-AUZ-4"],
+        quantifier: Quantifier::Exists,
+        refusal: "a reserve start follows a hand-on effect of this log whose result is done",
+        fields: &[
+            (
+                "order",
+                "a reserve start's hand-on is of the stuck order the route was handed on from",
+            ),
+            (
+                "by",
+                "a reserve start's hand-on is by the reserve the start names",
+            ),
+            (
+                "linked_order",
+                "a reserve start's hand-on is to the linked order the start starts",
+            ),
+            (
+                "done",
+                "a reserve start's hand-on has a done result, never a failed or unknown one",
+            ),
+        ],
+        cites: |e, _| match &e.what {
+            What::ReserveStart { effect, .. } => alloc::vec![by_receipt(effect, 0)],
+            _ => none(),
+        },
+        answers: |e, _, t, h| {
+            let What::ReserveStart {
+                order,
+                handed_on_from,
+                reserve,
+                effect,
+                ..
+            } = &e.what
+            else {
+                return Match::NotTarget;
+            };
+            match verified(t).and_then(effect_action) {
+                Some((
+                    Action::ResolveStuck {
+                        order: from,
+                        resolution:
+                            Resolution::HandOn {
+                                by, linked_order, ..
+                            },
+                        ..
+                    },
+                    _,
+                )) => judge(
+                    true,
+                    &[
+                        from == handed_on_from,
+                        by == reserve,
+                        linked_order == order,
+                        h.iter().any(|(_, x)| {
+                            verified(x).is_some_and(|r| {
+                                r.outcome == (Outcome::Done {})
+                                    && matches!(&r.what, What::Result { effect: of } if of == effect)
+                            })
+                        }),
+                    ],
+                ),
+                _ => Match::NotTarget,
+            }
+        },
+    },
+    Relation {
+        name: "reserve-start-rests-on-its-settled-into-segment",
+        spec: &["REQ-ORD-40", "INV-5"],
+        quantifier: Quantifier::Exists,
+        refusal: "a reserve start rests on a settled segment of the stuck order's part in this log, the one that brought the value to the node",
+        fields: &[
+            (
+                "order",
+                "a reserve start's into segment is of the stuck order's part the route was handed on from",
+            ),
+            (
+                "node",
+                "a reserve start's into segment went into the node the start names",
+            ),
+            (
+                "later",
+                "no later input of the part settled or began a segment after a reserve start's into segment",
+            ),
+        ],
+        cites: |e, _| match &e.what {
+            What::ReserveStart { into, .. } => alloc::vec![by_receipt(into, 0)],
+            _ => none(),
+        },
+        answers: |e, _, t, h| {
+            let What::ReserveStart {
+                handed_on_from,
+                part,
+                node,
+                ..
+            } = &e.what
+            else {
+                return Match::NotTarget;
+            };
+            let Some(settled) = verified(t)
+                .and_then(input)
+                .filter(|i| matches!(i.observed, Observed::SegmentSettled { .. }))
+            else {
+                return Match::NotTarget;
+            };
+            let at = position(t, h);
+            let went_into = settled.subject.segment.as_ref().is_some_and(|segment| {
+                h.iter().any(|(_, x)| {
+                    verified(x)
+                        .and_then(input)
+                        .filter(|i| i.subject.order == settled.subject.order)
+                        .and_then(|i| planned(i, segment.as_str()))
+                        .is_some_and(|plan| {
+                            matches!(&plan.to.node, crate::provider_role::NodeRef::Inner(n)
+                                if n.as_str() == node.as_str())
+                        })
+                })
+            });
+            judge(
+                true,
+                &[
+                    settled.subject.order.as_str() == handed_on_from.as_str()
+                        && settled.subject.part.as_ref().map(|p| p.as_str()) == Some(part.as_str()),
+                    went_into,
+                    at.is_some_and(|at| {
+                        !h.iter().skip(at + 1).any(|(_, x)| {
+                            verified(x).and_then(input).is_some_and(|i| {
+                                i.subject.order == settled.subject.order
+                                    && i.subject.part == settled.subject.part
+                                    && matches!(
+                                        i.observed,
+                                        Observed::ProviderBound {}
+                                            | Observed::SegmentSettled { .. }
+                                            | Observed::ReversalCompleted { .. }
+                                    )
+                            })
+                        })
+                    }),
+                ],
+            )
+        },
+    },
+    Relation {
+        name: "reserve-start-starts-a-handed-on-route",
+        spec: &["REQ-ORD-40", "REQ-ORD-43"],
+        quantifier: Quantifier::Exists,
+        refusal: "a reserve start starts a route handed on in this log, from the order it names",
+        fields: &[
+            (
+                "node",
+                "a reserve start names the node every part of the route handed on starts at",
+            ),
+            (
+                "provider",
+                "a reserve start's route handed on starts, in every part, with the reserve's own segment",
+            ),
+        ],
+        cites: |e, _| match &e.what {
+            What::ReserveStart { .. } => by_fields(0),
+            _ => none(),
+        },
+        answers: |e, _, t, _| {
+            let What::ReserveStart {
+                order,
+                handed_on_from,
+                reserve,
+                node,
+                ..
+            } = &e.what
+            else {
+                return Match::NotTarget;
+            };
+            match verified(t).and_then(input) {
+                Some(i) => match &i.observed {
+                    Observed::RouteChosen {
+                        handed_on_from: Some(from),
+                        parts,
+                        ..
+                    } => judge(
+                        i.subject.order.as_str() == order.as_str()
+                            && from.as_str() == handed_on_from.as_str(),
+                        &[
+                            !parts.is_empty()
+                                && parts.iter().all(|p| {
+                                    p.segments.first().is_some_and(|s| {
+                                    matches!(&s.from.node, crate::provider_role::NodeRef::Inner(n)
+                                            if n.as_str() == node.as_str())
+                                })
+                                }),
+                            parts.iter().all(|p| {
+                                p.segments
+                                    .first()
+                                    .is_some_and(|s| s.provider.as_str() == reserve.as_str())
+                            }),
+                        ],
+                    ),
+                    _ => Match::NotTarget,
+                },
+                None => Match::NotTarget,
+            }
+        },
+    },
+    Relation {
+        name: "one-reserve-start-per-record",
+        spec: &["REQ-ORD-40", "INV-5"],
+        quantifier: Quantifier::NoneOther,
+        refusal: "a reserve's record proves one start: no other reserve start is of its transaction",
+        fields: &[],
+        // Keyed by the transaction the record names, not the record's receipt, which the same record kept again would
+        // change; the same entry again is a retry.
+        cites: |e, _| match &e.what {
+            What::ReserveStart { .. } => by_fields(0),
             _ => none(),
         },
         answers: |e, _, t, h| match (&e.what, verified(t).map(|t| &t.what)) {
             (
-                What::HoldingWithdrawal { order, record, .. },
-                Some(What::HoldingWithdrawal {
-                    order: other_order,
-                    record: r,
-                    ..
-                }),
-            ) => {
-                let (ours, theirs) = (record_transaction(record, h), record_transaction(r, h));
-                judge(
-                    order == other_order && ours.is_some() && theirs.is_some() && ours != theirs,
-                    &[],
-                )
+                What::ReserveStart { record, .. },
+                Some(other @ What::ReserveStart { record: r, .. }),
+            ) => judge(
+                record_transaction(record, h).is_some_and(|x| record_transaction(r, h) == Some(x))
+                    && other != &e.what,
+                &[],
+            ),
+            _ => Match::NotTarget,
+        },
+    },
+    Relation {
+        name: "one-start-per-resting-value",
+        spec: &["REQ-ORD-40", "INV-5", "INV-4"],
+        quantifier: Quantifier::NoneOther,
+        refusal: "a settlement into a node starts at most one linked route: no other reserve start rests on the same into segment",
+        fields: &[],
+        // Keyed by the settled into segment's receipt: the value that one settlement placed at the node stands for
+        // one linked order. The same entry again is a retry.
+        cites: |e, _| match &e.what {
+            What::ReserveStart { .. } => by_fields(0),
+            _ => none(),
+        },
+        answers: |e, _, t, _| match (&e.what, verified(t).map(|t| &t.what)) {
+            (What::ReserveStart { into, .. }, Some(other @ What::ReserveStart { into: i, .. })) => {
+                judge(into == i && other != &e.what, &[])
             }
             _ => Match::NotTarget,
         },
@@ -6297,6 +6668,72 @@ fn first_segment_of(order: &str, segment: &str, history: &History) -> bool {
     })
 }
 
+/// A start a holding record or a reserve start gives a linked order: the order, which of the two kinds it is, and the
+/// transaction its record names, where it names one.
+struct Start<'a> {
+    order: &'a Id,
+    /// Whether it is a reserve start, rather than a holding record: the two kinds are two starts.
+    is_reserve: bool,
+    transaction: Option<&'a Id>,
+}
+
+/// The start `what` is, where it is a holding record or a reserve start.
+fn start_of<'a>(what: &'a What, history: &'a History) -> Option<Start<'a>> {
+    match what {
+        What::HoldingWithdrawal { order, record, .. } => Some(Start {
+            order,
+            is_reserve: false,
+            transaction: record_transaction(record, history),
+        }),
+        What::ReserveStart { order, record, .. } => Some(Start {
+            order,
+            is_reserve: true,
+            transaction: record_transaction(record, history),
+        }),
+        _ => None,
+    }
+}
+
+/// Whether a reserve has stated that it started the route of `linked` in `history`: a reserve start of it is kept, or the
+/// reserve a hand-on effect onto it names has answered the operator's question about it, a stated result of its own
+/// under the transaction that question bound to `linked`, after the effect. Its word then ties the value to `linked`,
+/// and no hand-on is taken back (`REQ-ORD-43`).
+fn reserve_started(linked: &str, history: &History) -> bool {
+    history.iter().any(|(_, e)| {
+        matches!(verified(e).map(|v| &v.what), Some(What::ReserveStart { order, .. }) if order.as_str() == linked)
+    }) || history.iter().enumerate().any(|(at, (_, e))| {
+        let Some((
+            Action::ResolveStuck {
+                resolution:
+                    Resolution::HandOn {
+                        by, linked_order, ..
+                    },
+                ..
+            },
+            _,
+        )) = verified(e).and_then(effect_action)
+        else {
+            return false;
+        };
+        linked_order.as_str() == linked
+            && history.iter().skip(at + 1).any(|(_, x)| {
+                stated(x).is_some_and(|s| {
+                    s.what.statement.as_str() == crate::provider_role::RESULT_SHAPE
+                        && maker_provider(s) == by
+                        && s.about.as_ref().is_some_and(|a| {
+                            a.order.as_ref().map(|o| o.as_str()) == Some(linked)
+                                && a.segment.is_none()
+                                && a.transaction.as_ref().is_some_and(|t| {
+                                    binding_of(t, history).is_some_and(|(o, seg)| {
+                                        o.as_str() == linked && seg.is_none()
+                                    })
+                                })
+                        })
+                })
+            })
+    })
+}
+
 /// The transaction the stated record at `record` names, where it names one.
 fn record_transaction<'a>(record: &Receipt, history: &'a History) -> Option<&'a Id> {
     entry_at(record, history)
@@ -6568,6 +7005,11 @@ fn linked_orders<'a>(order: &'a str, history: &'a History) -> Vec<&'a str> {
                     order,
                     handed_on_from,
                     ..
+                }
+                | What::ReserveStart {
+                    order,
+                    handed_on_from,
+                    ..
                 } => out.push((handed_on_from.as_str(), order.as_str())),
                 What::Effect {
                     action:
@@ -6721,6 +7163,13 @@ fn party_to_the_order(statement: &StatedEntry, order: &Id, history: &History) ->
                 (ours(o) || ours(handed_on_from))
                     && (holder == maker || publisher.as_ref() == Some(party))
             }
+            What::ReserveStart {
+                order: o,
+                handed_on_from,
+                reserve,
+                publisher,
+                ..
+            } => (ours(o) || ours(handed_on_from)) && (reserve == maker || publisher == party),
             _ => false,
         }
     });
@@ -7396,6 +7845,12 @@ fn reserve_at_from<'a>(order: &str, segment: &str, history: &'a History) -> Opti
                 node: at,
                 ..
             }) if o.as_str() == order && at.as_str() == node.as_str() => Some(holder.as_str()),
+            Some(What::ReserveStart {
+                order: o,
+                reserve,
+                node: at,
+                ..
+            }) if o.as_str() == order && at.as_str() == node.as_str() => Some(reserve.as_str()),
             _ => None,
         })
 }

@@ -55,6 +55,13 @@ use rutent_prov::holding::wallet::{
 };
 use rutent_prov::module::types::Events;
 
+mod reserve;
+
+pub use reserve::{
+    Facts, Guard, HandOnStartAsk, Held, Holder, Kind, LiveEntry, RefusalClass, ReserveHanding,
+    ReserveReads, ReserveStartError, ReserveStarted, ReserveStarts, Reserved, ShowStart,
+};
+
 use super::handing::{AcceptedRoute, HandingOn};
 use super::is_receipt_of;
 use super::journal::{Step, built};
@@ -128,6 +135,8 @@ enum Kept {
     Flight(Box<Flight>),
     /// A hand-on's withdrawal from the holding account.
     Hand(Box<HandFlight>),
+    /// A hand-on's start by the reserve's own record, with no withdrawal.
+    Reserve(Box<reserve::ReserveFlight>),
 }
 
 /// One hand-on's withdrawal, from its route held to the records until its outcome is answered (`T-020-17`).
@@ -289,6 +298,7 @@ impl Mover {
             mover: self,
             ports,
             hand: None,
+            reserve: None,
         }
     }
 
@@ -324,6 +334,7 @@ pub struct Delivering<'a> {
     mover: &'a mut Mover,
     ports: Ports<'a>,
     hand: Option<HandingOn<'a>>,
+    reserve: Option<reserve::ReserveHanding<'a>>,
 }
 
 impl<'a> Delivering<'a> {
@@ -331,6 +342,13 @@ impl<'a> Delivering<'a> {
     /// them every hand-on fails, with nothing handed over.
     pub fn handing_on(mut self, hand: HandingOn<'a>) -> Self {
         self.hand = Some(hand);
+        self
+    }
+
+    /// Gives the mover what the reserve arm of a hand-on needs. Without it every hand-on the reserve arm would carry
+    /// out fails, with the reserve asked nothing (G1).
+    pub fn reserving(mut self, reserve: reserve::ReserveHanding<'a>) -> Self {
+        self.reserve = Some(reserve);
         self
     }
 }
@@ -448,6 +466,7 @@ impl Delivering<'_> {
         let flight = match self.mover.kept.get(&key(effect)) {
             Some(Kept::Flight(flight)) => flight,
             Some(Kept::Hand(_)) => return self.hand_statement(parts, carrying, effect, bytes),
+            Some(Kept::Reserve(_)) => return self.reserve_statement(parts, effect, bytes),
             _ => return Err(NotTaken::NoMove),
         };
         let (provider, transaction) = (flight.provider.clone(), flight.transaction.clone());
@@ -706,6 +725,7 @@ impl Resolutions for Delivering<'_> {
         match self.mover.kept.get(&key(effect)) {
             Some(Kept::Flight(flight)) => flight.carried,
             Some(Kept::Hand(flight)) => flight.asked,
+            Some(Kept::Reserve(flight)) => flight.asked,
             Some(Kept::Refused) => false,
             Some(Kept::Lost) | None => true,
         }
@@ -740,7 +760,7 @@ impl Resolutions for Delivering<'_> {
                 self.mover.kept.insert(at, Kept::Refused);
                 Ok(Resolved::Failed)
             }
-            Kept::Lost | Kept::Hand(_) => {
+            Kept::Lost | Kept::Hand(_) | Kept::Reserve(_) => {
                 self.mover.kept.insert(at, Kept::Lost);
                 Ok(Resolved::Unknown)
             }
@@ -983,9 +1003,13 @@ impl Delivering<'_> {
             // Acted on already, and this mover knows nothing of it: the wallet may have been handed the
             // withdrawal, so it is never handed over again, and the outcome is unknown.
             None if carrying.again => Kept::Lost,
-            None => match self.plan_hand(parts, carrying, effect) {
-                Some(flight) => Kept::Hand(Box::new(flight)),
-                None => Kept::Refused,
+            None => match self.plan_reserve(parts, carrying, effect) {
+                // The value rests at a reserve's own holding account: the reserve arm, and only it (G5, G6).
+                Some(flight) => Kept::Reserve(Box::new(flight)),
+                None => match self.plan_hand(parts, carrying, effect) {
+                    Some(flight) => Kept::Hand(Box::new(flight)),
+                    None => Kept::Refused,
+                },
             },
         };
         match kept {
@@ -993,6 +1017,7 @@ impl Delivering<'_> {
                 self.mover.kept.insert(at, Kept::Refused);
                 Ok(Resolved::Failed)
             }
+            Kept::Reserve(flight) => self.resolve_reserve(parts, carrying, effect, flight),
             Kept::Hand(mut flight) => {
                 let result = self.withdraw(parts, carrying, effect, &mut flight);
                 self.mover.kept.insert(at, Kept::Hand(flight));
