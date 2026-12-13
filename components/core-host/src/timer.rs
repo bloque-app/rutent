@@ -24,11 +24,13 @@
 //!   [`RunningTick`]): the binary's watchdog ([`watch`]) raises the late signal for a tick still running past its bound,
 //!   once, and `T-033-02`'s exporter reads the same (the row reviewer's L1 on #385).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use rutent_contracts::router_api::Id;
 use rutent_core_orch::schedule::{Cadences, Job, Round};
 
 use crate::CoreHost;
@@ -127,6 +129,187 @@ pub fn errors(round: &Round) -> Vec<String> {
     errors
 }
 
+/// The prefix of every grading line the core host writes ([`Grading::line`]): what an operator greps the journal for.
+pub const GRADING_PREFIX: &str = "rutent-core-host: grading ";
+
+/// What a grading line is about: a status question's answer (`by=status`), the segment's evidence from its run
+/// (`by=evidence`), or the confirmation of a failed segment's reversal (`by=reversal`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GradedBy {
+    /// Its own provider's answer to Core's status question (#634): what it came to, settled or why not.
+    StatusAnswer,
+    /// Its result's evidence, graded on its run: why it doesn't settle yet.
+    Evidence,
+    /// The confirmation Core asked of a failed segment's reversal (`REQ-ORD-3`, `T-020-60` (6)): completed, or why
+    /// not, as a reversal back into a held public node waits on its network's record of the movement back.
+    Reversal,
+}
+
+impl GradedBy {
+    /// Its `by=` token.
+    pub fn token(self) -> &'static str {
+        match self {
+            GradedBy::StatusAnswer => "status",
+            GradedBy::Evidence => "evidence",
+            GradedBy::Reversal => "reversal",
+        }
+    }
+}
+
+/// One segment's grading outcome in a round, as the operator greps it ([`gradings`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grading {
+    /// The order.
+    pub order: String,
+    /// The segment.
+    pub segment: String,
+    /// What was graded.
+    pub by: GradedBy,
+    /// What it came to, in stable tokens, with the network and route asset its reason names.
+    pub outcome: rutent_core_orch::segments::GradingOutcome,
+}
+
+impl Grading {
+    /// The line the host writes for it, one stable prefix ([`GRADING_PREFIX`]) and `key=value` fields, in this order:
+    ///
+    /// `rutent-core-host: grading order=<id> segment=<id> network=<id|-> asset=<route asset id|->
+    /// by=<status|evidence|reversal> outcome=<settled|waits|below_floor|not_settled|unrecorded> reason=<token>`
+    ///
+    /// `network` and `asset` are `-` where the reason names neither. The reasons: `settled`; for `waits`,
+    /// `no_spelling` (the network's listing spells no such asset, `network` and `asset` filled in), and for a status
+    /// answer or evidence `reader_unreadable`, `no_public_record`, `movement_shared`, `result_unreadable` or
+    /// `evidence_refused`, for a reversal `reader_unreadable`, `not_returned`, `not_final`, `reading_not_kept`,
+    /// `unanswered` or `unasked`; `below_floor`; for `not_settled`, a status answer's `stuck`, `not_settled` or
+    /// `not_counted`, a reversal confirmation's reason in snake case
+    /// ([`rutent_core_orch::segments::GradingOutcome::of_not_counted`]); `unrecorded`. Every value is an identifier or a
+    /// token, with no space, `=` or line break: Core holds a route asset id to an identifier before it looks its
+    /// spelling up.
+    pub fn line(&self) -> String {
+        format!("{GRADING_PREFIX}{}", self.fields())
+    }
+
+    /// The line's fields, after its prefix.
+    fn fields(&self) -> String {
+        let dash = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".to_owned());
+        format!(
+            "order={} segment={} network={} asset={} by={} outcome={} reason={}",
+            self.order,
+            self.segment,
+            dash(&self.outcome.network),
+            dash(&self.outcome.asset),
+            self.by.token(),
+            self.outcome.outcome,
+            self.outcome.reason
+        )
+    }
+}
+
+/// Every grading outcome of `round`, per segment, where the operator reads it (the engineer's ruling on the status
+/// answers' silent waits): each status question's answer that said the move settled, what it came to (settled, or
+/// why not), whether the schedule or a part's run asked it; and each segment whose result counted but whose evidence
+/// doesn't settle it yet, with its reason (a reader unreadable, an asset its network's listing doesn't spell, no public
+/// record); and each failed segment's reversal Core asked a confirmation of, completed or why not (a network listing
+/// that spells no such asset, a movement back not read yet). None is an error of the tick's ([`errors`]): each is its
+/// segment's, graded again on its own cadence.
+pub fn gradings(round: &Round) -> Vec<Grading> {
+    let mut found = Vec::new();
+    let asked = round
+        .statuses
+        .iter()
+        .chain(round.runs.parts.iter().flat_map(|part| part.asked.iter()));
+    for tried in asked {
+        if let Some(graded) = &tried.graded {
+            found.push(Grading {
+                order: tried.unknown.order.as_str().to_owned(),
+                segment: tried.unknown.segment.as_str().to_owned(),
+                by: GradedBy::StatusAnswer,
+                outcome: graded.clone(),
+            });
+        }
+    }
+    for part in &round.runs.parts {
+        let Some(Ok(rutent_core_orch::segments::Ran::Segments(accounted))) = &part.ran else {
+            continue;
+        };
+        for one in accounted {
+            if let rutent_core_orch::segments::SegmentOutcome::AwaitsEvidence(short) = &one.outcome
+            {
+                found.push(Grading {
+                    order: part.order.as_str().to_owned(),
+                    segment: one.segment.as_str().to_owned(),
+                    by: GradedBy::Evidence,
+                    outcome: rutent_core_orch::segments::GradingOutcome::of_short(short),
+                });
+            }
+        }
+    }
+    for part in &round.runs.parts {
+        for reversal in &part.reversed {
+            let outcome = if reversal.completed() {
+                rutent_core_orch::segments::GradingOutcome::settled()
+            } else if let Some(Ok(rutent_core_orch::reversal::Confirmation::NotCompleted {
+                why,
+                ..
+            })) = &reversal.confirmed
+            {
+                rutent_core_orch::segments::GradingOutcome::of_not_counted(why)
+            } else {
+                continue;
+            };
+            found.push(Grading {
+                order: part.order.as_str().to_owned(),
+                segment: reversal.segment.as_str().to_owned(),
+                by: GradedBy::Reversal,
+                outcome,
+            });
+        }
+    }
+    found
+}
+
+/// Segments, each by its order.
+type OrderSegments<'a> = Vec<(&'a Id, &'a Id)>;
+
+/// The segments of `round` whose grading lines the timer no longer keeps (finding 4 of #639's clean review): each of an
+/// order closed or whose wait ended, each declared stuck (from then on a report settles it, never a grading), and each
+/// whose evidence came to something else than a wait. A settled line is never kept ([`Timer::turn`]).
+fn done_with(round: &Round) -> (Vec<&Id>, OrderSegments<'_>, OrderSegments<'_>) {
+    let orders = round.closed.iter().chain(&round.ended).collect();
+    let stuck = round
+        .watched
+        .iter()
+        .filter_map(|watched| match &watched.found {
+            Ok(rutent_core_orch::stuck::Watch::Stuck(called)) => {
+                Some((&called.order, &called.segment))
+            }
+            _ => None,
+        })
+        .collect();
+    let moved_on = round
+        .runs
+        .parts
+        .iter()
+        .filter_map(|part| match &part.ran {
+            Some(Ok(rutent_core_orch::segments::Ran::Segments(accounted))) => {
+                Some((part, accounted))
+            }
+            _ => None,
+        })
+        .flat_map(|(part, accounted)| {
+            accounted
+                .iter()
+                .filter(|one| {
+                    !matches!(
+                        one.outcome,
+                        rutent_core_orch::segments::SegmentOutcome::AwaitsEvidence(_)
+                    )
+                })
+                .map(move |one| (&part.order, &one.segment))
+        })
+        .collect();
+    (orders, stuck, moved_on)
+}
+
 /// One tick, as the timer saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ticked {
@@ -138,6 +321,9 @@ pub struct Ticked {
     pub length: Duration,
     /// Its errors ([`errors`]).
     pub errors: Vec<String>,
+    /// The grading outcomes it wrote ([`gradings`]): each segment's whose outcome is new, or changed since the timer
+    /// last wrote it, so a wait that repeats each tick is written once per reason.
+    pub gradings: Vec<Grading>,
 }
 
 /// The timer's signals (`T-033-02` exports them).
@@ -162,6 +348,9 @@ pub struct Timer {
     last: Option<Ticked>,
     signals: Signals,
     running: RunningTick,
+    /// The last grading line written for each segment, by what was graded ([`gradings`]): only while the segment may
+    /// still be graded, never once it settled, its order closed or ended, or it was declared stuck.
+    told: BTreeMap<(String, String, GradedBy), String>,
 }
 
 /// The tick running now, if one is, read from any thread: what tells a tick that hangs (`T-033-02`'s exporter and the
@@ -259,6 +448,7 @@ impl Timer {
             failures: 0,
             last: None,
             signals: Signals::default(),
+            told: BTreeMap::new(),
         }
     }
 
@@ -291,6 +481,35 @@ impl Timer {
         for error in &errors {
             eprintln!("rutent-core-host: tick {}: {error}", self.ticks);
         }
+        // Each segment's grading outcome, where it is new or changed: never a silent wait, and no flood of the same one.
+        let mut told = Vec::new();
+        for graded in gradings(&round) {
+            let key = (graded.order.clone(), graded.segment.clone(), graded.by);
+            let line = graded.line();
+            if self.told.get(&key) != Some(&line) {
+                eprintln!("{line}");
+                // A settlement is the segment's last grading: nothing of it is kept (finding 4 of #639's review).
+                if graded.outcome.outcome == "settled" {
+                    let (order, segment) = (&graded.order, &graded.segment);
+                    self.told
+                        .retain(|(o, s, _), _| !(o == order && s == segment));
+                } else {
+                    self.told.insert(key, line);
+                }
+                told.push(graded);
+            }
+        }
+        let (orders, stuck, moved_on) = done_with(&round);
+        self.told.retain(|(order, segment, by), _| {
+            !orders.iter().any(|o| o.as_str() == order)
+                && !stuck
+                    .iter()
+                    .any(|(o, s)| o.as_str() == order && s.as_str() == segment)
+                && !(*by == GradedBy::Evidence
+                    && moved_on
+                        .iter()
+                        .any(|(o, s)| o.as_str() == order && s.as_str() == segment))
+        });
         if length > self.late_after {
             if self.signals.late.is_none() {
                 eprintln!(
@@ -322,6 +541,7 @@ impl Timer {
             lag,
             length,
             errors,
+            gradings: told,
         })
     }
 
@@ -343,6 +563,13 @@ impl Timer {
     /// The last tick, once one has run.
     pub fn last(&self) -> Option<&Ticked> {
         self.last.as_ref()
+    }
+
+    /// How many segments' grading lines the timer keeps, to write each again only when it changes: each segment that
+    /// may still be graded, by what was graded, and none that settled, was declared stuck, or whose order closed or
+    /// ended.
+    pub fn graded_kept(&self) -> usize {
+        self.told.len()
     }
 
     /// The signals raised now.

@@ -1,7 +1,8 @@
 //! A public network listed or delisted by the operator, carried out by Core (`T-020-60` (2), `DEC-28`, `REQ-CAT-22`;
 //! the review of round 1, M1): [`change_public_network`] is Core's command, as `settings::grant::grant` is a grant's.
 //!
-//! In turn: policy decides the change, asked by the operator's login, before anything is checked, so a caller policy
+//! In turn: a listing whose asset spellings its network's reader can't take is refused as it is made
+//! (`NetworkListing::check_spellings`), before anything else; policy decides the change, asked by the operator's login, before anything is checked, so a caller policy
 //! refuses learns nothing of whether a network is listed or in use (`T-020-68`, the check of `T-020-60`); a delisting is
 //! then held to [`may_delist`] (a network no listing names has nothing to delist, and one anything of Core's is at keeps
 //! its standing while it is: [`Segments::touches_node`], value resting there, a segment not yet final, a reversal owed
@@ -82,6 +83,10 @@ pub enum ChangeRefused {
     /// The change is no listing or delisting of a public network, or its network doesn't name its listing exactly
     /// when it is listed.
     NotAPublicNetworkChange,
+    /// The listing spells an asset as its network's kind of reader can't take it
+    /// (`NetworkListing::check_spellings`): refused as it is made, before policy is asked and before anything is
+    /// recorded, so a bad spelling fails when the network is listed and never during an order.
+    Spelling(&'static str),
     /// A delisting refused before policy is asked (#343's review, L7; #346's review, L3).
     Delist(DelistRefused),
     /// Policy didn't permit it: no effect was recorded, and nothing was carried out.
@@ -115,6 +120,13 @@ pub fn change_public_network(
         CatalogueChange::DelistPublicNetwork if asked.network.listing.is_none() => false,
         _ => return Err(ChangeRefused::NotAPublicNetworkChange),
     };
+    // Each spelling is held to what the network's reader takes, by the network's kind, as the listing is made: a
+    // malformed listing says nothing about the network's state, so it is refused before policy is asked.
+    if let Some(listing) = &asked.network.listing {
+        listing
+            .check_spellings()
+            .map_err(|violation| ChangeRefused::Spelling(violation.0))?;
+    }
     let name = asked.network.network.as_str().to_owned();
     let action = Action::ChangeCatalogue {
         change: asked.change,

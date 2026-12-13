@@ -127,8 +127,9 @@ pub enum Unreadable {
 /// Why a listed network did not start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotStarted {
-    /// Its listing breaks the reader contract's rules: its identity and trust rule unpaired, or a trust rule that
-    /// doesn't hold (`T-020-59`'s review: every path that takes a listing holds it to them).
+    /// Its listing breaks the reader contract's rules: its identity and trust rule unpaired, a trust rule that
+    /// doesn't hold (`T-020-59`'s review: every path that takes a listing holds it to them), or an asset's spelling its
+    /// kind of reader can't take (`NetworkListing::check_spellings`).
     ListingBreaksItsRules,
     /// Its reader's `network_rules` couldn't be read.
     Unread(Unreadable),
@@ -376,7 +377,8 @@ impl Readers {
                 self.streaks.borrow_mut().remove(&name);
                 self.listed.insert(name.clone(), listing.clone());
                 let holds = check_pairing(&listing.identity, &listing.trust).is_ok()
-                    && listing.trust.check().is_ok();
+                    && listing.trust.check().is_ok()
+                    && listing.check_spellings().is_ok();
                 self.standing.insert(
                     name,
                     if holds {
@@ -1148,6 +1150,17 @@ impl PublicRecords for Pass<'_> {
             }
             _ => Err(Unreadable::Malformed),
         }
+    }
+
+    /// The spelling the network's listing in force names, whatever its reader's standing: a listing is Core's own,
+    /// from its log, never the reader's word.
+    fn spelling(&self, network: &str, asset: &str) -> Result<Option<Id>, Unreadable> {
+        let listing = self
+            .readers
+            .listed
+            .get(network)
+            .ok_or(Unreadable::NotListed)?;
+        Ok(listing.spelling_of(asset).cloned())
     }
 }
 

@@ -179,7 +179,39 @@ pub fn statement_key(reader: &str) -> PublicKey {
     ))
 }
 
-/// What lists `network` (`DEC-28`): its identity, its reader's endpoint, identity, version and trust rule.
+/// The route assets every simulated network's listing spells: each asset the simulated providers' tuples move.
+pub const ASSETS: [&str; 6] = ["COP", "EUR", "USD", "USDC", "USDT", "X"];
+
+/// How `network` spells the route asset `asset` on chain, as its reader takes it and its endpoints answer it (the
+/// engineer's ruling on the network asset spelling): an EVM network's, a token address of `0x` and 40 lower-case
+/// hexadecimal characters; a Substrate network's, an asset number in decimal. Each drawn from the asset's name, so every
+/// network of a kind spells an asset alike, as one token's address is one on every EVM chain here.
+pub fn spelling_of(network: &str, asset: &str) -> String {
+    let digest = rutent_prov::module::wire::sha256(format!("rutent-sim-asset/{asset}").as_bytes());
+    match rule_of(network) {
+        Rule::RpcPool => format!("0x{}", &digest[..40]),
+        Rule::LightClient => u32::from_str_radix(&digest[..8], 16)
+            .unwrap_or(0)
+            .to_string(),
+    }
+}
+
+/// `status` of a movement on `network`, its asset as the network spells it: what the network's reader answers of a
+/// movement the world recorded in the route's asset.
+pub fn spelled(network: &str, status: Status) -> Status {
+    let spell = |mut m: rutent_evidence::Movement| {
+        m.asset = spelling_of(network, &m.asset);
+        m
+    };
+    match status {
+        Status::Pending(m) => Status::Pending(spell(m)),
+        Status::Final(m) => Status::Final(spell(m)),
+        other => other,
+    }
+}
+
+/// What lists `network` (`DEC-28`): its identity, its reader's endpoint, identity, version and trust rule, and its
+/// spelling of each route asset ([`ASSETS`], [`spelling_of`]).
 ///
 /// # Panics
 ///
@@ -204,6 +236,15 @@ pub fn listing_of(network: &str) -> PublicNetwork {
             },
             version: Version::new(READER_VERSION).expect("a version"),
             trust: trust_of(network),
+            assets: ASSETS
+                .iter()
+                .map(|asset| {
+                    (
+                        (*asset).to_owned(),
+                        Id::new(spelling_of(network, asset)).expect("a spelling"),
+                    )
+                })
+                .collect(),
         }),
     }
 }
@@ -491,7 +532,8 @@ impl Endpoints {
                         }
                         status => status,
                     };
-                    standing_of(&status)
+                    // The movement's asset as the network spells it: the token its reader is asked about.
+                    standing_of(&spelled(&served.network, status))
                         .and_then(|standing| serde_json::to_value(standing).ok())
                         .unwrap_or(Value::Null)
                 }

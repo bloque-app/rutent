@@ -72,6 +72,15 @@ pub enum NotCounted {
     /// The reversed segment left a held public node, and its network records no movement back into the holding account
     /// of the segment's asset and amount in full, final: nothing is asked (`T-020-60` (6)).
     NotReturned,
+    /// The reversed segment left a held public node whose network's listing spells no such asset (its `assets`): Core
+    /// asks its reader nothing of the movement back, never a guess at the token, and the reversal stays owed until a
+    /// later listing of the network spells it.
+    NoSpelling {
+        /// The network: a listed network's name, an identifier.
+        network: String,
+        /// The segment's asset id that has no spelling there, held to an identifier before the spelling was looked up.
+        asset: String,
+    },
     /// The reversed segment left a held public node, and its network records the movement back into the holding
     /// account in full, but its reader reads it as pending, not final: Core judges finality itself, so nothing is asked,
     /// and the next pass reads again (the review of #356's round 2, M2).

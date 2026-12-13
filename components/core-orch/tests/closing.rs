@@ -164,6 +164,11 @@ struct Networks {
     asked: std::cell::RefCell<Vec<(String, Matching)>>,
     /// The networks whose reader answers every `movement_of` ambiguous, with these candidates (`T-031-09`).
     ambiguous: BTreeMap<String, rutent_contracts::reader::Ambiguous>,
+    /// Each network's listing's spellings, by route asset, where a test lists them: a network with none listed here
+    /// spells each asset as the route names it, as these networks record their movements.
+    spellings: BTreeMap<String, BTreeMap<String, String>>,
+    /// Each spelling Core looked up, by network and route asset id.
+    spellings_asked: RefCell<Vec<(String, String)>>,
 }
 
 impl Networks {
@@ -257,6 +262,16 @@ impl PublicRecords for Networks {
             .moved
             .get(&(network.to_owned(), matching.transaction.as_str().to_owned()))
             .cloned())
+    }
+
+    fn spelling(&self, network: &str, asset: &str) -> Result<Option<Id>, Unreadable> {
+        self.spellings_asked
+            .borrow_mut()
+            .push((network.to_owned(), asset.to_owned()));
+        Ok(match self.spellings.get(network) {
+            Some(listed) => listed.get(asset).map(|spelled| id(spelled)),
+            None => Some(id(asset)),
+        })
     }
 }
 
@@ -934,6 +949,252 @@ fn deposit(tx: &str, pieces: Value) -> Vec<u8> {
         ("USDC", "1000000"),
         pieces,
     )
+}
+
+/// `polygon`'s spelling of `USDC` in its listing: the token's contract address, as an EVM reader takes it.
+const USDC_ON_POLYGON: &str = "0x2791bca1f2de4661ed88a30c99a7a9449aa84174";
+
+/// The fixture's route graded up to its deposit onto `polygon`, whose listing spells `spelled` for the route's assets
+/// there: the withdrawal and the exchange settled, and the deposit's grading.
+fn deposit_graded_on_a_listing(
+    spelled: &[(&str, &str)],
+    recorded_as: &str,
+) -> (Graded, Networks, Log) {
+    deposit_graded_on_a_listing_ending_in("USDC", spelled, recorded_as)
+}
+
+/// [`deposit_graded_on_a_listing`], the part's end in `end_asset`.
+fn deposit_graded_on_a_listing_ending_in(
+    end_asset: &str,
+    spelled: &[(&str, &str)],
+    recorded_as: &str,
+) -> (Graded, Networks, Log) {
+    let route = route(None);
+    let (catalogue, mut nets, books) = fixture_world();
+    nets.spellings.insert(
+        "polygon".to_owned(),
+        spelled
+            .iter()
+            .map(|(a, s)| ((*a).to_owned(), (*s).to_owned()))
+            .collect(),
+    );
+    nets.moved("polygon", "tx-d", "poly-55", "acct-9", recorded_as, D.1);
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("polygon", "acct-9", (end_asset, 6), D.1),
+        &log,
+    );
+    let mut closing = Closing::new();
+    let exchange = result(
+        "conversion",
+        "exchange-a",
+        "tx-x",
+        X,
+        ("COP", "199800"),
+        json!([piece(3, "book-x", "exchange-a")]),
+    );
+    let deposit = deposit(
+        "tx-d",
+        json!([
+            piece(1, "poly-55", "polygon"),
+            piece(3, "book-d", "reserve-wallet")
+        ]),
+    );
+    let w = withdrawal("tx-w", json!([piece(3, "book-w", "reserve-bank-co")]));
+    for (place, provider, tx, bytes, out) in [
+        (0, "reserve-bank-co", "tx-w", &w, W.1),
+        (1, "exchange-a", "tx-x", &exchange, X.1),
+    ] {
+        settles(part.grade(
+            &mut grading(&catalogue, &nets, &books, &mut closing),
+            place,
+            provider,
+            tx,
+            bytes,
+            out,
+        ));
+    }
+    let graded = part.grade(
+        &mut grading(&catalogue, &nets, &books, &mut closing),
+        2,
+        "reserve-wallet",
+        "tx-d",
+        &deposit,
+        D.1,
+    );
+    drop(part);
+    (graded, nets, log)
+}
+
+/// The `movement_of` questions Core put to `network`'s reader.
+fn asked_of(nets: &Networks, network: &str) -> Vec<Matching> {
+    nets.asked
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == network)
+        .map(|(_, m)| m.clone())
+        .collect()
+}
+
+/// An EVM network's listing spells each route asset as its token's address (the engineer's ruling on the network asset
+/// spelling): Core asks the network's reader about the token by that address, never the route's asset id, holds the
+/// movement the reader answers to it, and the part's final deposit settles on the network's public record; the private
+/// node's replay, whose records name the route's asset, finds the exit consistent.
+// verifies: REQ-ORD-33, DEC-28
+#[test]
+fn a_listed_network_is_asked_its_spelling_of_the_asset_and_the_movement_grades() {
+    let (graded, nets, _log) =
+        deposit_graded_on_a_listing(&[("USDC", USDC_ON_POLYGON)], USDC_ON_POLYGON);
+    let (cites, d) = settles(graded);
+    assert_eq!(cites.as_str(), "ev-ord-1-2");
+    assert_eq!(
+        named(&d)[0],
+        (
+            "ev-ord-1-2".into(),
+            "p1-s3".into(),
+            EvidenceGrade::PublicRecord,
+            "polygon".into(),
+            moved("polygon", "poly-55", None)
+        ),
+        "the deposit on the network's public record"
+    );
+    let asked = asked_of(&nets, "polygon");
+    assert!(!asked.is_empty(), "the reader was asked");
+    assert!(
+        asked.iter().all(|m| m.asset.as_str() == USDC_ON_POLYGON),
+        "always by the token's address, never the route's asset id: {asked:?}"
+    );
+    assert_eq!(
+        replays(&d),
+        [(
+            vec!["ledger-in".to_owned()],
+            ReplayFound::ConsistentWithTheExit {}
+        )],
+        "the node's records, in the route's asset, against the exit of that token"
+    );
+}
+
+/// A network's movement of another token than the one its listing spells for the route's asset is no movement of the
+/// asset: the deposit doesn't settle on it.
+// verifies: REQ-ORD-33, DEC-28
+#[test]
+fn a_movement_of_another_token_than_the_listed_one_settles_nothing() {
+    let (graded, _, _) = deposit_graded_on_a_listing(
+        &[("USDC", USDC_ON_POLYGON)],
+        "0x1111111111111111111111111111111111111111",
+    );
+    assert!(
+        matches!(graded, Graded::Waits(Short::NoPublicRecord(_))),
+        "{graded:?}"
+    );
+}
+
+/// A network listed without a spelling of the route's asset is asked nothing of it (the engineer's ruling): the grading
+/// is refused with its reason, `NoSpelling`, naming the network and the asset, nothing is taken as the network's record
+/// and nothing settles, whatever the network recorded under the route's asset id, and whatever the provider said.
+// verifies: REQ-ORD-33, DEC-28
+#[test]
+fn a_network_listed_without_the_assets_spelling_grades_nothing_and_says_why() {
+    let (graded, nets, _log) = deposit_graded_on_a_listing(&[], "USDC");
+    assert_eq!(
+        graded,
+        Graded::Waits(Short::NoSpelling {
+            network: "polygon".to_owned(),
+            asset: "USDC".to_owned(),
+        })
+    );
+    assert!(
+        asked_of(&nets, "polygon").is_empty(),
+        "its reader is asked nothing: no guess at the token"
+    );
+    // Spelled for another asset alone, the same.
+    let (graded, _, _) = deposit_graded_on_a_listing(&[("COP", USDC_ON_POLYGON)], USDC_ON_POLYGON);
+    assert!(
+        matches!(&graded, Graded::Waits(Short::NoSpelling { asset, .. }) if asset == "USDC"),
+        "{graded:?}"
+    );
+}
+
+/// A route asset id that is no identifier (a space, a `=`, a line break) is unreadable before its spelling is looked up
+/// (the clean review of #639, finding 2): the grading waits on `Unreadable`, Core looks up no spelling of it and asks
+/// the reader nothing, so the id never reaches an operator's line.
+// verifies: REQ-ORD-33, DEC-28
+#[test]
+fn a_route_asset_id_that_is_no_identifier_is_unreadable_before_its_spelling_is_looked_up() {
+    for malformed in [
+        "US DC",
+        "USDC reason=settled",
+        "USDC\noutcome=settled",
+        "USDC\n",
+    ] {
+        let (graded, nets, _log) = deposit_graded_on_a_listing_ending_in(
+            malformed,
+            &[("USDC", USDC_ON_POLYGON), (malformed, USDC_ON_POLYGON)],
+            USDC_ON_POLYGON,
+        );
+        assert_eq!(graded, Graded::Waits(Short::Unreadable), "{malformed:?}");
+        assert!(
+            !nets
+                .spellings_asked
+                .borrow()
+                .iter()
+                .any(|(_, asset)| asset == malformed),
+            "{malformed:?}: never looked up"
+        );
+        assert!(
+            asked_of(&nets, "polygon").is_empty(),
+            "{malformed:?}: the reader is asked nothing"
+        );
+    }
+}
+
+/// A segment short of the part's final deposit, on a network listed without a spelling of its asset, waits as the final
+/// deposit does (the clean review of #639, finding 6): `NoSpelling`, naming the network and the asset, which the core
+/// host writes as `outcome=waits reason=no_spelling` with both filled in; its reader is asked nothing.
+// verifies: REQ-ORD-33, DEC-28
+#[test]
+fn a_segment_before_the_final_deposit_on_a_listing_without_its_spelling_waits_and_says_why() {
+    use rutent_core_orch::segments::GradingOutcome;
+    let route = route(None);
+    let (catalogue, mut nets, books) = fixture_world();
+    nets.spellings.insert("co-ach".to_owned(), BTreeMap::new());
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("polygon", "acct-9", ("USDC", 6), D.1),
+        &log,
+    );
+    let mut closing = Closing::new();
+    let w = withdrawal("tx-w", json!([piece(3, "book-w", "reserve-bank-co")]));
+    let graded = part.grade(
+        &mut grading(&catalogue, &nets, &books, &mut closing),
+        0,
+        "reserve-bank-co",
+        "tx-w",
+        &w,
+        W.1,
+    );
+    let short = Short::NoSpelling {
+        network: "co-ach".to_owned(),
+        asset: "COP".to_owned(),
+    };
+    assert_eq!(graded, Graded::Waits(short.clone()));
+    assert!(
+        asked_of(&nets, "co-ach").is_empty(),
+        "its reader is asked nothing"
+    );
+    assert_eq!(
+        GradingOutcome::of_short(&short),
+        GradingOutcome {
+            outcome: "waits",
+            reason: "no_spelling",
+            network: Some("co-ach".to_owned()),
+            asset: Some("COP".to_owned()),
+        }
+    );
 }
 
 /// The exchange inside `ledger-in` settles on its provider's signed word, and once the value leaves the node on a

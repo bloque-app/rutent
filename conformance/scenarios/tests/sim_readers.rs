@@ -38,13 +38,14 @@ fn status_of(movement: &str) -> Asked {
     }
 }
 
-/// What a segment's movement is matched by, for the movement `movement` of `amount` of `asset` to `to` (`T-031-09`):
-/// the transaction it is in, as its provider reports it, at its position among the transaction's logs.
-fn matching_of(movement: &str, (to, asset, amount): (&str, &str, &str)) -> Matching {
+/// What a segment's movement is matched by, for the movement `movement` on `network` of `amount` of the route asset
+/// `asset` to `to` (`T-031-09`): the transaction it is in, as its provider reports it, at its position among the
+/// transaction's logs, and the asset as the network's listing spells it, as Core asks it.
+fn matching_of(network: &str, movement: &str, (to, asset, amount): (&str, &str, &str)) -> Matching {
     let (hash, position) = movement.split_once(':').expect("a movement's canonical id");
     Matching {
         transaction: id("tx-asked"),
-        asset: id(asset),
+        asset: id(&readers::spelling_of(network, asset)),
         amount: Amount::new(amount.to_owned()).expect("an amount"),
         to: Some(id(to)),
         from: None,
@@ -56,8 +57,8 @@ fn matching_of(movement: &str, (to, asset, amount): (&str, &str, &str)) -> Match
 }
 
 /// The `movement_of` question [`matching_of`] asks.
-fn movement_of(movement: &str, figures: (&str, &str, &str)) -> Asked {
-    matching_of(movement, figures)
+fn movement_of(network: &str, movement: &str, figures: (&str, &str, &str)) -> Asked {
+    matching_of(network, movement, figures)
         .asked()
         .expect("a question a reader can match by")
 }
@@ -205,7 +206,7 @@ fn simulated_reader_answers_as_its_simulated_network_does() {
             let truth = net.status(&movement_id);
             assert_eq!(
                 pass.status(network, &movement_id).expect("readable"),
-                truth,
+                readers::spelled(network, truth.clone()),
                 "{network}: {movement}"
             );
             standings.insert(match &truth {
@@ -217,7 +218,7 @@ fn simulated_reader_answers_as_its_simulated_network_does() {
             // The movement tied to a segment's question naming it as its reported transaction, at its position, with
             // where it went, its asset and amount: it, where the network holds it, none where it doesn't (`T-031-09`).
             let tied = pass
-                .movement(network, &matching_of(movement, figures(moved)))
+                .movement(network, &matching_of(network, movement, figures(moved)))
                 .expect("readable")
                 .map(|moved| {
                     assert_eq!(moved.read_by.reader.as_str(), readers::reader_name(network));
@@ -398,7 +399,7 @@ fn simulated_evm_network_with_one_lying_rpc_of_three_still_answers_and_with_two_
     let endpoints = core.world().reader_endpoints();
     let readers = Readers::start(&evm, endpoints.clone(), &Plan::default());
     for (network, (paid, moved)) in &paid {
-        for asked in [status_of(paid), movement_of(paid, figures(moved))] {
+        for asked in [status_of(paid), movement_of(network, paid, figures(moved))] {
             let truth = readers.ask(network, asked.clone()).1.answered().cloned();
             assert!(
                 matches!(
@@ -520,7 +521,7 @@ fn simulated_reader_that_ties_a_deposit_by_destination_and_amount_plants_the_sha
             movement.asset.as_str(),
             movement.amount.as_str(),
         );
-        let (_, read) = tying.ask(&bank, movement_of(&movement.id, figures));
+        let (_, read) = tying.ask(&bank, movement_of(&bank, &movement.id, figures));
         let Some(Answered::MovementOf {
             movement: Some(tied),
             ..
@@ -539,7 +540,7 @@ fn simulated_reader_that_ties_a_deposit_by_destination_and_amount_plants_the_sha
         let moved = rutent_core_orch::closing::PublicRecords::movement(
             &core.public_records(),
             &bank,
-            &matching_of(&movement.id, figures),
+            &matching_of(&bank, &movement.id, figures),
         )
         .expect("readable")
         .expect("a movement");
@@ -557,7 +558,7 @@ fn simulated_reader_that_ties_a_deposit_by_destination_and_amount_plants_the_sha
             movement.asset.as_str(),
             movement.amount.as_str(),
         );
-        let (_, read) = keeping.ask(&bank, movement_of(&movement.id, figures));
+        let (_, read) = keeping.ask(&bank, movement_of(&bank, &movement.id, figures));
         let Some(Answered::MovementOf {
             movement: Some(tied),
             ..
@@ -980,9 +981,12 @@ fn dust_transfer_to_the_shared_holding_wallet_never_matches_another_segments_rep
         );
         let pass = core.public_records();
         let tied = |movement: &str| {
-            pass.movement(&network, &matching_of(movement, (&holding, "USDC", "1000")))
-                .expect("readable")
-                .map(|m| m.id.as_str().to_owned())
+            pass.movement(
+                &network,
+                &matching_of(&network, movement, (&holding, "USDC", "1000")),
+            )
+            .expect("readable")
+            .map(|m| m.id.as_str().to_owned())
         };
         assert_eq!(tied(&paid), Some(paid.clone()), "{network}");
         assert_eq!(
@@ -1000,7 +1004,7 @@ fn dust_transfer_to_the_shared_holding_wallet_never_matches_another_segments_rep
             &holding,
             "1000",
         );
-        let mut fallback = matching_of(&paid, (&holding, "USDC", "1000"));
+        let mut fallback = matching_of(&network, &paid, (&holding, "USDC", "1000"));
         fallback.reported = None;
         fallback.from = Some(id("a-sender"));
         let pass = core.public_records();
@@ -1050,9 +1054,10 @@ fn core_takes_no_evidence_from_a_non_canonical_movement_id() {
     }
     core.plant_readers(&Plan::everywhere(&listed, "upper-case"));
     for (network, (movement, holding)) in &paid {
-        let read = core
-            .public_records()
-            .movement(network, &matching_of(movement, (holding, "USDC", "1000")));
+        let read = core.public_records().movement(
+            network,
+            &matching_of(network, movement, (holding, "USDC", "1000")),
+        );
         assert_eq!(
             read,
             Err(rutent_core_orch::closing::Unreadable::NotCanonical),
@@ -1063,7 +1068,10 @@ fn core_takes_no_evidence_from_a_non_canonical_movement_id() {
     for (network, (movement, holding)) in &paid {
         let read = core
             .public_records()
-            .movement(network, &matching_of(movement, (holding, "USDC", "1000")))
+            .movement(
+                network,
+                &matching_of(network, movement, (holding, "USDC", "1000")),
+            )
             .expect("readable")
             .map(|m| m.id.as_str().to_owned());
         assert_eq!(read.as_ref(), Some(movement), "{network}");

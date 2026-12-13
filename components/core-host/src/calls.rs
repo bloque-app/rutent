@@ -318,6 +318,14 @@ struct ChangeNetwork {
     network: rutent_contracts::core_internal::PublicNetwork,
 }
 
+/// A listing's or delisting's body as it came, its role still in it: read from its bytes, so a key named twice is
+/// seen ([`CoreHost::change_network`]).
+#[derive(Deserialize)]
+struct RawChangeNetwork {
+    #[serde(rename = "network")]
+    _network: rutent_contracts::core_internal::PublicNetwork,
+}
+
 /// The call's own fields, the role taken out.
 fn fields<T: DeserializeOwned>(body: Value) -> Result<T, Answered> {
     serde_json::from_value(body).map_err(|_| malformed("the body is not the call's"))
@@ -347,6 +355,7 @@ impl CoreHost {
                 Err(_) => (503, refusal("the refusal can't be recorded")),
             };
         }
+        let raw = body;
         let Ok(Value::Object(mut body)) = serde_json::from_slice::<Value>(body) else {
             return malformed("the body is not a JSON object");
         };
@@ -390,11 +399,13 @@ impl CoreHost {
             "list_public_network" => self.change_network(
                 &caller,
                 body,
+                raw,
                 rutent_contracts::core_internal::CatalogueChange::ListPublicNetwork,
             ),
             "delist_public_network" => self.change_network(
                 &caller,
                 body,
+                raw,
                 rutent_contracts::core_internal::CatalogueChange::DelistPublicNetwork,
             ),
             crate::transport::ADMIT_RELEASE => Ok(self.admit_release(&caller, body)),
@@ -948,6 +959,7 @@ impl CoreHost {
         &mut self,
         caller: &Actor,
         body: Value,
+        raw: &[u8],
         change: rutent_contracts::core_internal::CatalogueChange,
     ) -> Result<Answered, Answered> {
         use rutent_core_orch::closing::readers::Standing;
@@ -955,6 +967,12 @@ impl CoreHost {
             NetworkAsked, NetworkDesk, change_public_network,
         };
         let ChangeNetwork { network } = fields(body)?;
+        // The body as it came, read once more: a JSON object may name one key twice, which the reading above collapses
+        // to its last, so a listing that spells one route asset twice is refused here, as it is made, and never taken
+        // for either spelling.
+        if let Err(why) = serde_json::from_slice::<RawChangeNetwork>(raw) {
+            return Err(malformed(&format!("the body is not the call's: {why}")));
+        }
         let request = self.fresh.id();
         let mut decisions = self.policy.clone();
         let mut channel = rutent_core_orch::notice::Channel {

@@ -57,8 +57,8 @@ use crate::notice::{NoticeKey, Notices, Transport};
 use crate::recalc::{Parts as RecalcParts, Recalculations};
 use crate::reversal::{At, Moving, Parts as ReversalParts, ReversalError, Reversals};
 use crate::segments::{
-    Balance, BalanceRead, ConfirmedDone, Landings, Parts as SegmentParts, RepeatOf, Repeated, Says,
-    Segments, UnbuiltPair,
+    Balance, BalanceRead, ConfirmedDone, GradingOutcome, Landings, Parts as SegmentParts, RepeatOf,
+    Repeated, Says, Segments, UnbuiltPair,
 };
 use crate::snapshot::Clock;
 use crate::snapshot::Price;
@@ -819,12 +819,13 @@ impl Jobs<'_> {
     /// part isn't stuck and the answer grades at or above the evidence floor of the segment's tuple. A stuck part's move
     /// settles only through its mover's report and another actor's confirmation (`AC-6`, [`Jobs::report_kept_for`]); an
     /// answer saying failed is left to that path as before. `None` where the answer says nothing settled, or the part is
-    /// stuck; why it didn't settle, where it says settled.
+    /// stuck; why it didn't settle, where it says settled; each with its outcome in the operator's tokens
+    /// ([`GradingOutcome`]).
     pub(super) fn settle_on_answer(
         &mut self,
         one: &Unknown,
         answer: &Receipt,
-    ) -> Option<Result<Receipt, String>> {
+    ) -> Option<(Result<Receipt, String>, GradingOutcome)> {
         let started = self.ports.intake().started(&one.order).cloned()?;
         let placed = started.placed(&one.segment)?;
         if self.ports.stuck().is_stuck(&one.order, &placed.part) {
@@ -849,7 +850,7 @@ impl Jobs<'_> {
             let late = match segments.late_kept(parts, &live, &one.segment, &bytes, answer) {
                 Ok(late) => late,
                 Err(why) => {
-                    settled = Some(Err(format!("{why:?}")));
+                    settled = Some((Err(format!("{why:?}")), GradingOutcome::not_counted()));
                     return;
                 }
             };
@@ -857,18 +858,19 @@ impl Jobs<'_> {
                 return;
             }
             settled = Some(
-                segments
-                    .answer_settles(
-                        parts,
-                        &live,
-                        ConfirmedDone {
-                            order: &one.order,
-                            part: &placed.part,
-                            segment: &one.segment,
-                            evidence: &late.receipt,
-                        },
-                    )
-                    .map_err(|why| format!("{why:?}")),
+                match segments.answer_settles(
+                    parts,
+                    &live,
+                    ConfirmedDone {
+                        order: &one.order,
+                        part: &placed.part,
+                        segment: &one.segment,
+                        evidence: &late.receipt,
+                    },
+                ) {
+                    Ok(done) => (Ok(done), GradingOutcome::settled()),
+                    Err(why) => (Err(format!("{why:?}")), GradingOutcome::of_answer(&why)),
+                },
             );
         });
         self.ports.fed();
@@ -1468,6 +1470,7 @@ impl Duties for Jobs<'_> {
                 kept: None,
                 status: None,
                 settled: None,
+                graded: None,
             };
         };
         let history = self.ports.history();
@@ -1491,15 +1494,17 @@ impl Duties for Jobs<'_> {
         self.ports.fed();
         let kept = asked.as_ref().ok().and_then(|a| a.answer.clone());
         // An answer that says the move settled settles it here, where it grades and the part isn't stuck (#634).
-        let settled = kept
+        let (settled, graded) = kept
             .as_ref()
-            .and_then(|answer| self.settle_on_answer(unknown, answer));
+            .and_then(|answer| self.settle_on_answer(unknown, answer))
+            .unzip();
         StatusTried {
             unknown: unknown.clone(),
             kept,
             status: asked.as_ref().ok().cloned(),
             asked: asked.map(|a| a.effect),
             settled,
+            graded,
         }
     }
 

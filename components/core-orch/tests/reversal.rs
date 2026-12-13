@@ -77,6 +77,15 @@ impl rutent_core_orch::closing::PublicRecords for NoRecords {
     {
         Ok(None)
     }
+
+    fn spelling(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Result<Option<rutent_contracts::router_api::Id>, rutent_core_orch::closing::Unreadable>
+    {
+        Err(rutent_core_orch::closing::Unreadable::NotListed)
+    }
 }
 
 const ORDER: &str = "ord-1";

@@ -441,20 +441,23 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             "args": args,
             "statement_key": statement_key,
         }));
-        listings.push(json!({
-            "network": network.network,
-            "listing": {
-                "identity": identity,
-                "endpoint": { "host_setting": READER_HOST_SETTING, "reader": network.reader.name },
-                "reader": {
-                    "ca": { "algorithm": "sha-256", "value": crate::util::sha256(root.certificate.der()) },
-                    "subject_name": READER_SUBJECT,
-                    "statement_key": statement_key,
-                },
-                "version": network.reader.version,
-                "trust": trust,
+        let mut listing = json!({
+            "identity": identity,
+            "endpoint": { "host_setting": READER_HOST_SETTING, "reader": network.reader.name },
+            "reader": {
+                "ca": { "algorithm": "sha-256", "value": crate::util::sha256(root.certificate.der()) },
+                "subject_name": READER_SUBJECT,
+                "statement_key": statement_key,
             },
-        }));
+            "version": network.reader.version,
+            "trust": trust,
+        });
+        // The network's spellings of the route assets, where its list names them: the listing Core makes at the
+        // first start carries them, so its reader can match a movement (`T-031-09`).
+        if !network.assets.is_empty() {
+            listing["assets"] = json!(network.assets);
+        }
+        listings.push(json!({ "network": network.network, "listing": listing }));
     }
     // The simulated network's reader (`T-030-02`, a test run's alone): the simulated reader in light-client mode, reading
     // the network at the public-looking address the reader host's test-profile dialer maps to the sim chain's peer. It is
