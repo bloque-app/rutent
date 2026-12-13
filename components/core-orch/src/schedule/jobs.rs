@@ -2397,7 +2397,10 @@ mod tests {
             "raised as not read, not as not registered"
         );
         assert!(round.holding_of("polygon").unwrap().not_read.is_some());
-        assert_eq!(deployment.reserve_accounts(), [account.clone()]);
+        assert_eq!(
+            deployment.reserve_accounts(),
+            std::slice::from_ref(&account)
+        );
         // An answer that isn't an amount.
         let (deployment, _) = run(Some("lots"));
         assert!(deployment.told.readings.is_empty());

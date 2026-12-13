@@ -492,7 +492,6 @@ mod tests {
             gate(Some(&live), true, Some(&kept_reserve("q", ADDRESS)), "q"),
             Ok(())
         );
-        let _ = canonical_address(ADDRESS);
     }
 
     fn fixture(name: &str) -> Entry {
