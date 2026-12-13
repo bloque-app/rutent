@@ -3,13 +3,19 @@
 //! The specs are vendored in `specs/` and compiled in. `specs/PINS` names each one's SHA-256, the time its
 //! checkpoint (a `lightSyncState`) was made, and its genesis hash. The reader checks each spec against its pin before
 //! it hands it to the light client, so a spec that was changed without a reviewed change to `PINS` is never used. A
-//! checkpoint older than [`MAX_CHECKPOINT_AGE_DAYS`] days is refused by the check CI runs ([`check_age`]), which is
+//! checkpoint of [`KUSAMA_UNBONDING_SECONDS`] (seven days) or more is refused by the check CI runs ([`check_age`]), which is
 //! what makes a bump of the pin a reviewed commit rather than something the reader does by itself.
 
 use sha2::{Digest, Sha256};
 
-/// The oldest a pinned checkpoint may be, in days (`T-031-02` part 4).
-pub const MAX_CHECKPOINT_AGE_DAYS: i64 = 30;
+/// Kusama's unbonding period, in seconds: seven days. A checkpoint at least this old is one a validator that has since
+/// unbonded could have signed a false chain from (the long-range case), so no checkpoint of that age is trusted.
+pub const KUSAMA_UNBONDING_SECONDS: i64 = 7 * 86_400;
+
+/// The oldest a pinned checkpoint may be, in seconds (`T-031-02` part 4): strictly under [`KUSAMA_UNBONDING_SECONDS`],
+/// so a checkpoint exactly that old is refused and one a second younger starts. It was thirty days, which let a start
+/// past the unbonding period through.
+pub const MAX_CHECKPOINT_AGE_SECONDS: i64 = KUSAMA_UNBONDING_SECONDS - 1;
 
 /// The pins file, as committed.
 pub const PINS: &str = include_str!("../specs/PINS");
@@ -117,7 +123,8 @@ impl std::fmt::Display for PinError {
             }
             PinError::Stale { file, days } => write!(
                 f,
-                "the checkpoint of {file} is {days} days old; the bound is {MAX_CHECKPOINT_AGE_DAYS}"
+                "the checkpoint of {file} is {days} days old; it must be under {} days",
+                KUSAMA_UNBONDING_SECONDS / 86_400
             ),
         }
     }
@@ -221,7 +228,7 @@ pub fn verify(pins: &[Pin], file: &str, spec: &str) -> Result<(), PinError> {
     }
 }
 
-/// Fails once a pinned checkpoint is older than [`MAX_CHECKPOINT_AGE_DAYS`] days at `now` (seconds since the Unix
+/// Fails once a pinned checkpoint is older than [`MAX_CHECKPOINT_AGE_SECONDS`] at `now` (seconds since the Unix
 /// epoch). A spec with no checkpoint has no age. This is the check CI runs, with the clock, against the committed pins.
 pub fn check_age(pins: &[Pin], now: i64) -> Result<(), PinError> {
     for pin in pins {
@@ -231,11 +238,10 @@ pub fn check_age(pins: &[Pin], now: i64) -> Result<(), PinError> {
                     file: pin.file.clone(),
                 });
             }
-            let days = (now - at).div_euclid(86_400);
-            if days > MAX_CHECKPOINT_AGE_DAYS {
+            if now - at > MAX_CHECKPOINT_AGE_SECONDS {
                 return Err(PinError::Stale {
                     file: pin.file.clone(),
-                    days,
+                    days: (now - at).div_euclid(86_400),
                 });
             }
         }
@@ -275,20 +281,19 @@ mod tests {
 
     // verifies: DEC-28
     #[test]
-    fn chain_spec_check_fails_once_the_pinned_checkpoint_is_older_than_thirty_days() {
+    fn chain_spec_check_fails_once_the_pinned_checkpoint_is_seven_days_old() {
         let pins = parse(PINS).expect("the committed pins parse");
         let made = pin_of(&pins, "kusama-light.json")
             .unwrap()
             .checkpoint_at
             .expect("a checkpoint");
-        // Thirty days on, it still passes; one day more, it fails, naming the file.
-        assert_eq!(check_age(&pins, made + 30 * DAY), Ok(()));
-        let stale = check_age(&pins, made + 31 * DAY);
+        // Six days on, it still passes; eight days on, it fails, naming the file.
+        assert_eq!(check_age(&pins, made + 6 * DAY), Ok(()));
         assert_eq!(
-            stale,
+            check_age(&pins, made + 8 * DAY),
             Err(PinError::Stale {
                 file: "kusama-light.json".to_owned(),
-                days: 31
+                days: 8
             })
         );
         // A spec with no checkpoint has no age.
@@ -341,7 +346,7 @@ mod tests {
         let hash: String = hash.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(
             hash,
-            "b629779c13d33465005c6c3d2a79e24932dc1e0b836a81bb05a56645a2cad54"
+            "b629779c13d33465005c6c3d2a79e24932dc1e0b836a81bb05a56645a2cad54a"
         );
     }
 

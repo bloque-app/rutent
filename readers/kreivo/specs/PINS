@@ -4,11 +4,12 @@
 # kreivo-light.json: bloque-app/kreivo-node `chainspecs/kreivo-light.json` at ce0f1bead2ddfe287aacc81a0e07d0786f89c649
 #   (on branch feat/storage-reorg-and-quadlet-migration, not on main on 2026-12-03). Para 2281 on ksmcc3, ss58 prefix 2,
 #   no lightSyncState (a parachain needs none: its heads come from the relay chain).
-# kusama-light.json: the relay chain's spec with a checkpoint (`lightSyncState`), made by the KSM Operator on
-#   2026-12-03 from our own node (base: the published known-chains package 0.12.4, whose spec is pinned at
-#   0a6e64743fab1462e8c5705e1fc1552d147fbca65de998b2524a40a02042c298; only lightSyncState replaced).
-#   Checkpoint block 36361963, hash 0x21bcdee18798bc6d7538225e85ce74ace86815b2c12b6e1d4ab1d51d6afebd07.
+# kusama-light.json: the relay chain's spec with a checkpoint (`lightSyncState`), taken at finalised block 36501034, hash
+#   0xb629779c13d33465005c6c3d2a79e24932dc1e0b836a81bb05a56645a2cad54, at 2026-12-13T18:15:48Z, the block and hash agreed by
+#   two independent public Kusama RPC operators. Base: the published known-chains package 0.12.4's spec (pinned at
+#   0a6e64743fab1462e8c5705e1fc1552d147fbca65de998b2524a40a02042c298); only lightSyncState is replaced. The checkpoint
+#   may not be seven days old (`MAX_CHECKPOINT_AGE_SECONDS`, Kusama's unbonding), so it is re-taken weekly.
 #
 # file  sha256  checkpoint-generated-utc (`-` for a spec with no checkpoint)  genesis-hash
 kreivo-light.json 4d6ec45c12697419e987ca09c2dc39a70f6b79711008572003f32e4a55e2517e - 0xc710a5f16adc17bcd212cff0aedcbf1c1212a043cdc0fb2dcba861efe5305b01
-kusama-light.json 218b279290b33a2222dd7ca08d17f749a059ee61f5faf7ef9d534c1940d014ba 2026-12-03T19:45:05Z 0xb0a8d493285c2df73290dfb7e61f870f17b41801197a149ca93654499ea3dafe
+kusama-light.json a9c09259834c8c886c52e2c334a6850f28c611db6fee1c3b544285fd6581dc22 2026-12-13T18:15:48Z 0xb0a8d493285c2df73290dfb7e61f870f17b41801197a149ca93654499ea3dafe
