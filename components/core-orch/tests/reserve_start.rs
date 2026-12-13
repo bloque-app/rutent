@@ -648,7 +648,10 @@ mod through_jobs {
         JOINED_AT, TestClock, advertisement_bytes, catalogue_with, keys_of, no_ceilings,
         statements_key,
     };
-    use super::{ADDRESS, Store, answered, held, holding, question_at, read, started_for, store};
+    use super::{
+        ADDRESS, Store, answered, hand_on_effect, held, holding, publisher_of, question_at, read,
+        rebuilt_from, started_for, store,
+    };
 
     type Rid = rutent_contracts::router_api::Id;
 
