@@ -156,3 +156,148 @@ pub fn withdrawn_in_the_log(
     };
     Some((linked, route, start, statement))
 }
+
+/// What the log alone holds of a start by the reserve's own record (`ReserveStart`): everything its entry names but
+/// the publisher label and the account, which the catalogue and the register say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReserveStartInLog {
+    /// The linked order.
+    pub linked: Id,
+    /// The stuck order handed on from, and its part.
+    pub from: Id,
+    /// The part handed on.
+    pub part: Id,
+    /// The reserve that held the value, and answered.
+    pub reserve: Id,
+    /// The node the linked order's route starts at.
+    pub node: Id,
+    /// The taken `segment_settled` of the segment that brought the value there.
+    pub into: Receipt,
+    /// The done `resolve_stuck` effect.
+    pub effect: Receipt,
+    /// The reserve's signed answer, as the log holds it verified.
+    pub record: Receipt,
+}
+
+/// Rebuilds, from the log alone, the start of the linked order the done hand-on `effect` handed value on to
+/// (`reserve_started_in_the_log`, F4): the answer is bound to the question that follows the effect, by its
+/// transaction, so a refusal under an earlier effect of the same linked order is never taken for this one's.
+/// `None` where the effect isn't a done hand-on by a reserve, the question or its answer isn't in the log, the answer
+/// isn't verified as the reserve's own, or no taken `segment_settled` of the part precedes the effect.
+pub fn reserve_started_in_the_log(
+    history: &[(Receipt, Entry)],
+    effect: &Receipt,
+) -> Option<ReserveStartInLog> {
+    let at = history.iter().position(|(r, _)| r == effect)?;
+    let Entry::Verified(VerifiedEntry {
+        what:
+            What::Effect {
+                action:
+                    Action::ResolveStuck {
+                        order,
+                        resolution:
+                            Resolution::HandOn {
+                                by, linked_order, ..
+                            },
+                        ..
+                    },
+                ..
+            },
+        ..
+    }) = &history[at].1
+    else {
+        return None;
+    };
+    let done = history.iter().any(|(_, e)| {
+        matches!(e, Entry::Verified(v) if matches!(&v.what, What::Result { effect: of } if of == effect)
+            && matches!(v.outcome, Outcome::Done {}))
+    });
+    if !done {
+        return None;
+    }
+    let after = &history[at + 1..];
+    // The question this effect asked: the first statement about the linked order after it that isn't the reserve's.
+    let (asked, transaction) = after.iter().enumerate().find_map(|(i, (_, e))| match e {
+        Entry::Stated(s)
+            if matches!(&s.attribution, Attribution::Verified { who } if who.acts != *by) =>
+        {
+            let about = s.about.as_ref()?;
+            (about.order.as_ref() == Some(linked_order))
+                .then(|| about.transaction.clone().map(|t| (i, t)))
+                .flatten()
+        }
+        _ => None,
+    })?;
+    let record = after[asked + 1..].iter().find_map(|(r, e)| match e {
+        Entry::Stated(s)
+            if s.what.statement.as_str() == RESULT_SHAPE
+                && matches!(&s.attribution, Attribution::Verified { who } if who.acts == *by)
+                && s.about.as_ref().is_some_and(|a| {
+                    a.order.as_ref() == Some(linked_order)
+                        && a.transaction.as_ref() == Some(&transaction)
+                }) =>
+        {
+            Some(r.clone())
+        }
+        _ => None,
+    })?;
+    // The part handed on, and the settled segment that brought the value where the route starts.
+    let part = history[..at]
+        .iter()
+        .rev()
+        .chain(after.iter())
+        .find_map(|(_, e)| match e {
+            Entry::Verified(VerifiedEntry {
+                what: What::Input { input },
+                ..
+            }) if input.subject.order.as_str() == order.as_str()
+                && matches!(&input.observed, stm::Observed::HandedOn { linked_order: l, .. }
+                if l.as_str() == linked_order.as_str()) =>
+            {
+                input
+                    .subject
+                    .part
+                    .as_ref()
+                    .and_then(|p| Id::new(p.as_str()))
+            }
+            _ => None,
+        })?;
+    let into = history[..at].iter().rev().find_map(|(r, e)| match e {
+        Entry::Verified(VerifiedEntry {
+            what: What::Input { input },
+            ..
+        }) if input.subject.order.as_str() == order.as_str()
+            && input.subject.part.as_ref().map(|p| p.as_str()) == Some(part.as_str())
+            && matches!(&input.observed, stm::Observed::SegmentSettled { .. }) =>
+        {
+            Some(r.clone())
+        }
+        _ => None,
+    })?;
+    let node = history.iter().find_map(|(_, e)| match e {
+        Entry::Verified(VerifiedEntry {
+            what: What::Input { input },
+            ..
+        }) if input.subject.order.as_str() == linked_order.as_str() => match &input.observed {
+            stm::Observed::RouteChosen { parts, .. } => parts
+                .first()
+                .and_then(|p| p.segments.first())
+                .and_then(|s| match &s.from.node {
+                    NodeRef::Inner(n) => Id::new(n.as_str()),
+                    NodeRef::Outer(_) => None,
+                }),
+            _ => None,
+        },
+        _ => None,
+    })?;
+    Some(ReserveStartInLog {
+        linked: linked_order.clone(),
+        from: order.clone(),
+        part,
+        reserve: by.clone(),
+        node,
+        into,
+        effect: effect.clone(),
+        record,
+    })
+}

@@ -148,7 +148,11 @@ pub use handing::{
 };
 pub use journal::{APPEND_TRIES, is_receipt_of};
 use journal::{NO_TIME, Step};
-pub use mover::{Delivering, Mover, NotTaken, Ports, Stated, Withdrawn};
+pub use mover::{
+    Delivering, Facts, Guard, HandOnStartAsk, Held, Holder, Kind, LiveEntry, Mover, NotTaken,
+    Ports, RefusalClass, ReserveHanding, ReserveReads, ReserveStartError, ReserveStarted,
+    ReserveStarts, Reserved, ShowStart, Stated, Withdrawn,
+};
 pub use party::Recorded;
 pub use timing::{
     Change, FLOOR_SECONDS, HISTORY, History, MATERIAL_BPS, WINDOW, material, over_time, p99,
