@@ -12318,3 +12318,101 @@ On the rebased head, with the pinned toolchain, the private stand-ins and the wa
 - Invariants and assembly on seeds 11 to 15: 19 passed.
 - `plan-check --strict`: 0 findings. `tag-check --strict`: 2,804 tests, 0 findings.
 - The contract guard: no violations against `origin/m4` (20 paths) or `origin/develop` (21 paths).
+
+
+## Shape A, lane A4: conformance scenarios and the rule-off table
+
+Design: section 8.5 and the A4 row of 8.6 of `research/stuck-reserve-deliver.md` (#627 at `959a2e5e`). No code, contract or
+`DEC-20` path: `conformance/scenarios/tests/shape_a.rs`, behind the new `shape-a` feature of `rutent-scenarios`.
+
+### Red marker
+
+`m4` has no marker for a scenario expected to fail: red-first tests are committed failing and fixed in the same pull
+request. This lane merges last and has no lane of its own to fix them, so it uses the nearest mechanism the repo has:
+`#[ignore = "red until lane ... merges"]`, with the whole file behind a cargo feature (`shape-a`, off by default) because
+the bodies name types that exist only after A2, A3 and A5. The merge of this lane removes the feature and the
+`#[ignore]`s. (Reversible choice, taken on the note's instruction to keep the crate building.)
+
+### Scenarios, the guard or condition each holds, and the lane that turns it green
+
+| Test | World | Holds | Green with |
+| --- | --- | --- | --- |
+| `operators_hand_on_from_a_reserve_at_its_private_node_starts_the_linked_route_on_the_reserves_record` | private | G1-G12 | A2+A3 |
+| `reserve_hand_on_reads_no_holding_balance` | private | S3 (section 8.2.5) | A2+A3 |
+| `reserve_hand_on_keeps_the_two_party_rule` | private | two-party rule (G3, G6, G8) | A2+A3 |
+| `a_reserve_hand_on_left_unknown_keeps_any_second_resolution_from_moving_the_value_even_after_a_restart` | private | idle (section 8.3.2) | A2+A3 |
+| `reserve_hand_on_is_carried_out_once_across_a_restart` | private | section 8.2.6, G11 | A2+A3 |
+| `a_reserves_refusal_or_silence_frees_nothing_it_shouldnt` | private | verdict table 8.3.4 | A2+A3 |
+| `reserve_hand_on_at_an_operator_held_public_node_is_refused_before_the_question` | reserve-owned public | G5 (F8) | A2+A5 |
+| `reserve_hand_on_at_a_node_of_neither_kind_is_refused_before_the_question` | reserve-owned public | G6(a), G6(b) | A2+A5 |
+| `operators_hand_on_from_a_reserve_owned_public_holding_account_starts_the_linked_route_on_its_owners_record` | reserve-owned public | G6(b), G13, G14, F10 | A2+A3+A5 |
+| `only_the_owner_moves_value_from_its_reserve_owned_holding_account` | reserve-owned public | G6(b), S2, rule 6 | A2+A5 |
+| `wallet_hand_on_from_a_reserve_owned_holding_account_is_refused` | reserve-owned public | S2, rule 1 | A5 |
+| `routing_out_of_a_reserve_owned_node_admits_only_its_owners_tuples` | reserve-owned public | S2, rule 5 (NotTheHoldersTuple) | A5 |
+| `reserve_owned_holding_account_comes_only_from_the_operators_register` | reserve-owned public | S1, rule 3, G13 (F7); 8.1a.2 (a)-(e) | A5 |
+| `an_unanswered_or_larger_holding_read_neither_blocks_nor_widens_a_move_from_a_reserve_owned_account` | reserve-owned public | S3 | A2+A5 |
+| `reserve_owned_node_stays_routable_when_its_holding_read_is_unanswered` | reserve-owned public | S4, rule 5 (not read is not zero) | A5 |
+| `reserve_owned_holding_read_is_asked_of_its_owner_and_checked_to_cover` | reserve-owned public | S4, rule 5 (covers, not equals) | A5 |
+| `a_reserve_owned_entry_dropped_or_reassigned_while_value_rests_lets_no_other_provider_move_it` | reserve-owned public | F2, rule 7, G6(b) | A2+A5 |
+| `a_route_chosen_before_the_register_switch_is_refused_at_its_out_segment` | reserve-owned public | F3, rule 8 | A5 |
+| `reserve_hand_on_whose_into_segment_closed_elsewhere_fails` | reserve-owned public | F1, G14, closing's comparison, rule 6 (checked address) | A2+A5 |
+| `refused_then_started_on_the_same_linked_order_rebuilds_from_the_bound_answer` | reserve-owned public | F4, rebuild bound by transaction | A2+A3 |
+| `routing_out_of_an_operator_held_node_is_unchanged_with_no_kept_holder` | reserve-owned public | C1, rules 7 and 8 scope | A5 |
+| `a_settled_into_segment_with_no_kept_holder_lets_no_reserve_move_the_value` | reserve-owned public | R2-2, rule 7 (absent permits nothing), QA10 | A2+A5 |
+| `reserve_start_at_a_reserve_owned_node_is_labelled_with_the_owners_publisher` | reserve-owned public | F10, G6(b) | A2+A5 |
+| `reversal_back_into_a_reserve_owned_node_is_confirmed_only_by_its_public_read_or_its_owner` | reserve-owned public | F9, rule 9 | A5 |
+| `reserve_hand_on_whose_first_segment_is_another_providers_is_refused_before_the_question` | private | G8 | A2 |
+| `reserve_hand_on_is_not_taken_back_after_the_reserves_start` | private | section 8.3.5, QA6 (take-back) | A2+A3 |
+
+`wallet_hand_on_is_unchanged` is the existing wallet tests of `stuck_hand_on.rs` (`:538`, `:942`, `:1036`, `:1107`,
+`:1482`), rerun unchanged. They are green today and are not copied.
+
+### Rule-off table
+
+Switch off one guard at a time. The named test must go red. Rows whose test is a unit in `stuck::mover`, `hand_on`, `contracts` or `closing` belong to lanes A2, A3 and A5; this lane owns the rows that name a scenario of `shape_a.rs`.
+
+| Guard off | Test that goes red |
+| --- | --- |
+| G1 (ports lent) | `stuck::mover` unit `reserve_arm_without_ports_fails` |
+| G2 (`value_at`) | unit `reserve_hand_on_of_value_moved_on_fails` (H1's twin) |
+| G3 (**Next**/**Brought** and `sent`) | `reserve_hand_on_by_a_reserve_the_value_was_not_handed_to_is_refused` |
+| G4 (the log's `into`) | unit `reserve_hand_on_without_a_settled_into_segment_in_the_log_fails` |
+| G5 (operator-held node, read without a hand) | `reserve_hand_on_at_an_operator_held_public_node_is_refused_before_the_question` |
+| G6(a) (private node, publisher) | `reserve_hand_on_at_a_node_of_neither_kind_is_refused_before_the_question` |
+| G6(b) (reserve-owned node, `owner == by`) | `only_the_owner_moves_value_from_its_reserve_owned_holding_account` (Shape A by `R`) |
+| G13 (entry and declaration agree now) | `reserve_owned_holding_account_comes_only_from_the_operators_register` (c), and unit `reserve_hand_on_after_the_owner_drops_its_declaration_fails` |
+| G14 (a Core-checked address in the log) | unit and scenario `reserve_hand_on_whose_into_segment_closed_elsewhere_fails` |
+| G13's uniqueness (F7) | `reserve_owned_holding_account_comes_only_from_the_operators_register` (e) |
+| G7 (`L` not followed, accepted route) | unit, modelled on `stuck_hand_on.rs:1378` |
+| G8 (first segment is `Q`'s) | `reserve_hand_on_whose_first_segment_is_another_providers_is_refused_before_the_question` |
+| G9 (the customer's acceptance) | unit, modelled on `stuck_hand_on.rs:1312` |
+| G10 (`handles`) | unit `reserve_that_doesnt_handle_hand_on_start_is_never_asked` |
+| G11 (one start) | unit `second_start_of_a_linked_order_or_a_resting_value_fails` |
+| The arm's sole operation (section 8.2.5) | `reserve_hand_on_reads_no_holding_balance` |
+| The take-back field | `reserve_hand_on_is_not_taken_back_after_the_reserves_start` |
+| `idle` across a restart | `a_reserve_hand_on_left_unknown_keeps_any_second_resolution_from_moving_the_value_even_after_a_restart` |
+| Rule 1: separate registers (feed the entry to `Holdings` too) | `wallet_hand_on_from_a_reserve_owned_holding_account_is_refused` |
+| Rule 3: declaration match (take the entry without it) | `reserve_owned_holding_account_comes_only_from_the_operators_register` (b) |
+| Rule 5: `NotTheHoldersTuple` | `routing_out_of_a_reserve_owned_node_admits_only_its_owners_tuples` |
+| Rule 5: not read is not zero (record zero, or drop the entry, on no answer) | `reserve_owned_node_stays_routable_when_its_holding_read_is_unanswered` |
+| Rule 5: covers, not equals | `reserve_owned_holding_read_is_asked_of_its_owner_and_checked_to_cover` |
+| Rule 6: Shape B's owner exception (drop the owner test) | `only_the_owner_moves_value_from_its_reserve_owned_holding_account` (Shape B by `R`) |
+| Rule 6: Shape B's checked-address condition | `reserve_hand_on_whose_into_segment_closed_elsewhere_fails` (the Shape B case) |
+| Rule 7: the kept holder (read the live entry instead) | `a_reserve_owned_entry_dropped_or_reassigned_while_value_rests_lets_no_other_provider_move_it` |
+| Rule 8: the segments' gate | `a_route_chosen_before_the_register_switch_is_refused_at_its_out_segment` |
+| Rule 9: the reversal confirmer | `reversal_back_into_a_reserve_owned_node_is_confirmed_only_by_its_public_read_or_its_owner` |
+| Closing's comparison (write `held` without comparing, or compare the question's echoed `to`) | `reserve_hand_on_whose_into_segment_closed_elsewhere_fails` (another address), and closing's R2-1 unit test |
+| C1's scope (apply rule 7's "absent" and rule 8's "differ" at every public node) | `routing_out_of_an_operator_held_node_is_unchanged_with_no_kept_holder` |
+| Rule 7: an absent kept holder permits nothing (read it as "not held") | `a_settled_into_segment_with_no_kept_holder_lets_no_reserve_move_the_value` |
+| QA10's raise | closing unit `held_not_kept_is_raised_when_the_segment_settles` |
+| The rebuild's binding by transaction (take the first match) | `refused_then_started_on_the_same_linked_order_rebuilds_from_the_bound_answer` |
+| The inner record's maker and signature | unit `a_started_answer_carrying_another_providers_record_is_unknown` |
+
+### Gaps
+
+- **The Next case in a world of two providers of one publisher at one private node.** The kit's `World::of` builds one
+  publisher per provider, so no such world exists. The Next case is not run; the private-world scenarios use the
+  single-reserve case (a reserve withdraws into `N` and fails its final deposit). Owner: the kit, `T-020-08`.
+- **Bodies.** The scenarios are written as named, tagged, ignored stubs that state their steps. They are filled in
+  against the real types when A2, A3 and A5 merge, since a body written against a shape that isn't in the tree can't be
+  checked by a compiler. `assembly_stuck.rs` gets `reserve_hand_on_keeps_the_two_party_rule`'s real-engine body then.

@@ -11,6 +11,11 @@ workspace = true
 # The assembly that puts Core's three parts together and runs M3's scenarios against simulated providers. It may
 # import every crate of ours, and nothing in the workspace imports it (DEC-2, T-020-01). T-024-02 built the assembly
 # and the harness; `rutent-scenarios-vos`, in the VOS client's workspace, runs its checks on three VOS replicas.
+[features]
+# Shape A's conformance scenarios (`tests/shape_a.rs`, lane A4 of `research/stuck-reserve-deliver.md` section 8): written
+# against types that land with lanes A2, A3 and A5, red on purpose until then. The lane that merges last removes it.
+shape-a = []
+
 [dependencies]
 rutent-contracts = { path = "../../contracts" }
 rutent-core-audit = { path = "../../components/core-audit" }
