@@ -56,7 +56,7 @@ const NULL: &str = "invalid type: null";
 
 /// Every invalid fixture: the valid fixture it is made from, by one change, and the refusal the Rust types give it,
 /// which names the rule it breaks.
-const INVALID: [(&str, &str, &str); 53] = [
+const INVALID: [(&str, &str, &str); 55] = [
     (
         "open-session-request-without-its-until",
         "open-session-request-on-the-callers-own-account",
@@ -216,6 +216,16 @@ const INVALID: [(&str, &str, &str); 53] = [
         "told-exists-stuck-with-its-resolution-written-as-null",
         "told-exists-stuck",
         NULL,
+    ),
+    (
+        "told-exists-stuck-with-its-linked-orders-written-empty",
+        "told-exists-stuck",
+        PRESENT_AND_EMPTY,
+    ),
+    (
+        "told-exists-handed-on-without-its-linked-orders",
+        "told-exists-handed-on",
+        "missing field `linked_orders`",
     ),
     (
         "told-exists-of-an-unknown-status",

@@ -54,7 +54,10 @@ key under the party the caller acts for: one caller's keys say nothing of anothe
   `already_linked` with the order it has, before or after Core reopens. Nothing moves on the call: the linked order
   starts once the operators hand the value on to it (`decide_stuck` with a hand-on naming it, then `move_stuck`). It is
   told `accepted` (the linked order, the acceptance, the quote's digest and where the log holds the acceptance),
-  `already_linked`, or `refused` with its reason.
+  `already_linked`, or `refused` with its reason. Where policy permits no authorisation for the linked order, it is
+  refused `not_authorised` and Core records nothing of the linked order, so a later call for the part is asked again.
+  Once the operators hand the value on, the original order is told `handed_on` naming its `linked_orders`, so a caller
+  whose answer was lost still finds the order its value went to.
 
 ## The answers
 
@@ -63,11 +66,13 @@ class, or `exists`, with the order and its status: `outcome_to_come`, `quoted` (
 anything bounds it, until when it is valid), `waiting` (why), `cant_proceed` (its class), `accepted` (the
 acceptance), `delivered` (the evidence the arrival rests on, and when the log recorded it) or `stuck` (its class
 `over_time` or `dispute`, and, once the operators have settled it, the resolution: where the value went, the
-evidence and when). An order is told `accepted` until it is delivered or stuck.
+evidence and when; and, where a part's value was handed on and the order is stuck still in another part or was settled
+to its origin, the `linked_orders` it went to) or `handed_on` (the `linked_orders` its stuck value went on to, each
+followed by its own `told`). An order is told `accepted` until it is delivered, stuck or handed on.
 
 **A new output variant is breaking.** From release, a new `Status` or `NotTold` tag is a major change: intake holds its
 clients to the closed lists, so a strict client rejects a tag it doesn't know, and the contract does not tell clients to
-ignore unknown tags. `delivered` and `stuck` are inside the unreleased 2.0.0 for that reason. `NotTold` says why nothing is told, and nothing after the failing step was recorded: `conflicting`,
+ignore unknown tags. `delivered`, `stuck` and `handed_on` are inside the unreleased 2.0.0 for that reason. `NotTold` says why nothing is told, and nothing after the failing step was recorded: `conflicting`,
 `no_such_order`, `not_the_requester`, `read_refused`, `other_actor`, `refused` (its class), `not_the_quote_shown`,
 `not_now`, `unofferable`, `hold_not_redeemed`, or `unavailable` (send the same call again).
 

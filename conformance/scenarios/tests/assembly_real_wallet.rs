@@ -3138,6 +3138,20 @@ fn customers_accept_linked_call_hands_a_stuck_part_on_and_the_linked_order_compl
     assert!(inputs.iter().any(|i| i.subject.order.as_str() == linked.order.as_str()
         && matches!(&i.observed, rutent_contracts::state_machine::Observed::RouteChosen { handed_on_from: Some(from), .. }
             if from.as_str() == stuck.order.as_str())), "the linked order points at the original");
+    // The original order is told handed on, naming its linked order, so a customer whose answer was lost finds the
+    // order its value went to after the hand-on (the review of #641, L1).
+    let original = stuck
+        .core
+        .followed(&stuck.order)
+        .expect("the original order is followed")
+        .state;
+    let told =
+        rutent_core_orch::intake::standing(&stuck.order, original, stuck.core.log().entries());
+    assert!(
+        matches!(&told, Some(rutent_contracts::intake::Status::HandedOn { linked_orders })
+            if linked_orders == &vec![linked.order.clone()]),
+        "the original order's status names its linked order: {told:?}"
+    );
     assert_eq!(
         stuck
             .core
@@ -3219,7 +3233,7 @@ fn accept_linked_call_from_another_customer_is_refused() {
     stuck.core.registers().list(&other);
     let before = stuck.core.log().entries().len();
     for caller in [
-        other,
+        other.clone(),
         Actor {
             role: Role::Operator,
             ..kit::customer()
@@ -3236,6 +3250,35 @@ fn accept_linked_call_from_another_customer_is_refused() {
     }
     assert_eq!(stuck.core.log().entries().len(), before, "nothing recorded");
     assert!(linked_acceptances(&stuck.core).is_empty());
+
+    // Once the part has its linked order, another caller is refused as before: told neither the linked order nor that
+    // the original exists, and nothing recorded (the review of #641, L3).
+    let linked = stuck
+        .core
+        .accept_linked_call(&kit::customer(), &linked_call(&stuck))
+        .expect("the requester's call accepts");
+    let after = stuck.core.log().entries().len();
+    let mut unknown = linked_call(&stuck);
+    unknown.from = id("ord-nobody-filed");
+    for (caller, call) in [
+        (other.clone(), linked_call(&stuck)),
+        (other, unknown),
+        (
+            Actor {
+                role: Role::Operator,
+                ..kit::customer()
+            },
+            linked_call(&stuck),
+        ),
+    ] {
+        assert_eq!(
+            stuck.core.accept_linked_call(&caller, &call).err(),
+            Some(rutent_scenarios::assembly::linked::LinkedCallError::NotTheRequester),
+            "{caller:?}"
+        );
+    }
+    assert_eq!(stuck.core.log().entries().len(), after, "nothing recorded");
+    assert_eq!(linked_acceptances(&stuck.core), vec![linked.order]);
 }
 
 /// What the call is refused for, each with nothing recorded (#635): a session never opened; a holder that isn't the
@@ -3336,4 +3379,66 @@ fn accept_linked_call_then_a_reopen_then_the_hand_on_carries_out_once() {
         "the linked order completes"
     );
     assert_eq!(linked_acceptances(&stuck.core), vec![linked.order]);
+}
+
+/// How many linked routes Core's own register holds, as the mover reads it.
+fn linked_routes_held(core: &mut Core) -> usize {
+    use rutent_core_orch::schedule::Ports as _;
+    let mut held = None;
+    core.ports()
+        .with_linked(&mut |linked| held = Some(linked.len()));
+    held.expect("the register is lent")
+}
+
+/// Policy refuses the linked order's authorisation (the review of #641, M1): the customer is told `not_authorised` and
+/// Core records nothing of the linked order (no route, inputs, quote or acceptance; policy's own refusal alone), so
+/// its register holds no linked route, and a reopened Core rebuilds none. Asked again once policy permits, the call
+/// links the part exactly once.
+// verifies: REQ-ORD-34, REQ-ORD-43, NFR-6
+#[test]
+fn accept_linked_call_policy_refuses_records_nothing_and_an_authorised_retry_links_once() {
+    use rutent_contracts::core_internal::{Outcome, RefusalClass};
+    use rutent_scenarios::assembly::linked::{LinkedCallError, LinkedError};
+    let names = [CHAIN_IN, RAMP_B, OUT_B];
+    let scenario = || Scenario::new("execution", "AC-6", given(&names));
+    let mut stuck = stuck_at_the_public_node();
+    let call = linked_call(&stuck);
+    let before = stuck.core.log().entries().len();
+    stuck.core.refuse(Some(RefusalClass::NotPermitted));
+    assert_eq!(
+        stuck.core.accept_linked_call(&kit::customer(), &call).err(),
+        Some(LinkedCallError::Linked(LinkedError::NotAuthorised)),
+        "policy refuses the authorisation"
+    );
+    stuck.core.refuse(None);
+    let recorded = stuck.core.log().entries()[before..].to_vec();
+    assert!(
+        recorded.iter().all(|(_, e)| matches!(e,
+            Entry::Verified(v) if matches!(v.what, What::Authorise { .. })
+                && !matches!(v.outcome, Outcome::Permitted {}))),
+        "policy's refusal alone is recorded: {recorded:?}"
+    );
+    assert!(linked_acceptances(&stuck.core).is_empty(), "no acceptance");
+    assert_eq!(linked_routes_held(&mut stuck.core), 0, "no linked route");
+
+    stuck.core = scenario().reopen(stuck.core, 1, &mut Reference);
+    assert_eq!(
+        linked_routes_held(&mut stuck.core),
+        0,
+        "a reopened Core rebuilds no linked route from the refused call"
+    );
+
+    let linked = stuck
+        .core
+        .accept_linked_call(&kit::customer(), &call)
+        .expect("asked again, policy permitting, the call links the part");
+    assert_eq!(
+        stuck.core.accept_linked_call(&kit::customer(), &call).err(),
+        Some(LinkedCallError::AlreadyLinked {
+            order: linked.order.clone()
+        }),
+        "and once only"
+    );
+    assert_eq!(linked_acceptances(&stuck.core), vec![linked.order.clone()]);
+    assert_eq!(linked_routes_held(&mut stuck.core), 1);
 }

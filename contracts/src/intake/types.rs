@@ -563,6 +563,23 @@ pub enum Status {
             skip_serializing_if = "Option::is_none"
         )]
         resolution: Option<Resolution>,
+        /// The linked orders a part's value was handed on to, where the order is stuck still in another part or was
+        /// settled to its origin (#635); a hand-on taken back names none. Absent where none was, never present and
+        /// empty.
+        #[serde(
+            default,
+            deserialize_with = "non_empty_list",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        linked_orders: Vec<Id>,
+    },
+    /// Handed on: its stuck value went on to linked orders the customer accepted (`REQ-ORD-43`, #635), which carry it
+    /// from there, each followed by its own `told`. So a customer whose answer to `accept_linked` was lost still finds
+    /// the order its value went to, once the operators handed it on.
+    HandedOn {
+        /// The linked orders, at least one; a hand-on taken back names none.
+        #[serde(deserialize_with = "non_empty_list")]
+        linked_orders: Vec<Id>,
     },
 }
 

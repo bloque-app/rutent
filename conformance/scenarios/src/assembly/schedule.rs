@@ -427,10 +427,14 @@ impl Ports for Due<'_> {
 
     fn with_authorisations(
         &mut self,
-        with: &mut dyn FnMut(&mut dyn rutent_contracts::core_internal::calls::Authorisations),
+        with: &mut dyn FnMut(
+            &mut dyn rutent_contracts::core_internal::calls::Authorisations,
+            &mut dyn rutent_core_orch::arrival::FiledOrders,
+        ),
     ) {
         let mut policy = self.0.policy.clone();
-        with(&mut policy);
+        let mut filed = super::arrivals::FiledOn(self.0.sources.opened_orders());
+        with(&mut policy, &mut filed);
     }
 
     fn with_linked(&mut self, with: &mut dyn FnMut(&mut rutent_core_orch::stuck::Linked)) {

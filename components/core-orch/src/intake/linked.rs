@@ -15,9 +15,10 @@
 //!   the linked order, so a route whose tuples need more than the destination's account runs with them.
 //! - **Shown and accepted**: the quote's `shown` entry, and the customer's `acceptance` on the starting provider's yes,
 //!   its answer to the dry run the rounds asked it.
-//! - **Authorised under the customer's own floor**: policy is asked for the authorisation the acceptance names, given by
-//!   the customer, with the floor the customer set, to the original order's destination and to asset. Where policy
-//!   permits none, the linked order never starts: Core's run composes no authorisation in the customer's name.
+//! - **Authorised under the customer's own floor**, asked first: policy is asked for the authorisation the acceptance
+//!   will name, given by the customer, with the floor the customer set, to the original order's destination and to
+//!   asset, before Core routes, keeps, shows or accepts anything. Where policy permits none, Core records nothing of
+//!   the order, so no acceptance stands for a reopened Core to rebuild a linked route from (the review of #641, M1).
 //!
 //! - **Kept**: the route it was accepted on goes into Core's own register of linked routes ([`Ports::with_linked`]),
 //!   which the mover holds a hand-on's route to; the deployment writes nothing there (`T-020-68`).
@@ -134,6 +135,56 @@ pub fn accept_linked(
     let bounds = ports.bounds();
     let history = ports.history();
     let parties = parties_of(&history, &linked.from).ok_or(LinkedError::NoParties)?;
+    // The linked order's identifiers, drawn before anything is asked or recorded, so policy is asked for the
+    // authorisation the acceptance will name before Core records anything of the order (the review of #641, M1).
+    let mut drawn = None;
+    ports.with_recalculations(&mut |_, parts, _| {
+        drawn = super::draw_order(&mut *parts.fresh);
+    });
+    let order = drawn.ok_or(LinkedError::Unrecorded("a fresh order identifier"))?;
+    let acceptance = ports.fresh();
+    let authorisation = ports.fresh();
+    let clock_now = record::now(ports.clock()).map_err(|_| LinkedError::Unrecorded("a time"))?;
+    // The authorisation the acceptance names, given by the customer under its own floor, to the original order's end:
+    // asked first. Where policy permits none, nothing of Core's is recorded (no route, inputs, quote or acceptance),
+    // so the log holds no acceptance a reopened Core would rebuild a linked route from, and a later call for the part
+    // is asked again rather than told of a linked order that never starts. Policy records its own decision, as it
+    // records every one.
+    let asked = Authorisation {
+        authorisation: authorisation.clone(),
+        order: order.clone(),
+        origin_reserve: linked.holder.clone(),
+        origin_account: None,
+        destination: started.route.destination.clone(),
+        to_asset: started.route.to_asset.clone(),
+        floor: linked.floor.clone(),
+        parts: None,
+        given_by: linked.customer.clone(),
+        at: clock_now,
+    };
+    // Policy reads a customer's authorisation against the order's requester, from the order's record: the log holds
+    // none of the linked order yet, so its record is handed over first, as a filing hands over an order it opened,
+    // and withdrawn as soon as policy answered. Once the acceptance is in the log, the log is the record.
+    let record = super::OrderRecord {
+        order: order.clone(),
+        request: Id::new(linked.route.request_id.as_str())
+            .ok_or(LinkedError::Unrecorded("a request identifier"))?,
+        parties: parties.clone(),
+        origin_reserve: linked.holder.clone(),
+    };
+    let mut permitted = false;
+    ports.with_authorisations(&mut |authorisations, filed| {
+        filed.opened(&record);
+        permitted = authorisations
+            .authorise(&asked)
+            .ok()
+            .is_some_and(|decision| decision.permit().is_some());
+        filed.withdrawn(&record.order);
+    });
+    ports.fed();
+    if !permitted {
+        return Err(LinkedError::NotAuthorised);
+    }
     // The route continues the original order's, from where its value rests: a recalculation's request, which the rounds
     // ask no reserve's yes for, as the value is already in a holding account's book.
     let mut route = linked.route.clone();
@@ -142,8 +193,7 @@ pub fn accept_linked(
         Err(LinkedError::Unrecorded("the rounds weren't lent"));
     ports.with_recalculations(&mut |_, parts, prices| {
         done = (|| {
-            let order = super::draw_order(&mut *parts.fresh)
-                .ok_or(LinkedError::Unrecorded("a fresh order identifier"))?;
+            let order = order.clone();
             let routing_order = rounds::Order {
                 order: order.clone(),
                 caller: linked.customer.clone(),
@@ -297,11 +347,8 @@ pub fn accept_linked(
         .ok_or(LinkedError::NoYes)?;
     let shown = shown_digest(&planned.order, &linked.route)
         .ok_or(LinkedError::Unrecorded("the quote's digest"))?;
-    let acceptance = ports.fresh();
-    let authorisation = ports.fresh();
     let mut appended: Result<(Receipt, Receipt), LinkedError> =
         Err(LinkedError::Unrecorded("the intake weren't lent"));
-    let clock_now = record::now(ports.clock()).map_err(|_| LinkedError::Unrecorded("a time"))?;
     ports.with_recalculations(&mut |_, parts, _| {
         appended = (|| {
             let shown_entry = record::append(
@@ -346,30 +393,6 @@ pub fn accept_linked(
     });
     ports.fed();
     let (shown_entry, entry) = appended?;
-    // The authorisation the acceptance names, given by the customer under its own floor, to the original order's end.
-    let asked = Authorisation {
-        authorisation: authorisation.clone(),
-        order: planned.order.clone(),
-        origin_reserve: linked.holder.clone(),
-        origin_account: None,
-        destination: started.route.destination.clone(),
-        to_asset: started.route.to_asset.clone(),
-        floor: linked.floor.clone(),
-        parts: None,
-        given_by: linked.customer.clone(),
-        at: clock_now,
-    };
-    let mut permitted = false;
-    ports.with_authorisations(&mut |authorisations| {
-        permitted = authorisations
-            .authorise(&asked)
-            .ok()
-            .is_some_and(|decision| decision.permit().is_some());
-    });
-    ports.fed();
-    if !permitted {
-        return Err(LinkedError::NotAuthorised);
-    }
     // Core keeps the route the order was accepted on in its own register of linked routes, which the mover holds a
     // hand-on's route to (`T-020-68`, the check of `T-020-60`'s Low-Medium 2): no deployment writes it there. That the
     // register is lent was asked first; were it withdrawn since, the acceptance stands in the log and a reopened Core
@@ -583,6 +606,13 @@ fn stuck_at(
             found.push((part, at, amount));
         }
     }
+    the_one_stuck_there(found)
+}
+
+/// The one part `found` stuck with its value at the holder: none is [`LinkedCallError::NotStuckThere`], and more than
+/// one [`LinkedCallError::SeveralStuckThere`], refused rather than one of them picked, since the call names no part
+/// (#642).
+fn the_one_stuck_there<T>(mut found: Vec<T>) -> Result<T, LinkedCallError> {
     match found.len() {
         0 => Err(LinkedCallError::NotStuckThere),
         1 => Ok(found.remove(0)),
@@ -687,4 +717,26 @@ pub fn linked_inputs(
         .find(|s| s.shape == ORDER_INPUTS_SHAPE && &s.statement.order == order)
         .map(|s| s.statement.inputs)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LinkedCallError, the_one_stuck_there};
+
+    /// Two parts of one order stuck with their value at the same holder's account: the call names no part, so it is
+    /// refused `several_stuck_there`, never handed to one of them (the review of #641, L3; naming the part is #642).
+    /// One is taken; none is `not_stuck_there`.
+    // verifies: REQ-ORD-43
+    #[test]
+    fn accept_linked_call_with_several_parts_stuck_at_the_holder_is_refused() {
+        assert_eq!(
+            the_one_stuck_there(vec!["p1", "p2"]),
+            Err(LinkedCallError::SeveralStuckThere)
+        );
+        assert_eq!(the_one_stuck_there(vec!["p2"]), Ok("p2"));
+        assert_eq!(
+            the_one_stuck_there(Vec::<&str>::new()),
+            Err(LinkedCallError::NotStuckThere)
+        );
+    }
 }

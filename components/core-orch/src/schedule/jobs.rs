@@ -245,8 +245,14 @@ pub trait Ports {
 
     /// Lends intake, to hold what an order Core started runs on (`T-020-61`).
     fn with_intake(&mut self, with: &mut dyn FnMut(&mut Intake));
-    /// Lends policy's authorisations, to register a linked order's authorisation as its acceptance names it.
-    fn with_authorisations(&mut self, with: &mut dyn FnMut(&mut dyn Authorisations));
+    /// Lends policy's authorisations, to register a linked order's authorisation as its acceptance names it, with the
+    /// register of the orders' records handed over before the log holds them ([`crate::arrival::FiledOrders`]): a
+    /// linked order is authorised before anything of it is recorded (the review of #641, M1), so its record is handed
+    /// over for policy to read its parties from, and withdrawn once policy answered.
+    fn with_authorisations(
+        &mut self,
+        with: &mut dyn FnMut(&mut dyn Authorisations, &mut dyn crate::arrival::FiledOrders),
+    );
     /// Lends Core's own register of the routes linked orders were accepted on, for Core to keep one in as it accepts
     /// the order ([`crate::intake::linked::accept_linked`], `T-020-68`): the register the mover holds a hand-on's route
     /// to. A deployment that lends none accepts no linked order.
@@ -1690,7 +1696,11 @@ mod tests {
             &self.mover
         }
         fn with_intake(&mut self, _: &mut dyn FnMut(&mut Intake)) {}
-        fn with_authorisations(&mut self, _: &mut dyn FnMut(&mut dyn Authorisations)) {}
+        fn with_authorisations(
+            &mut self,
+            _: &mut dyn FnMut(&mut dyn Authorisations, &mut dyn crate::arrival::FiledOrders),
+        ) {
+        }
         fn with_linked(&mut self, _: &mut dyn FnMut(&mut crate::stuck::Linked)) {}
         fn with_recalculations(&mut self, _: &mut RecalculationsLent<'_>) {}
         fn with_hand_on(&mut self, _: &mut dyn FnMut(&mut HandOn, &mut HandParts<'_>)) {}
