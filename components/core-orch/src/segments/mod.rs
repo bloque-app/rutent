@@ -95,6 +95,7 @@ mod ports;
 mod records;
 mod reopen;
 mod repeats;
+mod reserve;
 #[cfg(test)]
 mod returned;
 pub mod roll_back;
