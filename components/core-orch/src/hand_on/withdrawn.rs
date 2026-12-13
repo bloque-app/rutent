@@ -177,6 +177,8 @@ pub struct ReserveStartInLog {
     pub effect: Receipt,
     /// The reserve's signed answer, as the log holds it verified.
     pub record: Receipt,
+    /// The party the answer's maker states for: whose word the record is.
+    pub publisher: Id,
 }
 
 /// Rebuilds, from the log alone, the start of the linked order the done hand-on `effect` handed value on to
@@ -186,6 +188,8 @@ pub struct ReserveStartInLog {
 /// isn't verified as the reserve's own, or no taken `segment_settled` of the part precedes the effect.
 pub fn reserve_started_in_the_log(
     history: &[(Receipt, Entry)],
+    _operator: &Id,
+    _kept: &mut dyn FnMut(&Digest) -> Option<Vec<u8>>,
     effect: &Receipt,
 ) -> Option<ReserveStartInLog> {
     let at = history.iter().position(|(r, _)| r == effect)?;
@@ -299,5 +303,6 @@ pub fn reserve_started_in_the_log(
         into,
         effect: effect.clone(),
         record,
+        publisher: by.clone(),
     })
 }

@@ -43,12 +43,13 @@ fn position_of(history: &[Value], call: &str) -> usize {
         .unwrap_or_else(|| panic!("no {call}"))
 }
 
-/// The history up to the reserve's answer, with the operator's question the answer follows, as a run writes them.
+/// The history up to the reserve's answer, as a run writes it: the hand-on's effect, the operator's question about the
+/// linked order, the reserve's answer, and then the effect's done result.
 fn answered() -> Vec<Value> {
     let mut history = fixture();
     let start = position_of(&history, "reserve_start");
     history.truncate(start);
-    let record = history.len() - 1;
+    let answer = history.len() - 1;
     let mut question = history
         .iter()
         .find(|i| {
@@ -58,8 +59,124 @@ fn answered() -> Vec<Value> {
         .clone();
     question["entry"]["about"] = json!({ "order": "ord-2", "transaction": "tx-hand-1" });
     question["receipt"]["index"] = json!(429);
-    history.insert(record, question);
+    question["entry"]["commitment"]["value"] = json!("a1".repeat(32));
+    history[answer]["entry"]["commitment"]["value"] = json!("a2".repeat(32));
+    // The effect, then its question, the answer, and its result, which closes the effect.
+    let effect = history
+        .iter()
+        .rposition(|i| i["entry"]["what"]["call"] == "effect")
+        .expect("the hand-on's effect");
+    let result = history
+        .iter()
+        .position(|i| {
+            i["entry"]["what"]["call"] == "result"
+                && i["entry"]["outcome"]["status"] == "done"
+                && i["entry"]["what"]["effect"] == history[effect]["receipt"]
+        })
+        .expect("its done result");
+    let result = history.remove(result);
+    let answer = history
+        .iter()
+        .position(|i| i["receipt"]["index"] == 430)
+        .expect("the answer");
+    history.insert(effect + 1, question);
+    let answer = answer + 1;
+    history.insert(answer + 1, result);
     history
+}
+
+/// The operator, who makes the question.
+const OPERATOR: &str = "operator";
+
+/// The statements the log's two entries commit to: the operator's question and the reserve's answer, as the evidence
+/// store keeps them, each by its commitment.
+struct Store(std::collections::BTreeMap<String, Vec<u8>>);
+
+impl Store {
+    fn kept(&mut self, digest: &rutent_contracts::module_interface::Digest) -> Option<Vec<u8>> {
+        self.0.get(digest.value.as_str()).cloned()
+    }
+}
+
+fn valid(name: &str) -> Value {
+    let path = format!(
+        "{}/../../contracts/provider-role/fixtures/valid/{name}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    serde_json::from_str(&std::fs::read_to_string(path).expect("a fixture")).expect("json")
+}
+
+/// The question the fixture's hand-on asked: the operator's `hand_on_start`, of the part's value at the node, under
+/// the transaction the log's question names.
+fn question() -> Value {
+    let mut q = valid("operation-hand-on-start");
+    q["maker"] = json!(OPERATOR);
+    q["statement"]["transaction"] = json!("tx-hand-1");
+    q["statement"]["provider"] = json!("us-bank");
+    q["statement"]["node"] = json!("ledger-in");
+    q["statement"]["from_order"] = json!("ord-1");
+    q["statement"]["to_order"] = json!("ord-2");
+    q
+}
+
+/// The reserve's started answer to [`question`], its record repeating the question's fields.
+fn started() -> Value {
+    let q = question();
+    let mut a = valid("result-hand-on-start-started");
+    a["maker"] = json!("us-bank");
+    a["statement"]["transaction"] = json!("tx-hand-1");
+    let record = &mut a["statement"]["outcome"]["record"];
+    record["maker"] = json!("us-bank");
+    for field in [
+        "transaction",
+        "provider",
+        "node",
+        "asset",
+        "amount",
+        "from_order",
+        "into",
+        "to_order",
+    ] {
+        record["statement"][field] = q["statement"][field].clone();
+    }
+    a
+}
+
+fn refused() -> Value {
+    let mut a = started();
+    a["statement"]["outcome"] = json!({ "status": "refused", "refusal": { "class": "not_held" } });
+    a
+}
+
+/// What the log's question and answer commit to.
+fn store(question: &Value, answer: &Value) -> Store {
+    let bytes = |v: &Value| serde_json::to_vec(v).expect("bytes");
+    Store(
+        [
+            ("a1".repeat(32), bytes(question)),
+            ("a2".repeat(32), bytes(answer)),
+        ]
+        .into_iter()
+        .collect(),
+    )
+}
+
+fn operator() -> rutent_contracts::router_api::Id {
+    rutent_contracts::router_api::Id::new(OPERATOR).expect("an id")
+}
+
+/// The effect of the hand-on the history was written for.
+fn hand_on_effect(read: &[(Receipt, Entry)]) -> Receipt {
+    read.iter()
+        .rfind(|(_, e)| {
+            matches!(e, Entry::Verified(v) if matches!(&v.what, What::Effect {
+                action: rutent_contracts::core_internal::Action::ResolveStuck {
+                    resolution: rutent_contracts::core_internal::Resolution::HandOn { .. }, ..
+                }, ..
+            }))
+        })
+        .map(|(r, _)| r.clone())
+        .expect("a hand-on effect")
 }
 
 /// A `reserve_start` is proven again once, as Core's own observed entry of a linked order opened for the hand-on, at
@@ -117,41 +234,36 @@ fn recover_starts_proves_a_reserve_start_once_and_refuses_what_is_not_cores() {
     assert!(matches!(v.outcome, Outcome::Observed {}));
 }
 
-/// After a done hand-on, the start is rebuilt from the log alone: its effect, the question that follows it, the
-/// reserve's own answer under that question's transaction, and the `segment_settled` that brought the value there. No
-/// catalogue and no declaration is read, so a cut after the done result, with the owner's declaration since dropped,
-/// still writes the start.
+/// After a done hand-on, the start is rebuilt from the log and the evidence it commits to: its effect, the operator's
+/// question that follows it and comes before its result, the reserve's own answer under that question's transaction,
+/// held to the question by `check_hand_on_start_answer` and a `started` one, and the `segment_settled` that brought the
+/// value there. No catalogue and no declaration is read, so a cut after the done result, with the owner's declaration
+/// since dropped, still writes the start, from the answer's own maker.
 // verifies: REQ-ORD-43, REQ-ORD-40, INV-5
 #[test]
 fn a_cut_after_done_with_the_owners_declaration_dropped_still_writes_the_start() {
     let history = answered();
     let read = read(&history);
-    let effect = read
-        .iter()
-        .enumerate()
-        .rfind(|(i, (_, e))| {
-            *i <= history.len()
-                && matches!(e, Entry::Verified(v) if matches!(&v.what, What::Effect {
-                    action: rutent_contracts::core_internal::Action::ResolveStuck {
-                        resolution: rutent_contracts::core_internal::Resolution::HandOn { .. }, ..
-                    }, ..
-                }))
-        })
-        .map(|(_, (r, _))| r.clone())
-        .expect("a hand-on effect");
-    let _ = effect;
-    let rebuilt = reserve_started_in_the_log(&read, &effect).expect("rebuilt from the log alone");
+    let effect = hand_on_effect(&read);
+    let mut kept = store(&question(), &started());
+    let rebuilt = reserve_started_in_the_log(&read, &operator(), &mut |d| kept.kept(d), &effect)
+        .expect("rebuilt from the log and its evidence");
     assert_eq!(rebuilt.reserve.as_str(), "us-bank");
     assert_eq!(rebuilt.linked.as_str(), "ord-2");
     assert_eq!(rebuilt.from.as_str(), "ord-1");
     assert_eq!(rebuilt.part.as_str(), "p3");
     assert_eq!(rebuilt.node.as_str(), "ledger-in");
+    assert_eq!(
+        rebuilt.publisher.as_str(),
+        "us-bank",
+        "the answer's own maker"
+    );
     // The record is the answer that follows the question, and the effect is the one asked about.
-    let (answer, _) = read
+    let answer = read
         .iter()
         .rfind(|(_, e)| matches!(e, Entry::Stated(s) if s.about.as_ref().and_then(|a| a.transaction.as_ref()).map(|t| t.as_str()) == Some("tx-hand-1")
             && matches!(&s.attribution, rutent_contracts::core_internal::Attribution::Verified { who } if who.acts.as_str() == "us-bank")))
-        .map(|(r, e)| (r.clone(), e.clone()))
+        .map(|(r, _)| r.clone())
         .expect("the answer");
     assert_eq!(rebuilt.record, answer);
     assert_eq!(rebuilt.effect, effect);
@@ -161,79 +273,137 @@ fn a_cut_after_done_with_the_owners_declaration_dropped_still_writes_the_start()
         i["entry"]["about"]["transaction"] != "tx-hand-1"
             || i["entry"]["attribution"]["who"]["acts"] != "operator"
     });
-    assert!(reserve_started_in_the_log(&self::read(&unasked), &effect).is_none());
+    assert!(
+        reserve_started_in_the_log(
+            &self::read(&unasked),
+            &operator(),
+            &mut |d| kept.kept(d),
+            &effect
+        )
+        .is_none()
+    );
 }
 
-/// An earlier effect of the same linked order that was refused leaves its own question and answer in the log; the
-/// start is built on the answer bound to the question of the effect that was done, by its transaction, never on the
-/// refusal that came first.
-// verifies: REQ-ORD-43, REQ-ORD-40, INV-5
+/// The start rests on a `started` answer that matches the question, and on nothing else: a refusal, an answer to
+/// another question's amount, one the store keeps no bytes for, or one by another maker writes nothing on reopen.
+// verifies: REQ-ORD-40, INV-5
 #[test]
-fn refused_then_started_on_the_same_linked_order_rebuilds_from_the_bound_answer() {
-    let mut history = answered();
-    // The first effect of the linked order failed: its own question and its refusal, under another transaction.
-    let last_effect = history
-        .iter()
-        .rposition(|i| i["entry"]["what"]["call"] == "effect")
-        .expect("the hand-on effect");
-    let done_result = history
-        .iter()
-        .rposition(|i| i["entry"]["what"]["call"] == "result")
-        .expect("its result");
-    let mut earlier: Vec<Value> = Vec::new();
-    let mut effect = history[last_effect].clone();
-    effect["entry"]["what"]["action"]["transaction"] = json!("tx-refused");
-    let mut result = history[done_result].clone();
-    result["entry"]["outcome"] = json!({ "status": "failed" });
-    result["entry"]["what"]["effect"] = effect["receipt"].clone();
-    let mut question = history
-        .iter()
-        .find(|i| {
-            i["entry"]["attribution"]["who"]["acts"] == "operator"
-                && i["entry"]["about"]["order"] == "ord-2"
-        })
-        .expect("the question")
-        .clone();
-    question["entry"]["about"]["transaction"] = json!("tx-refused");
-    let mut refusal = history
-        .iter()
-        .find(|i| {
-            i["entry"]["attribution"]["who"]["acts"] == "us-bank"
-                && i["entry"]["about"]["order"] == "ord-2"
-        })
-        .expect("the answer")
-        .clone();
-    refusal["entry"]["about"]["transaction"] = json!("tx-refused");
-    // The refused effect is a different entry from the done one.
-    effect["receipt"]["index"] = json!(1);
-    result["receipt"]["index"] = json!(2);
-    question["receipt"]["index"] = json!(3);
-    refusal["receipt"]["index"] = json!(4);
-    result["entry"]["what"]["effect"] = effect["receipt"].clone();
-    earlier.extend([effect, result, question, refusal]);
-    history.splice(last_effect..last_effect, earlier);
+fn a_rebuild_takes_only_a_started_answer_that_matches_its_question() {
+    let history = answered();
     let read = read(&history);
-    // The done effect: the last hand-on effect.
-    let done = read
+    let effect = hand_on_effect(&read);
+    let rebuilt = |question: &Value, answer: &Value| {
+        let mut kept = store(question, answer);
+        reserve_started_in_the_log(&read, &operator(), &mut |d| kept.kept(d), &effect)
+    };
+    assert!(rebuilt(&question(), &started()).is_some());
+    assert!(
+        rebuilt(&question(), &refused()).is_none(),
+        "a refusal is no start"
+    );
+    let mut other_amount = started();
+    other_amount["statement"]["outcome"]["record"]["statement"]["amount"] = json!("1");
+    assert!(
+        rebuilt(&question(), &other_amount).is_none(),
+        "a record of another amount"
+    );
+    let mut other_transaction = started();
+    other_transaction["statement"]["transaction"] = json!("tx-other");
+    assert!(
+        rebuilt(&question(), &other_transaction).is_none(),
+        "an answer to another question"
+    );
+    let mut of_another = started();
+    of_another["maker"] = json!("another-reserve");
+    assert!(
+        rebuilt(&question(), &of_another).is_none(),
+        "an answer of another reserve"
+    );
+    // The store keeps nothing behind the commitments: nothing is rebuilt.
+    let mut empty = Store(Default::default());
+    assert!(
+        reserve_started_in_the_log(&read, &operator(), &mut |d| empty.kept(d), &effect).is_none()
+    );
+}
+
+/// The reviewer's case: the answer's append failed with `Unavailable` and a later statement of the reserve under the
+/// same transaction landed first. A reopen must not start from that later statement: the first of the reserve's
+/// statements under the transaction is the one that is read, and it is no `started` answer to the question.
+// verifies: REQ-ORD-40, INV-5, INV-8
+#[test]
+fn a_later_statement_of_the_reserve_landing_before_the_answer_starts_nothing() {
+    let mut history = answered();
+    let answer = history
         .iter()
-        .rfind(|(_, e)| {
-            matches!(e, Entry::Verified(v) if matches!(&v.what, What::Effect {
-                action: rutent_contracts::core_internal::Action::ResolveStuck {
-                    resolution: rutent_contracts::core_internal::Resolution::HandOn { .. }, ..
-                }, ..
-            }))
-        })
-        .map(|(r, _)| r.clone())
-        .expect("the done effect");
-    let rebuilt = reserve_started_in_the_log(&read, &done).expect("rebuilt");
-    // The record is the answer under the done effect's question, after it: the last answer of the reserve.
-    let last_answer = read
-        .iter()
-        .rfind(|(_, e)| matches!(e, Entry::Stated(s) if matches!(&s.attribution,
-            rutent_contracts::core_internal::Attribution::Verified { who } if who.acts.as_str() == "us-bank")
-            && s.about.as_ref().and_then(|a| a.transaction.as_ref()).map(|t| t.as_str()) == Some("tx-hand-1")))
-        .map(|(r, _)| r.clone())
+        .position(|i| i["receipt"]["index"] == 430)
         .expect("the answer");
-    assert_eq!(rebuilt.record, last_answer);
-    assert_eq!(rebuilt.effect, done);
+    // The statement that landed first: the reserve's, about the linked order under the same transaction.
+    let mut later = history[answer].clone();
+    later["receipt"]["index"] = json!(428);
+    later["entry"]["commitment"]["value"] = json!("a3".repeat(32));
+    history.insert(answer, later);
+    let read = read(&history);
+    let effect = hand_on_effect(&read);
+    // Said under the transaction, it is a refusal; the true answer comes after it.
+    let mut kept = store(&question(), &started());
+    kept.0.insert(
+        "a3".repeat(32),
+        serde_json::to_vec(&refused()).expect("bytes"),
+    );
+    assert!(
+        reserve_started_in_the_log(&read, &operator(), &mut |d| kept.kept(d), &effect).is_none(),
+        "no start rests on the true answer behind a statement that came first"
+    );
+    // Were that statement a started answer itself, it is the record the start rests on, and nothing else.
+    kept.0.insert(
+        "a3".repeat(32),
+        serde_json::to_vec(&started()).expect("bytes"),
+    );
+    let rebuilt = reserve_started_in_the_log(&read, &operator(), &mut |d| kept.kept(d), &effect)
+        .expect("a started answer matching the question");
+    assert_eq!(serde_json::to_value(&rebuilt.record).unwrap()["index"], 428);
+}
+
+/// The question is the operator's, after the effect and before its result: another maker's statement about the linked
+/// order, or the operator's after the result, is no question this effect asked.
+// verifies: REQ-ORD-40, REQ-AUZ-4
+#[test]
+fn a_rebuild_takes_the_operators_question_between_the_effect_and_its_result() {
+    let history = answered();
+    let read = read(&history);
+    let effect = hand_on_effect(&read);
+    let mut kept = store(&question(), &started());
+    // Another maker's.
+    let mut by_another = history.clone();
+    let q = by_another
+        .iter()
+        .position(|i| i["receipt"]["index"] == 429)
+        .expect("the question");
+    by_another[q]["entry"]["attribution"]["who"]["acts"] = json!("someone-else");
+    assert!(
+        reserve_started_in_the_log(
+            &self::read(&by_another),
+            &operator(),
+            &mut |d| kept.kept(d),
+            &effect
+        )
+        .is_none()
+    );
+    // After the effect's result.
+    let mut after = history.clone();
+    let q = after
+        .iter()
+        .position(|i| i["receipt"]["index"] == 429)
+        .expect("the question");
+    let moved = after.remove(q);
+    after.push(moved);
+    assert!(
+        reserve_started_in_the_log(
+            &self::read(&after),
+            &operator(),
+            &mut |d| kept.kept(d),
+            &effect
+        )
+        .is_none()
+    );
 }
