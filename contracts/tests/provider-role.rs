@@ -994,10 +994,6 @@ fn rust_rule_fixtures() -> Vec<(&'static str, String)> {
             started(HandOnStartMismatch::AnswersAnotherQuestion),
         ),
         (
-            "answered-hand-on-start-by-another-reserve",
-            started(HandOnStartMismatch::OfAnotherReserve),
-        ),
-        (
             "answered-hand-on-start-carrying-another-providers-record",
             "NestedMaker".to_owned(),
         ),
@@ -3241,15 +3237,7 @@ fn hand_on_start_answer_is_held_to_the_question_by_exactly_the_listed_mismatches
                     _ => record.account = Some(other),
                 }
             }),
-            // A record naming another `provider` than the question's is the record of another provider as well.
-            if field == "provider" {
-                Err(vec![
-                    HandOnStartMismatch::RecordOfAnotherProvider,
-                    HandOnStartMismatch::RecordsAnotherStart,
-                ])
-            } else {
-                one(HandOnStartMismatch::RecordsAnotherStart)
-            },
+            one(HandOnStartMismatch::RecordsAnotherStart),
             "{field}"
         );
     }

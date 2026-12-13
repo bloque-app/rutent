@@ -17,8 +17,8 @@
     `OfAnotherReserve`, `RecordOfAnotherProvider`, `RecordOutOfContext`, `AnswersAnotherQuestion`,
     `RecordsAnotherStart` and `NoReference`. The record's signature is verified outside this pure check.
   - Valid fixtures: the request at a private node and at a reserve-owned public node, the record at each, the started
-    answer, each refusal class, and three answered bundles. Invalid fixtures: nine that break a schema rule and seven
-    answered bundles that break one rule of the check.
+    answer, each refusal class, and three answered bundles. Invalid fixtures: nine that break a schema rule and six
+    answered bundles that break one rule of the check; the check's own test holds the other mismatches.
   (DEC-4, DEC-20, REQ-ORD-16, REQ-ORD-40)
 - A reserve declaration may list the holding accounts it owns (`REQ-CAT-6`, `REQ-CAT-23`; Shape A, lane A3):
   `holding_accounts` is a new optional list of `{node, address, asset}` in `ReserveDeclaration`

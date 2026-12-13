@@ -1191,6 +1191,49 @@ pub fn check_hand_on_start_answer(
     question: &Statement<Operation>,
     answer: &Statement<ResultBody>,
 ) -> Result<(), Vec<HandOnStartMismatch>> {
-    let _ = (question, answer, RESERVE_RECORD_SHAPE);
-    Ok(())
+    let (Operation::HandOnStart(asked), ResultBody::HandOnStart(answered)) =
+        (&question.statement, &answer.statement)
+    else {
+        return Err(alloc::vec![HandOnStartMismatch::NotAHandOnStart]);
+    };
+    let mut out = Vec::new();
+    if answer.maker != asked.provider {
+        out.push(HandOnStartMismatch::OfAnotherReserve);
+    }
+    let carried = match &answered.outcome {
+        HandOnStartOutcome::Started(started) => Some(&started.record),
+        HandOnStartOutcome::Refused(_) => None,
+    };
+    if answered.transaction != asked.transaction
+        || carried.is_some_and(|r| r.statement.transaction != asked.transaction)
+    {
+        out.push(HandOnStartMismatch::AnswersAnotherQuestion);
+    }
+    if let Some(record) = carried {
+        if record.maker != asked.provider {
+            out.push(HandOnStartMismatch::RecordOfAnotherProvider);
+        }
+        if record.deployment != answer.deployment
+            || record.protocol_version != answer.protocol_version
+            || record.shape != RESERVE_RECORD_SHAPE
+        {
+            out.push(HandOnStartMismatch::RecordOutOfContext);
+        }
+        let held = &record.statement;
+        if held.provider != asked.provider
+            || held.node != asked.node
+            || held.asset != asked.asset
+            || held.amount != asked.amount
+            || held.from_order != asked.from_order
+            || held.into != asked.into
+            || held.to_order != asked.to_order
+            || held.account != asked.account
+        {
+            out.push(HandOnStartMismatch::RecordsAnotherStart);
+        }
+        if held.reference.is_empty() {
+            out.push(HandOnStartMismatch::NoReference);
+        }
+    }
+    if out.is_empty() { Ok(()) } else { Err(out) }
 }
