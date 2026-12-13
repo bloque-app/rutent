@@ -1142,31 +1142,14 @@ impl Jobs<'_> {
                 account: r.account.map(str::to_owned),
             });
         }
-        // A Core that reopened holds no mover's record: the log's, where it holds no withdrawal for the hand-on.
-        if self.ports().mover().withdrawn(effect).is_some() {
-            return None;
-        }
-        let rebuilt = crate::hand_on::reserve_started_in_the_log(history, effect)?;
-        let route = crate::hand_on::accepted_in_the_log(
-            history,
-            &mut |c| self.ports_mut().kept(c),
-            &rebuilt.linked,
-        )?;
-        let publishers = self.ports().catalogue().publishers();
-        let label = publishers
-            .publisher_of_node(rebuilt.node.as_str())
-            .or_else(|| publishers.publisher_of_provider(rebuilt.reserve.as_str()))
-            .and_then(Id::new)?;
-        Some(ReservedHandOn {
-            linked: rebuilt.linked,
-            route,
-            reserve: rebuilt.reserve,
-            node: rebuilt.node,
-            into: rebuilt.into,
-            record: rebuilt.record,
-            publisher: label,
-            account: None,
-        })
+        // No log-only rebuild in A2: a Core that reopened holds no mover's record, and the log of a WALLET withdrawal
+        // (a question about the linked order with the wallet's transaction, the holder's own answer) reads as a
+        // reserve's start, where `withdrawn_in_the_log` (`T-020-46`) writes the holding account's record. Lane A3
+        // turns the rebuild back on (`reserve_started_in_the_log`, `accepted_in_the_log`) with the started-answer
+        // check (`check_hand_on_start_answer`, started answers only), the answer taken against the logged question,
+        // the publisher from the answer's maker, and the ports lent.
+        let _ = history;
+        None
     }
 
     /// Hands the part on to its linked order and proves the start by the reserve's own record.
