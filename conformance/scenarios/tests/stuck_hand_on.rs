@@ -2847,3 +2847,157 @@ fn a_reserve_start_is_refused_where_a_field_contradicts_what_core_handed_on() {
     }
     assert_eq!(entries(&core), after_hand_on, "no refusal wrote anything");
 }
+
+/// A reserve that records each question it is asked and answers nothing.
+struct Recording {
+    asks: Vec<HandOnStartAsk>,
+}
+
+impl ReserveStarts for Recording {
+    fn handles(&self, _: &str) -> bool {
+        true
+    }
+
+    fn ask(
+        &mut self,
+        ask: &HandOnStartAsk,
+        _: &mut ShowStart<'_>,
+    ) -> Result<ReserveStarted, ReserveStartError> {
+        self.asks.push(ask.clone());
+        Err(ReserveStartError::NoAnswer)
+    }
+}
+
+/// The registers and the log as the kit's world has them, for a reserve that owns the holding account at the public
+/// node the value rests at: every read a guard makes agrees with it.
+struct ReserveOwnedWorld {
+    history: Vec<(Receipt, Entry)>,
+    owner: String,
+    publisher: String,
+    node: String,
+}
+
+impl ReserveOwnedWorld {
+    const ADDRESS: &'static str = "addr-1";
+    const ASSET: &'static str = "USD";
+
+    fn held(&self) -> rutent_core_orch::stuck::Held {
+        serde_json::from_value(serde_json::json!({
+            "node": self.node,
+            "address": Self::ADDRESS,
+            "holder": { "kind": "reserve", "owner": self.owner, "publisher": self.publisher },
+        }))
+        .expect("a held_at")
+    }
+}
+
+impl ReserveReads for ReserveOwnedWorld {
+    fn history(&self) -> Vec<(Receipt, Entry)> {
+        self.history.clone()
+    }
+    fn wallet_holder(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn catalogue_holding_is_operator(&self, _: &str) -> bool {
+        false
+    }
+    fn kept_holder(&self, _: &Id, _: &Id) -> Option<rutent_core_orch::stuck::Held> {
+        Some(self.held())
+    }
+    fn landing_known(&self, _: &Id, _: &Id) -> bool {
+        false
+    }
+    fn live_entry(&self, _: &str) -> Option<rutent_core_orch::stuck::LiveEntry> {
+        Some(rutent_core_orch::stuck::LiveEntry {
+            owner: self.owner.clone(),
+            address: Self::ADDRESS.to_owned(),
+            asset: Self::ASSET.to_owned(),
+        })
+    }
+    fn declared(&self, _: &str, _: &str) -> Option<(String, String)> {
+        Some((Self::ADDRESS.to_owned(), Self::ASSET.to_owned()))
+    }
+    fn address_elsewhere(&self, _: &str, _: &str) -> bool {
+        false
+    }
+    fn logged_held(&self, _: &Id, _: &Id) -> Option<rutent_core_orch::stuck::Held> {
+        Some(self.held())
+    }
+}
+
+/// The question the reserve is asked names the value by the transaction Core signed for the segment that brought it,
+/// as `sent` holds it, never by the segment's id: a reserve keeps its books by the operation it carried out
+/// (design note 8.4.2). The arm is run whole, through every guard, over the kit's order.
+// verifies: REQ-ORD-40, INV-5
+#[test]
+fn the_question_names_the_transaction_core_signed_for_the_into_segment() {
+    let (mut world, mut core, mut stuck) = stuck_with_a_linked_order();
+    let mut mover = Mover::new();
+    let mut policy = PermitsEveryStep::new(&core.log);
+    let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+    let carries_out = decide(&mut core, &mut stuck, &mut policy, &alice);
+    let routes = Routes(Some(accepted(&core)));
+    let publisher = world
+        .catalogue
+        .publishers()
+        .publisher_of_provider(origin_reserve())
+        .expect("the reserve has a publisher")
+        .to_owned();
+    let reads = ReserveOwnedWorld {
+        history: recorded_with_receipts(&core),
+        owner: origin_reserve().to_owned(),
+        publisher,
+        node: ledger_node(),
+    };
+    let mut reserves = Recording { asks: Vec::new() };
+    let (order, actor) = (id(ORDER), segments_support::core());
+    let mut watched = Watched::new(&mut world.fleet.platform);
+    let mut no_proxy = NoProxy;
+    let moved = on_platform_reserving(
+        &mut core,
+        &world.catalogue,
+        &mut watched,
+        &mut mover,
+        ReserveHanding {
+            starts: &mut reserves,
+            routes: &routes,
+            reads: &reads,
+        },
+        &mut no_proxy,
+        |parts, delivering| {
+            stuck.carry_out(
+                parts,
+                &mut policy,
+                delivering,
+                Moving {
+                    order: &order,
+                    carries_out: &carries_out,
+                    mover: &bob,
+                    core: &actor,
+                },
+            )
+        },
+    );
+    let _ = moved;
+    assert_eq!(reserves.asks.len(), 1, "the arm reached the reserve");
+    let into = &reserves.asks[0].into;
+    let settled = core
+        .segments
+        .order(&order)
+        .expect("the order")
+        .parts
+        .iter()
+        .find(|p| p.part_id.as_str() == PART)
+        .expect("the part")
+        .segments
+        .iter()
+        .rfind(|s| s.state == rutent_contracts::state_machine::SegmentState::Settled)
+        .map(|s| id(s.segment_id.as_str()))
+        .expect("a settled segment");
+    let (transaction, _) = core
+        .segments
+        .sent(&order, &settled)
+        .expect("Core signed an operation for it");
+    assert_eq!(into, transaction, "the transaction, not the segment id");
+    assert_ne!(into, &settled);
+}

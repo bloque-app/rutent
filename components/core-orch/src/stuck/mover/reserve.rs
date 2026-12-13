@@ -48,7 +48,8 @@ pub struct HandOnStartAsk {
     pub amount: PositiveAmount,
     /// The stuck order whose value is handed on.
     pub from_order: Id,
-    /// The segment of that order that brought the value to the node.
+    /// The transaction Core signed for the segment of that order that brought the value to the node (design note
+    /// 8.4.2): the operation the reserve carried out, which its own books are kept by. Never the segment's id.
     pub into: Id,
     /// The linked order the value goes on to.
     pub to_order: Id,
@@ -498,6 +499,8 @@ pub(super) fn ask_once(
         Ended::Retry => return Err(AppendFailure::Unavailable),
         Ended::Verdict(verdict) => flight.verdict = Some(verdict),
     }
+    // A flight that failed has no start to write, whatever is said of it later.
+    flight.failed |= flight.verdict == Some(Resolved::Failed);
     match answered {
         Ok(started) => {
             flight.answer = Some(started.answer.clone());
@@ -600,6 +603,13 @@ impl Delivering<'_> {
             })
         });
         let into_id = into.as_ref().map(|(i, _, _)| i.clone());
+        // The question names the value by the transaction Core signed for that segment, which `sent` holds.
+        let into_transaction = into_id.as_ref().and_then(|i| {
+            parts
+                .segments
+                .sent(carrying.order, i)
+                .map(|(transaction, _)| transaction.clone())
+        });
         // G5, G6: whose the node's holding account is.
         facts.wallet_holder = facts
             .resting_node
@@ -698,13 +708,13 @@ impl Delivering<'_> {
             .clone()
             .or_else(|| facts.publisher_of_by.clone());
         facts.buildable = node_id.is_some()
-            && into_id.is_some()
+            && into_transaction.is_some()
             && first_segment.is_some()
             && publisher_label.is_some()
             && (facts.publisher_of_node.is_some() || account.is_some());
         let flight = match (
             node_id,
-            into_id,
+            into_transaction,
             first_segment,
             route,
             into_receipt,
@@ -1033,6 +1043,7 @@ impl Delivering<'_> {
             Some(_) => return Err(NotTaken::OfAnotherTransaction),
             None => return Err(NotTaken::Unreadable),
         }
+        let failed = says_failed(&body, provider.as_str());
         let slot = (key(effect), bytes.to_vec());
         if !self.mover.statements.contains_key(&slot) {
             let about = About {
@@ -1069,11 +1080,26 @@ impl Delivering<'_> {
         if is_receipt_of(&receipt, &step.entry) {
             return Err(NotTaken::Unattributable);
         }
+        // The reserve's own word that the start failed or was refused ends the flight: no start is written on it.
+        if failed && let Some(Kept::Reserve(flight)) = self.mover.kept.get_mut(&key(effect)) {
+            flight.failed = true;
+        }
         Ok(super::Stated {
             receipt,
-            outcome: None,
+            outcome: failed.then_some(Resolved::Failed),
         })
     }
+}
+
+/// Whether `body`, a signed result, is `provider`'s own word that its start failed or was refused. Only that: an
+/// answer that says anything else is read by the transport call's own check (`check_hand_on_start_answer`), so a
+/// statement frees nothing and never counts as a start.
+fn says_failed(body: &serde_json::Value, provider: &str) -> bool {
+    body["maker"] == provider
+        && matches!(
+            body["statement"]["outcome"]["status"].as_str(),
+            Some("failed" | "refused")
+        )
 }
 
 impl super::Mover {
@@ -1733,6 +1759,55 @@ mod tests {
         ask_once(&mut stopped, &mut fake, &mut recorded, &unavailable).expect("kept");
         assert_eq!(stopped.verdict, Some(Resolved::Unknown));
         assert_eq!(fake.asked, 1, "never asked again");
+    }
+
+    /// A flight that failed has its `failed` flag set, so no start is written from it; so does the reserve's own
+    /// word, in a statement Core took, that the start failed or was refused, and no other maker's or other status.
+    // verifies: REQ-ORD-40, INV-2
+    #[test]
+    fn a_failed_flight_is_marked_failed_and_so_is_the_reserves_word_that_it_failed() {
+        for (answer, expected) in [
+            (
+                Err(ReserveStartError::Refused {
+                    class: RefusalClass::NotHeld,
+                    answer: b"no".to_vec(),
+                }),
+                true,
+            ),
+            (
+                Err(ReserveStartError::NothingPassedOut(
+                    PlatformRefusal::Unavailable,
+                )),
+                true,
+            ),
+            (Ok(started()), false),
+            (Err(ReserveStartError::NoAnswer), false),
+        ] {
+            let mut fake = Fake {
+                asked: 0,
+                shows: true,
+                answer: Some(answer.clone()),
+            };
+            let mut flight = flight();
+            let unavailable = std::cell::Cell::new(false);
+            let mut recorded = |_: &Id, _: &[u8]| true;
+            ask_once(&mut flight, &mut fake, &mut recorded, &unavailable).expect("asked");
+            assert_eq!(flight.failed, expected, "{answer:?}");
+        }
+        let said = |maker: &str, status: &str| {
+            says_failed(
+                &serde_json::json!({ "maker": maker, "statement": { "outcome": { "status": status } } }),
+                "reserve-a",
+            )
+        };
+        assert!(said("reserve-a", "failed"));
+        assert!(said("reserve-a", "refused"));
+        assert!(!said("reserve-a", "succeeded"));
+        assert!(!said("reserve-a", "unknown"));
+        assert!(
+            !said("another", "failed"),
+            "another maker's word is not the reserve's"
+        );
     }
 
     /// A question handed over whose answer was lost, or never came, is unknown for good: the reserve may hold the
