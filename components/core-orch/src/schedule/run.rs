@@ -594,6 +594,8 @@ impl Jobs<'_> {
             })
             .filter_map(|s| Id::new(s.segment_id.as_str()))
             .filter(|s| self.ports().reversals().completed(order, s).is_none())
+            // A part closed by its resolution owes nothing more to Core: nothing is owed, asked or confirmed.
+            .filter(|_| self.ports().reversals().closed_by(order, part).is_none())
             .collect();
         let mut done = Vec::new();
         for segment in owed {

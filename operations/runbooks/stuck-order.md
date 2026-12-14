@@ -24,6 +24,12 @@ Both steps must be stated in the operator's role, by actors that are the operato
   of its tuple's latest settlements (or twice its advertised time until the tuple has enough of them) the part is
   declared stuck and the operator is warned (`REQ-ORD-29`).
 - **A dispute over a reversal.** A part in a dispute over who carries a reversal is stuck as any is.
+- **A reversal owed when the part is resolved.** When a resolution moves all of a stuck part's value (a hand-on that
+  delivered it, for example), Core records the part's `stuck_resolved` and, from that entry alone, closes the part's owed
+  reversals as "closed by resolution, unpaid". Core then owes, asks and confirms no reversal for the part, and refuses a
+  late confirmation, naming the order, the part and that entry. A resolution that moved only part of the value writes no
+  `stuck_resolved` and closes nothing. The reversal is closed in Core, not paid: the provider's debt still shows in the
+  catalogue's list. Changing this rule is a `core-internal` contract change, under review.
 - A stuck part is never handed over again and never recalculated: it waits for the operator.
 
 **The by-value-and-age view (`REQ-OPS-2`) is not built yet.** `operations/slos.md` lists it under "Still to come",
