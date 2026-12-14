@@ -157,6 +157,16 @@ impl Chain {
         Ok((block, transfers))
     }
 
+    /// How many blocks the window holds, over all its runs.
+    pub fn held(&self) -> usize {
+        self.segments.iter().map(|s| s.blocks.len()).sum()
+    }
+
+    /// Whether the window is full and reaches the head the last refresh started from: nothing is left to fill.
+    pub fn is_settled(&self) -> bool {
+        self.is_full() && self.is_current()
+    }
+
     /// Whether the window reaches the finalised head the last refresh started from: a window that stops below it, as
     /// when the client could not give the head's block, is old, and says nothing of what moved since.
     pub fn is_current(&self) -> bool {
@@ -326,7 +336,11 @@ impl Chain {
             .collect()
     }
 
-    /// The answer to a movement question, after refreshing the window. Unreadable, with a label, where the question is
+    /// The answer to a movement question, after refreshing the window. A **reported** transaction answers at once from
+    /// a partial window, needing only its block held; a **no-report** search answers "none" or a single match only from
+    /// a full window that reaches the head (`window_filling`/`window_behind` before), because a block not yet read
+    /// could hold a second match, and an answer later made ambiguous would be a wrong answer already given. Several
+    /// matches are `ambiguous` at once. Unreadable, with a label, where the question is
     /// not in a canonical spelling or what it asks lies outside the window (a spelling is checked before any block is
     /// read). `Err` is the line for the log where nothing could be read: the caller answers `blocks_unreadable`.
     pub fn answer(&mut self, node: &mut impl Node, asked: &Asked) -> Result<Answered, String> {
