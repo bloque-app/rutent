@@ -118,7 +118,7 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `simulated_faults.rs` | 45 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `stuck.rs` | 40 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `stuck.rs` | 12 | internal | the 12 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
-| `stuck_hand_on.rs` | 33 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `stuck_hand_on.rs` | 40 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `stuck_hand_on.rs` | 1 | internal | the one named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `stuck_mover.rs` | 23 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`); `decide_stuck` and `move_stuck` need a stuck part first |
 | `stuck_mover.rs` | 4 | internal | the 4 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
