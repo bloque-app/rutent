@@ -13,13 +13,14 @@
 //!   catalogue's list keeps it; silence, lost standing and expiry never discharge it, and only a completed reversal
 //!   does ([`Reversals::confirm_reversal`]).
 //! - **Closed by a resolution** ([`Reversals::closed_by`]). A stuck resolution that moved all of a part's value (an
-//!   operator's hand-on delivering it, for example) writes the part's `stuck_resolved`, and only then. That entry in the
+//!   operator's hand-on delivering it, for example, to the order's destination or back to its origin) writes the part's
+//!   `stuck_resolved`, and only then. That entry in the
 //!   log is the closure, read nowhere else: no live state, no provider's word, no amount recomputed, the same way
 //!   live ([`Reversals::follow`]) and after a restart ([`Reversals::reopened`]). A part with no `stuck_resolved`, as after
-//!   a partial move, keeps its owed reversals. Once closed, Core owes, asks and confirms nothing for the part and writes
+//!   a partial move, keeps its owed reversals. Once closed, Core owes, asks (a provider's status included) and confirms nothing for the part and writes
 //!   no `reversal_completed`: a late ask or confirmation is refused, naming the order, the part and that entry
 //!   ([`ReversalError::ClosedByResolution`]), and a late statement is kept as its maker's and says it completes nothing
-//!   because the part was closed by its resolution ([`NotCounted::ClosedByResolution`]). The reversal stays unpaid: the
+//!   because the part was closed by its resolution ([`NotCounted::ClosedByResolution`]); the desk's read of a tick shows it, naming the entry ([`crate::schedule::ReversalRan::closure`]). The reversal stays unpaid: the
 //!   catalogue's list still shows it owed. Changing this rule is a `core-internal` contract change, under review.
 //! - **Complete only on another party's statement** ([`Reversals::confirm_reversal`], `REQ-ORD-3`, ADR-0008). Core asks the
 //!   origin reserve, the provider of the part's withdrawal, whether the credit arrived: a `reversal_confirmation`
@@ -1188,6 +1189,7 @@ impl Reversals {
         moving: &mut Moving<'_>,
         at: At<'_>,
     ) -> Result<StatusAsked, ReversalError> {
+        self.refuse_closed(at)?;
         let at_key = key(at.order, at.segment);
         let statement = parts
             .segments
@@ -1410,6 +1412,7 @@ impl Reversals {
         at: At<'_>,
         again: bool,
     ) -> Result<Option<StatusAsked>, ReversalError> {
+        self.refuse_closed(at)?;
         let at_key = key(at.order, at.segment);
         if parts.segments.unknown_move(at.order, at.segment).is_none()
             || (!again
@@ -1722,9 +1725,27 @@ impl Reversals {
         bytes: &[u8],
         presented_by: &Actor,
     ) -> Result<Reported, ReversalError> {
-        let target = self.target(parts, at)?;
+        // A part closed by its resolution has no owed reversal for `target` to read, as after a restart: its provider
+        // is the segment's, and the statement is kept and refused without judging it.
+        let closed = self.closed_by(at.order, at.part).cloned();
+        let (provider, target) = match &closed {
+            Some(_) => {
+                let followed = parts
+                    .segments
+                    .order(at.order)
+                    .ok_or(ReversalError::Unknown)?;
+                let (_, segment) = find(followed, at)?;
+                let provider =
+                    Id::new(segment.provider.as_str()).ok_or(ReversalError::Id("a provider"))?;
+                (provider, None)
+            }
+            None => {
+                let target = self.target(parts, at)?;
+                (target.provider.clone(), Some(target))
+            }
+        };
         let maker = journal::maker_named(bytes).ok_or(ReversalError::Unrecordable)?;
-        let reversal = self.reversal(at, &target.provider);
+        let reversal = self.reversal(at, &provider);
         if !reversal.reports.iter().any(|(kept, _)| kept == bytes) {
             let claimed = journal::provider_maker(parts.catalogue, parts.operator, &maker);
             let about = About {
@@ -1749,12 +1770,13 @@ impl Reversals {
             .find(|(kept, _)| kept == bytes)
             .ok_or(ReversalError::Unknown)?;
         let statement = step.append(parts.log)?;
-        if let Some(entry) = self.closed_by(at.order, at.part) {
-            let why = NotCounted::ClosedByResolution {
-                entry: entry.clone(),
-            };
-            return Ok(Reported { statement, why });
-        }
+        let Some(target) = target else {
+            let entry = closed.ok_or(ReversalError::Unknown)?;
+            return Ok(Reported {
+                statement,
+                why: NotCounted::ClosedByResolution { entry },
+            });
+        };
         let why = match judge::judge(
             parts.catalogue,
             &self.release_keys,
