@@ -17,9 +17,27 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use rutent_core_orch::closing::readers::ReaderSignal;
+use rutent_core_orch::closing::readers::{HeadSignal, ReaderSignal};
 
 use crate::stores::Behind;
+
+/// Why a reader is not readable, or `None` where it is: it started, its last question was readable, and its verified
+/// finalised head advanced within the last 5 minutes (`READER-HEAD-METRIC`). A reader asked nothing is not readable.
+pub fn reader_unreadable_reason(reader: &ReaderSignal) -> Option<&'static str> {
+    if !reader.started {
+        Some("not_started")
+    } else if reader.streak > 0 {
+        Some("unreadable_streak")
+    } else if reader.head != HeadSignal::Fresh {
+        Some(reader.head.label())
+    } else {
+        None
+    }
+}
+
+fn reader_readable(reader: &ReaderSignal) -> bool {
+    reader_unreadable_reason(reader).is_none()
+}
 
 /// The file the metrics are written to, in the settings' directory.
 pub const FILE: &str = "rutent-core-host.prom";
@@ -283,15 +301,28 @@ impl Snapshot {
         if !self.reader_signals.is_empty() {
             let _ = writeln!(
                 out,
-                "# HELP rutent_reader_last_answer_readable 1 where the network's reader started and its last question was answered readable, 0 where it was unreadable or the reader never started."
+                "# HELP rutent_reader_last_answer_readable 1 where the network's reader started, its last question was answered readable and its verified finalised head advanced within the last 5 minutes; 0 otherwise (see rutent_reader_unreadable_reason)."
             );
             let _ = writeln!(out, "# TYPE rutent_reader_last_answer_readable gauge");
             for (network, reader) in &self.reader_signals {
                 let _ = writeln!(
                     out,
                     "rutent_reader_last_answer_readable{{network=\"{network}\"}} {}",
-                    u8::from(reader.started && reader.streak == 0)
+                    u8::from(reader_readable(reader))
                 );
+            }
+            let _ = writeln!(
+                out,
+                "# HELP rutent_reader_unreadable_reason Why a network's reader is not readable: 1 for the one reason, absent while it is readable."
+            );
+            let _ = writeln!(out, "# TYPE rutent_reader_unreadable_reason gauge");
+            for (network, reader) in &self.reader_signals {
+                if let Some(reason) = reader_unreadable_reason(reader) {
+                    let _ = writeln!(
+                        out,
+                        "rutent_reader_unreadable_reason{{network=\"{network}\",reason=\"{reason}\"}} 1"
+                    );
+                }
             }
             let _ = writeln!(
                 out,

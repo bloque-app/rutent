@@ -26,7 +26,7 @@ use rutent_reader_host::wire::{FromReader, ToReader, read_frame};
 use crate::events::Layout;
 use crate::link::{Link, Queue, spawn_dispatch};
 use crate::pins::{self, METADATA, PINS};
-use crate::read::{BUDGET, Chain, IDLE_READ_TIME, WINDOW};
+use crate::read::{BUDGET, Chain, HeadState, IDLE_READ_TIME, WINDOW};
 use crate::startup::{self, Expected, Node, Refusal};
 use crate::state::{self, Sealer};
 
@@ -55,6 +55,9 @@ pub struct Settings {
     /// How often the window of finalised blocks is brought up to date while no question is asked, so a long pause never
     /// leaves it further behind than one refresh reads.
     pub refresh_every: Duration,
+    /// Whether the reader answers the network's rules only while its verified finalised head is moving
+    /// ([`crate::read::HEAD_FRESH_FOR`]): refused `head_unverified` or `head_stale` otherwise. The binary turns it on.
+    pub head_gate: bool,
 }
 
 impl Settings {
@@ -65,6 +68,7 @@ impl Settings {
             state_dir: None,
             save_every: SAVE_EVERY,
             refresh_every: REFRESH_EVERY,
+            head_gate: false,
         }
     }
 }
@@ -180,10 +184,14 @@ fn answer_to(
     start: &Start,
     question: &ReaderQuestion,
     standing: &Result<GenesisHash, &'static str>,
+    head_refusal: Option<&'static str>,
     movement: impl FnOnce(&Asked) -> Answered,
 ) -> ReaderAnswer {
     let answer = match (standing, &question.asked) {
         (Err(why), _) => Answered::Unreadable { why: reason(why) },
+        (Ok(_), Asked::NetworkRules(_)) if head_refusal.is_some() => Answered::Unreadable {
+            why: reason(head_refusal.unwrap_or("head_unverified")),
+        },
         (Ok(genesis), Asked::NetworkRules(_)) => Answered::NetworkRules {
             rules: rules(genesis.clone()),
         },
@@ -334,6 +342,7 @@ fn serve_inner<N: Node>(
         },
     };
 
+    let mut last_head: Option<(Option<u64>, &'static str)> = None;
     let mut next_save = Instant::now() + settings.save_every;
     let mut next_refresh = Instant::now() + settings.refresh_every;
     loop {
@@ -342,7 +351,25 @@ fn serve_inner<N: Node>(
             .saturating_duration_since(Instant::now());
         match asked.recv_timeout(wait) {
             Ok(question) => {
-                let reply = answer_to(&start, &question, &standing, |asked| {
+                // The rules are the reader's word that it is reading the chain: said only while its finalised head
+                // moves (`READER-HEAD-METRIC`). Core asks it of a started reader on every tick.
+                let head_refusal = match (settings.head_gate, &question.asked) {
+                    (true, Asked::NetworkRules(_)) if standing.is_ok() => {
+                        match (chain.as_mut(), node.as_mut()) {
+                            (Some(chain), Some(node)) => {
+                                if let Err(why) = chain.refresh_within(node, IDLE_READ_TIME) {
+                                    link.log(format!(
+                                        "the finalised head could not be read: {why}"
+                                    ));
+                                }
+                                say_head(&link, chain, &mut last_head)
+                            }
+                            _ => Some("head_unverified"),
+                        }
+                    }
+                    _ => None,
+                };
+                let reply = answer_to(&start, &question, &standing, head_refusal, |asked| {
                     match (chain.as_mut(), node.as_mut()) {
                         (Some(chain), Some(node)) => {
                             let answered = chain.answer(node, asked);
@@ -370,6 +397,9 @@ fn serve_inner<N: Node>(
                         if let Err(why) = chain.refresh_within(node, IDLE_READ_TIME) {
                             link.log(format!("the finalised blocks could not be read: {why}"));
                         }
+                        if settings.head_gate {
+                            say_head(&link, chain, &mut last_head);
+                        }
                         for line in chain.take_log() {
                             link.log(line);
                         }
@@ -392,6 +422,35 @@ fn serve_inner<N: Node>(
         let _ = thread.join();
     }
     Ok(())
+}
+
+/// Says the verified finalised head's height and age on the reader's log (the host forwards it: the reader has no other
+/// way out, and no listener), whenever its state or height changed, and gives the refusal its state calls for.
+fn say_head(
+    link: &Arc<Link>,
+    chain: &Chain,
+    last: &mut Option<(Option<u64>, &'static str)>,
+) -> Option<&'static str> {
+    let now = Instant::now();
+    let state = chain.head_state(now);
+    let height = chain.verified_head().map(|(n, _)| n);
+    let label = match state {
+        HeadState::Fresh => "fresh",
+        HeadState::Stale => "stale",
+        HeadState::NeverAdvanced => "never_advanced",
+        HeadState::Unverified => "unverified",
+    };
+    if *last != Some((height, label)) {
+        let age = chain
+            .head_age(now)
+            .map_or_else(|| "none".to_owned(), |a| a.as_secs().to_string());
+        let height = height.map_or_else(|| "none".to_owned(), |h| h.to_string());
+        link.log(format!(
+            "finalised head: height {height}, age {age}s since it last advanced, {label}"
+        ));
+        *last = Some((chain.verified_head().map(|(n, _)| n), label));
+    }
+    state.refusal()
 }
 
 /// Saves the peers and runtime hint, sealed by the host, if the reader is checked and has a directory for them. A

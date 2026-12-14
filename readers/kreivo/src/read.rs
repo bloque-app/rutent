@@ -87,6 +87,40 @@ pub struct Chain {
     head: Option<String>,
     /// Lines for the log that the last answer left.
     log: Vec<String>,
+    /// The finalised head the light client has given, by number and hash: the first it gave, and the highest since.
+    /// Only a head that moved past the first counts as the chain advancing (`READER-HEAD-METRIC`).
+    first_head: Option<u64>,
+    verified: Option<(u64, String)>,
+    /// When the verified head last moved up.
+    advanced_at: Option<Instant>,
+}
+
+/// How long a verified finalised head may stand still before the reader says it is not reading the chain, in seconds.
+pub const HEAD_FRESH_FOR: Duration = Duration::from_secs(300);
+
+/// Whether the reader's verified finalised head is moving (`READER-HEAD-METRIC`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadState {
+    /// No finalised head has been read: the client has given none.
+    Unverified,
+    /// A head was read, and has never moved past the first one given: a client still at its checkpoint.
+    NeverAdvanced,
+    /// The head last moved more than [`HEAD_FRESH_FOR`] ago.
+    Stale,
+    /// The head moved within [`HEAD_FRESH_FOR`].
+    Fresh,
+}
+
+impl HeadState {
+    /// The label a refusal gives for a head that is not fresh; `None` for a fresh one.
+    pub fn refusal(self) -> Option<&'static str> {
+        match self {
+            HeadState::Fresh => None,
+            HeadState::Unverified => Some("head_unverified"),
+            HeadState::NeverAdvanced => Some("head_unverified"),
+            HeadState::Stale => Some("head_stale"),
+        }
+    }
 }
 
 fn unreadable(label: &str) -> Answered {
@@ -108,6 +142,45 @@ impl Chain {
             by_hash: HashMap::new(),
             head: None,
             log: Vec::new(),
+            first_head: None,
+            verified: None,
+            advanced_at: None,
+        }
+    }
+
+    /// Notes the finalised head the client gave: `number` at `hash`, seen at `at`. The first one given is where the
+    /// reader started, and moves nothing; a higher one is the chain advancing, and starts the head's age again.
+    pub fn note_head(&mut self, number: u64, hash: &str, at: Instant) {
+        match &self.verified {
+            None => {
+                self.first_head = Some(number);
+                self.verified = Some((number, hash.to_owned()));
+            }
+            Some((held, _)) if number > *held => {
+                self.verified = Some((number, hash.to_owned()));
+                self.advanced_at = Some(at);
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// The verified finalised head: its number and hash.
+    pub fn verified_head(&self) -> Option<(u64, &str)> {
+        self.verified.as_ref().map(|(n, h)| (*n, h.as_str()))
+    }
+
+    /// How long ago, at `now`, the verified head last moved up; `None` if it never has.
+    pub fn head_age(&self, now: Instant) -> Option<Duration> {
+        self.advanced_at.map(|at| now.saturating_duration_since(at))
+    }
+
+    /// Whether the verified head is moving, at `now`.
+    pub fn head_state(&self, now: Instant) -> HeadState {
+        match (&self.verified, self.head_age(now)) {
+            (None, _) => HeadState::Unverified,
+            (Some(_), None) => HeadState::NeverAdvanced,
+            (Some(_), Some(age)) if age > HEAD_FRESH_FOR => HeadState::Stale,
+            (Some(_), Some(_)) => HeadState::Fresh,
         }
     }
 
@@ -189,6 +262,7 @@ impl Chain {
     fn refresh_until(&mut self, node: &mut impl Node, until: Instant) -> Result<(), String> {
         let mut left = self.budget;
         let mut hash = node.finalized_head()?;
+        let hash0 = hash.clone();
         self.head = Some(hash.clone());
         let mut fresh: Vec<(u64, String, Vec<Transfer>)> = Vec::new();
         let mut expected: Option<u64> = None;
@@ -278,6 +352,9 @@ impl Chain {
             ));
         }
         self.prune();
+        if let Some(number) = self.by_hash.get(&hash0).copied() {
+            self.note_head(number, &hash0, Instant::now());
+        }
         Ok(())
     }
 

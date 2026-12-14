@@ -399,6 +399,8 @@ impl Ports for Due<'_> {
         let (tried, raised) = host
             .readers
             .recheck(now, &history, &mut host.catalogue, desk);
+        // A started reader is asked its rules each tick: it gives them only while its finalised head moves.
+        host.readers.probe_heads();
         if let Err(e) = raised {
             eprintln!(
                 "the core host could not record that a reader still does not pass: {e:?}; it will try again"
