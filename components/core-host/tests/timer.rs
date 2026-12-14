@@ -707,3 +707,76 @@ fn reversal_gradings_are_written_on_the_grading_line_and_finished_segments_are_n
         "only ord-3's reversal, still waiting"
     );
 }
+
+/// A failed segment's reversal Core closed because its part's stuck resolution moved all the value is written on its
+/// own greppable line, "closed by resolution, unpaid", naming the order, the segment and the `stuck_resolved` entry's
+/// place in the log (log name and index). It is written once, not each tick while the order stays open, it writes no
+/// grading line, and a reversal that is merely not owed writes no closure line.
+// verifies: REQ-ORD-3, REQ-OPS-1
+#[test]
+fn a_reversal_closed_by_its_resolution_is_written_once_with_the_entry_that_closed_it() {
+    use rutent_core_orch::reversal::ReversalError;
+    let id = |text: &str| rutent_contracts::router_api::Id::new(text).expect("an id");
+    let receipt: rutent_contracts::core_internal::Receipt =
+        serde_json::from_value(serde_json::json!({
+            "log": "log-1",
+            "index": 7,
+            "entry": { "algorithm": "sha-256", "value": "ab".repeat(32) },
+        }))
+        .expect("a receipt");
+    let ran = |segment: &str, owed| rutent_core_orch::schedule::ReversalRan {
+        segment: id(segment),
+        owed,
+        asked: None,
+        carried_on: None,
+        confirmed: None,
+    };
+    let closed = |segment: &str| {
+        ran(
+            segment,
+            Err(ReversalError::ClosedByResolution {
+                order: id("ord-3"),
+                part: id("p1"),
+                entry: receipt.clone(),
+            }),
+        )
+    };
+    let part = |reversed| rutent_core_orch::schedule::PartRan {
+        order: id("ord-3"),
+        part: id("p1"),
+        carried_on: Vec::new(),
+        ran: None,
+        recalculated: None,
+        no_route: None,
+        asked: Vec::new(),
+        reversed,
+    };
+    let round = |reversed| {
+        let mut round = Round::default();
+        round.runs.parts = vec![part(reversed)];
+        round
+    };
+    let mut timer = Timer::new(&rutent_core_host::settings::Tick {
+        period_ms: 1000,
+        late_after_periods: 10,
+        failures_in_a_row: 3,
+    });
+    let first = timer
+        .turn(|| {
+            round(vec![
+                closed("p1-s2"),
+                ran("p1-s3", Err(ReversalError::NotOwed)),
+            ])
+        })
+        .clone();
+    assert_eq!(
+        first.closures.iter().map(|c| c.line()).collect::<Vec<_>>(),
+        [
+            "rutent-core-host: reversal closed by resolution, unpaid order=ord-3 segment=p1-s2 entry=log-1/7"
+        ]
+    );
+    assert!(first.gradings.is_empty(), "{:?}", first.gradings);
+    assert!(first.errors.is_empty());
+    let again = timer.turn(|| round(vec![closed("p1-s2")])).clone();
+    assert!(again.closures.is_empty(), "{:?}", again.closures);
+}

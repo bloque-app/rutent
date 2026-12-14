@@ -45,6 +45,19 @@ from there.
 A part is resolved once all its value moved. Each decision is spent by the move that carried it out, whatever the move's
 outcome.
 
+**A reversal still owed when the part is resolved.** When a resolution moves all of a stuck part's value (a hand-on that
+delivered it, for example, to the order's destination or back to its origin), Core records the part's `stuck_resolved`
+and, from that entry alone, closes the part's owed reversals as "closed by resolution, unpaid". A resolution that moved
+only part of the value writes no `stuck_resolved` and closes nothing. After the closure Core owes, asks and confirms no
+reversal for the part, sends no status question to its provider, and refuses a late confirmation, naming the order, the
+part and that entry; a late statement is kept in the log and completes nothing. Core writes no `reversal_completed` for
+it. The reversal is closed in Core, not paid: the provider's debt still shows in the catalogue's list.
+
+What the operator reads: the core host's journal, once, on the schedule's next step on that reversal, one line, `rutent-core-host:
+reversal closed by resolution, unpaid order=<id> segment=<id> entry=<log>/<index>`, where `entry` is the place of the
+part's `stuck_resolved` in the log (read it with `read_trail`). Nothing else shows the closure: the customer's notices and
+the trail carry no separate record of it. Changing this rule is a `core-internal` contract change, under review.
+
 ## What refuses, and what it means
 
 The refusals are the control working; do not look for a way round one.
@@ -130,6 +143,7 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
 | A stuck segment's reported outcome is confirmed by another actor, failed or done, once, on the exact report, never by the mover or the provider, and only under the grant | `conformance/scenarios/tests/simulated_faults.rs`: `confirmation_by_the_mover_or_the_segments_provider_is_refused`, `confirmation_without_the_confirm_outcome_grant_is_refused`, `confirmation_of_another_version_or_evidence_than_the_reports_is_refused`, `a_done_report_settles_only_on_the_providers_answer_graded_through_cmp_evidence`, `a_report_is_settled_once_and_a_second_confirmation_settles_nothing`, `a_failed_report_is_confirmed_exactly_as_before`; the call itself in `components/core-host/tests/stuck_calls.rs` |
 | An unknown move across two parties (a reserve, an exchange, a second reserve, three publishers): the mover's report rests on the reserve's statement, another actor's confirmation on the exchange's settles the move, a decline holds the part and the declined report is not admitted again | `conformance/scenarios/tests/assembly_stuck_parties.rs`: `report_then_confirm_on_another_partys_statement_settles_the_move_through_core`, `report_then_decline_on_another_partys_statement_holds_the_part_through_core` |
 | The two commands are Core's entry points: an order Core did not start has no stuck part, the decider never moves its own decision, a permitted move is carried out once | `conformance/scenarios/tests/assembly_stuck.rs`: `stuck_command_is_a_core_entry_point` |
+| A reversal owed when the part is resolved is closed by its `stuck_resolved`, and only by it: no ask, status question or confirmation after it, a late statement kept and refused, the same closure after a restart, no `reversal_completed`, and a part with no `stuck_resolved` keeps its owed reversal; what the real resolve step writes is what the reversals read; the host's journal line names the entry | `components/core-orch/tests/reversal.rs`: `an_owed_reversal_is_closed_by_a_resolution_that_moved_all_the_value`, `no_provider_status_question_goes_out_after_the_closure`; `components/core-orch/src/stuck/mod.rs`: `what_resolve_writes_is_what_the_reversals_read_as_the_closure`; `components/core-host/tests/timer.rs`: `a_reversal_closed_by_its_resolution_is_written_once_with_the_entry_that_closed_it` |
 
 The drills run against the assembled Core, not the deployment: the standalone deployment runs no stuck order until
 `T-030-02`'s order paths. The PLAN's drill name for the two actors whose chains meet nowhere below the operator is
