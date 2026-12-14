@@ -146,7 +146,7 @@
         "asked": "An actor of another party and another login than the mover, and not the segment's own provider; decided under the confirmer's own login."
       },
       "entry_point": "schedule::confirm_reported_outcome",
-      "response": "one of {\"not_permitted\": text}, {\"awaits_confirmation\": {\"report\": version}}, {\"declined\": {\"report\": version}}, {\"carried_out\": {\"effect\": receipt, \"resolved\": text, \"result\": receipt or null}}",
+      "response": "one of {\"not_done\": text}, {\"not_permitted\": text}, {\"awaits_confirmation\": {\"report\": version}}, {\"declined\": {\"report\": version}}, {\"carried_out\": {\"effect\": receipt, \"resolved\": text, \"result\": receipt or null}}",
       "notes": "Settles a stuck segment's reported outcome (the report the schedule's StuckReports job made to the mover). Failed takes the failed path; done only through the grading of the provider's kept settled answer (CMP-EVIDENCE): one that does not grade settles nothing and the report stands. A report is confirmed once; a stale or changed one is refused. The statement is taken as evidence before policy is asked."
     },
     {

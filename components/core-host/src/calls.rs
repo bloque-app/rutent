@@ -339,7 +339,6 @@ struct RawChangeNetwork {
     _network: rutent_contracts::core_internal::PublicNetwork,
 }
 
-/// The call's own fields, the role taken out.
 /// The log line of a confirmation of a stuck segment's reported outcome: who confirmed (the login the certificate
 /// named), which report (its version), of which segment of which order, and what it came to (`AC-6`).
 fn confirmation_line(
@@ -356,6 +355,7 @@ fn confirmation_line(
     )
 }
 
+/// The call's own fields, the role taken out.
 fn fields<T: DeserializeOwned>(body: Value) -> Result<T, Answered> {
     serde_json::from_value(body).map_err(|_| malformed("the body is not the call's"))
 }
@@ -1087,7 +1087,7 @@ mod tests {
     use super::*;
 
     /// The log line of a confirmation names the login that confirmed and the report's version, with the segment, the
-    /// order and what it came to (`AC-6`).
+    /// order and what it came to (`AC-6`, requirement 7).
     // verifies: REQ-AUZ-4
     #[test]
     fn the_confirmation_line_names_the_confirmer_and_the_report_version() {

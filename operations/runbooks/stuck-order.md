@@ -108,8 +108,9 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
   where policy refuses, `not_done` with the reason otherwise.
 - **Failed** takes the path it always took: the segment ends failed, its value still held, and the part can be decided.
   **Done** settles the segment only on the provider's kept settled answer, graded through `CMP-EVIDENCE`: an answer
-  that does not grade yet settles nothing (`Ungraded`), nothing is recorded and the report stands, to be confirmed
-  again once it grades.
+  that does not grade yet settles nothing (`Ungraded`): no confirmation, result or settlement is recorded (the statements
+  the grading read stay in the log, as any grading keeps them) and the report stands, to be confirmed again once it
+  grades.
 - **Refused**: the same actor as the mover (`SameParty`, `SameLogin`) or the segment's provider
   (`ConfirmerIsProvider`); no grant (`not_permitted`); a version or evidence other than the report's now standing
   (`NotTheReport`); a segment whose outcome is not unknown, which a settled one is (`NotUnknown`); an order Core did not
