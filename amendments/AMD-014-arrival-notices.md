@@ -16,7 +16,7 @@
 
 ## After
 
-> | `REQ-ORD-23` | An arrival that differs from the amount an open order states MUST NOT settle its first segment by itself. The reserve's report of it MUST be recorded, and the operator or an authorised reserve MAY file it anew. Once no order is open, it is `REQ-ORD-14`. A reserve's report of an arrival MUST be its signed statement under one reference per credit, the same in every report of that credit. Two reports under one reference with different figures MUST be refused, and one credit MUST fund at most one order at a time. | … |
+> | `REQ-ORD-23` | An arrival that differs from the amount an open order states MUST NOT settle its first segment by itself. The reserve's report of it MUST be recorded, and the operator or an authorised reserve MAY file it anew. Once no order is open, it is `REQ-ORD-14`. A reserve MUST report each credit under one reference of its own that stays the same in every report of that credit, and each report MUST be attributable to the reserve (`REQ-AUD-2`). Two reports under one reference with different figures MUST be refused, and one credit MUST fund at most one order at a time. | … |
 
 > | `REQ-ORD-13` | Every order MUST be initiated by a user. A reserve that has declared it (`REQ-CAT-6`) MAY start a route on an automatic deposit, authorising the withdrawal with no user present, and it or the operator fills out the details. Where the reserve sets the deposit's destination from its customer's parameters, its report MUST name that destination and who set it for whom; the destination is still resolved under `REQ-ORD-24` and held within the deposit's authorisation (`REQ-AUZ-3`). An order the operator hands on under `REQ-ORD-43` MUST keep the original customer as requester, and record the operator as acting under `REQ-AUZ-4`. | … |
 
@@ -29,4 +29,5 @@ Verification columns unchanged.
 are one credit where their figures agree and refused where they don't (`check_one_credit`); and the log admits one
 order per deposit. An arrival notice may name where its automatic deposit goes, with who set it for whom, and Core
 still resolves it and keeps it inside the authorisation. All of it records existing behaviour within the current text,
-so it is applied.
+so it is applied. The shape of the report (a signed `arrival-notice` whose transaction is the reference) is the
+contract's; `SPEC.md` states only what it must achieve.

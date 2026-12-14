@@ -38,6 +38,5 @@ the operator bears it and recovers it from the judgement's maker (`REQ-ORD-28`).
 the operator. Where a false judgement leaves an order stuck, the two disagreed. The owner ruled that the stuck-order
 rule wins: the operator bears the loss, then recovers it under contract.
 
-**This is the rule** (finding F4 of the phase-compliance review of 14 Dec 2026). ADR-0012:60-61 still says the loss
-falls "on the relying provider, not the operator"; that ADR text is stale, and package A2 brings it in line with
-`SPEC.md`. Verifiers and judgements are deferred to v1 (`DEC-16`), so no code yet charges a verifier's false judgement.
+**This is the rule.** ADR-0012:60-61 still says the loss falls "on the relying provider, not the operator"; that ADR
+text is stale, and is being brought in line with `SPEC.md` in a separate change to the ADRs. Verifiers and judgements are deferred to v1 (`DEC-16`), so no code yet charges a verifier's false judgement.

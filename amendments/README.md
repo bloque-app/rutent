@@ -1,12 +1,12 @@
 # Amendments to `SPEC.md`
 
-A ruling reaches `SPEC.md` only through an amendment (Narthex ADOPTING.md §3; `amendments/` in Narthex
-`REQ-DAT-1`). Each amendment is a file here, written before the edit it asks for, so it can be reviewed and ruled
+A ruling reaches `SPEC.md` only through an amendment: the method this project follows (Narthex, the specification
+method named in `PLAN.md`) never edits the specification directly, but writes each change down first. Each amendment is a file here, written before the edit it asks for, so it can be reviewed and ruled
 before it is applied. `SPEC.md`'s front matter lists every amendment and its status.
 
 Until v0.5.0-draft, `SPEC.md` was edited in place (v0.4.2, 23 Nov 2026) with no amendment file. `AMD-001` to
-`AMD-009` record those edits after the fact, so the trail is complete (finding D1 of the phase-compliance review of
-14 Dec 2026).
+`AMD-009` record those edits after the fact, so the trail is complete (a gap the project's review of 14 Dec 2026 found:
+the specification had changed with no amendment to show for it).
 
 ## Format
 
@@ -27,6 +27,12 @@ What may be applied without a ruling: text that only records what the code and c
 contradicts nothing in `SPEC.md`. What waits for a ruling (`for Wednesday`): a design choice, anything that weakens a
 MUST, and anything that changes who bears a loss. `WEDNESDAY.md` lists those, one paragraph each, with a
 recommendation.
+
+## Codes used here
+
+Task codes (`T-020-18`), features (`F-020`), plan decisions (`DEC-10`) and milestones (`M4`) are defined in
+`PLAN.md`. Names in backticks such as `m4-backup-window` are items of the owner's decision form, each quoted in
+`PLAN.md` §1 where the plan uses it. `#634` is a pull request in this repository.
 
 ## Index
 
@@ -51,17 +57,17 @@ Status as of `SPEC.md` v0.5.0-draft. Code citations are at `origin/m4` `236b0003
 | [`AMD-015`](AMD-015-batched-payouts.md) | A reserve that pays deposits out in batches can't end a route | `REQ-ORD-33` | applied |
 | [`AMD-016`](AMD-016-outbound-answer-record.md) | An outbound call's record names what the destination answered | `REQ-MDL-8`, `REQ-MDL-11` | applied |
 | [`AMD-017`](AMD-017-held-after-restore.md) | Orders a restored state lacks are held for the operator | `REQ-OPS-3` | applied |
-| [`AMD-018`](AMD-018-shared-credential-proxy.md) | The shared credential proxy in v0 | accepted-limits table, `THR-79`, `REQ-MDL-6`, `REQ-MDL-9` | for Wednesday |
-| [`AMD-019`](AMD-019-reserve-owned-holding.md) | Holding accounts a reserve owns at a public node | `REQ-CAT-23`, `REQ-AUD-15`, `REQ-ORD-40`, `AC-39` | for Wednesday |
-| [`AMD-020`](AMD-020-reversal-closed-by-resolution.md) | A stuck resolution closes the part's owed reversals, unpaid | `REQ-CAT-7`, `REQ-ORD-3` | for Wednesday |
+| [`AMD-018`](AMD-018-shared-credential-proxy.md) | The shared credential proxy in v0 | accepted-limits table, `THR-79` (`REQ-MDL-6`, `REQ-MDL-9` unchanged, binding before any outside provider) | for Wednesday |
+| [`AMD-019`](AMD-019-reserve-owned-holding.md) | Holding accounts a reserve owns at a public node | `REQ-CAT-23`, `REQ-AUD-15`, `REQ-ORD-40`, `INV-1`, `AC-39` | for Wednesday |
+| [`AMD-020`](AMD-020-reversal-closed-by-resolution.md) | A stuck resolution closes the part's owed reversals, unpaid | `REQ-CAT-7` | for Wednesday |
 | [`AMD-021`](AMD-021-revoked-login-refusals.md) | A revoked login's repeated refusals are counted, not recorded | `REQ-AUD-1` | for Wednesday |
 | [`AMD-022`](AMD-022-arrival-stated-twice.md) | A reserve that states one credit twice bears the loss | `REQ-ORD-23` | for Wednesday |
-| [`AMD-023`](AMD-023-checker-is-operator-staff.md) | The appointed checker is the operator's own staff in v0 | `REQ-AUD-9`, `REQ-AUD-10`, `INV-6`, `GUA-3` | for Wednesday |
+| [`AMD-023`](AMD-023-checker-is-operator-staff.md) | The appointed checker is the operator's own staff in v0 | accepted-limits table (`REQ-AUD-9`, `REQ-AUD-10`, `INV-6`, `GUA-3` unchanged) | for Wednesday |
 
 ## Behaviours checked that need no amendment
 
 Each M4 behaviour below was read in the contracts' changelogs and the code at `236b0003`, and an existing
-requirement already says what it does. No text changes; the mechanism belongs to the SAD and the ADRs (package A2).
+requirement already says what it does. No text changes; the mechanism belongs to the architecture document (`ARCHITECTURE.md`) and the ADRs.
 
 | Behaviour | Where it is | Requirement that covers it |
 |---|---|---|
@@ -71,7 +77,7 @@ requirement already says what it does. No text changes; the mechanism belongs to
 | A status question answered by the version in force when the transaction's own is stale or revoked, refused when it is declared exploited | PR #626 (`a59e4ab5`) | `REQ-MDL-19`, `REQ-MDL-20` |
 | A sessionless tuple with no price in force is asked at the quote, and a lapsed price is no price | PR #652 (`413ee565`) | `REQ-QTE-4` |
 | A statement under an older protocol version is taken only until its cutover date | `contracts/provider-role/CHANGELOG.md:111-119` | `REQ-PRT-1`, `REQ-PRT-4`, `THR-64` |
-| A refusal of a revoked login is recorded (the first one per list) | `components/core-host/src/calls.rs:486-507` | `REQ-AUD-1`, except the later refusals: `AMD-021` |
+| A refusal of a revoked login is recorded (the first one per list) | `components/core-host/src/calls.rs:486-510` | `REQ-AUD-1`, except the later refusals: `AMD-021` |
 | The log stamps a stated entry's received time from its own clock | `contracts/core-internal/CHANGELOG.md:204-205` | `REQ-AUD-1` ("the source of 'when' MUST be stated"), `THR-3` |
 | A private node's record asked of its publisher's provider, under a transaction of its own, about named transactions only | `contracts/provider-role/CHANGELOG.md:71-93` | `REQ-ORD-41` |
 | A reserve declares whether it answers hold requests, and is asked for a hold only then | `contracts/provider-role/CHANGELOG.md:100-109` | `REQ-QTE-15` |
