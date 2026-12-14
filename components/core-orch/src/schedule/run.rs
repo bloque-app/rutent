@@ -94,6 +94,17 @@ pub struct ReversalRan {
 }
 
 impl ReversalRan {
+    /// The `stuck_resolved` entry that closed this reversal's part, where Core took no step on it for that: the desk's
+    /// read of it, as "closed by resolution <entry>, unpaid" ([`ReversalRan::closure`]).
+    pub fn closed_by_resolution(&self) -> Option<&Receipt> {
+        None
+    }
+
+    /// The desk's words for a reversal closed by its resolution, naming the entry; none where it isn't closed.
+    pub fn closure(&self) -> Option<String> {
+        None
+    }
+
     /// Whether the reversal completed on this step: the failed provider's answer counted, or the confirmation did.
     pub fn completed(&self) -> bool {
         matches!(&self.asked, Some(Ok(asked)) if asked.completed.is_some())
@@ -1267,4 +1278,46 @@ fn mover_of(history: &[(Receipt, Entry)], decision: &Receipt) -> Option<Actor> {
         }) if receipt == decision => Some(request.caller.clone()),
         _ => None,
     })
+}
+
+#[cfg(test)]
+mod closure_view {
+    use super::*;
+
+    fn receipt() -> Receipt {
+        serde_json::from_value(serde_json::json!({
+            "log": "log-1", "index": 20,
+            "entry": { "algorithm": "sha-256", "value": "97fd04849b6430d87c903cfa41845a272e796c4ac0582e12a965a235ac6bb578" },
+        }))
+        .unwrap()
+    }
+
+    fn ran(owed: Result<Owing, ReversalError>) -> ReversalRan {
+        ReversalRan {
+            segment: Id::new("p1-s2").unwrap(),
+            owed,
+            asked: None,
+            carried_on: None,
+            confirmed: None,
+        }
+    }
+
+    /// The desk's read of a tick shows a reversal whose part was closed by its resolution, and names the entry that
+    /// closed it; one that wasn't closed shows nothing of the kind.
+    // verifies: REQ-ORD-3
+    #[test]
+    fn the_desk_read_names_the_entry_that_closed_a_reversal() {
+        let closed = ran(Err(ReversalError::ClosedByResolution {
+            order: Id::new("ord-1").unwrap(),
+            part: Id::new("p1").unwrap(),
+            entry: receipt(),
+        }));
+        assert_eq!(closed.closed_by_resolution(), Some(&receipt()));
+        assert_eq!(
+            closed.closure().as_deref(),
+            Some("closed by resolution, unpaid: entry 20 of log-1")
+        );
+        let open = ran(Err(ReversalError::NotOwed));
+        assert_eq!((open.closed_by_resolution(), open.closure()), (None, None));
+    }
 }
