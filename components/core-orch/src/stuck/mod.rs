@@ -3226,4 +3226,114 @@ mod tests {
         assert_eq!(exposures.stuck().len(), 1, "the order's stuck mark stays");
         assert!(stuck.stuck_values(&exposures, &At(10)).is_empty());
     }
+
+    /// What the real `resolve` step writes, once all of a part's value moved, is what the reversals read as the
+    /// closure: the part's `stuck_resolved` in the log, which `Reversals::follow` finds under the same order and part,
+    /// and which closes no other part.
+    // verifies: REQ-ORD-3, REQ-AUZ-4
+    #[test]
+    fn what_resolve_writes_is_what_the_reversals_read_as_the_closure() {
+        use rutent_contracts::core_internal::calls::{AppendFailure, GeneralEntry, Log};
+        use rutent_contracts::core_internal::{Action, Decided, Entry, Receipt, Resolution};
+        use rutent_contracts::state_machine::RecordedInput;
+
+        struct Kept(Vec<(Receipt, Entry)>);
+        impl Log for Kept {
+            fn append(&mut self, entry: &GeneralEntry) -> Result<Receipt, AppendFailure> {
+                let entry = entry.entry().clone();
+                let value = rutent_prov::module::wire::sha256(
+                    &rutent_contracts::provider_role::to_canonical(&entry).expect("canonical"),
+                );
+                let receipt: Receipt = serde_json::from_value(serde_json::json!({
+                    "log": "log-1", "index": self.0.len(),
+                    "entry": { "algorithm": "sha-256", "value": value },
+                }))
+                .expect("a receipt");
+                self.0.push((receipt.clone(), entry));
+                Ok(receipt)
+            }
+        }
+        struct Ids(u32);
+        impl Fresh for Ids {
+            fn id(&mut self) -> Id {
+                self.0 += 1;
+                id(&format!("fresh-{}", self.0))
+            }
+        }
+
+        let chosen: RecordedInput = serde_json::from_str(include_str!(
+            "../../../../contracts/state-machine/fixtures/valid/recorded-input-route-chosen-three-parts.json"
+        ))
+        .expect("a route of three parts");
+        let mut declared_stuck: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../contracts/state-machine/fixtures/valid/recorded-input-stuck-declared-over-time.json"
+        ))
+        .expect("a stuck declaration");
+        declared_stuck["subject"]["part"] = "p1".into();
+        let declared_stuck: RecordedInput = serde_json::from_value(declared_stuck).unwrap();
+        let (order, part) = (id("ord-1"), id("p1"));
+        let clock = At(1_764_000_000);
+        let mut segments = Segments::new();
+        assert!(segments.follow_recorded(&clock, &[chosen, declared_stuck]));
+        let destination: rutent_contracts::core_internal::Destination =
+            serde_json::from_value(serde_json::json!({
+                "reserve": "reserve-wallet", "node": { "network": "polygon" }, "account": "0xabc",
+            }))
+            .expect("a destination");
+        let mut stuck = Stuck::new();
+        stuck.ends.insert(
+            key(&order, &part),
+            Ends {
+                destination: destination.clone(),
+                origin: None,
+            },
+        );
+        let action = Action::ResolveStuck {
+            order: order.clone(),
+            carries_out: Decided {
+                request: id("req-1"),
+                decision: id("dec-1"),
+            },
+            resolution: Resolution::Deliver {
+                by: id("reserve-wallet"),
+                to: destination,
+                asset: cop(),
+                amount: serde_json::from_value(serde_json::json!("100")).expect("an amount"),
+            },
+            transaction: id("tx-resolve"),
+        };
+        let (mut log, mut fresh) = (Kept(Vec::new()), Ids(0));
+        let (issued, mut exposures) = (Issued::default(), Exposures::new());
+        let core = Actor {
+            party: id("operator"),
+            acts: id("rutent-core"),
+            role: rutent_contracts::core_internal::Role::Core,
+            kind: rutent_contracts::core_internal::ActorKind::Component,
+        };
+        let mut parts = Parts {
+            clock: &clock,
+            log: &mut log,
+            fresh: &mut fresh,
+            issued: &issued,
+            segments: &mut segments,
+            exposures: &mut exposures,
+        };
+        stuck
+            .resolve(&mut parts, &core, (&order, &part), &action, None)
+            .expect("the resolution is recorded");
+        let written = log.0.clone();
+        let resolved: Vec<_> = written
+            .iter()
+            .filter(|(_, e)| {
+                matches!(e, Entry::Verified(v) if matches!(&v.what,
+                    What::Input { input } if matches!(input.observed, Observed::StuckResolved { .. })))
+            })
+            .collect();
+        assert_eq!(resolved.len(), 1, "one stuck_resolved: {written:?}");
+
+        let mut reversals = crate::reversal::Reversals::new();
+        reversals.follow(&order, &written);
+        assert_eq!(reversals.closed_by(&order, &part), Some(&resolved[0].0));
+        assert_eq!(reversals.closed_by(&order, &id("p2")), None);
+    }
 }
