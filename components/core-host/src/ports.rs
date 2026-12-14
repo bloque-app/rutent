@@ -933,3 +933,88 @@ fn note_of(each: &rutent_core_orch::closing::readers::Rechecked) -> String {
         )
     }
 }
+
+#[cfg(test)]
+mod owners {
+    use super::*;
+
+    fn destination(account: &str) -> Destination {
+        serde_json::from_value(serde_json::json!({
+            "reserve": "reserve-wallet", "node": { "network": "polygon" }, "account": account,
+        }))
+        .expect("a destination")
+    }
+
+    fn register(accounts: &[(&str, &str)]) -> (Owners, Rc<RefCell<crate::policy::Registers>>) {
+        let registers = Rc::new(RefCell::new(crate::policy::Registers {
+            accounts: accounts
+                .iter()
+                .map(|(a, o)| ((*a).to_owned(), (*o).to_owned()))
+                .collect(),
+            ..crate::policy::Registers::default()
+        }));
+        (Owners(Rc::clone(&registers)), registers)
+    }
+
+    fn owner(text: &str) -> Resolution {
+        Resolution::Owner(Id::new(text).expect("an id"))
+    }
+
+    /// A destination the register holds no account for yet is not a no: the host answers `NotYet`, so intake makes the
+    /// order wait instead of refusing it (`REQ-ORD-24`: "not yet" differs from "no"; the unresolved case).
+    // verifies: REQ-ORD-24
+    #[test]
+    fn a_destination_the_register_does_not_hold_yet_is_not_yet() {
+        let (mut owners, _) = register(&[("acct-1", "party-a")]);
+        assert_eq!(
+            owners.resolve(&destination("acct-unregistered")),
+            Resolution::NotYet
+        );
+    }
+
+    /// An account the register holds resolves to its owner.
+    // verifies: REQ-ORD-24
+    #[test]
+    fn a_registered_destination_resolves_to_its_owner() {
+        let (mut owners, _) = register(&[("acct-1", "party-a")]);
+        assert_eq!(owners.resolve(&destination("acct-1")), owner("party-a"));
+    }
+
+    /// The late case: a destination that waited as `NotYet` resolves once the register holds it, on the next answer.
+    // verifies: REQ-ORD-24
+    #[test]
+    fn a_destination_registered_later_resolves_on_the_next_answer() {
+        let (mut owners, registers) = register(&[]);
+        assert_eq!(
+            owners.resolve(&destination("acct-late")),
+            Resolution::NotYet
+        );
+        registers
+            .borrow_mut()
+            .accounts
+            .insert("acct-late".to_owned(), "party-b".to_owned());
+        assert_eq!(owners.resolve(&destination("acct-late")), owner("party-b"));
+    }
+
+    /// The changed case: a registration that changes hands answers its new owner, not a no and not the old owner, so
+    /// intake sees the change and makes the order wait for the customer.
+    // verifies: REQ-ORD-24
+    #[test]
+    fn a_changed_registration_answers_the_new_owner() {
+        let (mut owners, registers) = register(&[("acct-1", "party-a")]);
+        assert_eq!(owners.resolve(&destination("acct-1")), owner("party-a"));
+        registers
+            .borrow_mut()
+            .accounts
+            .insert("acct-1".to_owned(), "party-c".to_owned());
+        assert_eq!(owners.resolve(&destination("acct-1")), owner("party-c"));
+    }
+
+    /// A registration the register holds but that names no owner can't be deposited to: that is a no, `Refused`.
+    // verifies: REQ-ORD-24
+    #[test]
+    fn a_registration_that_names_no_usable_owner_is_refused() {
+        let (mut owners, _) = register(&[("acct-1", "")]);
+        assert_eq!(owners.resolve(&destination("acct-1")), Resolution::Refused);
+    }
+}
