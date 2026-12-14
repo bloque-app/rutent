@@ -97,12 +97,21 @@ impl ReversalRan {
     /// The `stuck_resolved` entry that closed this reversal's part, where Core took no step on it for that: the desk's
     /// read of it, as "closed by resolution <entry>, unpaid" ([`ReversalRan::closure`]).
     pub fn closed_by_resolution(&self) -> Option<&Receipt> {
-        None
+        match &self.owed {
+            Err(ReversalError::ClosedByResolution { entry, .. }) => Some(entry),
+            _ => None,
+        }
     }
 
     /// The desk's words for a reversal closed by its resolution, naming the entry; none where it isn't closed.
     pub fn closure(&self) -> Option<String> {
-        None
+        self.closed_by_resolution().map(|entry| {
+            format!(
+                "closed by resolution, unpaid: entry {} of {}",
+                u64::from(entry.index),
+                entry.log.as_str()
+            )
+        })
     }
 
     /// Whether the reversal completed on this step: the failed provider's answer counted, or the confirmation did.
@@ -605,8 +614,6 @@ impl Jobs<'_> {
             })
             .filter_map(|s| Id::new(s.segment_id.as_str()))
             .filter(|s| self.ports().reversals().completed(order, s).is_none())
-            // A part closed by its resolution owes nothing more to Core: nothing is owed, asked or confirmed.
-            .filter(|_| self.ports().reversals().closed_by(order, part).is_none())
             .collect();
         let mut done = Vec::new();
         for segment in owed {
