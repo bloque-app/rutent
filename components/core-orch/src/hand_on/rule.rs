@@ -379,6 +379,29 @@ pub fn linked_keeps_ends(
     part: &Id,
     linked_authorisation: &Id,
 ) -> Result<(), EndsDiffer> {
-    let _ = (recorded, order, part, linked_authorisation);
+    let stuck = in_force(recorded, order, part.as_str()).ok_or(EndsDiffer::NoAuthorisation)?;
+    // The linked order's own: the permitted `authorise` its acceptance names, never one the caller gives.
+    let linked = recorded
+        .iter()
+        .find_map(|entry| match entry {
+            Entry::Verified(v) if matches!(v.outcome, Outcome::Permitted {}) => match &v.what {
+                What::Authorise {
+                    authorisation: a, ..
+                } if a.authorisation == *linked_authorisation => Some(a),
+                _ => None,
+            },
+            _ => None,
+        })
+        .ok_or(EndsDiffer::NoAuthorisation)?;
+    let (kept, new) = (&stuck.authorisation.destination, &linked.destination);
+    if kept.reserve != new.reserve || kept.node != new.node {
+        return Err(EndsDiffer::Destination);
+    }
+    if kept.account != new.account {
+        return Err(EndsDiffer::BeneficiaryAccount);
+    }
+    if stuck.authorisation.to_asset != linked.to_asset {
+        return Err(EndsDiffer::ToAsset);
+    }
     Ok(())
 }

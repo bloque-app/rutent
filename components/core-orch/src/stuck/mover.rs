@@ -1096,6 +1096,15 @@ impl Delivering<'_> {
             &route.plan,
         )
         .ok()?;
+        // And its ends are the stuck order's own: the operator never chooses where the money goes (`INV-10`).
+        let linked = crate::hand_on::acceptance_of(&entries, &route.acceptance)?;
+        crate::hand_on::linked_keeps_ends(
+            &entries,
+            carrying.order,
+            carrying.part,
+            linked.authorisation,
+        )
+        .ok()?;
         // A node the into-segment's closing kept as a reserve's lends no wallet, whatever the register names there now:
         // the value leaves only by its owner's own tuples (F2).
         if parts
