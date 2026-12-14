@@ -130,13 +130,18 @@ impl SessionRegister for Held {
 }
 
 /// Where a destination resolves: the destination reserve's register of accounts, the deployment's.
+///
+/// "Not yet" differs from "no" (`REQ-ORD-24`): an account the register doesn't hold yet is `NotYet`, so intake makes
+/// the order wait and the next answer reads the register again (a registration that comes later resolves then, and
+/// one that changes hands answers its new owner, which intake compares with the owner the customer accepted). A
+/// registration the register holds but that names no usable owner can't be deposited to, and is `Refused`.
 pub(crate) struct Owners(pub(crate) Rc<RefCell<crate::policy::Registers>>);
 
 impl Destinations for Owners {
     fn resolve(&mut self, destination: &Destination) -> Resolution {
         match self.0.borrow().accounts.get(destination.account.as_str()) {
             Some(owner) => Id::new(owner.as_str()).map_or(Resolution::Refused, Resolution::Owner),
-            None => Resolution::Refused,
+            None => Resolution::NotYet,
         }
     }
 }
