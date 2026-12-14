@@ -270,8 +270,18 @@ fn stuck_with_a_linked_order_in(world: World) -> (World, Core, Stuck) {
 /// [`stuck_with_a_linked_order_in`], `after_run` run on Core and the world as the withdrawal has settled and before the
 /// part is left no route: a restart there, say.
 fn stuck_with_a_linked_order_after(
+    world: World,
+    after_run: impl FnOnce(&mut Core, &World),
+) -> (World, Core, Stuck) {
+    stuck_with_a_linked_order_ending(world, after_run, |_| {})
+}
+
+/// [`stuck_with_a_linked_order_after`], the linked order's authorisation changed by `ends` before policy decides it:
+/// a linked order whose ends are not the stuck order's.
+fn stuck_with_a_linked_order_ending(
     mut world: World,
     after_run: impl FnOnce(&mut Core, &World),
+    ends: impl FnOnce(&mut rutent_contracts::core_internal::Authorisation),
 ) -> (World, Core, Stuck) {
     let mut core = Core::over(&mut world);
     // The log attributes each statement, as the real one does.
@@ -311,11 +321,12 @@ fn stuck_with_a_linked_order_after(
     .expect("recorded");
     assert_eq!(declared.state, OrderState::Stuck);
     follow(&core, &mut stuck).expect("its ends are Core's");
-    seed_linked(
+    seed_linked_ending(
         &mut core,
         &Named::another(2),
         &customer(),
         &linked_record(LINKED),
+        ends,
     );
     (world, core, stuck)
 }
@@ -3271,5 +3282,124 @@ fn reserve_hand_on_reads_no_holding_balance() {
     assert_eq!(
         arm.carried_after, arm.carried_before,
         "no operation was carried to a module: the question passes as the reserve's own, and moves no value"
+    );
+}
+
+// The operator's hand-on keeps the stuck order's ends ----------------------------------------------------------
+
+/// The operator hands a stuck part's value on only to a linked order that keeps the stuck order's ends: its
+/// destination, the account there (the beneficiary's) and the asset delivered. One that differs in any is refused
+/// before the wallet is shown anything, and the part stays held (`INV-10`, `REQ-ORD-43`).
+type Ending = fn(&mut rutent_contracts::core_internal::Authorisation);
+
+fn a_linked_order_ending_differently(why: &str, ends: Ending) {
+    let (mut world, mut core, mut stuck) =
+        stuck_with_a_linked_order_ending(World::of(&[RESERVE, OTHER_RESERVE]), |_, _| {}, ends);
+    let mut mover = Mover::new();
+    let mut policy = PermitsEveryStep::new(&core.log);
+    let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+    let carries_out = decide(&mut core, &mut stuck, &mut policy, &alice);
+    let mut wallet = Wallet::of(&core, Script::Pays);
+    let routes = Routes(Some(accepted(&core)));
+    let moved = move_it(
+        &mut core,
+        &mut world,
+        &mut stuck,
+        &mut mover,
+        &mut policy,
+        &carries_out,
+        &bob,
+        &mut wallet,
+        &routes,
+    );
+    let (effect, resolved) = carried_out(moved);
+    assert_eq!(resolved, Resolved::Failed, "{why}");
+    assert_eq!(wallet.shown, 0, "{why}: the wallet is shown nothing");
+    assert!(wallet.handed.is_empty(), "{why}");
+    assert!(mover.withdrawn(&effect).is_none(), "{why}");
+    assert!(stated_about(&core, LINKED).is_empty(), "{why}: no question");
+    still_held(&core);
+}
+
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn hand_on_to_a_linked_order_ending_at_another_account_is_refused_before_the_wallet_is_asked() {
+    a_linked_order_ending_differently("another beneficiary account", |a| {
+        a.destination.account = id("acct-elsewhere");
+    });
+}
+
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn hand_on_to_a_linked_order_ending_at_another_destination_is_refused_before_the_wallet_is_asked() {
+    a_linked_order_ending_differently("another destination reserve", |a| {
+        a.destination.reserve = id("sim-reserve-elsewhere");
+    });
+}
+
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn hand_on_to_a_linked_order_delivering_another_asset_is_refused_before_the_wallet_is_asked() {
+    a_linked_order_ending_differently("another to asset", |a| {
+        a.to_asset = Denomination {
+            id: "EUR".into(),
+            ..a.to_asset.clone()
+        };
+    });
+}
+
+/// The pure rule, typed: the linked order's authorisation, which its acceptance names, is held to the one in force for
+/// the stuck part, and each difference is its own refusal; the same ends keep.
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn the_linked_orders_ends_are_held_to_the_stuck_orders_one_refusal_each() {
+    use rutent_core_orch::hand_on::{EndsDiffer, linked_keeps_ends};
+    let cases: [(&str, Ending, Option<EndsDiffer>); 5] = [
+        ("the same ends", |_| {}, None),
+        (
+            "another account",
+            |a| a.destination.account = id("acct-elsewhere"),
+            Some(EndsDiffer::BeneficiaryAccount),
+        ),
+        (
+            "another reserve",
+            |a| a.destination.reserve = id("sim-reserve-elsewhere"),
+            Some(EndsDiffer::Destination),
+        ),
+        (
+            "another asset",
+            |a| {
+                a.to_asset = Denomination {
+                    id: "EUR".into(),
+                    ..a.to_asset.clone()
+                }
+            },
+            Some(EndsDiffer::ToAsset),
+        ),
+        (
+            "another node",
+            |a| a.destination.node.network = "elsewhere".into(),
+            Some(EndsDiffer::Destination),
+        ),
+    ];
+    for (why, ends, expected) in cases {
+        let (_, core, _) =
+            stuck_with_a_linked_order_ending(World::of(&[RESERVE, OTHER_RESERVE]), |_, _| {}, ends);
+        let entries: Vec<_> = recorded_with_receipts(&core)
+            .into_iter()
+            .map(|(_, e)| e)
+            .collect();
+        let held = linked_keeps_ends(&entries, &id(ORDER), &id(PART), &id("auth-ord-2"));
+        assert_eq!(held.err(), expected, "{why}");
+    }
+    // A linked order whose acceptance names no authorisation the log holds has no ends to hold.
+    let (_, core, _) = stuck_with_a_linked_order();
+    let entries: Vec<_> = recorded_with_receipts(&core)
+        .into_iter()
+        .map(|(_, e)| e)
+        .collect();
+    assert_eq!(
+        linked_keeps_ends(&entries, &id(ORDER), &id(PART), &id("auth-unrecorded")).err(),
+        Some(EndsDiffer::NoAuthorisation)
     );
 }
