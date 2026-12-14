@@ -710,6 +710,7 @@ impl Delivering<'_> {
                             &entries,
                             carrying.order,
                             carrying.part,
+                            linked_order,
                             accepted.authorisation,
                         )
                         .is_ok()

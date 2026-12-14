@@ -1101,6 +1101,7 @@ impl Delivering<'_> {
             &entries,
             carrying.order,
             carrying.part,
+            linked_order,
             linked.authorisation,
         )
         .ok()?;
