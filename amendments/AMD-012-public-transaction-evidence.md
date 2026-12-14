@@ -6,7 +6,7 @@
 | date | 2026-12-14 |
 | changes | `REQ-ORD-39` |
 | status | applied |
-| source | `T-031-09` (the milestone reviewer's rulings of 2026-12-02 and 2026-12-03); `contracts/provider-role/CHANGELOG.md:32-53`; `contracts/reader/CHANGELOG.md:6-29`; `contracts/core-internal/CHANGELOG.md:126-133`; `components/core-orch/src/closing/readers/raise.rs:85-106` |
+| source | `T-031-09` (decided on 2026-12-02 and 2026-12-03: a provider names the on-chain transaction, since a shared address can't single out a transfer); `contracts/provider-role/CHANGELOG.md:32-53`; `contracts/reader/CHANGELOG.md:6-29`; `contracts/core-internal/CHANGELOG.md:126-133`; `components/core-orch/src/closing/readers/raise.rs:85-106` |
 
 ## Before
 

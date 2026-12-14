@@ -14,9 +14,7 @@
 
 ## After
 
-> | `REQ-ORD-33` | (unchanged text, then) A deposit tuple MUST say whether it pays out per order or in batches, read as per order where it says nothing; a reserve paying out in batches can't tie one movement to one order's final deposit, so it MUST NOT end a route. | … |
-
-The full row, as applied, is the "Before" text followed by that sentence.
+> | `REQ-ORD-33` | An order MUST close at its final deposit on a public record of the movement, plus the reserve's signed statement for its own book, tying to that segment. A reserve that can't give them MUST NOT end a route. For a segment within a private node, the public movements into and out of that node are enough. The record MUST say whose evidence it is. Each part of a split order closes this way, and the order closes under `REQ-ORD-42`. A rail with no public record of its own MUST be declared as a private node, and a final deposit there closes on the public movement into that node, plus the reserve's signed statement. A deposit tuple MUST say whether it pays out per order or in batches, read as per order where it says nothing; a reserve paying out in batches can't tie one movement to one order's final deposit, so it MUST NOT end a route. | `PS-90`, `PS-138`, `THR-36`, `THR-107`, `PS-148`, `PS-150`, `PS-151` | Test: a statement alone doesn't close an order; evidence for another segment doesn't either; a reserve declaring no such evidence isn't routed to. |
 
 ## Why
 

@@ -6,7 +6,7 @@
 | date | 2026-12-14 |
 | changes | the "Accepted under earlier rulings" table (a new row, limit of `THR-79`) and its introduction; `THR-79` (its ending). `REQ-MDL-6` and `REQ-MDL-9` keep their text. |
 | status | for Wednesday |
-| source | Findings F1 and D2 of the phase-compliance review of 14 Dec 2026; Rutent's ruling in the brief for this package; reserved items `credential-proxy-model` and `credential-proxy-scope` (6 Nov 2026); ADR-0004:44-54, :79; `DEC-9`, `DEC-10` (`PLAN.md:140-141`); the proxy answers a lookup only for the calling process's own provider: `components/prov/src/proxy/shared.rs:133-150` (`judge`: `RequestOfAnotherProvider`, `ReleaseOfAnotherProvider`), described at `components/prov/src/proxy/mod.rs:19-21` |
+| source | The project's review of 14 Dec 2026, which found the specification never recorded the shared proxy that ADR-0004 adopted, and the decision taken on it: write the v0 limit down, and keep the MUSTs; reserved items `credential-proxy-model` and `credential-proxy-scope` (6 Nov 2026); ADR-0004:44-54, :79; `DEC-9`, `DEC-10` (`PLAN.md:140-141`); the proxy answers a lookup only for the calling process's own provider: `components/prov/src/proxy/shared.rs:133-150` (`judge`: `RequestOfAnotherProvider`, `ReleaseOfAnotherProvider`), described at `components/prov/src/proxy/mod.rs:19-21` |
 
 ## Before
 
@@ -42,8 +42,7 @@ ADR-0004 chose one shared credential proxy for v0, and the owner accepted that o
 Bloque's own (`credential-proxy-scope`); the switch to one proxy per provider is a precondition of admitting the
 first provider Bloque doesn't operate (`DEC-10`, `M5`). `SPEC.md` never followed: `REQ-MDL-6` still says a secret is
 unsealable only by its provider's own outside part, `THR-79` still claims "Mitigated (bounds)", and the accepted
-limits have no row. So the specification overstated what v0 gives. This doesn't weaken the requirements silently
-(Rutent's ruling): it states the v0 limit where accepted limits live and keeps the MUST for the moment it matters.
+limits have no row. So the specification overstated what v0 gives. This doesn't weaken the requirements silently: it states the v0 limit where accepted limits live and keeps the MUST for the moment it matters.
 
 It waits for Wednesday because it records an accepted risk against a MUST, which the owner and lead should see in
 `SPEC.md`'s own words before it is applied.
@@ -51,5 +50,5 @@ It waits for Wednesday because it records an accepted risk against a MUST, which
 ## Recommendation
 
 Apply both parts as written: (a) the accepted-limits row and `THR-79`'s ending now, and (b) `REQ-MDL-6` and
-`REQ-MDL-9` unchanged, binding before any outside provider through `DEC-10`'s gate. Plan the `F-051` rows (no
-`T-051-*` row exists yet) so the gate has work behind it.
+`REQ-MDL-9` unchanged, binding before any outside provider through `DEC-10`'s gate. Plan the tasks of `F-051`, the
+per-provider credential proxies (`PLAN.md`; no `T-051-*` task exists yet), so the gate has work behind it.

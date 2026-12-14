@@ -6,7 +6,7 @@
 | date | 2026-12-14 |
 | changes | `REQ-MDL-8`, `REQ-MDL-11` |
 | status | applied |
-| source | `T-031-11` (the milestone reviewer, 2026-12-06; the engineer's ruling of 2026-12-07); `contracts/module-interface/CHANGELOG.md:10-24`; `components/prov/src/egress/layer.rs:305-313`; `components/prov/src/module/platform.rs:2152`, `:2187` |
+| source | `T-031-11` (the module's outside part handed what a destination answered, and given state of its own); `contracts/module-interface/CHANGELOG.md:10-24`; `components/prov/src/egress/layer.rs:305-313`; `components/prov/src/module/platform.rs:2152`, `:2187` |
 
 ## Before
 
@@ -16,7 +16,7 @@
 
 ## After
 
-> | `REQ-MDL-8` | The outside part MUST perform only operations the provider's interface declares, for an identified transaction. Every outbound call MUST be recorded with destination, version and transaction, and with what the destination answered, as its status, size and a digest of its body, never the body. Each write to a module's own state MUST be recorded the same way, by a digest of its key, its size, its version and whether it landed, never the key or the value. | … |
+> | `REQ-MDL-8` | The outside part MUST perform only operations the provider's interface declares, for an identified transaction. Every outbound call MUST be recorded with destination, version and transaction, and with what the destination answered, never the body itself. Each write to a module's own state MUST be recorded too, and whether it landed, never the key or the value itself. | … |
 
 > | `REQ-MDL-11` | CPU, memory, outbound calls, state and pending work MUST be limited per module and per provider, and a limit being hit MUST leave the transaction in a known state. A module MUST declare the largest answer it takes from each destination and the most state it keeps; an answer past its bound MUST be refused, and recorded as refused after it reached the destination. | … |
 
@@ -27,5 +27,6 @@ Verification columns unchanged.
 Since module-interface 7.0.0 a module's outside part is handed what a destination answered and keeps state of its own.
 Each destination declares `response_cap_bytes` (no default), the part declares its state bound, and the outbound call
 record carries `response` (status, size, digest) and `state_writes` (key digest, size, version, outcome). The bodies
-and values never enter the record, so `REQ-AUD-6` holds. This adds to what is recorded and bounded and weakens
+and values never enter the record, so `REQ-AUD-6` holds. Which fields carry the answer (status, size, a digest)
+are the contract's, not the requirement's: `SPEC.md` states what, never how. This adds to what is recorded and bounded and weakens
 nothing, so it is applied.

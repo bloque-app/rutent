@@ -6,7 +6,7 @@
 | date | 2026-12-14 |
 | changes | `REQ-CAT-23`, `REQ-AUD-15`, `REQ-ORD-40`, `INV-1`, `AC-39` |
 | status | for Wednesday |
-| source | F-020 "Shape A", lanes A2 to A5: PRs #646 (`70eafa3c`), #647 (`33c30d57`), #649 (`ccf2d0c9`), #651 (`0aa46133`), #648 (`c4edc22d`), merged 13 Dec 2026; `contracts/provider-role/CHANGELOG.md:4-30`; `contracts/core-internal/CHANGELOG.md:4-24`, `:34-61`; `components/prov/src/catalogue/mod.rs:380-395`; `components/core-audit/src/compare/holding.rs:76-82` |
+| source | The reserve-owned holding account design of `F-020` ("Shape A" in the code): PRs #646 (`70eafa3c`), #647 (`33c30d57`), #649 (`ccf2d0c9`), #651 (`0aa46133`), #648 (`c4edc22d`), merged 13 Dec 2026; `contracts/provider-role/CHANGELOG.md:4-30`; `contracts/core-internal/CHANGELOG.md:4-24`, `:34-61`; `components/prov/src/catalogue/mod.rs:380-395`; `components/core-audit/src/compare/holding.rs:76-82` |
 
 ## What the code does
 
@@ -48,7 +48,7 @@ its own signed declaration (`holding_accounts`); an entry the reserve doesn't de
 
 ## Why it waits
 
-It is a design choice made in code (Shape A's design note) with no amendment, and it weakens two MUSTs: `INV-1`'s and
+It is a design choice made in code with no amendment, and it weakens two MUSTs: `INV-1`'s and
 `REQ-AUD-15`'s "equals" becomes "covers" at such accounts, so an over-balance is no longer detected there. It also
 moves what value at a public node rests on, from a wallet balance anyone can read on chain to a reserve's own word.
 
