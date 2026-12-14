@@ -10,7 +10,7 @@
 mod segments_support;
 
 use rutent_conformance::sim::{Act, Behaviour};
-use rutent_contracts::core_internal::calls::StuckOrders;
+use rutent_contracts::core_internal::calls::{Authorisations, StuckOrders};
 use rutent_contracts::core_internal::{
     Action, Actor, Decided, Entry, Receipt, Resolution, Role, What,
 };
