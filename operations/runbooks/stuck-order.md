@@ -53,10 +53,12 @@ reversal for the part, sends no status question to its provider, and refuses a l
 part and that entry; a late statement is kept in the log and completes nothing. Core writes no `reversal_completed` for
 it. The reversal is closed in Core, not paid: the provider's debt still shows in the catalogue's list.
 
-What the operator reads: the core host's journal, once, on the schedule's next step on that reversal, one line, `rutent-core-host:
+What the operator reads: the core host's journal, on the schedule's next step on that reversal, one line, `rutent-core-host:
 reversal closed by resolution, unpaid order=<id> segment=<id> entry=<log>/<index>`, where `entry` is the place of the
-part's `stuck_resolved` in the log (read it with `read_trail`). Nothing else shows the closure: the customer's notices and
-the trail carry no separate record of it. Changing this rule is a `core-internal` contract change, under review.
+part's `stuck_resolved` in the log (read it with `read_trail`). The core host writes the line once per run of the
+host: it keeps what it has written in memory only, so the line comes again after a restart of the host (and may come
+once more when the order closes). A repeat is not a new closure: it is the same entry. Nothing else shows the closure:
+the customer's notices and the trail carry no separate record of it. Changing this rule is a `core-internal` contract change, under review.
 
 ## What refuses, and what it means
 
