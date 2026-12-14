@@ -23,7 +23,7 @@ say the same; the glossary and §3 define the checker as "outside the operator, 
 
 A new row in "Accepted under earlier rulings":
 
-> | Limit of `THR-129` | `m4-appointed-checker` | In v0 the checker is the operator's own compliance staff. `REQ-AUD-9`, `INV-6` and `GUA-3` then hold against everyone at the operator outside that team, not against the operator as a whole. A checker outside the operator is appointed before v1 |
+> | Limit of `THR-129` | `m4-appointed-checker` | In v0 the checker is the operator's own compliance staff. `REQ-AUD-9`, `INV-6` and `GUA-3` then hold against everyone at the operator outside that team, not against the operator as a whole. A checker outside the operator is appointed before v1, or before the first provider Bloque doesn't run, whichever comes first |
 
 ## Why it waits
 
