@@ -95,7 +95,7 @@ pub struct ReversalRan {
 
 impl ReversalRan {
     /// The `stuck_resolved` entry that closed this reversal's part, where Core took no step on it for that: the desk's
-    /// read of it, as "closed by resolution <entry>, unpaid" ([`ReversalRan::closure`]).
+    /// read of it, as "closed by resolution, unpaid", naming the entry ([`ReversalRan::closure`]).
     pub fn closed_by_resolution(&self) -> Option<&Receipt> {
         match &self.owed {
             Err(ReversalError::ClosedByResolution { entry, .. }) => Some(entry),
