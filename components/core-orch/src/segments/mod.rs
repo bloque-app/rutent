@@ -581,6 +581,8 @@ impl GradingOutcome {
             N::AnotherSegment => ("not_settled", "another_segment"),
             N::AnotherAsset => ("not_settled", "another_asset"),
             N::NotInFull { .. } => ("not_settled", "not_in_full"),
+            // Refused, under the existing reason: no new grading name (the part was closed by its resolution).
+            N::ClosedByResolution { .. } => ("not_settled", "refused"),
         };
         Self::plain(outcome, reason)
     }
