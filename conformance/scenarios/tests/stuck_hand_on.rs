@@ -3072,8 +3072,19 @@ struct Arm {
 }
 
 fn reserve_arm_over_the_strict_sim() -> Arm {
-    let (mut world, mut core, mut stuck) =
-        stuck_with_a_linked_order_in(World::of(&["sim-reserve-starting", OTHER_RESERVE]));
+    reserve_arm_over_the_strict_sim_ending(|_| {})
+}
+
+/// [`reserve_arm_over_the_strict_sim`], the linked order's authorisation changed by `ends`: ends that are not the
+/// stuck order's.
+fn reserve_arm_over_the_strict_sim_ending(
+    ends: impl FnOnce(&mut rutent_contracts::core_internal::Authorisation),
+) -> Arm {
+    let (mut world, mut core, mut stuck) = stuck_with_a_linked_order_ending(
+        World::of(&["sim-reserve-starting", OTHER_RESERVE]),
+        |_, _| {},
+        ends,
+    );
     let mut mover = Mover::new();
     let mut policy = PermitsEveryStep::new(&core.log);
     let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
@@ -3292,9 +3303,37 @@ fn reserve_hand_on_reads_no_holding_balance() {
 /// before the wallet is shown anything, and the part stays held (`INV-10`, `REQ-ORD-43`).
 type Ending = fn(&mut rutent_contracts::core_internal::Authorisation);
 
-fn a_linked_order_ending_differently(why: &str, ends: Ending) {
+/// Where the customer moved the destination of the stuck order's part after it went stuck: the account its later
+/// authorisation names.
+const MOVED: &str = "acct-moved";
+
+/// The customer, with the part stuck, gives a later authorisation for it that ends at `account`: the destination in
+/// force for the part is now the customer's later one, not the first (`T-021-04`).
+fn customer_moves_the_destination_to(core: &mut Core, account: &str) {
+    let mut later = authorisation_of(&Named::first(), core.floor.clone());
+    later.authorisation = id("auth-ord-1-later");
+    later.destination.account = id(account);
+    later.parts = Some(vec![id(PART)]);
+    later.given_by = customer();
+    let decided = core.policy.authorise(&later).unwrap();
+    assert!(
+        decided.permit().is_some(),
+        "the customer's later authorisation is permitted"
+    );
+}
+
+/// The operator decides and another moves a hand-on to the linked order `ord-2`, whose authorisation `ends` changed,
+/// the customer having moved the stuck part's destination to `moved_to` first where it is given. Returns what the
+/// move left.
+fn the_operator_moves(
+    moved_to: Option<&str>,
+    ends: Ending,
+) -> (Core, Mover, Wallet, Receipt, Resolved) {
     let (mut world, mut core, mut stuck) =
         stuck_with_a_linked_order_ending(World::of(&[RESERVE, OTHER_RESERVE]), |_, _| {}, ends);
+    if let Some(account) = moved_to {
+        customer_moves_the_destination_to(&mut core, account);
+    }
     let mut mover = Mover::new();
     let mut policy = PermitsEveryStep::new(&core.log);
     let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
@@ -3313,6 +3352,11 @@ fn a_linked_order_ending_differently(why: &str, ends: Ending) {
         &routes,
     );
     let (effect, resolved) = carried_out(moved);
+    (core, mover, wallet, effect, resolved)
+}
+
+fn a_linked_order_ending_differently(why: &str, ends: Ending) {
+    let (core, mover, wallet, effect, resolved) = the_operator_moves(None, ends);
     assert_eq!(resolved, Resolved::Failed, "{why}");
     assert_eq!(wallet.shown, 0, "{why}: the wallet is shown nothing");
     assert!(wallet.handed.is_empty(), "{why}");
@@ -3354,11 +3398,16 @@ fn hand_on_to_a_linked_order_delivering_another_asset_is_refused_before_the_wall
 #[test]
 fn the_linked_orders_ends_are_held_to_the_stuck_orders_one_refusal_each() {
     use rutent_core_orch::hand_on::{EndsDiffer, linked_keeps_ends};
-    let cases: [(&str, Ending, Option<EndsDiffer>); 5] = [
+    let cases: [(&str, Ending, Option<EndsDiffer>); 6] = [
         ("the same ends", |_| {}, None),
         (
             "another account",
             |a| a.destination.account = id("acct-elsewhere"),
+            Some(EndsDiffer::BeneficiaryAccount),
+        ),
+        (
+            "an account differing only in case",
+            |a| a.destination.account = id(&a.destination.account.as_str().to_uppercase()),
             Some(EndsDiffer::BeneficiaryAccount),
         ),
         (
@@ -3400,6 +3449,123 @@ fn the_linked_orders_ends_are_held_to_the_stuck_orders_one_refusal_each() {
         .collect();
     assert_eq!(
         linked_keeps_ends(&entries, &id(ORDER), &id(PART), &id("auth-unrecorded")).err(),
+        Some(EndsDiffer::NoAuthorisation)
+    );
+}
+
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn hand_on_to_a_linked_order_ending_at_an_account_differing_only_in_case_is_refused() {
+    // Ids are compared exactly: a fold of case would be a second account.
+    a_linked_order_ending_differently("an account differing only in case", |a| {
+        a.destination.account = id(&a.destination.account.as_str().to_uppercase());
+    });
+}
+
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn hand_on_to_a_linked_order_ending_at_another_node_is_refused_before_the_wallet_is_asked() {
+    // The reserve and the account are the stuck order's own: the node alone differs.
+    a_linked_order_ending_differently("another destination node", |a| {
+        a.destination.node.network = "elsewhere".into();
+    });
+}
+
+/// The ends the operator's hand-on keeps are the ones in force for the part: the customer's later authorisation
+/// replaces the first, and a linked order that ends where the part first ended is refused, the wallet shown nothing.
+// verifies: REQ-ORD-43, INV-10, REQ-ORD-34
+#[test]
+fn hand_on_to_the_ends_the_customer_moved_away_from_is_refused() {
+    let (core, mover, wallet, effect, resolved) = the_operator_moves(Some(MOVED), |_| {});
+    assert_eq!(
+        resolved,
+        Resolved::Failed,
+        "the linked order ends at the first account"
+    );
+    assert_eq!(wallet.shown, 0, "the wallet is shown nothing");
+    assert!(wallet.handed.is_empty());
+    assert!(mover.withdrawn(&effect).is_none());
+    still_held(&core);
+}
+
+/// And a linked order that ends where the customer moved the part's destination keeps the ends in force: it is
+/// handed on, so the refusal above is the ends and not the later authorisation as such.
+// verifies: REQ-ORD-43, INV-10, REQ-ORD-34
+#[test]
+fn hand_on_to_the_ends_the_customer_moved_to_is_carried_out() {
+    let (_, mover, wallet, effect, resolved) = the_operator_moves(Some(MOVED), |a| {
+        a.destination.account = id(MOVED);
+    });
+    assert_eq!(resolved, Resolved::Done);
+    assert_eq!(wallet.handed.len(), 1);
+    assert!(mover.withdrawn(&effect).is_some());
+}
+
+/// The check inside the hand-on itself, which the scheduler's callers reach without the mover: the move was done
+/// while the linked order kept the ends, the customer then moved the destination, and the hand-on refuses with the
+/// typed reason before it records anything.
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn the_hand_on_itself_refuses_ends_that_differ_and_records_nothing() {
+    let (mut core, mover, _, effect, resolved) = the_operator_moves(None, |_| {});
+    assert_eq!(resolved, Resolved::Done);
+    let plan = mover
+        .withdrawn(&effect)
+        .expect("the withdrawal is done")
+        .route
+        .plan
+        .clone();
+    customer_moves_the_destination_to(&mut core, MOVED);
+    let before = core.log.borrow().entries.len();
+    let bob = staff("desk-b", "bob");
+    let mut hand_on = HandOn::new();
+    assert_eq!(
+        operator_hand_on(&mut core, &mut hand_on, &plan, &effect, &bob).err(),
+        Some(HandOnError::EndsDiffer(
+            rutent_core_orch::hand_on::EndsDiffer::BeneficiaryAccount
+        ))
+    );
+    assert_eq!(
+        core.log.borrow().entries.len(),
+        before,
+        "nothing was recorded"
+    );
+    still_held(&core);
+}
+
+/// The reserve arm holds the same ends, through its own fact: a linked order ending elsewhere is refused before the
+/// reserve is asked anything or a start is written. Without that clause the arm asks the reserve and hands on.
+// verifies: REQ-ORD-43, INV-10, REQ-ORD-40
+#[test]
+fn the_reserve_arm_refuses_a_linked_order_ending_elsewhere_before_the_reserve_is_asked() {
+    let arm = reserve_arm_over_the_strict_sim_ending(|a| {
+        a.destination.account = id("acct-elsewhere");
+    });
+    assert_eq!(arm.resolved, Resolved::Failed);
+    assert!(arm.asks.is_empty(), "the reserve is asked nothing");
+    assert_eq!(
+        count(&arm.core, |w| matches!(w, What::ReserveStart { .. })),
+        0
+    );
+    assert_eq!(
+        arm.carried_after, arm.carried_before,
+        "no operation was carried"
+    );
+}
+
+/// The authorisation the linked order's ends are read from is the linked order's own: an acceptance of the linked
+/// order that names the stuck order's authorisation (the same ends, trivially) has none of the linked order's.
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn the_linked_authorisation_is_bound_to_the_linked_order() {
+    use rutent_core_orch::hand_on::{EndsDiffer, linked_keeps_ends};
+    let (_, core, _) = stuck_with_a_linked_order();
+    let entries: Vec<_> = recorded_with_receipts(&core)
+        .into_iter()
+        .map(|(_, e)| e)
+        .collect();
+    assert_eq!(
+        linked_keeps_ends(&entries, &id(ORDER), &id(PART), &id("auth-ord-1")).err(),
         Some(EndsDiffer::NoAuthorisation)
     );
 }
