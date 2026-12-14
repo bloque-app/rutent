@@ -6,7 +6,7 @@
 | date | 2026-12-14 |
 | changes | the "Accepted under earlier rulings" table (a new row, limit of `THR-79`) and its introduction; `THR-79` (its ending). `REQ-MDL-6` and `REQ-MDL-9` keep their text. |
 | status | for Wednesday |
-| source | Findings F1 and D2 of the phase-compliance review of 14 Dec 2026; Rutent's ruling in the brief for this package; reserved items `credential-proxy-model` and `credential-proxy-scope` (6 Nov 2026); ADR-0004:44-54, :79; `DEC-9`, `DEC-10` (`PLAN.md:140-141`) |
+| source | Findings F1 and D2 of the phase-compliance review of 14 Dec 2026; Rutent's ruling in the brief for this package; reserved items `credential-proxy-model` and `credential-proxy-scope` (6 Nov 2026); ADR-0004:44-54, :79; `DEC-9`, `DEC-10` (`PLAN.md:140-141`); the proxy answers a lookup only for the calling process's own provider: `components/prov/src/proxy/shared.rs:133-150` (`judge`: `RequestOfAnotherProvider`, `ReleaseOfAnotherProvider`), described at `components/prov/src/proxy/mod.rs:19-21` |
 
 ## Before
 
