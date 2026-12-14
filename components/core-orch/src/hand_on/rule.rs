@@ -371,23 +371,26 @@ pub enum EndsDiffer {
 }
 
 /// Holds the linked order's ends to the stuck order's, as the log holds them: the authorisation in force for `part` of
-/// `order` against the permitted authorisation `linked_authorisation`, which the linked order's acceptance names
-/// (`INV-10`, `REQ-ORD-43`).
+/// `order` against the permitted authorisation `linked_authorisation`, which the linked order's acceptance names, and
+/// which must be the linked order `linked`'s own (`INV-10`, `REQ-ORD-43`).
 pub fn linked_keeps_ends(
     recorded: &[Entry],
     order: &Id,
     part: &Id,
+    linked: &Id,
     linked_authorisation: &Id,
 ) -> Result<(), EndsDiffer> {
     let stuck = in_force(recorded, order, part.as_str()).ok_or(EndsDiffer::NoAuthorisation)?;
-    // The linked order's own: the permitted `authorise` its acceptance names, never one the caller gives.
+    // The linked order's own: the permitted `authorise` its acceptance names, never one the caller gives, and one of
+    // the linked order itself: an id that names another order's authorisation (the stuck order's own, say) holds no
+    // ends of the linked order's.
     let linked = recorded
         .iter()
         .find_map(|entry| match entry {
             Entry::Verified(v) if matches!(v.outcome, Outcome::Permitted {}) => match &v.what {
                 What::Authorise {
                     authorisation: a, ..
-                } if a.authorisation == *linked_authorisation => Some(a),
+                } if a.authorisation == *linked_authorisation && a.order == *linked => Some(a),
                 _ => None,
             },
             _ => None,

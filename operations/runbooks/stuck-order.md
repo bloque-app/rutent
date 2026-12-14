@@ -65,12 +65,29 @@ the customer's notices and the trail carry no separate record of it. Changing th
 A resolution that hands the part's value on (`resolve_stuck` with a `hand_on` resolution) opens a linked order that the
 **customer** accepted, as the customer's own acceptance. The operator never chooses where the money goes: the linked
 order must keep the stuck order's **ends**, as the log holds them: the destination (its reserve and node), the account at
-it (the beneficiary's) and the asset delivered. The production mover refuses it before the holding account is asked
-anything, and the hand-on refuses it before anything is recorded (`EndsDiffer`, one of `Destination`,
-`BeneficiaryAccount`, `ToAsset`, or `NoAuthorisation` where the log holds no authorisation to compare). The move then
-ends failed and the part stays held, with nothing withdrawn. To send the value to other ends the customer changes the
-destination of the stuck order's own part through its own path (new terms, which the customer accepts), not through
-the operator's hand-on.
+it (the beneficiary's) and the asset delivered, compared as exact ids (a difference of case is a difference). They are
+the ends **in force** for the part: where the customer has since given a later authorisation for it, those are the
+ones the linked order must keep. The linked order's own authorisation is read, the one its acceptance names and which
+belongs to the linked order itself.
+
+The production mover refuses a linked order that ends elsewhere before the holding account is asked anything, and the
+hand-on refuses it before anything is recorded. The two differ in what they tell the operator:
+
+- **In the mover the refusal is plain.** The move ends `Failed`, the part stays held and nothing is withdrawn. The
+  mover records no reason for it (nor does it for its other refusals of a hand-on): the log holds the decision, the
+  move's effect and its `Failed` result, and the typed reason is not among them. To see why, compare the two orders'
+  `authorise` entries in the log: the one in force for the part and the one the linked order's acceptance names.
+- **In the hand-on itself the reason is typed** (`EndsDiffer`, one of `Destination`, `BeneficiaryAccount`, `ToAsset`,
+  or `NoAuthorisation` where the log holds no authorisation to compare), returned to the caller that runs the hand-on,
+  which reports it. Nothing is recorded.
+
+What the rule does not hold: the other inputs the linked order's kept statement carries (a beneficiary's name, say),
+which the log keeps only as a salted commitment, and the linked order's own floor, which is the customer's choice at its
+acceptance. The beneficiary's account is always the held destination's: Core sets it from the authorisation, over any
+input of the same name.
+
+To send the value to other ends the customer changes the destination of the stuck order's own part through its own
+path (new terms, which the customer accepts), not through the operator's hand-on.
 
 ## What refuses, and what it means
 
@@ -158,7 +175,7 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
 | An unknown move across two parties (a reserve, an exchange, a second reserve, three publishers): the mover's report rests on the reserve's statement, another actor's confirmation on the exchange's settles the move, a decline holds the part and the declined report is not admitted again | `conformance/scenarios/tests/assembly_stuck_parties.rs`: `report_then_confirm_on_another_partys_statement_settles_the_move_through_core`, `report_then_decline_on_another_partys_statement_holds_the_part_through_core` |
 | The two commands are Core's entry points: an order Core did not start has no stuck part, the decider never moves its own decision, a permitted move is carried out once | `conformance/scenarios/tests/assembly_stuck.rs`: `stuck_command_is_a_core_entry_point` |
 | A reversal owed when the part is resolved is closed by its `stuck_resolved`, and only by it: no ask, status question or confirmation after it, a late statement kept and refused, the same closure after a restart, no `reversal_completed`, and a part with no `stuck_resolved` keeps its owed reversal; what the real resolve step writes is what the reversals read; the host's journal line names the entry | `components/core-orch/tests/reversal.rs`: `an_owed_reversal_is_closed_by_a_resolution_that_moved_all_the_value`, `no_provider_status_question_goes_out_after_the_closure`; `components/core-orch/src/stuck/mod.rs`: `what_resolve_writes_is_what_the_reversals_read_as_the_closure`; `components/core-host/tests/timer.rs`: `a_reversal_closed_by_its_resolution_is_written_once_with_the_entry_that_closed_it` |
-| An operator's hand-on is refused before the wallet is asked where the linked order ends at another account, another destination or another asset; the same ends keep; the customer's own new destination is unchanged | `conformance/scenarios/tests/stuck_hand_on.rs`: `hand_on_to_a_linked_order_ending_at_another_account_is_refused_before_the_wallet_is_asked` (and its destination and asset twins), `the_linked_orders_ends_are_held_to_the_stuck_orders_one_refusal_each`; `conformance/scenarios/tests/hand_on.rs`: `customers_new_destination_is_taken_from_where_the_value_sits` |
+| An operator's hand-on is refused before the wallet is asked where the linked order ends at another account, another destination or another asset; the same ends keep; the customer's own new destination is unchanged | `conformance/scenarios/tests/stuck_hand_on.rs`: `hand_on_to_a_linked_order_ending_at_another_account_is_refused_before_the_wallet_is_asked` (and its destination, asset, node and case twins), `the_linked_orders_ends_are_held_to_the_stuck_orders_one_refusal_each`, `the_linked_authorisation_is_bound_to_the_linked_order`, `hand_on_to_the_ends_the_customer_moved_away_from_is_refused` and `hand_on_to_the_ends_the_customer_moved_to_is_carried_out`, `the_hand_on_itself_refuses_ends_that_differ_and_records_nothing`, `the_reserve_arm_refuses_a_linked_order_ending_elsewhere_before_the_reserve_is_asked`; `conformance/scenarios/tests/hand_on.rs`: `customers_new_destination_is_taken_from_where_the_value_sits` |
 
 The drills run against the assembled Core, not the deployment: the standalone deployment runs no stuck order until
 `T-030-02`'s order paths. The PLAN's drill name for the two actors whose chains meet nowhere below the operator is

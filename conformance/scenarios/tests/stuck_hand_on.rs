@@ -3438,7 +3438,13 @@ fn the_linked_orders_ends_are_held_to_the_stuck_orders_one_refusal_each() {
             .into_iter()
             .map(|(_, e)| e)
             .collect();
-        let held = linked_keeps_ends(&entries, &id(ORDER), &id(PART), &id("auth-ord-2"));
+        let held = linked_keeps_ends(
+            &entries,
+            &id(ORDER),
+            &id(PART),
+            &id(LINKED),
+            &id("auth-ord-2"),
+        );
         assert_eq!(held.err(), expected, "{why}");
     }
     // A linked order whose acceptance names no authorisation the log holds has no ends to hold.
@@ -3448,7 +3454,14 @@ fn the_linked_orders_ends_are_held_to_the_stuck_orders_one_refusal_each() {
         .map(|(_, e)| e)
         .collect();
     assert_eq!(
-        linked_keeps_ends(&entries, &id(ORDER), &id(PART), &id("auth-unrecorded")).err(),
+        linked_keeps_ends(
+            &entries,
+            &id(ORDER),
+            &id(PART),
+            &id(LINKED),
+            &id("auth-unrecorded")
+        )
+        .err(),
         Some(EndsDiffer::NoAuthorisation)
     );
 }
@@ -3565,7 +3578,14 @@ fn the_linked_authorisation_is_bound_to_the_linked_order() {
         .map(|(_, e)| e)
         .collect();
     assert_eq!(
-        linked_keeps_ends(&entries, &id(ORDER), &id(PART), &id("auth-ord-1")).err(),
+        linked_keeps_ends(
+            &entries,
+            &id(ORDER),
+            &id(PART),
+            &id(LINKED),
+            &id("auth-ord-1")
+        )
+        .err(),
         Some(EndsDiffer::NoAuthorisation)
     );
 }

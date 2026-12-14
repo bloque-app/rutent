@@ -1386,6 +1386,7 @@ impl HandOn {
                 &entries,
                 handing.order,
                 handing.part,
+                handing.linked,
                 accepted.authorisation,
             )
             .map_err(HandOnError::EndsDiffer)?;
