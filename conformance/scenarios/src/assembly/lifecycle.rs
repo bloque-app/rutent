@@ -414,6 +414,16 @@ impl Core {
         self.segments.unknown_move(order, segment).is_some()
     }
 
+    /// The mover of the move of `segment` of `order` whose outcome Core holds unknown: the actor whose request policy
+    /// permitted it, who alone reports its outcome.
+    pub fn unknown_mover(
+        &self,
+        order: &Id,
+        segment: &Id,
+    ) -> Option<rutent_contracts::core_internal::Actor> {
+        self.segments.unknown_move(order, segment).map(|m| m.mover)
+    }
+
     /// How many confirmations of the reversal of `segment` of `order` Core asked, as the log holds them (the review of
     /// #355's round 2, H1).
     pub fn confirmations_asked(&self, order: &Id, segment: &Id) -> u32 {

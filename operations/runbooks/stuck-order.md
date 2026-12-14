@@ -91,6 +91,34 @@ actor, because the engine's question names the evidence's receipt. A call the en
 not the mover) therefore still leaves the provider's statement on the log, and no report, confirmation or decline. A
 statement that is not taken (not a statement, not the provider's, outside the order) leaves nothing.
 
+### A stuck segment's reported outcome: `confirm_segment_outcome`
+
+When Core declares a part stuck, its schedule reports the outcome of a stuck segment's move, from the provider's answer it
+kept, to the segment's mover (`AC-6`). That report settles nothing until another actor confirms it. The call that does it
+is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `operator-transport` 1.2.0).
+
+- **Who may call it.** An operator login, listed in the register of actors, that holds `ConfirmOutcome` for that login.
+  The confirmer is another actor than the mover (another party and another login) and than the segment's provider (not
+  the provider's module, and not an actor of the party that publishes it).
+- **The body**, beside `role`: `order`; `segment` (the segment whose move's outcome is unknown); `report` (`outcome`,
+  `done` or `failed`; `version`; `evidence`, the receipt of the statement the report rests on), read from the schedule's
+  report in the audit trail as for `confirm_stuck_outcome`; and `statement`, the confirmer's own, in standard base64:
+  another statement than the report's, by another party than the report's. It carries no `carries_out`.
+- **The answer** is the one of `confirm_stuck_outcome`: `carried_out` once the segment is settled, `not_permitted`
+  where policy refuses, `not_done` with the reason otherwise.
+- **Failed** takes the path it always took: the segment ends failed, its value still held, and the part can be decided.
+  **Done** settles the segment only on the provider's kept settled answer, graded through `CMP-EVIDENCE`: an answer
+  that does not grade yet settles nothing (`Ungraded`): no confirmation, result or settlement is recorded (the statements
+  the grading read stay in the log, as any grading keeps them) and the report stands, to be confirmed again once it
+  grades.
+- **Refused**: the same actor as the mover (`SameParty`, `SameLogin`) or the segment's provider
+  (`ConfirmerIsProvider`); no grant (`not_permitted`); a version or evidence other than the report's now standing
+  (`NotTheReport`); a segment whose outcome is not unknown, which a settled one is (`NotUnknown`); an order Core did not
+  start (`NotStarted`); a statement that is not taken as evidence. A report is confirmed once: a second confirmation
+  settles nothing.
+- **The log line.** Each call prints one line on the host's standard error, naming the login that confirmed, the report's
+  version, the segment and the order, and what it came to.
+
 ## Drills
 
 | Drill | Where |
@@ -99,6 +127,7 @@ statement that is not taken (not a statement, not the provider's, outside the or
 | A stuck order is resolved through the production mover on the real engine's permits for both steps; a mover reaching the decider's chain, one holding no permission to move, and the holder's desk each get nothing | `conformance/scenarios/tests/assembly_stuck.rs`: `stuck_order_of_the_assembled_core_is_resolved_through_the_mover_and_the_real_engine` |
 | An unknown move's report stands and frees nothing; a second report is refused while it does; a confirmation resting on the reporter's own party is refused and the part stays held; a statement that is no statement is no evidence | the same file: `unknown_move_is_held_after_a_report_and_is_never_freed_by_its_own_party_through_core`, `second_report_is_refused_while_one_stands_through_core` |
 | Each of the three calls is dispatched by its name and takes its body; an order Core did not start has no stuck part; a statement that is not standard base64, an extra or missing field or an outcome of `unknown` is refused as malformed; a login the register does not list reaches none | `components/core-host/tests/stuck_calls.rs` |
+| A stuck segment's reported outcome is confirmed by another actor, failed or done, once, on the exact report, never by the mover or the provider, and only under the grant | `conformance/scenarios/tests/simulated_faults.rs`: `confirmation_by_the_mover_or_the_segments_provider_is_refused`, `confirmation_without_the_confirm_outcome_grant_is_refused`, `confirmation_of_another_version_or_evidence_than_the_reports_is_refused`, `a_done_report_settles_only_on_the_providers_answer_graded_through_cmp_evidence`, `a_report_is_settled_once_and_a_second_confirmation_settles_nothing`, `a_failed_report_is_confirmed_exactly_as_before`; the call itself in `components/core-host/tests/stuck_calls.rs` |
 | An unknown move across two parties (a reserve, an exchange, a second reserve, three publishers): the mover's report rests on the reserve's statement, another actor's confirmation on the exchange's settles the move, a decline holds the part and the declined report is not admitted again | `conformance/scenarios/tests/assembly_stuck_parties.rs`: `report_then_confirm_on_another_partys_statement_settles_the_move_through_core`, `report_then_decline_on_another_partys_statement_holds_the_part_through_core` |
 | The two commands are Core's entry points: an order Core did not start has no stuck part, the decider never moves its own decision, a permitted move is carried out once | `conformance/scenarios/tests/assembly_stuck.rs`: `stuck_command_is_a_core_entry_point` |
 

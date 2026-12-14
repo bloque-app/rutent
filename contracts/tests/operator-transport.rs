@@ -98,7 +98,7 @@ fn operator_transport_version_matches_the_changelog() {
         .find_map(|l| l.strip_prefix("## "))
         .expect("the changelog has no version heading");
     assert_eq!(heading.trim(), VERSION);
-    assert_eq!(VERSION, "1.1.0");
+    assert_eq!(VERSION, "1.2.0");
     assert_eq!(catalogue().version, VERSION);
 }
 
@@ -153,7 +153,11 @@ fn each_valid_fixture_is_taken_by_the_body_its_call_names() {
     assert!(!valid.is_empty());
     for (name, fixture) in valid {
         let call = fixture["call"].as_str().expect("a call");
-        assert_eq!(name, call, "a fixture is named for its call");
+        // A call may have more than one valid fixture: `<call>--<what it shows>`.
+        assert!(
+            name == call || name.starts_with(&format!("{call}--")),
+            "a fixture is named for its call: {name}"
+        );
         let v = validator(&request_of(call));
         let errors: Vec<String> = v
             .iter_errors(&fixture["body"])

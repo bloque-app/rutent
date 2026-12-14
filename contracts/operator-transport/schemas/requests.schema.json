@@ -353,6 +353,64 @@
         }
       }
     },
+    "confirm_segment_outcome": {
+      "description": "The confirmation of the outcome a stuck segment's mover reported (AC-6): by another actor than the mover and than the segment's provider, naming the report's exact version and the receipt it rests on, on the confirmer's own statement.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "order",
+        "segment",
+        "report",
+        "statement"
+      ],
+      "properties": {
+        "role": {
+          "description": "The role the caller acts in. The register of actors must list the caller's login in it; the body never names the caller.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/role"
+        },
+        "order": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "segment": {
+          "description": "The segment of the order whose move's outcome is unknown and was reported.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "report": {
+          "description": "The report confirmed, as its caller read it: a stale or changed one is refused.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "outcome",
+            "version",
+            "evidence"
+          ],
+          "properties": {
+            "outcome": {
+              "description": "What the move came to: it moved, or it did not. Unknown is no outcome to report.",
+              "enum": [
+                "done",
+                "failed"
+              ]
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "evidence": {
+              "description": "The receipt of the statement the report names.",
+              "$ref": "urn:rutent:core-internal:receipt"
+            }
+          }
+        },
+        "statement": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+          "description": "The caller's own statement, standard base64: another than the one the report rests on, and by another party than the report's."
+        }
+      }
+    },
     "erase_statement": {
       "description": "The erasure of a kept statement's bytes; its commitment stays in the log.",
       "type": "object",

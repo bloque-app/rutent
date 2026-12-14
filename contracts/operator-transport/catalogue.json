@@ -1,6 +1,6 @@
 {
   "transport": "POST /v1/<call>, JSON body, over the core host's authenticated transport",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "intake": [
     "open_session",
     "open",
@@ -136,6 +136,18 @@
       "entry_point": "stuck::confirm_stuck_outcome",
       "response": "one of {\"not_permitted\": text}, {\"awaits_confirmation\": {\"report\": version}}, {\"declined\": {\"report\": version}}, {\"carried_out\": {\"effect\": receipt, \"resolved\": text, \"result\": receipt or null}}",
       "notes": "As report_stuck_outcome: the statement is recorded before policy is asked."
+    },
+    {
+      "call": "confirm_segment_outcome",
+      "request": "confirm_segment_outcome",
+      "permission": {
+        "kind": "stuck",
+        "name": "ConfirmOutcome",
+        "asked": "An actor of another party and another login than the mover, and not the segment's own provider; decided under the confirmer's own login."
+      },
+      "entry_point": "schedule::confirm_reported_outcome",
+      "response": "one of {\"not_done\": text}, {\"not_permitted\": text}, {\"awaits_confirmation\": {\"report\": version}}, {\"declined\": {\"report\": version}}, {\"carried_out\": {\"effect\": receipt, \"resolved\": text, \"result\": receipt or null}}",
+      "notes": "Settles a stuck segment's reported outcome (the report the schedule's StuckReports job made to the mover). Failed takes the failed path; done only through the grading of the provider's kept settled answer (CMP-EVIDENCE): one that does not grade settles nothing and the report stands. A report is confirmed once; a stale or changed one is refused. The statement is taken as evidence before policy is asked."
     },
     {
       "call": "decline_stuck_outcome",

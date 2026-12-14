@@ -703,7 +703,7 @@ fn public_records_stay_cores_seam_and_the_deployment_hands_core_no_reader_of_its
     );
     // The grading and the reversals read through Core's own pass of its adapter (`Public::of`): the type the ports
     // carry is Core's, and a stand-in in its place is a test hook no deployment's build has (the review of round 1,
-    // M1). The assembly builds each from the readers Core holds, and lists, checks and raises nothing itself.
+    // M1). The assembly builds each from the readers Core holds (the segments', and those a confirmed done is graded through, and the reversal desk's), and lists, checks and raises nothing itself.
     let schedule =
         std::fs::read_to_string(root.join("conformance/scenarios/src/assembly/schedule.rs"))
             .unwrap();
@@ -711,7 +711,7 @@ fn public_records_stay_cores_seam_and_the_deployment_hands_core_no_reader_of_its
         schedule
             .matches("records: rutent_core_orch::closing::Public::of(&core.readers),")
             .count(),
-        2
+        3
     );
     let assembly =
         std::fs::read_to_string(root.join("conformance/scenarios/src/assembly/mod.rs")).unwrap();

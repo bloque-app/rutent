@@ -1,5 +1,15 @@
 # operator-transport changelog
 
+## 1.2.0
+- Additive: the call `confirm_segment_outcome` (`{role, order, segment, report, statement}`, `report` as in
+  `confirm_stuck_outcome`'s), another actor's confirmation of the outcome a stuck segment's mover reported (`AC-6`),
+  which no call carried: the schedule's report to the mover could never be settled over the transport. Core decides it
+  under the `ConfirmOutcome` permission for the confirmer's own login; the confirmer is another actor than the mover
+  and than the segment's provider; the report's exact version and receipt are named; done settles only through the
+  grading of the provider's kept settled answer; a report is confirmed once. Its answer is `not_done` with the reason
+  where it is refused (the other calls' response lists do not name it). Its request def and fixtures (one for a failed
+  report, one for a done one, and bodies refused for no segment, a move step and an unknown outcome) join the catalogue, and the core host's drift test holds `calls.rs` to it. Ignorable: yes. (DEC-4, REQ-AUZ-4, AC-6)
+
 ## 1.1.0
 - The catalogue's `intake` list names `accept_linked`, the sixth order call (#635), which is `intake`'s: no operator
   call is added or changed, and its `intake_note` says the call is the original order's requester's alone, held by
