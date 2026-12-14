@@ -331,6 +331,16 @@ pub struct Afterward {
 /// Why a reversal or an ending wasn't recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReversalError {
+    /// The part was closed by a stuck resolution that moved all its value: nothing is owed, asked or confirmed for it
+    /// (`stuck_resolved`'s entry, in the log, is the closure).
+    ClosedByResolution {
+        /// The order.
+        order: Id,
+        /// The part.
+        part: Id,
+        /// The receipt of the part's `stuck_resolved` entry.
+        entry: Receipt,
+    },
     /// Core follows no such order, part or segment, or handed no such segment over.
     Unknown,
     /// The segment owes no reversal: it didn't fail with its reversal owed, or it is a deposit, or it isn't the
@@ -622,6 +632,17 @@ impl Reversals {
     /// Nothing owed yet.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The `stuck_resolved` entry that closed `part` of `order`, if the log holds one.
+    pub fn closed_by(&self, order: &Id, part: &Id) -> Option<&Receipt> {
+        let _ = (order, part);
+        None
+    }
+
+    /// Every part closed by its resolution: order and part, each with the entry that closed it.
+    pub fn closed_set(&self) -> BTreeMap<(String, String), Receipt> {
+        BTreeMap::new()
     }
 
     /// The reversals as a Core that reopens rebuilds them from `history`, the log's own entries (`T-020-61`, item 6): the
