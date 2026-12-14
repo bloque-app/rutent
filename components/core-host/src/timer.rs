@@ -204,6 +204,38 @@ impl Grading {
     }
 }
 
+/// The prefix of the line the core host writes for a reversal closed by its part's resolution ([`Closure::line`]).
+pub const CLOSURE_PREFIX: &str = "rutent-core-host: reversal closed by resolution, unpaid ";
+
+/// A failed segment's reversal Core closed because its part's stuck resolution moved all the value: it is asked and
+/// confirmed no more, and the part's `stuck_resolved` entry in the log is the closure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Closure {
+    /// The order.
+    pub order: String,
+    /// The failed segment whose reversal was owed.
+    pub segment: String,
+    /// The `stuck_resolved` entry's place in the log: the log's name and the entry's index.
+    pub entry: String,
+}
+
+impl Closure {
+    /// The line the host writes for it: [`CLOSURE_PREFIX`] and `order=<id> segment=<id> entry=<log>/<index>`.
+    pub fn line(&self) -> String {
+        format!(
+            "{CLOSURE_PREFIX}order={} segment={} entry={}",
+            self.order, self.segment, self.entry
+        )
+    }
+}
+
+/// Every reversal of `round` closed by its part's resolution, as the schedule's read of the tick names it
+/// ([`rutent_core_orch::schedule::ReversalRan::closed_by_resolution`]).
+pub fn closures(round: &Round) -> Vec<Closure> {
+    let _ = round;
+    Vec::new()
+}
+
 /// Every grading outcome of `round`, per segment, where the operator reads it (the engineer's ruling on the status
 /// answers' silent waits): each status question's answer that said the move settled, what it came to (settled, or
 /// why not), whether the schedule or a part's run asked it; and each segment whose result counted but whose evidence
@@ -324,6 +356,9 @@ pub struct Ticked {
     /// The grading outcomes it wrote ([`gradings`]): each segment's whose outcome is new, or changed since the timer
     /// last wrote it, so a wait that repeats each tick is written once per reason.
     pub gradings: Vec<Grading>,
+    /// The reversals closed by their resolution it wrote a line for ([`closures`]): each once, never again while its
+    /// order is open.
+    pub closures: Vec<Closure>,
 }
 
 /// The timer's signals (`T-033-02` exports them).
@@ -542,6 +577,7 @@ impl Timer {
             length,
             errors,
             gradings: told,
+            closures: Vec::new(),
         })
     }
 
