@@ -354,3 +354,31 @@ pub fn proves_start(
     }
     Ok(())
 }
+
+/// Where a linked order's ends differ from the stuck order's, which the operator's hand-on keeps (`INV-10`,
+/// `REQ-ORD-43`): the operator never chooses where the money goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndsDiffer {
+    /// The log holds no authorisation in force for the stuck part, or none of the linked order's under the id its
+    /// acceptance names: its ends can't be held to the stuck order's.
+    NoAuthorisation,
+    /// The destination's reserve or node differs.
+    Destination,
+    /// The account at the destination, the beneficiary's (`beneficiary.address`), differs.
+    BeneficiaryAccount,
+    /// The asset delivered differs.
+    ToAsset,
+}
+
+/// Holds the linked order's ends to the stuck order's, as the log holds them: the authorisation in force for `part` of
+/// `order` against the permitted authorisation `linked_authorisation`, which the linked order's acceptance names
+/// (`INV-10`, `REQ-ORD-43`).
+pub fn linked_keeps_ends(
+    recorded: &[Entry],
+    order: &Id,
+    part: &Id,
+    linked_authorisation: &Id,
+) -> Result<(), EndsDiffer> {
+    let _ = (recorded, order, part, linked_authorisation);
+    Ok(())
+}

@@ -79,8 +79,9 @@ use crate::snapshot::{Clock, Exposures, OrchestrationLog};
 use crate::stuck::{Stuck, StuckError, is_receipt_of};
 
 pub use rule::{
-    Accepted, InForce, Refused, Unproven, acceptance_of, after_failed_final_deposit,
-    destination_change, fresh_terms, in_force, new_terms, proves_start, requester_of, waited_from,
+    Accepted, EndsDiffer, InForce, Refused, Unproven, acceptance_of, after_failed_final_deposit,
+    destination_change, fresh_terms, in_force, linked_keeps_ends, new_terms, proves_start,
+    requester_of, waited_from,
 };
 pub use withdrawn::{
     ReserveStartInLog, accepted_in_the_log, linked_segment_id, reserve_started_in_the_log,
@@ -168,6 +169,9 @@ pub enum HandOnError {
     NotItsAuthorisation,
     /// The operator's hand-on isn't stated by the operator.
     NotTheOperator,
+    /// The linked order doesn't keep the stuck order's ends (destination, to asset, the beneficiary's account): the
+    /// operator never chooses where the money goes, so nothing was recorded or asked (`INV-10`, `REQ-ORD-43`).
+    EndsDiffer(EndsDiffer),
     /// No done `resolve_stuck` effect handing this part on to the linked order is in the log
     /// (`stuck-resolved-follows-a-done-resolution`).
     NoDoneResolution,
