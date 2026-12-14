@@ -20,7 +20,7 @@
 //!   a partial move, keeps its owed reversals. Once closed, Core owes, asks (a provider's status included) and confirms nothing for the part and writes
 //!   no `reversal_completed`: a late ask or confirmation is refused, naming the order, the part and that entry
 //!   ([`ReversalError::ClosedByResolution`]), and a late statement is kept as its maker's and says it completes nothing
-//!   because the part was closed by its resolution ([`NotCounted::ClosedByResolution`]); the desk's read of a tick shows it, naming the entry ([`crate::schedule::ReversalRan::closure`]). The reversal stays unpaid: the
+//!   because the part was closed by its resolution ([`NotCounted::ClosedByResolution`]); the schedule's read of a tick names the entry ([`crate::schedule::ReversalRan::closure`]), and the core host writes it once as a line of its journal (`rutent-core-host: reversal closed by resolution, unpaid`). The reversal stays unpaid: the
 //!   catalogue's list still shows it owed. Changing this rule is a `core-internal` contract change, under review.
 //! - **Complete only on another party's statement** ([`Reversals::confirm_reversal`], `REQ-ORD-3`, ADR-0008). Core asks the
 //!   origin reserve, the provider of the part's withdrawal, whether the credit arrived: a `reversal_confirmation`

@@ -232,8 +232,19 @@ impl Closure {
 /// Every reversal of `round` closed by its part's resolution, as the schedule's read of the tick names it
 /// ([`rutent_core_orch::schedule::ReversalRan::closed_by_resolution`]).
 pub fn closures(round: &Round) -> Vec<Closure> {
-    let _ = round;
-    Vec::new()
+    let mut found = Vec::new();
+    for part in &round.runs.parts {
+        for reversal in &part.reversed {
+            if let Some(entry) = reversal.closed_by_resolution() {
+                found.push(Closure {
+                    order: part.order.as_str().to_owned(),
+                    segment: reversal.segment.as_str().to_owned(),
+                    entry: format!("{}/{}", entry.log.as_str(), u64::from(entry.index)),
+                });
+            }
+        }
+    }
+    found
 }
 
 /// Every grading outcome of `round`, per segment, where the operator reads it (the engineer's ruling on the status
@@ -386,6 +397,8 @@ pub struct Timer {
     /// The last grading line written for each segment, by what was graded ([`gradings`]): only while the segment may
     /// still be graded, never once it settled, its order closed or ended, or it was declared stuck.
     told: BTreeMap<(String, String, GradedBy), String>,
+    /// The reversals a closure line was written for, by order and segment, while the order is open: written once.
+    closed: std::collections::BTreeSet<(String, String)>,
 }
 
 /// The tick running now, if one is, read from any thread: what tells a tick that hangs (`T-033-02`'s exporter and the
@@ -484,6 +497,7 @@ impl Timer {
             last: None,
             signals: Signals::default(),
             told: BTreeMap::new(),
+            closed: std::collections::BTreeSet::new(),
         }
     }
 
@@ -534,7 +548,20 @@ impl Timer {
                 told.push(graded);
             }
         }
+        // A reversal closed by its resolution is written once, while its order is open.
+        let mut closed = Vec::new();
+        for closure in closures(&round) {
+            if self
+                .closed
+                .insert((closure.order.clone(), closure.segment.clone()))
+            {
+                eprintln!("{}", closure.line());
+                closed.push(closure);
+            }
+        }
         let (orders, stuck, moved_on) = done_with(&round);
+        self.closed
+            .retain(|(order, _)| !orders.iter().any(|o| o.as_str() == order));
         self.told.retain(|(order, segment, by), _| {
             !orders.iter().any(|o| o.as_str() == order)
                 && !stuck
@@ -577,7 +604,7 @@ impl Timer {
             length,
             errors,
             gradings: told,
-            closures: Vec::new(),
+            closures: closed,
         })
     }
 
