@@ -46,6 +46,13 @@
 //! effect's result is done, this module records the part's `handed_on` and the linked order's route the same way
 //! (`stuck-resolved-follows-a-done-resolution`).
 //!
+//! The linked order keeps the stuck order's ends: the destination (its reserve and node), the account at it (the
+//! beneficiary's) and the asset delivered, as the log holds the two orders' authorisations
+//! ([`linked_keeps_ends`], [`HandOnError::EndsDiffer`], `INV-10`). The operator never chooses where the money goes, so
+//! a linked order that ends elsewhere is refused before anything is recorded, and the production mover refuses it
+//! before the holding account is asked anything. The customer's own destination change and resume are held to their
+//! own checks ([`HandOn::change_destination`], [`HandOn::resume`]), which this doesn't touch.
+//!
 //! Every value-moving effect of the linked order, or of the new route, stays under policy's decision and its own
 //! authorisation, as every move does (`F-021`).
 //!
@@ -1372,6 +1379,17 @@ impl HandOn {
             handing.acceptance,
             handing.plan,
         )?;
+        // The operator never chooses where the money goes: the linked order keeps the stuck order's ends
+        // (`INV-10`, `REQ-ORD-43`). The customer's own hand-on is held to its own checks above.
+        if matches!(handing.basis, Basis::Resolution { .. }) {
+            linked_keeps_ends(
+                &entries,
+                handing.order,
+                handing.part,
+                accepted.authorisation,
+            )
+            .map_err(HandOnError::EndsDiffer)?;
+        }
         let now = now(parts.clock)?;
         let route_chosen = RecordedInput {
             record_id: stm::RecordId::new(parts.fresh.id().as_str())

@@ -21,7 +21,7 @@ use super::{
     Resolution, Resolved, Step, Unappended, is_receipt_of, key, maker, nothing_passed_out, now,
     stated_entry,
 };
-use crate::hand_on::{linked_accepted, requester_of, resting};
+use crate::hand_on::{acceptance_of, linked_accepted, linked_keeps_ends, requester_of, resting};
 use crate::relay;
 use crate::stuck::AcceptedRoute;
 
@@ -695,15 +695,26 @@ impl Delivering<'_> {
             _ => false,
         };
         facts.accepted = match (&route, requester_of(&entries, carrying.order)) {
-            (Some(route), Some(requester)) => linked_accepted(
-                &entries,
-                requester,
-                linked_order,
-                &route.decision_record,
-                &route.acceptance,
-                &route.plan,
-            )
-            .is_ok(),
+            (Some(route), Some(requester)) => {
+                linked_accepted(
+                    &entries,
+                    requester,
+                    linked_order,
+                    &route.decision_record,
+                    &route.acceptance,
+                    &route.plan,
+                )
+                .is_ok()
+                    && acceptance_of(&entries, &route.acceptance).is_some_and(|accepted| {
+                        linked_keeps_ends(
+                            &entries,
+                            carrying.order,
+                            carrying.part,
+                            accepted.authorisation,
+                        )
+                        .is_ok()
+                    })
+            }
             _ => false,
         };
         facts.handles = reserve.starts.handles(by.as_str());

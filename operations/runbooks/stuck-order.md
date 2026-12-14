@@ -45,6 +45,18 @@ from there.
 A part is resolved once all its value moved. Each decision is spent by the move that carried it out, whatever the move's
 outcome.
 
+### Handing a stuck part's value on to a linked order keeps the stuck order's ends
+
+A resolution that hands the part's value on (`resolve_stuck` with a `hand_on` resolution) opens a linked order that the
+**customer** accepted, as the customer's own acceptance. The operator never chooses where the money goes: the linked
+order must keep the stuck order's **ends**, as the log holds them: the destination (its reserve and node), the account at
+it (the beneficiary's) and the asset delivered. The production mover refuses it before the holding account is asked
+anything, and the hand-on refuses it before anything is recorded (`EndsDiffer`, one of `Destination`,
+`BeneficiaryAccount`, `ToAsset`, or `NoAuthorisation` where the log holds no authorisation to compare). The move then
+ends failed and the part stays held, with nothing withdrawn. To send the value to other ends the customer changes the
+destination of the stuck order's own part through its own path (new terms, which the customer accepts), not through
+the operator's hand-on.
+
 ## What refuses, and what it means
 
 The refusals are the control working; do not look for a way round one.
@@ -130,6 +142,7 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
 | A stuck segment's reported outcome is confirmed by another actor, failed or done, once, on the exact report, never by the mover or the provider, and only under the grant | `conformance/scenarios/tests/simulated_faults.rs`: `confirmation_by_the_mover_or_the_segments_provider_is_refused`, `confirmation_without_the_confirm_outcome_grant_is_refused`, `confirmation_of_another_version_or_evidence_than_the_reports_is_refused`, `a_done_report_settles_only_on_the_providers_answer_graded_through_cmp_evidence`, `a_report_is_settled_once_and_a_second_confirmation_settles_nothing`, `a_failed_report_is_confirmed_exactly_as_before`; the call itself in `components/core-host/tests/stuck_calls.rs` |
 | An unknown move across two parties (a reserve, an exchange, a second reserve, three publishers): the mover's report rests on the reserve's statement, another actor's confirmation on the exchange's settles the move, a decline holds the part and the declined report is not admitted again | `conformance/scenarios/tests/assembly_stuck_parties.rs`: `report_then_confirm_on_another_partys_statement_settles_the_move_through_core`, `report_then_decline_on_another_partys_statement_holds_the_part_through_core` |
 | The two commands are Core's entry points: an order Core did not start has no stuck part, the decider never moves its own decision, a permitted move is carried out once | `conformance/scenarios/tests/assembly_stuck.rs`: `stuck_command_is_a_core_entry_point` |
+| An operator's hand-on is refused before the wallet is asked where the linked order ends at another account, another destination or another asset; the same ends keep; the customer's own new destination is unchanged | `conformance/scenarios/tests/stuck_hand_on.rs`: `hand_on_to_a_linked_order_ending_at_another_account_is_refused_before_the_wallet_is_asked` (and its destination and asset twins), `the_linked_orders_ends_are_held_to_the_stuck_orders_one_refusal_each`; `conformance/scenarios/tests/hand_on.rs`: `customers_new_destination_is_taken_from_where_the_value_sits` |
 
 The drills run against the assembled Core, not the deployment: the standalone deployment runs no stuck order until
 `T-030-02`'s order paths. The PLAN's drill name for the two actors whose chains meet nowhere below the operator is
