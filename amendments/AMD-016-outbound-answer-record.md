@@ -16,7 +16,7 @@
 
 ## After
 
-> | `REQ-MDL-8` | The outside part MUST perform only operations the provider's interface declares, for an identified transaction. Every outbound call MUST be recorded with destination, version and transaction, and with what the destination answered, never the body itself. Each write to a module's own state MUST be recorded too, and whether it landed, never the key or the value itself. | … |
+> | `REQ-MDL-8` | The outside part MUST perform only operations the provider's interface declares, for an identified transaction. Every outbound call MUST be recorded with destination, version and transaction, and with what the destination answered, recorded so that it can later be matched to the answer received, but holding no part of the answer's body. Each write to a module's own state MUST be recorded the same way, with whether it landed, holding no part of its key or its value. | … |
 
 > | `REQ-MDL-11` | CPU, memory, outbound calls, state and pending work MUST be limited per module and per provider, and a limit being hit MUST leave the transaction in a known state. A module MUST declare the largest answer it takes from each destination and the most state it keeps; an answer past its bound MUST be refused, and recorded as refused after it reached the destination. | … |
 
