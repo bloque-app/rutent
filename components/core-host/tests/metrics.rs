@@ -887,7 +887,7 @@ fn the_journals_length_and_its_bound_are_written_when_known_and_left_out_when_no
     assert!(!none.contains("rutent_state_journal_records"));
 }
 
-// verifies: READER-HEAD-METRIC
+// verifies: REQ-OPS-2
 #[test]
 fn a_reader_is_readable_only_while_its_verified_finalised_head_advances() {
     let render = |head: HeadSignal| {
@@ -929,7 +929,7 @@ fn a_reader_is_readable_only_while_its_verified_finalised_head_advances() {
     }
 }
 
-// verifies: READER-HEAD-METRIC
+// verifies: REQ-OPS-2
 #[test]
 fn the_head_signal_follows_the_last_asking_and_its_age() {
     use rutent_core_orch::closing::readers::HEAD_FRESH_FOR;

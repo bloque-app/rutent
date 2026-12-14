@@ -931,7 +931,6 @@ fn a_match_from_a_window_not_yet_full_is_not_called_unique() {
     assert_eq!(tied(&answered).unwrap().0, "108-0-1");
 }
 
-// verifies: READER-HEAD-METRIC
 mod head {
     use super::*;
     use rutent_reader_kreivo::read::{HEAD_FRESH_FOR, HeadState};
@@ -943,6 +942,7 @@ mod head {
         (Chain::new(layout(), pinned_spec(), 5, 50), node)
     }
 
+    // verifies: REQ-OPS-2
     #[test]
     fn a_reader_that_has_read_no_head_is_unverified() {
         let (reader, _) = fresh_chain();
@@ -950,6 +950,7 @@ mod head {
         assert_eq!(HeadState::Unverified.refusal(), Some("head_unverified"));
     }
 
+    // verifies: REQ-OPS-2
     #[test]
     fn a_started_reader_whose_head_never_advanced_is_not_fresh() {
         let (mut reader, mut node) = fresh_chain();
@@ -963,6 +964,7 @@ mod head {
         assert_eq!(HeadState::NeverAdvanced.refusal(), Some("head_unverified"));
     }
 
+    // verifies: REQ-OPS-2
     #[test]
     fn a_head_that_advanced_within_five_minutes_is_fresh() {
         let (mut reader, mut node) = fresh_chain();
@@ -979,6 +981,7 @@ mod head {
         );
     }
 
+    // verifies: REQ-OPS-2
     #[test]
     fn a_head_that_advanced_and_then_stood_still_over_five_minutes_is_stale() {
         let (mut reader, mut node) = fresh_chain();

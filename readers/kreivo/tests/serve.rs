@@ -707,7 +707,6 @@ fn a_reader_blocked_writing_to_the_host_still_reads_the_hosts_wire() {
     );
 }
 
-// verifies: READER-HEAD-METRIC
 mod head_gate {
     use super::*;
 
@@ -754,18 +753,21 @@ mod head_gate {
         read_all(&sink)
     }
 
+    // verifies: REQ-OPS-2
     #[test]
     fn a_reader_at_the_old_checkpoint_refuses_the_rules_when_the_gate_is_on() {
         let out = run_gated(AtCheckpoint(good_node()));
         assert_eq!(why(answers(&out)[0]), "head_unverified");
     }
 
+    // verifies: REQ-OPS-2
     #[test]
     fn a_node_that_reads_no_head_refuses_the_rules_when_the_gate_is_on() {
         let out = run_gated(good_node());
         assert_eq!(why(answers(&out)[0]), "head_unverified");
     }
 
+    // verifies: REQ-OPS-2
     #[test]
     fn the_gate_is_off_by_default() {
         let input = frames(&[
