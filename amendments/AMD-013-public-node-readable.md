@@ -6,7 +6,7 @@
 | date | 2026-12-14 |
 | changes | `REQ-CAT-22` |
 | status | applied |
-| source | Owner's form answer `reader-registration-path` of 2026-11-26 (`PLAN.md:88`); `T-030-17` (`813d06cf`) and `T-030-17b` (`66dc7329`); `contracts/core-internal/CHANGELOG.md:25-33` |
+| source | Owner's form answer `reader-registration-path` of 2026-11-26 (`PLAN.md:88`); `T-030-17` (`813d06cf`) and `T-030-17b` (`66dc7329`); `contracts/core-internal/CHANGELOG.md:25-33`; `components/core-orch/src/closing/readers/raise.rs:147-181` (`Difference::ReaderStarted`) |
 
 ## Before
 
