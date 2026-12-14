@@ -336,7 +336,11 @@ impl Modules for Running<'_> {
         provider: &Id,
         operation: &Statement<Operation>,
     ) -> Answered {
-        Modules::carry_out(self.platform, effect, provider, operation)
+        let answered = Modules::carry_out(self.platform, effect, provider, operation);
+        if answered == Answered::Refused(PlatformRefusal::NotPermitted) {
+            eprintln!("{}", not_permitted_line(effect, provider, operation));
+        }
+        answered
     }
 
     fn status(
@@ -543,5 +547,53 @@ pub struct ProxyUses<'a, 'b>(pub &'a RefCell<Running<'b>>);
 impl Uses for ProxyUses<'_, '_> {
     fn take_uses(&mut self) -> Vec<Use> {
         self.0.borrow_mut().platform.world.proxy().take_uses()
+    }
+}
+
+/// The prefix of the line the host writes, loudly, when the platform refused an operation as not the one its effect
+/// permits: a bug in Core, not anything of the provider's ([`not_permitted_line`]).
+pub const NOT_PERMITTED_PREFIX: &str = "rutent-core-host: ALERT a bug in Core: an operation was not the one its effect permits, and nothing was sent ";
+
+/// The line for an operation that isn't the one `effect` permits: [`NOT_PERMITTED_PREFIX`], the order and the segment
+/// the effect names, and what differed.
+pub fn not_permitted_line(
+    effect: &Effect,
+    provider: &Id,
+    operation: &Statement<Operation>,
+) -> String {
+    let _ = (effect, provider, operation);
+    String::new()
+}
+
+#[cfg(test)]
+mod not_permitted {
+    use super::*;
+
+    fn effect() -> Effect {
+        serde_json::from_str(include_str!(
+            "../../../contracts/core-internal/fixtures/valid/effect-moving-value-on-a-permit.json"
+        ))
+        .expect("an effect fixture")
+    }
+
+    fn operation(fixture: &str) -> Statement<Operation> {
+        serde_json::from_str(fixture).expect("an operation fixture")
+    }
+
+    /// The loud line names the order, the segment and what differed, so whoever reads the host's journal finds the
+    /// bug in Core without the log.
+    // verifies: INV-7
+    #[test]
+    fn the_line_names_the_order_the_segment_and_what_differed() {
+        let reversal = operation(include_str!(
+            "../../../contracts/provider-role/fixtures/valid/operation-reversal-of-a-failed-transfer.json"
+        ));
+        let provider = Id::new("bridge-pay").expect("an id");
+        let line = not_permitted_line(&effect(), &provider, &reversal);
+        assert!(line.starts_with(NOT_PERMITTED_PREFIX), "{line}");
+        assert!(line.contains("order=ord-17"), "{line}");
+        assert!(line.contains("segment=seg-2"), "{line}");
+        assert!(line.contains("kind"), "{line}");
+        assert!(line.contains("reversal"), "{line}");
     }
 }
