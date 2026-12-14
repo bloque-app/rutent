@@ -75,4 +75,4 @@ requirement already says what it does. No text changes; the mechanism belongs to
 | The log stamps a stated entry's received time from its own clock | `contracts/core-internal/CHANGELOG.md:204-205` | `REQ-AUD-1` ("the source of 'when' MUST be stated"), `THR-3` |
 | A private node's record asked of its publisher's provider, under a transaction of its own, about named transactions only | `contracts/provider-role/CHANGELOG.md:71-93` | `REQ-ORD-41` |
 | A reserve declares whether it answers hold requests, and is asked for a hold only then | `contracts/provider-role/CHANGELOG.md:100-109` | `REQ-QTE-15` |
-| A compliance condition is each provider's own (deposit into a ledger unchecked, withdrawal checked), with no rule in rutent | `PLAN.md:99` (`comp-direction-rule`, `comp-provider-gate`) | `REQ-CPL-6`, `REQ-ORD-32`; the owner ruled no `SPEC.md` rule |
+| A compliance condition is each provider's own (deposit into a ledger unchecked, withdrawal checked), with no rule in rutent | `PLAN.md:104` (`comp-direction-rule`, `comp-provider-gate`) | `REQ-CPL-6`, `REQ-ORD-32`; the owner ruled no `SPEC.md` rule |
