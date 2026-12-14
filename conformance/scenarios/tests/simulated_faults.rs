@@ -707,11 +707,16 @@ fn ramp_left_unknown() -> Failed {
 /// Another provider's statement about the ramp's transfer, as the exchange of the route would make it: of another
 /// maker than the ramp, so it states nothing of the move itself and only backs a confirmation.
 fn by_another_party(core: &mut Core, order: &Id, ramp: &Id) -> Vec<u8> {
+    by_maker(core, order, ramp, OUT)
+}
+
+/// The kept result of `ramp`, restated and signed by `maker`.
+fn by_maker(core: &mut Core, order: &Id, ramp: &Id, maker: &str) -> Vec<u8> {
     let kept = core.kept_result(order, ramp).expect("kept");
     let mut word: serde_json::Value = serde_json::from_slice(&kept).expect("JSON");
-    word["maker"] = OUT.into();
+    word["maker"] = maker.into();
     word["made_at"] = core.clock.timestamp().as_str().into();
-    rutent_conformance::signing::sign_value(&mut word, &statements_key(OUT));
+    rutent_conformance::signing::sign_value(&mut word, &statements_key(maker));
     serde_json::to_vec(&word).unwrap()
 }
 
@@ -2486,7 +2491,18 @@ fn late_answer_to_a_segment_left_unanswered_before_core_restarts_is_taken_after_
 
 // ---------------------------------------------------------------------------------------------------------------------
 // `confirm_segment_outcome` (AC-6): another actor's confirmation of the outcome a stuck segment's mover reported,
-// through Core's one entry point, failed or done.
+// through Core's one entry point, failed or done. Its seven requirements and the test of each:
+//   1 another actor ..... confirmation_by_the_mover_or_the_segments_provider_is_refused
+//   2 policy, own login .. confirmation_without_the_confirm_outcome_grant_is_refused
+//   3 the exact report ... confirmation_of_another_version_or_evidence_than_the_reports_is_refused,
+//                          confirmation_naming_another_outcome_than_the_reports_is_refused
+//   4 done through grading a_done_report_settles_only_on_the_providers_answer_graded_through_cmp_evidence,
+//                          a_done_that_does_not_grade_yet_settles_nothing_and_the_report_stands (`Ungraded`)
+//   5 once only .......... a_report_is_settled_once_and_a_second_confirmation_settles_nothing,
+//                          a_report_is_not_confirmed_after_its_order_ended
+//   6 failed unchanged ... a_failed_report_is_confirmed_exactly_as_before
+//   7 the log line ....... the core host's `the_confirmation_line_names_the_confirmer_and_the_report_version`
+//                          (components/core-host/src/calls.rs): the line is the host's, not Core's
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// A stuck segment whose mover reported what Core kept of its provider's answer: Core, the order, the segment, the
@@ -2498,6 +2514,8 @@ struct Reported {
     version: u64,
     statement: rutent_contracts::core_internal::Receipt,
     outcome: rutent_core_orch::stuck::Resolved,
+    /// Who makes the confirmer's statement.
+    maker: &'static str,
 }
 
 /// The ramp left unknown that failed, declared stuck and its failure reported to its mover.
@@ -2522,6 +2540,7 @@ fn reported_failed() -> Reported {
         version,
         statement,
         outcome: rutent_core_orch::stuck::Resolved::Failed,
+        maker: OUT,
     }
 }
 
@@ -2559,6 +2578,64 @@ fn reported_done() -> Reported {
         version,
         statement,
         outcome: rutent_core_orch::stuck::Resolved::Done,
+        maker: OUT,
+    }
+}
+
+/// The across order's last deposit, at the bank of `OUT`, its outcome unknown and its movement not on the public network
+/// yet, the floor on its tuples a public record: its provider said settled to Core's status question, which grades
+/// nothing yet, so the part went stuck and the settled answer was reported to the mover as done. The confirmer's
+/// statement is the reserve `IN`'s, another party of the order than the deposit's provider.
+fn reported_done_not_public() -> Reported {
+    use rutent_contracts::provider_role::EvidenceGrade;
+    let (mut core, session) = core_with("AC-5", &[IN, EXCHANGE, QUICK, OUT]);
+    core.world().script_for(
+        OUT,
+        "deposit",
+        Behaviour {
+            act: Act::Unknown,
+            unrecorded: true,
+            ..Behaviour::default()
+        },
+    );
+    core.world()
+        .script_for(OUT, "status_query", Behaviour::act(Act::Refuse));
+    let (order, ran) = run(&mut core, across("req-confirm-proof-later", &session));
+    let deposit = segments_of(&ran)
+        .iter()
+        .find(|s| matches!(s.outcome, SegmentOutcome::Unknown(_)))
+        .map(|s| s.segment.clone())
+        .expect("the deposit's outcome is not known");
+    let tuples: Vec<_> = core
+        .installed
+        .iter()
+        .filter(|one| one.advertisement.statement().statement.provider == OUT)
+        .flat_map(|one| rutent_prov::catalogue::tuples_of(&one.advertisement.statement().statement))
+        .collect();
+    for tuple in tuples {
+        core.set_evidence_floor(tuple, EvidenceGrade::PublicRecord);
+    }
+    core.set_status_cadence(OUT, 10);
+    let tried = asked_again(&mut core, &deposit);
+    assert!(
+        matches!(&tried.settled, Some(Err(why)) if why.starts_with("Waits")),
+        "{tried:?}"
+    );
+    core.clock.advance(2 * kit::DECLARED + 5);
+    let round = core.tick();
+    let (version, statement) = round
+        .reported
+        .iter()
+        .find_map(|r| r.taken.as_ref().ok().map(|v| (*v, r.statement.clone())))
+        .unwrap_or_else(|| panic!("the mover's report was taken: {:?}", round.reported));
+    Reported {
+        core,
+        order,
+        ramp: deposit,
+        version,
+        statement,
+        outcome: rutent_core_orch::stuck::Resolved::Done,
+        maker: IN,
     }
 }
 
@@ -2592,7 +2669,7 @@ impl Reported {
         &mut self,
         who: &rutent_contracts::core_internal::Actor,
     ) -> Result<rutent_core_orch::stuck::Moved, StepError> {
-        let other = by_another_party(&mut self.core, &self.order, &self.ramp);
+        let other = by_maker(&mut self.core, &self.order, &self.ramp, self.maker);
         self.confirm_naming(who, self.version, &other)
     }
 
@@ -2793,8 +2870,9 @@ fn a_report_is_settled_once_and_a_second_confirmation_settles_nothing() {
         r.confirmations(),
         entries(&r.core).len(),
     );
-    assert!(r.confirm_as(&carol).is_err(), "no second settle");
-    assert!(r.confirm_as(&bob).is_err(), "not by the same actor again");
+    // Refused for what it is: the segment is no longer unknown, whoever asks again.
+    refused(&r.confirm_as(&carol).unwrap_err(), "NotUnknown");
+    refused(&r.confirm_as(&bob).unwrap_err(), "NotUnknown");
     assert_eq!(settled_inputs(&r.core, &r.ramp), settled);
     assert_eq!(done_moves(&r.core, &r.ramp), done);
     assert_eq!(r.confirmations(), confirmations);
@@ -2827,4 +2905,93 @@ fn a_failed_report_is_confirmed_exactly_as_before() {
     assert_eq!(r.confirmations(), 1);
     assert_eq!(settled_inputs(&r.core, &r.ramp), 0, "nothing settled");
     admitted(&r.core);
+}
+
+/// A confirmation names the outcome the report states: one naming the other outcome, a done against a failed report or
+/// a failed against a done one, is refused as not the report, and the report stands (`AC-6`, requirement 3: the
+/// money-critical mismatch).
+// verifies: REQ-AUZ-4
+#[test]
+fn confirmation_naming_another_outcome_than_the_reports_is_refused() {
+    let bob = desk("desk-b", "bob");
+    // A failed report confirmed as done.
+    let mut failed = reported_failed();
+    listed(&failed.core, &bob, true);
+    failed.outcome = rutent_core_orch::stuck::Resolved::Done;
+    refused(&failed.confirm_as(&bob).unwrap_err(), "NotTheReport");
+    assert!(
+        failed.core.is_unknown(&failed.order, &failed.ramp),
+        "the report stands"
+    );
+    assert_eq!(failed.confirmations(), 0);
+    assert_eq!(settled_inputs(&failed.core, &failed.ramp), 0);
+    // A done report confirmed as failed.
+    let mut done = reported_done();
+    listed(&done.core, &bob, true);
+    done.outcome = rutent_core_orch::stuck::Resolved::Failed;
+    refused(&done.confirm_as(&bob).unwrap_err(), "NotTheReport");
+    assert!(
+        done.core.is_unknown(&done.order, &done.ramp),
+        "the report stands"
+    );
+    assert_eq!(done.confirmations(), 0);
+    assert_eq!(done_moves(&done.core, &done.ramp), 0);
+    assert_eq!(settled_inputs(&done.core, &done.ramp), 0);
+}
+
+/// A done whose provider's answer does not grade yet through `CMP-EVIDENCE` (its movement is not on the public network)
+/// settles nothing: the confirmation is refused as ungraded, no confirmation, result or settlement is recorded, the
+/// report stands; once the movement is public the same report is confirmed and settles once (`AC-6`, `REQ-ORD-33`,
+/// requirement 4).
+// verifies: REQ-ORD-1, REQ-ORD-33, REQ-AUZ-4
+#[test]
+fn a_done_that_does_not_grade_yet_settles_nothing_and_the_report_stands() {
+    let mut r = reported_done_not_public();
+    let bob = desk("desk-b", "bob");
+    listed(&r.core, &bob, true);
+    assert!(r.core.is_unknown(&r.order, &r.ramp), "the report stands");
+    refused(&r.confirm_as(&bob).unwrap_err(), "Ungraded");
+    assert!(r.core.is_unknown(&r.order, &r.ramp), "the report stands");
+    assert_eq!(r.confirmations(), 0, "no confirmation is recorded");
+    assert_eq!(settled_inputs(&r.core, &r.ramp), 0);
+    assert_eq!(done_moves(&r.core, &r.ramp), 0);
+    // Tried again once its movement is public, it grades and settles, once.
+    movement_made_public(&mut r.core, OUT, &r.order, &r.ramp);
+    let moved = r.confirm_as(&bob).expect("graded now");
+    assert!(
+        matches!(
+            moved,
+            rutent_core_orch::stuck::Moved::CarriedOut {
+                resolved: rutent_core_orch::stuck::Resolved::Done,
+                ..
+            }
+        ),
+        "{moved:?}"
+    );
+    assert_eq!(r.confirmations(), 1);
+    assert_eq!(settled_inputs(&r.core, &r.ramp), 1);
+    assert_eq!(done_moves(&r.core, &r.ramp), 1);
+    admitted(&r.core);
+}
+
+/// A report confirmed once, its order gone on to settle as a whole, is confirmed no more: asked again after the order
+/// ended, the call is refused, and nothing is recorded (`AC-6`, requirement 5).
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn a_report_is_not_confirmed_after_its_order_ended() {
+    let mut r = reported_failed();
+    let bob = desk("desk-b", "bob");
+    let carol = desk("desk-c", "carol");
+    listed(&r.core, &bob, true);
+    listed(&r.core, &carol, true);
+    assert!(r.confirm_as(&bob).is_ok());
+    for _ in 0..8 {
+        r.core.clock.advance(2 * kit::DECLARED + 5);
+        r.core.tick();
+    }
+    let log = entries(&r.core).len();
+    let error = r.confirm_as(&carol).unwrap_err();
+    refused(&error, "Resolve(");
+    assert_eq!(r.confirmations(), 1, "still the one");
+    assert_eq!(entries(&r.core).len(), log, "nothing more is recorded");
 }

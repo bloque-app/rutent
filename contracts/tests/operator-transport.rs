@@ -153,7 +153,11 @@ fn each_valid_fixture_is_taken_by_the_body_its_call_names() {
     assert!(!valid.is_empty());
     for (name, fixture) in valid {
         let call = fixture["call"].as_str().expect("a call");
-        assert_eq!(name, call, "a fixture is named for its call");
+        // A call may have more than one valid fixture: `<call>--<what it shows>`.
+        assert!(
+            name == call || name.starts_with(&format!("{call}--")),
+            "a fixture is named for its call: {name}"
+        );
         let v = validator(&request_of(call));
         let errors: Vec<String> = v
             .iter_errors(&fixture["body"])
