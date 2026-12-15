@@ -1875,6 +1875,9 @@ pub fn seed_linked_ending(
     if requester.party != customer().party {
         authorisation.origin_account = None;
     }
+    // As intake's `accept_linked` gives it: a linked order names no origin account of its own, the value starting at
+    // the holding account where it rests, and the operator's hand-on holds it so (`INV-10`, `REQ-ORD-43`).
+    authorisation.origin_account = None;
     ends(&mut authorisation);
     let authorised = core.policy.authorise(&authorisation).unwrap();
     assert!(
