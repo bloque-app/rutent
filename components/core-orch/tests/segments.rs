@@ -183,6 +183,10 @@ struct Fake {
     refuse_read_results: bool,
     /// How far Core's clock moves between one run of the part and the next, in seconds.
     step_between_runs: u64,
+    /// How many operations were handed over.
+    carried: usize,
+    /// The platform refuses every operation handed over as not the one its effect permits.
+    not_permitted: bool,
 }
 
 impl Modules for Fake {
@@ -206,6 +210,10 @@ impl Modules for Fake {
         provider: &Id,
         operation: &Statement<Operation>,
     ) -> Answered {
+        self.carried += 1;
+        if self.not_permitted {
+            return Answered::Refused(PlatformRefusal::NotPermitted);
+        }
         let transaction = serde_json::to_value(&operation.statement).unwrap()["transaction"]
             .as_str()
             .unwrap()
@@ -345,6 +353,8 @@ fn fake() -> Fake {
         record_questions: 0,
         refuse_read_results: false,
         step_between_runs: 0,
+        carried: 0,
+        not_permitted: false,
     }
 }
 
@@ -867,6 +877,54 @@ fn call_the_live_segment_doesnt_name_is_refused() {
             (false, Outcome::Failed {})
         ]
     );
+}
+
+/// An operation the platform refused as not the one its effect permits moved nothing: the segment fails, as for any
+/// refusal that proves nothing passed out, and the effect's one result says so.
+// verifies: INV-7
+#[test]
+fn an_operation_refused_as_not_permitted_fails_the_segment() {
+    let mut modules = fake();
+    modules.not_permitted = true;
+    let (ran, log) = run(&mut modules);
+    let Ran::Segments(done) = &ran else {
+        panic!("{ran:?}");
+    };
+    assert!(matches!(done[0].outcome, SegmentOutcome::NotHandedOver(_)));
+    let kinds: Vec<_> = log
+        .0
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Verified(v) => Some((&v.what, &v.outcome)),
+            Entry::Stated(_) => None,
+        })
+        .filter(|(w, _)| matches!(w, What::Effect { .. } | What::Result { .. }))
+        .map(|(w, o)| (matches!(w, What::Effect { .. }), *o))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (true, Outcome::ToTakeEffect {}),
+            (false, Outcome::Failed {})
+        ]
+    );
+}
+
+/// Core never hands the operation over again under the effect it was refused on: running the part again after the
+/// refusal carries out nothing more.
+// verifies: INV-7, INV-8
+#[test]
+fn an_operation_refused_as_not_permitted_is_never_retried_under_the_same_effect() {
+    let mut modules = fake();
+    modules.not_permitted = true;
+    let (_, log) = run_over_each(&mut modules, vec![admitting(), admitting()]);
+    assert_eq!(modules.carried, 1, "handed over once, and never again");
+    let effects = log
+        .0
+        .iter()
+        .filter(|e| matches!(e, Entry::Verified(v) if matches!(v.what, What::Effect { .. })))
+        .count();
+    assert_eq!(effects, 1, "no second effect was recorded to retry under");
 }
 
 /// The record of a segment that moved, from a version marked stale to the one in force, reaches the log when the

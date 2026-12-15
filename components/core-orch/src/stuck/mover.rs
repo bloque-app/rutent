@@ -367,6 +367,7 @@ fn nothing_passed_out(refusal: PlatformRefusal) -> bool {
             | PlatformRefusal::VersionExploited
             | PlatformRefusal::StatementKeyUnavailable
             | PlatformRefusal::StatementKeyMisconfigured
+            | PlatformRefusal::NotPermitted
     )
 }
 
@@ -1633,6 +1634,8 @@ mod tests {
     #[test]
     fn only_a_refusal_proving_nothing_passed_out_is_read_as_nothing_moved() {
         assert!(nothing_passed_out(PlatformRefusal::Unavailable));
+        // The platform was never asked: nothing was sent (`INV-7`).
+        assert!(nothing_passed_out(PlatformRefusal::NotPermitted));
         assert!(!nothing_passed_out(PlatformRefusal::DuplicateTransaction));
         assert!(!nothing_passed_out(PlatformRefusal::OutcomeUnknown));
     }

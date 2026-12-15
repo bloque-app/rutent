@@ -2096,6 +2096,7 @@ fn an_unknown_outcome_and_each_statement_key_failure_are_reasons_of_their_own() 
         PlatformRefusal::OutcomeUnknown,
         PlatformRefusal::LimitReached,
         PlatformRefusal::MalformedOutput,
+        PlatformRefusal::NotPermitted,
     ];
     for (i, a) in platform.iter().enumerate() {
         for b in &platform[i + 1..] {
@@ -2109,6 +2110,10 @@ fn an_unknown_outcome_and_each_statement_key_failure_are_reasons_of_their_own() 
     assert_eq!(
         format!("{:?}", PlatformRefusal::StatementKeyMisconfigured),
         "StatementKeyMisconfigured"
+    );
+    assert_eq!(
+        format!("{:?}", PlatformRefusal::NotPermitted),
+        "NotPermitted"
     );
     assert_eq!(
         format!("{:?}", PlatformRefusal::OutcomeUnknown),
