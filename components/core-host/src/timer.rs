@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 
 use rutent_contracts::router_api::Id;
 use rutent_core_orch::schedule::{Cadences, Job, Round};
+use rutent_core_orch::segments::Ran;
 
 use crate::CoreHost;
 use crate::settings::Tick;
@@ -269,14 +270,31 @@ pub struct Refusal {
 impl Refusal {
     /// The line the host writes for it: [`ROUTE_REFUSED_PREFIX`] and `order=<id> part=<id> place=<n> reason=<name>`.
     pub fn line(&self) -> String {
-        String::new()
+        let place = self.place.map_or_else(|| "-".to_owned(), |p| p.to_string());
+        format!(
+            "{ROUTE_REFUSED_PREFIX}order={} part={} place={place} reason={}",
+            self.order, self.part, self.reason
+        )
     }
 }
 
-/// Every part of `round` the route guard refused, as the schedule's read of the tick names it.
+/// Every part of `round` the route guard refused, as the schedule's read of the tick names it
+/// ([`rutent_core_orch::schedule::PartRan::ran`]): the reason's name and place, and nothing else of it.
 pub fn refusals(round: &Round) -> Vec<Refusal> {
-    let _ = round;
-    Vec::new()
+    round
+        .runs
+        .parts
+        .iter()
+        .filter_map(|part| match &part.ran {
+            Some(Ok(Ran::Refused { refused, .. })) => Some(Refusal {
+                order: part.order.as_str().to_owned(),
+                part: part.part.as_str().to_owned(),
+                place: refused.reason.place(),
+                reason: refused.reason.name(),
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Every grading outcome of `round`, per segment, where the operator reads it (the engineer's ruling on the status
@@ -434,6 +452,8 @@ pub struct Timer {
     told: BTreeMap<(String, String, GradedBy), String>,
     /// The reversals a closure line was written for, by order and segment, while the order is open: written once.
     closed: std::collections::BTreeSet<(String, String)>,
+    /// The parts the route guard refused that the host wrote a line for: the order, the part and the reason's name.
+    route_refused: std::collections::BTreeSet<(String, String, &'static str)>,
 }
 
 /// The tick running now, if one is, read from any thread: what tells a tick that hangs (`T-033-02`'s exporter and the
@@ -533,6 +553,7 @@ impl Timer {
             signals: Signals::default(),
             told: BTreeMap::new(),
             closed: std::collections::BTreeSet::new(),
+            route_refused: std::collections::BTreeSet::new(),
         }
     }
 
@@ -594,7 +615,32 @@ impl Timer {
                 closed.push(closure);
             }
         }
+        // A part the route guard refused is written once per reason. One that goes through the guard again, or whose
+        // order is done, is forgotten, so a later refusal is a new episode and is written. The set is the host's for
+        // its run, so a restart writes the lines again.
+        let seen = refusals(&round);
+        self.route_refused.retain(|(order, part, _)| {
+            seen.iter().any(|r| (&r.order, &r.part) == (order, part))
+                || !round
+                    .runs
+                    .parts
+                    .iter()
+                    .any(|p| p.order.as_str() == order && p.part.as_str() == part)
+        });
+        let mut refused = Vec::new();
+        for refusal in seen {
+            if self.route_refused.insert((
+                refusal.order.clone(),
+                refusal.part.clone(),
+                refusal.reason,
+            )) {
+                eprintln!("{}", refusal.line());
+                refused.push(refusal);
+            }
+        }
         let (orders, stuck, moved_on) = done_with(&round);
+        self.route_refused
+            .retain(|(order, _, _)| !orders.iter().any(|o| o.as_str() == order));
         self.closed
             .retain(|(order, _)| !orders.iter().any(|o| o.as_str() == order));
         self.told.retain(|(order, segment, by), _| {
@@ -640,7 +686,7 @@ impl Timer {
             errors,
             gradings: told,
             closures: closed,
-            refusals: Vec::new(),
+            refusals: refused,
         })
     }
 

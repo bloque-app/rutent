@@ -92,12 +92,40 @@ impl RouteRefusal {
     /// The reason's name, as a line of the host's journal gives it: the variant in snake case, with no figures and no
     /// operation in it.
     pub fn name(&self) -> &'static str {
-        ""
+        match self {
+            RouteRefusal::NotAList => "not_a_list",
+            RouteRefusal::NotTyped(_) => "not_typed",
+            RouteRefusal::OutOfOrder(_) => "out_of_order",
+            RouteRefusal::AssetChangeOutsideExchange(_) => "asset_change_outside_exchange",
+            RouteRefusal::NoWithdrawalFirst => "no_withdrawal_first",
+            RouteRefusal::NoDepositLast => "no_deposit_last",
+            RouteRefusal::NotFromAnInnerNode => "not_from_an_inner_node",
+            RouteRefusal::Malformed(..) => "malformed",
+            RouteRefusal::BelowEvidenceFloor(_) => "below_evidence_floor",
+            RouteRefusal::NoHoldingAccount(_) => "no_holding_account",
+            RouteRefusal::ProviderNotListed(_) => "provider_not_listed",
+            RouteRefusal::NoPublicRecord(_) => "no_public_record",
+            RouteRefusal::BatchedPayout(_) => "batched_payout",
+        }
     }
 
     /// The place of the operation the reason is about, where it names one.
     pub fn place(&self) -> Option<usize> {
-        None
+        match self {
+            RouteRefusal::NotAList
+            | RouteRefusal::NoWithdrawalFirst
+            | RouteRefusal::NoDepositLast
+            | RouteRefusal::NotFromAnInnerNode => None,
+            RouteRefusal::NotTyped(at)
+            | RouteRefusal::OutOfOrder(at)
+            | RouteRefusal::AssetChangeOutsideExchange(at)
+            | RouteRefusal::Malformed(at, _)
+            | RouteRefusal::BelowEvidenceFloor(at)
+            | RouteRefusal::NoHoldingAccount(at)
+            | RouteRefusal::ProviderNotListed(at)
+            | RouteRefusal::NoPublicRecord(at)
+            | RouteRefusal::BatchedPayout(at) => Some(*at),
+        }
     }
 }
 
