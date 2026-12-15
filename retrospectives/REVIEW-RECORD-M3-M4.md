@@ -22,7 +22,7 @@ hold a reviewer's verdict ("Verdict: CHANGES", "Clean review: FAIL at <sha>"). R
 | `m3` | 108 | 45 | 11 | **52** |
 | `m4` | 197 | 35 | 150 | **12** |
 
-The auditor's figure for `m3` (52 of 108) reproduces exactly. For `m4` it said 12 of 194 merged; the count today is
+An earlier count (14 Dec) gave 52 of 108 for `m3`, which reproduces exactly. For `m4` it said 12 of 194 merged; the count today is
 12 of 197, since three more merged. No pull request into `m3` or `m4` has an inline review comment that the other
 two counts missed.
 
