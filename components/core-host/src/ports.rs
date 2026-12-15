@@ -131,10 +131,16 @@ impl SessionRegister for Held {
 
 /// Where a destination resolves: the destination reserve's register of accounts, the deployment's.
 ///
-/// "Not yet" differs from "no" (`REQ-ORD-24`): an account the register doesn't hold yet is `NotYet`, so intake makes
-/// the order wait and the next answer reads the register again (a registration that comes later resolves then, and
-/// one that changes hands answers its new owner, which intake compares with the owner the customer accepted). A
-/// registration the register holds but that names no usable owner can't be deposited to, and is `Refused`.
+/// "Not yet" differs from "no" (`REQ-ORD-24`): an account the register doesn't hold is `NotYet`, so intake makes the
+/// order wait and an arrival's filing waits too, where both were refused. A registration the register holds but that
+/// names no usable owner can't be deposited to, and is `Refused`. One removed after it was held is not known now, and
+/// is `NotYet` as well.
+///
+/// The running host's register comes from its settings, built once, so a destination not registered yet resolves only
+/// after the settings change and the caller asks again: nothing in the host ends the wait, and nothing bounds it yet
+/// (see the PLAN row "Bound how long an order waits on a destination not resolved yet"). A changed registration
+/// answers its new owner, which intake compares with the owner the customer accepted. At an automatic deposit's
+/// filing the money has already arrived, so the host writes a line for the wait ([`Owners::note_money_waiting`]).
 pub(crate) struct Owners(pub(crate) Rc<RefCell<crate::policy::Registers>>);
 
 impl Destinations for Owners {
@@ -153,7 +159,7 @@ impl Destinations for Owners {
 }
 
 /// The prefix of the line the host writes, loudly, when the filing of an automatic deposit waits on a destination not
-/// registered yet: the money has arrived, and before this the filing was refused and recorded ([`Owners`]).
+/// registered yet: the money has arrived, and before this the filing was refused and recorded.
 pub const MONEY_WAITING_PREFIX: &str =
     "rutent-core-host: ALERT destination not registered yet: money waiting ";
 
@@ -162,8 +168,19 @@ impl Owners {
     /// host; `None` after, so a filing asked again while it waits writes it once. The host remembers it for its run
     /// alone, so it comes again after a restart.
     pub(crate) fn note_money_waiting(&mut self, reserve: &Id, arrival: &Receipt) -> Option<String> {
-        let _ = (reserve, arrival);
-        None
+        let told = (
+            reserve.as_str().to_owned(),
+            format!("{}/{}", arrival.log.as_str(), arrival.index.get()),
+        );
+        let line = format!(
+            "{MONEY_WAITING_PREFIX}reserve={} arrival={}",
+            told.0, told.1
+        );
+        self.0
+            .borrow_mut()
+            .money_waiting_told
+            .insert(told)
+            .then_some(line)
     }
 }
 
