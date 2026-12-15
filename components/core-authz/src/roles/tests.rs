@@ -274,6 +274,8 @@ struct Register {
         Timestamp,
     )>,
     asked: Vec<Need>,
+    /// The orders the log shows refused and unmoved past their wait, where a test lists them.
+    refused_unmoved: Vec<Id>,
 }
 
 impl Register {
@@ -538,6 +540,10 @@ impl Sources for Register {
                     Said::No
                 },
             ),
+            // The assembly's: the log shows the order refused, and unmoved past its wait.
+            Source::RefusedUnmoved { order, .. } => {
+                Reply::Given(said(self.refused_unmoved.contains(order)))
+            }
             _ => Reply::Missing,
         }
     }
@@ -4875,6 +4881,117 @@ fn takeover_is_refused_to_all_but_the_deployment_operators_login_holding_it() {
             policy.decide(&request).unwrap().outcome,
             NOT_PERMITTED,
             "{permission:?}"
+        );
+    }
+}
+
+/// The request that `caller` end the fixtures' order `ord-17`.
+fn end_asked(caller: &Actor) -> DecisionRequest {
+    let mut request: DecisionRequest = valid!("decision-request-to-end-an-order");
+    request.request = id(&format!("req-end-{}", caller.acts.as_str()));
+    request.caller = caller.clone();
+    request
+}
+
+/// Core's own actor ends an order the log shows refused by the route guard and never moved, once its wait is over, and
+/// the decision is recorded with Core as its actor (`REQ-ORD-12`, `REQ-ORD-4`). It reached the deployment's policy.
+// verifies: REQ-ORD-12, REQ-AUZ-1
+#[test]
+fn core_ends_an_order_the_log_shows_refused_and_unmoved_past_its_wait() {
+    let mut policy = engine(
+        Kept::with_a_decision_record(),
+        Register {
+            refused_unmoved: vec![id("ord-17")],
+            ..Register::holding(&core(), &[Permission::CarryOnward])
+        },
+    );
+    let decision = policy.decide(&end_asked(&core())).unwrap();
+    assert_eq!(decision.outcome, Answer::Permit {});
+    assert_eq!(
+        policy.log().entry_of(&decision).who,
+        core(),
+        "recorded with its actor"
+    );
+    assert_eq!(
+        policy.policy.1.ruled, 1,
+        "it reached the deployment's policy"
+    );
+}
+
+/// Core is refused the end whenever the log doesn't show all of it: the order not refused, still inside its wait, or
+/// moved (a withdrawal logged, answered or not): each is the source's no. And Core's login the register doesn't list
+/// for carrying onward is refused, whatever the log shows.
+// verifies: REQ-ORD-12, REQ-ORD-1
+#[test]
+fn core_is_refused_the_end_unless_the_log_shows_it_refused_unmoved_and_past_its_wait() {
+    // The source says no: nothing refused, inside the wait, or a move logged.
+    let mut policy = engine(
+        Kept::with_a_decision_record(),
+        Register::holding(&core(), &[Permission::CarryOnward]),
+    );
+    assert_eq!(
+        policy.decide(&end_asked(&core())).unwrap().outcome,
+        NOT_PERMITTED
+    );
+    // The log shows it all, and Core's login isn't listed for carrying the order on.
+    let mut policy = engine(
+        Kept::with_a_decision_record(),
+        Register {
+            refused_unmoved: vec![id("ord-17")],
+            ..Register::default()
+        },
+    );
+    assert_eq!(
+        policy.decide(&end_asked(&core())).unwrap().outcome,
+        NOT_PERMITTED
+    );
+    // The log shows it all of another order.
+    let mut policy = engine(
+        Kept::with_a_decision_record(),
+        Register {
+            refused_unmoved: vec![id("ord-99")],
+            ..Register::holding(&core(), &[Permission::CarryOnward])
+        },
+    );
+    assert_eq!(
+        policy.decide(&end_asked(&core())).unwrap().outcome,
+        NOT_PERMITTED
+    );
+}
+
+/// The Core arm is Core's alone: a customer that isn't the order's requester, an operator's login without the
+/// permission to end, and every other role are refused though the log shows the order refused and unmoved past its wait,
+/// and though the register lists them for carrying onward (`REQ-AUZ-1`).
+// verifies: REQ-AUZ-1, REQ-ORD-12
+#[test]
+fn nobody_but_core_rides_the_core_arm_of_the_end() {
+    for caller in [
+        customer("cust-9"),
+        operator(),
+        actor(
+            "provider-1",
+            "provider-1",
+            Role::Provider,
+            ActorKind::Component,
+        ),
+        actor(
+            "regulator-1",
+            "regulator-1",
+            Role::Regulator,
+            ActorKind::Person,
+        ),
+    ] {
+        let mut policy = engine(
+            Kept::with_a_decision_record(),
+            Register {
+                refused_unmoved: vec![id("ord-17")],
+                ..Register::holding(&caller, &[Permission::CarryOnward])
+            },
+        );
+        assert_eq!(
+            policy.decide(&end_asked(&caller)).unwrap().outcome,
+            NOT_PERMITTED,
+            "{caller:?}"
         );
     }
 }

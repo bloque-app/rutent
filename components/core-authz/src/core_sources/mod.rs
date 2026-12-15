@@ -12,6 +12,7 @@
 //! | `SegmentProvider` | Core | the effect that moved value on the segment, as the log holds it |
 //! | `Statement` | Core | the first stated entry naming the commitment that the log verified: its maker's party; an unverified entry's claimed maker is never answered (`T-020-49`) |
 //! | `Showing` | Core | the stated entry of a provider's result under the showing's commitment, about its order, segment and transaction, verified and received no later than the acceptance is decided |
+//! | `RefusedUnmoved` | Core | the log's `order_refusal`, `shown` and `move_value` entries of the order, read as the contract's `refused_and_unmoved_past_its_wait` reads them |
 //! | `Declarations` | Core | the reserve's advertisement the log's key register accepted last ([`AcceptedAdvertisements`]), its stated entry in the log: its reserve declaration |
 //! | `Kept`, `KeptAbout` | Core | the log's stated entries, each naming a statement Core kept by its commitment |
 //! | `ActsFor`, `AgentScope`, `Permissions`, `Account`, `Holder`, `Reaches`, `MeetsBelowOperator`, `OfOperator`, `Verifier`, `Provider`, `Consent`, `HoldingAccount` | the deployment ([`DeploymentRegisters`]) | its registers of actors, agents' scopes, permissions, accounts and their delegates, holding accounts and consents, and its verifiers and providers' answers (`F-030`) |
@@ -135,6 +136,7 @@ pub fn is_the_deployments(source: &Source) -> bool {
         | Source::SegmentProvider { .. }
         | Source::Statement(_)
         | Source::Showing { .. }
+        | Source::RefusedUnmoved { .. }
         | Source::Declarations(_)
         | Source::Kept(_)
         | Source::KeptAbout(_) => false,
@@ -423,6 +425,8 @@ impl<L: LogEntries, A: AcceptedAdvertisements, R> CoreSources<L, A, R> {
                 self.log
                     .read(|entries| shown_in(entries, order, segment, showing, decided_at))?,
             ),
+            // Stub: the reading is not made yet.
+            Source::RefusedUnmoved { .. } => said(false),
             Source::Declarations(reserve) => match self.declaration(reserve)? {
                 None => Reply::Missing,
                 Some(d) => match input.as_str() {

@@ -196,6 +196,17 @@ pub enum Source {
     /// The record of an order: whether the reserve the input names is its origin reserve, the provider of its first
     /// withdrawal or the holding account's on a route handed on (`REQ-AUZ-9`).
     OrderOrigin(Id),
+    /// The log's record of an order Core may end for want of a route: whether it holds, for the order the input names,
+    /// an `order_refusal` whose first is older than the wait (the shown quote's validity, else fifteen minutes) at
+    /// `decided_at`, the time the end is decided at, and no `move_value` effect of the order ever (`REQ-ORD-12`,
+    /// `REQ-ORD-4`, `REQ-ORD-1`). The reading is the contract's ([`rutent_contracts::core_internal::refused_and_unmoved_past_its_wait`]).
+    /// It answers no, not nothing, for an order the log holds none of.
+    RefusedUnmoved {
+        /// The order.
+        order: Id,
+        /// When the end is decided, as the request states it and the decision's entry records it.
+        decided_at: Timestamp,
+    },
     /// The deployment's register of actors: whether the actor `acts`, as external authentication established it,
     /// acts for the accountable party `party` its request states, as the kind of actor `kind` it states, in the role
     /// `role` it states. External authentication says who acts and nothing more (`REQ-AUZ-1`), so a party, a kind and
@@ -628,6 +639,7 @@ fn missing(from: &Source) -> RefusalClass {
         | Source::OrderParties(_)
         | Source::SegmentOrder(_)
         | Source::Showing { .. }
+        | Source::RefusedUnmoved { .. }
         | Source::SegmentProvider { .. } => RefusalClass::NotPermitted,
         _ => RefusalClass::MissingInput,
     }
