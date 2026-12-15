@@ -45,6 +45,21 @@ from there.
 A part is resolved once all its value moved. Each decision is spent by the move that carried it out, whatever the move's
 outcome.
 
+**A reversal still owed when the part is resolved.** When a resolution moves all of a stuck part's value (a hand-on that
+delivered it, for example, to the order's destination or back to its origin), Core records the part's `stuck_resolved`
+and, from that entry alone, closes the part's owed reversals as "closed by resolution, unpaid". A resolution that moved
+only part of the value writes no `stuck_resolved` and closes nothing. After the closure Core owes, asks and confirms no
+reversal for the part, sends no status question to its provider, and refuses a late confirmation, naming the order, the
+part and that entry; a late statement is kept in the log and completes nothing. Core writes no `reversal_completed` for
+it. The reversal is closed in Core, not paid: the provider's debt still shows in the catalogue's list.
+
+What the operator reads: the core host's journal, on the schedule's next step on that reversal, one line, `rutent-core-host:
+reversal closed by resolution, unpaid order=<id> segment=<id> entry=<log>/<index>`, where `entry` is the place of the
+part's `stuck_resolved` in the log (read it with `read_trail`). The core host writes the line once per run of the
+host: it keeps what it has written in memory only, so the line comes again after a restart of the host (and may come
+once more when the order closes). A repeat is not a new closure: it is the same entry. Nothing else shows the closure:
+the customer's notices and the trail carry no separate record of it. Changing this rule is a `core-internal` contract change, under review.
+
 ### Handing a stuck part's value on to a linked order keeps the stuck order's ends
 
 A resolution that hands the part's value on (`resolve_stuck` with a `hand_on` resolution) opens a linked order that the
@@ -80,21 +95,6 @@ as it was kept.
 
 To send the value to other ends the customer changes the destination of the stuck order's own part through its own
 path (new terms, which the customer accepts), not through the operator's hand-on.
-
-**A reversal still owed when the part is resolved.** When a resolution moves all of a stuck part's value (a hand-on that
-delivered it, for example, to the order's destination or back to its origin), Core records the part's `stuck_resolved`
-and, from that entry alone, closes the part's owed reversals as "closed by resolution, unpaid". A resolution that moved
-only part of the value writes no `stuck_resolved` and closes nothing. After the closure Core owes, asks and confirms no
-reversal for the part, sends no status question to its provider, and refuses a late confirmation, naming the order, the
-part and that entry; a late statement is kept in the log and completes nothing. Core writes no `reversal_completed` for
-it. The reversal is closed in Core, not paid: the provider's debt still shows in the catalogue's list.
-
-What the operator reads: the core host's journal, on the schedule's next step on that reversal, one line, `rutent-core-host:
-reversal closed by resolution, unpaid order=<id> segment=<id> entry=<log>/<index>`, where `entry` is the place of the
-part's `stuck_resolved` in the log (read it with `read_trail`). The core host writes the line once per run of the
-host: it keeps what it has written in memory only, so the line comes again after a restart of the host (and may come
-once more when the order closes). A repeat is not a new closure: it is the same entry. Nothing else shows the closure:
-the customer's notices and the trail carry no separate record of it. Changing this rule is a `core-internal` contract change, under review.
 
 ## What refuses, and what it means
 
