@@ -149,8 +149,8 @@ pub use handing::{
 pub use journal::{APPEND_TRIES, is_receipt_of};
 use journal::{NO_TIME, Step};
 pub use mover::{
-    Delivering, Facts, Guard, HandOnRefusal, HandOnStartAsk, Held, Holder, Kind, LiveEntry, Mover, NotTaken,
-    Ports, RefusalClass, ReserveHanding, ReserveReads, ReserveStartError, ReserveStarted,
+    Delivering, Facts, Guard, HandOnRefusal, HandOnStartAsk, Held, Holder, Kind, LiveEntry, Mover,
+    NotTaken, Ports, RefusalClass, ReserveHanding, ReserveReads, ReserveStartError, ReserveStarted,
     ReserveStarts, Reserved, ShowStart, Stated, Withdrawn, owns_private, private_to,
 };
 pub use party::Recorded;
