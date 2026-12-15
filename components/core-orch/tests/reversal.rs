@@ -4447,3 +4447,265 @@ fn reversal_statement_restated_by_a_relay_is_recorded_naming_the_relay() {
     assert!(world.confirm(&mut Answering::confirming(), "p1-s2").is_ok());
     assert_eq!(stated_by(&world, RESERVE, mark), vec![None]);
 }
+
+// A reversal owed is closed by a stuck resolution that moved all the part's value ---------------------------------
+
+/// The part's `stuck_resolved` input as the log holds it: written only once all the part's value moved.
+fn stuck_resolved_entry(part: &str) -> Entry {
+    let input: RecordedInput = serde_json::from_value(json!({
+        "record_id": format!("rec-resolved-{part}"), "recorded_at": "2026-11-10T09:00:00Z",
+        "time_source": "core_clock", "source": { "kind": "orchestrator", "id": "rutent-core" },
+        "standing": "verified", "subject": { "order": ORDER, "part": part },
+        "observed": { "kind": "stuck_resolved", "to": "destination", "evidence": "ev-resolved" },
+    }))
+    .unwrap();
+    Entry::Verified(rutent_contracts::core_internal::VerifiedEntry {
+        kind: rutent_contracts::core_internal::VerifiedKind::Verified,
+        who: core(),
+        what: What::Input { input },
+        when: rutent_contracts::core_internal::When {
+            at: Timestamp::new("2026-11-10T09:00:00Z").unwrap(),
+            source: rutent_contracts::core_internal::TimeSource::CoreClock,
+        },
+        outcome: rutent_contracts::core_internal::Outcome::Observed {},
+    })
+}
+
+/// The exchange's reversal owed, and the log taking `part`'s `stuck_resolved`, as the stuck path appends it.
+fn owed_then_resolved(part: &str) -> (World, Receipt) {
+    let mut world = exchange_failed();
+    let (order, p1, s2) = (id(ORDER), id(PART), id("p1-s2"));
+    world
+        .with(|r, p, _| r.owe(p, at(&order, &p1, &s2)))
+        .unwrap();
+    let entry = push(&world.log.entries, stuck_resolved_entry(part));
+    let history = world.history();
+    world.reversals.follow(&order, &history);
+    (world, entry)
+}
+
+fn is_closed(why: &ReversalError, entry: &Receipt) -> bool {
+    matches!(why, ReversalError::ClosedByResolution { order, part, entry: e }
+        if order.as_str() == ORDER && part.as_str() == PART && e == entry)
+}
+
+/// Once the part's `stuck_resolved` is in the log, Core asks and confirms nothing of its owed reversal, whichever way
+/// it is called, and the refusal names the order, the part and that entry.
+// verifies: REQ-ORD-3
+#[test]
+fn an_owed_reversal_is_closed_by_a_resolution_that_moved_all_the_value() {
+    let (mut world, entry) = owed_then_resolved(PART);
+    let (order, part) = (id(ORDER), id(PART));
+    assert_eq!(world.reversals.closed_by(&order, &part), Some(&entry));
+    let confirmed = world.confirm(&mut Answering::confirming(), "p1-s2");
+    assert!(is_closed(&confirmed.unwrap_err(), &entry));
+    let asked = world.ask("p1-s2");
+    assert!(is_closed(&asked.unwrap_err(), &entry));
+    assert!(world.reversals.completed(&order, &id("p1-s2")).is_none());
+}
+
+/// A reserve's confirmation that comes after the closure is kept in the log as its maker's, and says why it completes
+/// nothing: the part was closed by its resolution.
+// verifies: REQ-ORD-3
+#[test]
+fn a_late_reversal_confirmation_after_the_closure_is_refused_and_recorded() {
+    let (mut world, entry) = owed_then_resolved(PART);
+    let (order, part, s2) = (id(ORDER), id(PART), id("p1-s2"));
+    let late = result(
+        RESERVE,
+        "reversal",
+        "tx-late",
+        json!({ "status": "succeeded", "node": "ledger-in", "asset": "COP", "amount": EXCHANGED, "evidence": piece(RESERVE) }),
+    );
+    let mark = world.log.len();
+    let reported = world
+        .with(|r, p, _| r.report(p, at(&order, &part, &s2), &late, &presenter_of(&late)))
+        .unwrap();
+    assert_eq!(
+        why_reported(&reported),
+        NotCounted::ClosedByResolution { entry }
+    );
+    assert!(world.log.len() > mark, "the refusal is recorded");
+    assert!(world.catalogue.owed().is_owed(&owed_id()));
+}
+
+fn why_reported(reported: &rutent_core_orch::reversal::Reported) -> NotCounted {
+    reported.why.clone()
+}
+
+/// A resolution that moved only part of the value writes no `stuck_resolved`, so nothing is closed: another part's
+/// resolution closes none of this part's either.
+// verifies: REQ-ORD-3
+#[test]
+fn a_partial_move_closes_no_owed_reversal() {
+    let (mut world, _) = owed_then_resolved("p2");
+    let (order, part) = (id(ORDER), id(PART));
+    assert!(world.reversals.closed_by(&order, &part).is_none());
+    assert!(
+        world
+            .confirm(&mut Answering::confirming(), "p1-s2")
+            .is_ok_and(|c| matches!(c, Confirmation::Completed(_)))
+    );
+}
+
+/// A Core that reopens from the log closes exactly what the live one did, and takes no ask or confirmation after it.
+// verifies: NFR-6
+#[test]
+fn the_closure_survives_a_restart() {
+    let (mut world, entry) = owed_then_resolved(PART);
+    let history = world.history();
+    let reopened = Reversals::reopened(&history, &mut |_| None);
+    assert_eq!(reopened.closed_set(), world.reversals.closed_set());
+    assert_eq!(
+        reopened.closed_set().into_iter().collect::<Vec<_>>(),
+        vec![((ORDER.to_owned(), PART.to_owned()), entry.clone())]
+    );
+    world.reversals = reopened;
+    let confirmed = world.confirm(&mut Answering::confirming(), "p1-s2");
+    assert!(is_closed(&confirmed.unwrap_err(), &entry));
+}
+
+/// No `reversal_completed` is written for a closed reversal, however it is called.
+// verifies: REQ-ORD-3
+#[test]
+fn reversal_completed_is_never_written_for_a_closed_reversal() {
+    let (mut world, _) = owed_then_resolved(PART);
+    let mark = world.log.len();
+    let _ = world.confirm(&mut Answering::confirming(), "p1-s2");
+    let _ = world.ask("p1-s2");
+    let completed = world.whats_from(mark).into_iter().any(|w| {
+        matches!(w, What::Input { input }
+            if matches!(input.observed, stm::Observed::ReversalCompleted { .. }))
+    });
+    assert!(!completed);
+}
+
+/// No status question of a provider goes out once the part is closed: the three ways Core asks one refuse, naming the
+/// order, the part and the entry, and the platform is asked nothing.
+// verifies: REQ-ORD-3
+#[test]
+fn no_provider_status_question_goes_out_after_the_closure() {
+    let (mut world, entry) = owed_then_resolved(PART);
+    let (order, part, s2) = (id(ORDER), id(PART), id("p1-s2"));
+    let mark = world.log.len();
+    assert!(is_closed(&world.ask_status("p1-s2").unwrap_err(), &entry));
+    for again in [false, true] {
+        let asked = world.with_moving(|r, p, m| {
+            let at = at(&order, &part, &s2);
+            if again {
+                r.ask_unknown_status_again(p, m, at)
+            } else {
+                r.ask_unknown_status(p, m, at)
+            }
+        });
+        assert!(is_closed(&asked.unwrap_err(), &entry), "again: {again}");
+    }
+    assert_eq!(world.log.len(), mark, "nothing was recorded or sent");
+}
+
+/// The same part with no `stuck_resolved` in the log keeps its owed reversal: it is confirmed and completes, and the
+/// log's closure is empty.
+// verifies: REQ-ORD-3
+#[test]
+fn a_part_with_no_stuck_resolved_keeps_its_owed_reversal_and_it_completes() {
+    let mut world = exchange_failed();
+    let (order, part, s2) = (id(ORDER), id(PART), id("p1-s2"));
+    world
+        .with(|r, p, _| r.owe(p, at(&order, &part, &s2)))
+        .unwrap();
+    let history = world.history();
+    world.reversals.follow(&order, &history);
+    assert!(world.reversals.closed_set().is_empty());
+    assert!(world.catalogue.owed().is_owed(&owed_id()));
+    assert!(matches!(
+        world
+            .confirm(&mut Answering::confirming(), "p1-s2")
+            .unwrap(),
+        Confirmation::Completed(_)
+    ));
+    assert!(!world.catalogue.owed().is_owed(&owed_id()));
+}
+
+/// After a restart, a late statement about the closed part is refused and recorded as it was before it.
+// verifies: NFR-6
+#[test]
+fn a_late_report_after_a_restart_is_refused_and_recorded() {
+    let (mut world, entry) = owed_then_resolved(PART);
+    let history = world.history();
+    world.reversals = Reversals::reopened(&history, &mut |_| None);
+    let (order, part, s2) = (id(ORDER), id(PART), id("p1-s2"));
+    // Core follows the order from the log again before it works on it, as it does on every tick.
+    world.reversals.follow(&order, &history);
+    let late = result(
+        RESERVE,
+        "reversal",
+        "tx-late",
+        json!({ "status": "succeeded", "node": "ledger-in", "asset": "COP", "amount": EXCHANGED, "evidence": piece(RESERVE) }),
+    );
+    let mark = world.log.len();
+    let reported = world
+        .with(|r, p, _| r.report(p, at(&order, &part, &s2), &late, &presenter_of(&late)))
+        .unwrap();
+    assert_eq!(
+        why_reported(&reported),
+        NotCounted::ClosedByResolution { entry }
+    );
+    assert!(world.log.len() > mark, "the refusal is recorded");
+}
+
+/// A replay rebuilds exactly the closure the live Core holds, across two parts of one order and a second order, and
+/// closes nothing that has no `stuck_resolved` of its own.
+// verifies: NFR-6
+#[test]
+fn replay_rebuilds_the_same_closed_set_across_parts_and_orders() {
+    let (mut world, first) = owed_then_resolved(PART);
+    let second = push(&world.log.entries, stuck_resolved_entry("p2"));
+    let mut other = stuck_resolved_entry(PART);
+    if let Entry::Verified(v) = &mut other
+        && let What::Input { input } = &mut v.what
+    {
+        input.subject.order = stm::Id::new("ord-2").unwrap();
+        input.record_id = stm::RecordId::new("rec-resolved-other").unwrap();
+    }
+    let third = push(&world.log.entries, other);
+    let history = world.history();
+    for order in [id(ORDER), id("ord-2")] {
+        world.reversals.follow(&order, &history);
+    }
+    let reopened = Reversals::reopened(&history, &mut |_| None);
+    assert_eq!(reopened.closed_set(), world.reversals.closed_set());
+    assert_eq!(
+        reopened.closed_set().into_iter().collect::<Vec<_>>(),
+        vec![
+            ((ORDER.to_owned(), PART.to_owned()), first),
+            ((ORDER.to_owned(), "p2".to_owned()), second),
+            (("ord-2".to_owned(), PART.to_owned()), third),
+        ]
+    );
+}
+
+impl World {
+    /// Calls `f` with Core's reversals, their parts and the moving of a status question.
+    fn with_moving<R>(
+        &mut self,
+        f: impl FnOnce(&mut Reversals, &mut ReversalParts<'_>, &mut Moving<'_>) -> R,
+    ) -> R {
+        let mut parts = ReversalParts {
+            clock: &self.clock,
+            catalogue: &mut self.catalogue,
+            log: &mut self.log,
+            evidence: &mut self.store,
+            fresh: &mut self.ids,
+            issued: &self.issued,
+            segments: &mut self.segments,
+            exposures: &mut self.exposures,
+            core: &self.core,
+            operator: &self.operator,
+        };
+        let mut moving = Moving {
+            decisions: &mut self.policy,
+            modules: &mut self.platform,
+        };
+        f(&mut self.reversals, &mut parts, &mut moving)
+    }
+}

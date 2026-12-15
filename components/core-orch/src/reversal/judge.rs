@@ -29,12 +29,20 @@ use rutent_contracts::provider_role::{ReversalOutcome, ReversalResult};
 use rutent_contracts::router_api::Id;
 use rutent_prov::catalogue::{Catalogue, HoldingSource, Instant, Publisher, verify_envelope};
 
+use rutent_contracts::core_internal::Receipt;
+
 use super::Word;
 use crate::segments::Began;
 
 /// Why a statement doesn't complete a reversal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotCounted {
+    /// The part was closed by a stuck resolution that moved all its value: its owed reversals are asked and confirmed
+    /// no more, and `entry` is the part's `stuck_resolved` in the log.
+    ClosedByResolution {
+        /// The receipt of the part's `stuck_resolved` entry.
+        entry: Receipt,
+    },
     /// Its signature doesn't verify under a key its maker published for statements: it is no one's.
     Unattributable,
     /// It isn't a result Core can read as a reversal's confirmation.

@@ -12,6 +12,16 @@
 //!   is owed by its provider, for what it took in and in its asset, as Core signed it ([`Segments::sent`]). The
 //!   catalogue's list keeps it; silence, lost standing and expiry never discharge it, and only a completed reversal
 //!   does ([`Reversals::confirm_reversal`]).
+//! - **Closed by a resolution** ([`Reversals::closed_by`]). A stuck resolution that moved all of a part's value (an
+//!   operator's hand-on delivering it, for example, to the order's destination or back to its origin) writes the part's
+//!   `stuck_resolved`, and only then. That entry in the
+//!   log is the closure, read nowhere else: no live state, no provider's word, no amount recomputed, the same way
+//!   live ([`Reversals::follow`]) and after a restart ([`Reversals::reopened`]). A part with no `stuck_resolved`, as after
+//!   a partial move, keeps its owed reversals. Once closed, Core owes, asks (a provider's status included) and confirms nothing for the part and writes
+//!   no `reversal_completed`: a late ask or confirmation is refused, naming the order, the part and that entry
+//!   ([`ReversalError::ClosedByResolution`]), and a late statement is kept as its maker's and says it completes nothing
+//!   because the part was closed by its resolution ([`NotCounted::ClosedByResolution`]); the schedule's read of a tick names the entry ([`crate::schedule::ReversalRan::closure`]), and the core host writes it as a line of its journal (`rutent-core-host: reversal closed by resolution, unpaid`), once per run of the host: the line comes again after a restart of the host, and a repeat is not a new closure. The reversal stays unpaid: the
+//!   catalogue's list still shows it owed. Changing this rule is a `core-internal` contract change, under review.
 //! - **Complete only on another party's statement** ([`Reversals::confirm_reversal`], `REQ-ORD-3`, ADR-0008). Core asks the
 //!   origin reserve, the provider of the part's withdrawal, whether the credit arrived: a `reversal_confirmation`
 //!   question naming the reversed segment's transaction, the asset it left in and what it took in, under a fresh
@@ -331,6 +341,16 @@ pub struct Afterward {
 /// Why a reversal or an ending wasn't recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReversalError {
+    /// The part was closed by a stuck resolution that moved all its value: nothing is owed, asked or confirmed for it
+    /// (`stuck_resolved`'s entry, in the log, is the closure).
+    ClosedByResolution {
+        /// The order.
+        order: Id,
+        /// The part.
+        part: Id,
+        /// The receipt of the part's `stuck_resolved` entry.
+        entry: Receipt,
+    },
     /// Core follows no such order, part or segment, or handed no such segment over.
     Unknown,
     /// The segment owes no reversal: it didn't fail with its reversal owed, or it is a deposit, or it isn't the
@@ -616,12 +636,37 @@ pub struct Reversals {
     pending_confirms: BTreeMap<(String, String), asks::Tries>,
     /// The carriers the log records of a reversal Core doesn't follow yet ([`Reversals::rebuild_asks`]).
     pending_carriers: BTreeMap<(String, String), Carries>,
+    /// The parts closed by their resolution, each with the receipt of the part's `stuck_resolved` entry: derived from
+    /// the log alone, the same way live ([`Reversals::follow`]) and on reopening ([`Reversals::reopened`]).
+    closed: BTreeMap<(String, String), Receipt>,
 }
 
 impl Reversals {
     /// Nothing owed yet.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The `stuck_resolved` entry that closed `part` of `order`, if the log holds one.
+    pub fn closed_by(&self, order: &Id, part: &Id) -> Option<&Receipt> {
+        self.closed.get(&key(order, part))
+    }
+
+    /// Every part closed by its resolution: order and part, each with the entry that closed it.
+    pub fn closed_set(&self) -> BTreeMap<(String, String), Receipt> {
+        self.closed.clone()
+    }
+
+    /// Refuses where `at`'s part is closed by its resolution, naming the order, the part and the entry.
+    fn refuse_closed(&self, at: At<'_>) -> Result<(), ReversalError> {
+        match self.closed_by(at.order, at.part) {
+            Some(entry) => Err(ReversalError::ClosedByResolution {
+                order: at.order.clone(),
+                part: at.part.clone(),
+                entry: entry.clone(),
+            }),
+            None => Ok(()),
+        }
     }
 
     /// The reversals as a Core that reopens rebuilds them from `history`, the log's own entries (`T-020-61`, item 6): the
@@ -721,6 +766,7 @@ impl Reversals {
         reversals.rebuild_asks(history, kept);
         // Each failed segment's showing of fault, kept before the restart (the coordinator's ruling on round 3).
         reversals.rebuild_showings(history, kept);
+        reversals.closed = closures(history, None);
         reversals
     }
 
@@ -816,6 +862,9 @@ impl Reversals {
                 _ => {}
             }
         }
+        self.closed
+            .retain(|(closed_order, _), _| closed_order != order.as_str());
+        self.closed.extend(closures(history, Some(order)));
         self.bound.insert(order.as_str().to_owned(), bound);
         self.faults.insert(order.as_str().to_owned(), faults);
         // The holding record that started the order, if it was handed on: its node and holder, as the log took it.
@@ -885,6 +934,7 @@ impl Reversals {
         moving: &mut Moving<'_>,
         at: At<'_>,
     ) -> Result<Asked, ReversalError> {
+        self.refuse_closed(at)?;
         let target = self.target(parts, at)?;
         let owing = self
             .owing(at.order, at.segment)
@@ -1139,6 +1189,7 @@ impl Reversals {
         moving: &mut Moving<'_>,
         at: At<'_>,
     ) -> Result<StatusAsked, ReversalError> {
+        self.refuse_closed(at)?;
         let at_key = key(at.order, at.segment);
         let statement = parts
             .segments
@@ -1361,6 +1412,7 @@ impl Reversals {
         at: At<'_>,
         again: bool,
     ) -> Result<Option<StatusAsked>, ReversalError> {
+        self.refuse_closed(at)?;
         let at_key = key(at.order, at.segment);
         if parts.segments.unknown_move(at.order, at.segment).is_none()
             || (!again
@@ -1421,6 +1473,7 @@ impl Reversals {
     /// Records the reversal `at` owes in the catalogue's list (see the module's docs): once, by its provider, for what
     /// it took in and in its asset. The same segment again answers what was recorded.
     pub fn owe(&mut self, parts: &mut Parts<'_>, at: At<'_>) -> Result<Owing, ReversalError> {
+        self.refuse_closed(at)?;
         if let Some(owing) = self.owing(at.order, at.segment) {
             return Ok(owing.clone());
         }
@@ -1472,6 +1525,7 @@ impl Reversals {
         if let Some(done) = self.completed(at.order, at.segment) {
             return Ok(Confirmation::Completed(done.clone()));
         }
+        self.refuse_closed(at)?;
         let target = self.target(parts, at)?;
         let Some(confirmer) = target.confirmer.as_ref() else {
             return Err(ReversalError::NoReserveAtNode);
@@ -1671,9 +1725,27 @@ impl Reversals {
         bytes: &[u8],
         presented_by: &Actor,
     ) -> Result<Reported, ReversalError> {
-        let target = self.target(parts, at)?;
+        // A part closed by its resolution has no owed reversal for `target` to read, as after a restart: its provider
+        // is the segment's, and the statement is kept and refused without judging it.
+        let closed = self.closed_by(at.order, at.part).cloned();
+        let (provider, target) = match &closed {
+            Some(_) => {
+                let followed = parts
+                    .segments
+                    .order(at.order)
+                    .ok_or(ReversalError::Unknown)?;
+                let (_, segment) = find(followed, at)?;
+                let provider =
+                    Id::new(segment.provider.as_str()).ok_or(ReversalError::Id("a provider"))?;
+                (provider, None)
+            }
+            None => {
+                let target = self.target(parts, at)?;
+                (target.provider.clone(), Some(target))
+            }
+        };
         let maker = journal::maker_named(bytes).ok_or(ReversalError::Unrecordable)?;
-        let reversal = self.reversal(at, &target.provider);
+        let reversal = self.reversal(at, &provider);
         if !reversal.reports.iter().any(|(kept, _)| kept == bytes) {
             let claimed = journal::provider_maker(parts.catalogue, parts.operator, &maker);
             let about = About {
@@ -1698,6 +1770,13 @@ impl Reversals {
             .find(|(kept, _)| kept == bytes)
             .ok_or(ReversalError::Unknown)?;
         let statement = step.append(parts.log)?;
+        let Some(target) = target else {
+            let entry = closed.ok_or(ReversalError::Unknown)?;
+            return Ok(Reported {
+                statement,
+                why: NotCounted::ClosedByResolution { entry },
+            });
+        };
         let why = match judge::judge(
             parts.catalogue,
             &self.release_keys,
@@ -3260,6 +3339,38 @@ fn base64url(bytes: &[u8]) -> String {
 
 fn key(order: &Id, segment: &Id) -> (String, String) {
     (order.as_str().to_owned(), segment.as_str().to_owned())
+}
+
+/// The parts the log closes by their resolution: each part with a `stuck_resolved` input in `history`, which the stuck
+/// path writes only once all the part's value moved, with the receipt of that entry. Only `order`'s where one is
+/// named. Nothing else decides it: no live state, no provider's word, no amount recomputed.
+fn closures(
+    history: &[(Receipt, Entry)],
+    order: Option<&Id>,
+) -> BTreeMap<(String, String), Receipt> {
+    let mut closed = BTreeMap::new();
+    for (receipt, entry) in history {
+        let Entry::Verified(v) = entry else { continue };
+        let What::Input { input } = &v.what else {
+            continue;
+        };
+        if !matches!(input.observed, stm::Observed::StuckResolved { .. }) {
+            continue;
+        }
+        let Some(part) = &input.subject.part else {
+            continue;
+        };
+        if order.is_some_and(|o| o.as_str() != input.subject.order.as_str()) {
+            continue;
+        }
+        closed
+            .entry((
+                input.subject.order.as_str().to_owned(),
+                part.as_str().to_owned(),
+            ))
+            .or_insert_with(|| receipt.clone());
+    }
+    closed
 }
 
 #[cfg(test)]
