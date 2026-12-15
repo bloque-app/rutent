@@ -144,6 +144,27 @@ impl Destinations for Owners {
             None => Resolution::NotYet,
         }
     }
+
+    fn money_waiting(&mut self, reserve: &Id, arrival: &Receipt) {
+        if let Some(line) = self.note_money_waiting(reserve, arrival) {
+            eprintln!("{line}");
+        }
+    }
+}
+
+/// The prefix of the line the host writes, loudly, when the filing of an automatic deposit waits on a destination not
+/// registered yet: the money has arrived, and before this the filing was refused and recorded ([`Owners`]).
+pub const MONEY_WAITING_PREFIX: &str =
+    "rutent-core-host: ALERT destination not registered yet: money waiting ";
+
+impl Owners {
+    /// The line to write for the deposit at `arrival` held by `reserve`, the first time it is told in this run of the
+    /// host; `None` after, so a filing asked again while it waits writes it once. The host remembers it for its run
+    /// alone, so it comes again after a restart.
+    pub(crate) fn note_money_waiting(&mut self, reserve: &Id, arrival: &Receipt) -> Option<String> {
+        let _ = (reserve, arrival);
+        None
+    }
 }
 
 impl CoreHost {
@@ -1021,5 +1042,53 @@ mod owners {
     fn a_registration_that_names_no_usable_owner_is_refused() {
         let (mut owners, _) = register(&[("acct-1", "")]);
         assert_eq!(owners.resolve(&destination("acct-1")), Resolution::Refused);
+    }
+}
+
+#[cfg(test)]
+mod money_waiting {
+    use super::*;
+
+    fn receipt(index: u64) -> Receipt {
+        serde_json::from_value(serde_json::json!({
+            "log": "log-main", "index": index,
+            "entry": { "algorithm": "sha-256", "value": "1b".repeat(32) },
+        }))
+        .expect("a receipt")
+    }
+
+    /// The line names the reserve, the arrival and the words, and each deposit is told once in a run of the host.
+    // verifies: REQ-ORD-24
+    #[test]
+    fn a_deposit_waiting_on_its_destination_is_told_once_with_its_reserve_and_arrival() {
+        let registers = Rc::new(RefCell::new(crate::policy::Registers::default()));
+        let mut owners = Owners(Rc::clone(&registers));
+        let reserve = Id::new("reserve-bank-co").expect("an id");
+        let line = owners
+            .note_money_waiting(&reserve, &receipt(7))
+            .expect("the first time is told");
+        assert!(line.starts_with(MONEY_WAITING_PREFIX), "{line}");
+        assert!(line.contains("reserve=reserve-bank-co"), "{line}");
+        assert!(line.contains("arrival=log-main/7"), "{line}");
+        assert_eq!(owners.note_money_waiting(&reserve, &receipt(7)), None);
+        assert!(owners.note_money_waiting(&reserve, &receipt(8)).is_some());
+    }
+
+    /// A registration removed after it was held is not known now, and maybe later: `NotYet`, not a no.
+    // verifies: REQ-ORD-24
+    #[test]
+    fn a_registration_removed_after_it_was_held_answers_not_yet() {
+        let registers = Rc::new(RefCell::new(crate::policy::Registers {
+            accounts: [("acct-1".to_owned(), "party-a".to_owned())].into(),
+            ..crate::policy::Registers::default()
+        }));
+        let mut owners = Owners(Rc::clone(&registers));
+        let destination: Destination = serde_json::from_value(serde_json::json!({
+            "reserve": "reserve-wallet", "node": { "network": "polygon" }, "account": "acct-1",
+        }))
+        .expect("a destination");
+        assert!(matches!(owners.resolve(&destination), Resolution::Owner(_)));
+        registers.borrow_mut().accounts.remove("acct-1");
+        assert_eq!(owners.resolve(&destination), Resolution::NotYet);
     }
 }
