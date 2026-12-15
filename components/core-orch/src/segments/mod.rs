@@ -149,8 +149,9 @@ pub use judge::{Began, Counted, NotCounted, Quoted, Units, begun, judge};
 pub use landing::{Landed, Landings};
 pub use pairs::{Unbuilt, UnbuiltPair};
 pub use ports::{
-    Answered, Difference, Graded, Grading, Kept, Modules, NoProxy, NotPermitted, ProvidersWord,
-    RaiseDesk, RecordWanted, Short, ToGrade, ToKeep, Uses, not_permitted,
+    Answered, Asks, Difference, Graded, Grading, Kept, Modules, NoProxy, NotTheOneItPermits,
+    ProvidersWord, RaiseDesk, RecordWanted, Short, ToGrade, ToKeep, Uses, not_permitted,
+    not_permitted_asking,
 };
 pub use records::{MAX_RECORD_TRIES, MAX_TICK_TRIES, Read, RecordRead};
 pub use reopen::Reopening;
@@ -2773,6 +2774,9 @@ impl Segments {
             origin_reserve: live.origin_reserve.clone(),
             authorisation: live.authorisation.clone(),
             route: live.route.clone(),
+            // Stub: the operation's own transaction and amount are named by the fix.
+            transaction: None,
+            amount: None,
         };
         let request = DecisionRequest {
             request: parts.fresh.id(),
