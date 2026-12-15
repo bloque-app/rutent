@@ -361,6 +361,9 @@ impl Arrivals {
         match desk.destinations.resolve(&well.destination) {
             Resolution::Owner(owner) if owner == well.parties.beneficiary => {}
             Resolution::NotYet => {
+                // The money has arrived: tell the assembly it waits, so it is never silent (`REQ-ORD-24`).
+                desk.destinations
+                    .money_waiting(&arrival.reserve, &filing.arrival);
                 return Ok(Err(Filed::Waiting {
                     order: None,
                     wait: FiledWait::DestinationNotYetResolved,
