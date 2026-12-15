@@ -561,8 +561,21 @@ pub fn not_permitted_line(
     provider: &Id,
     operation: &Statement<Operation>,
 ) -> String {
-    let _ = (effect, provider, operation);
-    String::new()
+    let (order, segment, differed) =
+        match rutent_core_orch::segments::not_permitted(effect, provider, operation) {
+            Some(found) => (
+                found
+                    .order
+                    .map_or_else(|| "-".to_owned(), |o| o.as_str().to_owned()),
+                found
+                    .segment
+                    .map_or_else(|| "-".to_owned(), |s| s.as_str().to_owned()),
+                found.differs.to_string(),
+            ),
+            // The platform refused it, and this finds nothing: say so, never leave the line empty.
+            None => ("-".to_owned(), "-".to_owned(), "nothing found".to_owned()),
+        };
+    format!("{NOT_PERMITTED_PREFIX}order={order} segment={segment} differed: {differed}")
 }
 
 #[cfg(test)]

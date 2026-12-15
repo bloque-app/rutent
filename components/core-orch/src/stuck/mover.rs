@@ -367,6 +367,7 @@ fn nothing_passed_out(refusal: PlatformRefusal) -> bool {
             | PlatformRefusal::VersionExploited
             | PlatformRefusal::StatementKeyUnavailable
             | PlatformRefusal::StatementKeyMisconfigured
+            | PlatformRefusal::NotPermitted
     )
 }
 

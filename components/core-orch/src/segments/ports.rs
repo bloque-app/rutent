@@ -9,8 +9,8 @@
 
 use rutent_contracts::core_internal::calls::{AppendFailure, Log, Operator};
 use rutent_contracts::core_internal::{
-    About, Actor, Effect, Entry, Outcome, Receipt, RouteEnd, TimeSource, VerifiedEntry,
-    VerifiedKind, What, When,
+    About, Action, Actor, Effect, Entry, Outcome, Receipt, Resolution, RouteEnd, TimeSource,
+    VerifiedEntry, VerifiedKind, What, When,
 };
 use rutent_contracts::module_interface::{Identifier, PlatformRefusal};
 use rutent_contracts::provider_role::{EvidenceGrade, Operation, Statement};
@@ -199,6 +199,40 @@ pub enum Difference {
     },
 }
 
+impl core::fmt::Display for Difference {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Difference::NotAnActionThatCarriesOut { action } => {
+                write!(f, "the effect's action, {action}, carries no operation out")
+            }
+            Difference::Provider { permitted, given } => {
+                write!(
+                    f,
+                    "provider: the effect permits {permitted}, the call gave {given}"
+                )
+            }
+            Difference::OperationsProvider { permitted, named } => {
+                write!(
+                    f,
+                    "provider: the effect permits {permitted}, the operation names {named}"
+                )
+            }
+            Difference::Kind { permitted, named } => {
+                write!(
+                    f,
+                    "kind: the effect permits {permitted}, the operation is a {named}"
+                )
+            }
+            Difference::Transaction { permitted, named } => {
+                write!(
+                    f,
+                    "transaction: the effect permits {permitted}, the operation names {named}"
+                )
+            }
+        }
+    }
+}
+
 /// An operation that isn't the one its effect permits, with the order and segment the effect names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotPermitted {
@@ -210,24 +244,144 @@ pub struct NotPermitted {
     pub differs: Difference,
 }
 
-/// Whether `operation`, to be handed to `provider`, is the one `effect` permits, and what differs where it isn't.
+/// The kinds of operation each action that carries one out permits, and the provider and transaction it names.
+struct Permits {
+    order: Id,
+    segment: Option<Id>,
+    provider: Id,
+    kinds: &'static [&'static str],
+    /// The transaction the action names, where it names one.
+    transaction: Option<Id>,
+}
+
+/// What `action` permits a call to carry out, or `None` for an action that carries no operation out. A segment's move
+/// is one of the four kinds that move value; a reversal's is the reversal; a stuck order's delivery is a deposit at
+/// the provider and under the transaction its decide step named (`REQ-AUZ-4`). A hand-on's own moves don't pass
+/// through here.
+fn permits(action: &Action) -> Option<Permits> {
+    match action {
+        Action::MoveValue {
+            order,
+            segment,
+            provider,
+            ..
+        } => Some(Permits {
+            order: order.clone(),
+            segment: Some(segment.clone()),
+            provider: provider.clone(),
+            kinds: &["withdrawal", "deposit", "transfer", "conversion"],
+            transaction: None,
+        }),
+        Action::AskReversal {
+            order,
+            segment,
+            provider,
+        } => Some(Permits {
+            order: order.clone(),
+            segment: Some(segment.clone()),
+            provider: provider.clone(),
+            kinds: &["reversal"],
+            transaction: None,
+        }),
+        Action::ResolveStuck {
+            order,
+            resolution: Resolution::Deliver { by, .. },
+            transaction,
+            ..
+        } => Some(Permits {
+            order: order.clone(),
+            segment: None,
+            provider: by.clone(),
+            kinds: &["deposit"],
+            transaction: Some(transaction.clone()),
+        }),
+        _ => None,
+    }
+}
+
+/// The kind an action is logged as, for a line that names it.
+fn action_kind(action: &Action) -> String {
+    serde_json::to_value(action)
+        .ok()
+        .and_then(|v| v["kind"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "an action".to_owned())
+}
+
+/// Whether `operation`, to be handed to `provider`, is the one `effect` permits, and what differs where it isn't: the
+/// provider (the call's and the operation's own), the operation's kind, and its transaction where the action names
+/// one. An effect whose action carries no operation out permits none (`INV-7`, `REQ-AUZ-1`).
 pub fn not_permitted(
     effect: &Effect,
     provider: &Id,
     operation: &Statement<Operation>,
 ) -> Option<NotPermitted> {
-    let _ = (effect, provider, operation);
+    let Some(permitted) = permits(&effect.action) else {
+        let named = |field: &str| {
+            serde_json::to_value(&effect.action)
+                .ok()
+                .and_then(|v| v[field].as_str().map(str::to_owned))
+                .and_then(Id::new)
+        };
+        return Some(NotPermitted {
+            order: named("order"),
+            segment: named("segment"),
+            differs: Difference::NotAnActionThatCarriesOut {
+                action: action_kind(&effect.action),
+            },
+        });
+    };
+    let found = |differs| {
+        Some(NotPermitted {
+            order: Some(permitted.order.clone()),
+            segment: permitted.segment.clone(),
+            differs,
+        })
+    };
+    if provider != &permitted.provider {
+        return found(Difference::Provider {
+            permitted: permitted.provider.as_str().to_owned(),
+            given: provider.as_str().to_owned(),
+        });
+    }
+    let sent = serde_json::to_value(&operation.statement).unwrap_or(serde_json::Value::Null);
+    let text = |field: &str| sent[field].as_str().unwrap_or_default().to_owned();
+    let (kind, named, transaction) = (text("kind"), text("provider"), text("transaction"));
+    if !permitted.kinds.contains(&kind.as_str()) {
+        return found(Difference::Kind {
+            permitted: permitted.kinds.join(" or "),
+            named: kind,
+        });
+    }
+    if named != permitted.provider.as_str() {
+        return found(Difference::OperationsProvider {
+            permitted: permitted.provider.as_str().to_owned(),
+            named,
+        });
+    }
+    if let Some(wanted) = &permitted.transaction
+        && transaction != wanted.as_str()
+    {
+        return found(Difference::Transaction {
+            permitted: wanted.as_str().to_owned(),
+            named: transaction,
+        });
+    }
     None
 }
 
 /// Hands `operation` over through `handle` only where `effect` permits it, and answers a refusal that says nothing
-/// moved where it doesn't, with the platform never asked.
+/// moved where it doesn't, with the platform never asked (`INV-7`): the check is before the platform, so a caller that
+/// passes another operation under a valid effect has nothing sent. Nothing is recorded here; the host writes the line
+/// that names what differed.
 pub(crate) fn carry_out_permitted(
     effect: &Effect,
     provider: &Id,
     operation: &Statement<Operation>,
     handle: impl FnOnce(&Id, &Statement<Operation>) -> Handled,
 ) -> Answered {
+    if not_permitted(effect, provider, operation).is_some() {
+        return Answered::Refused(PlatformRefusal::NotPermitted);
+    }
     match handle(provider, operation) {
         // The module answered, so it may have moved value: an answer that can't be kept is no answer, and its
         // outcome is unknown, never a refusal that would say nothing moved.
