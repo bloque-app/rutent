@@ -1159,6 +1159,8 @@ fn every_call() -> Vec<Call> {
             order: id("ord-17"),
             segment: id("seg-2"),
             provider: id("bridge-pay"),
+            transaction: None,
+            amount: None,
         };
         request
     };
@@ -2655,6 +2657,8 @@ fn reversal_is_asked_only_by_the_operator_or_cores_carrier() {
             order: id("ord-17"),
             segment: id("seg-2"),
             provider: id("bridge-pay"),
+            transaction: None,
+            amount: None,
         };
         request
     };

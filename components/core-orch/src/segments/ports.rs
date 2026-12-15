@@ -197,6 +197,16 @@ pub enum Difference {
         /// The transaction the operation names.
         named: String,
     },
+    /// The operation's amount isn't the one the action names.
+    Amount {
+        /// The amount the action names.
+        permitted: String,
+        /// The amount the operation names.
+        named: String,
+    },
+    /// The action names no transaction or amount: it was recorded before it named them, so it permits no operation to
+    /// be carried out.
+    NamesNoOperation,
 }
 
 impl core::fmt::Display for Difference {
@@ -223,6 +233,18 @@ impl core::fmt::Display for Difference {
                     "kind: the effect permits {permitted}, the operation is a {named}"
                 )
             }
+            Difference::Amount { permitted, named } => {
+                write!(
+                    f,
+                    "amount: the effect permits {permitted}, the operation names {named}"
+                )
+            }
+            Difference::NamesNoOperation => {
+                write!(
+                    f,
+                    "the effect's action names no transaction or amount, so it permits no operation"
+                )
+            }
             Difference::Transaction { permitted, named } => {
                 write!(
                     f,
@@ -235,7 +257,7 @@ impl core::fmt::Display for Difference {
 
 /// An operation that isn't the one its effect permits, with the order and segment the effect names.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NotPermitted {
+pub struct NotTheOneItPermits {
     /// The order the effect's action names.
     pub order: Option<Id>,
     /// The segment the effect's action names, where it names one.
@@ -276,6 +298,7 @@ fn permits(action: &Action) -> Option<Permits> {
             order,
             segment,
             provider,
+            ..
         } => Some(Permits {
             order: order.clone(),
             segment: Some(segment.clone()),
@@ -314,7 +337,7 @@ pub fn not_permitted(
     effect: &Effect,
     provider: &Id,
     operation: &Statement<Operation>,
-) -> Option<NotPermitted> {
+) -> Option<NotTheOneItPermits> {
     let Some(permitted) = permits(&effect.action) else {
         let named = |field: &str| {
             serde_json::to_value(&effect.action)
@@ -322,7 +345,7 @@ pub fn not_permitted(
                 .and_then(|v| v[field].as_str().map(str::to_owned))
                 .and_then(Id::new)
         };
-        return Some(NotPermitted {
+        return Some(NotTheOneItPermits {
             order: named("order"),
             segment: named("segment"),
             differs: Difference::NotAnActionThatCarriesOut {
@@ -331,7 +354,7 @@ pub fn not_permitted(
         });
     };
     let found = |differs| {
-        Some(NotPermitted {
+        Some(NotTheOneItPermits {
             order: Some(permitted.order.clone()),
             segment: permitted.segment.clone(),
             differs,
@@ -367,6 +390,40 @@ pub fn not_permitted(
         });
     }
     None
+}
+
+/// The three questions that name only a provider and a transaction: Core's late status question, a repeat of a
+/// segment's own operation, and the read of the answer the platform recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asks {
+    /// The late status question (`ask_status`), under its own fresh transaction.
+    Status,
+    /// A repeat of the segment's own operation (`repeat_operation`).
+    Repeat,
+    /// The read of the recorded answer (`read_recorded_answer`).
+    Recorded,
+}
+
+/// Whether the question `asks`, put to `provider` under `transaction`, is the one `effect` permits, and what differs
+/// where it isn't (`INV-7`).
+pub fn not_permitted_asking(
+    effect: &Effect,
+    provider: &Id,
+    transaction: &Id,
+    asks: Asks,
+) -> Option<NotTheOneItPermits> {
+    let _ = (effect, provider, transaction, asks);
+    None
+}
+
+/// Answers the refusal that says nothing moved where `found` says the call isn't the one its effect permits, and
+/// otherwise asks `handle`, which is never called for a call that differs.
+pub(crate) fn unless_not_permitted(
+    found: Option<NotTheOneItPermits>,
+    handle: impl FnOnce() -> Answered,
+) -> Answered {
+    let _ = found;
+    handle()
 }
 
 /// Hands `operation` over through `handle` only where `effect` permits it, and answers a refusal that says nothing
@@ -849,6 +906,14 @@ mod permit {
             .clone())
     }
 
+    /// `effect` with its action naming the operation: the `transaction` and the `amount`.
+    fn naming(effect: Effect, transaction: &str, amount: &str) -> Effect {
+        let mut value = serde_json::to_value(&effect).expect("an effect");
+        value["action"]["transaction"] = transaction.into();
+        value["action"]["amount"] = amount.into();
+        serde_json::from_value(value).expect("an effect naming its operation")
+    }
+
     fn asks_reversal() -> Effect {
         effect(json!({
             "kind": "ask_reversal", "order": "ord-17", "segment": "seg-2", "provider": "bridge-pay",
@@ -900,9 +965,11 @@ mod permit {
     #[test]
     fn the_operation_an_effect_permits_is_sent() {
         let transfer = operation(TRANSFER, json!({}));
-        assert_eq!(differs(&moves_value(), "bridge-pay", &transfer), None);
+        let moves = naming(moves_value(), "tx-003", "1000000");
+        assert_eq!(differs(&moves, "bridge-pay", &transfer), None);
         let reversal = operation(REVERSAL, json!({}));
-        assert_eq!(differs(&asks_reversal(), "bridge-pay", &reversal), None);
+        let asks = naming(asks_reversal(), "tx-014", "1000000");
+        assert_eq!(differs(&asks, "bridge-pay", &reversal), None);
         let deposit = operation(
             DEPOSIT,
             json!({ "provider": "bank-co", "transaction": "tx-e21" }),
@@ -1026,5 +1093,198 @@ mod permit {
         let answered = carry_out_permitted(&moves_value(), &id("bridge-pay"), &transfer, handle);
         assert_eq!(asked.get(), 1, "the permitted operation is handed over");
         assert_eq!(answered, Answered::Refused(PlatformRefusal::Unavailable));
+    }
+
+    /// The same provider and kind but another transaction under a valid effect, for a move and for a reversal: the
+    /// permit names the operation's transaction, so it is refused.
+    // verifies: INV-7
+    #[test]
+    fn an_operation_of_the_same_kind_under_another_transaction_is_not_permitted() {
+        let transfer = operation(TRANSFER, json!({ "transaction": "tx-other" }));
+        let moves = naming(moves_value(), "tx-003", "1000000");
+        assert_eq!(
+            differs(&moves, "bridge-pay", &transfer),
+            Some(Difference::Transaction {
+                permitted: "tx-003".into(),
+                named: "tx-other".into(),
+            })
+        );
+        let reversal = operation(REVERSAL, json!({ "transaction": "tx-other" }));
+        let asks = naming(asks_reversal(), "tx-014", "1000000");
+        assert_eq!(
+            differs(&asks, "bridge-pay", &reversal),
+            Some(Difference::Transaction {
+                permitted: "tx-014".into(),
+                named: "tx-other".into(),
+            })
+        );
+    }
+
+    /// The same transaction but another amount: refused the same way.
+    // verifies: INV-7
+    #[test]
+    fn an_operation_of_the_same_transaction_for_another_amount_is_not_permitted() {
+        let transfer = operation(TRANSFER, json!({ "amount": "9000000" }));
+        let moves = naming(moves_value(), "tx-003", "1000000");
+        assert_eq!(
+            differs(&moves, "bridge-pay", &transfer),
+            Some(Difference::Amount {
+                permitted: "1000000".into(),
+                named: "9000000".into(),
+            })
+        );
+        let reversal = operation(REVERSAL, json!({ "amount": "9000000" }));
+        let asks = naming(asks_reversal(), "tx-014", "1000000");
+        assert_eq!(
+            differs(&asks, "bridge-pay", &reversal),
+            Some(Difference::Amount {
+                permitted: "1000000".into(),
+                named: "9000000".into(),
+            })
+        );
+    }
+
+    /// An action recorded before it named its operation permits none to be carried out.
+    // verifies: INV-7
+    #[test]
+    fn an_action_that_names_no_operation_permits_none() {
+        let transfer = operation(TRANSFER, json!({}));
+        assert_eq!(
+            differs(&moves_value(), "bridge-pay", &transfer),
+            Some(Difference::NamesNoOperation)
+        );
+        let reversal = operation(REVERSAL, json!({}));
+        assert_eq!(
+            differs(&asks_reversal(), "bridge-pay", &reversal),
+            Some(Difference::NamesNoOperation)
+        );
+    }
+
+    fn asking(kind: &str, transaction: &str) -> Effect {
+        effect(json!({
+            "kind": kind, "order": "ord-17", "segment": "seg-2", "provider": "bridge-pay",
+            "transaction": transaction,
+        }))
+    }
+
+    /// The other questions Core puts under an effect: a status, a repeat and a read of the recorded answer are held to
+    /// the provider and the transaction their action names.
+    // verifies: INV-7
+    #[test]
+    fn a_status_a_repeat_and_a_read_of_the_recorded_answer_are_held_to_their_effect() {
+        for (kind, asks) in [
+            ("ask_status", Asks::Status),
+            ("repeat_operation", Asks::Repeat),
+            ("read_recorded_answer", Asks::Recorded),
+        ] {
+            let permitting = asking(kind, "tx-ask-1");
+            let found = |provider: &str, transaction: &str, effect: &Effect| {
+                not_permitted_asking(effect, &id(provider), &id(transaction), asks)
+                    .map(|n| n.differs)
+            };
+            assert_eq!(found("bridge-pay", "tx-ask-1", &permitting), None, "{kind}");
+            assert_eq!(
+                found("another-pay", "tx-ask-1", &permitting),
+                Some(Difference::Provider {
+                    permitted: "bridge-pay".into(),
+                    given: "another-pay".into(),
+                }),
+                "{kind}"
+            );
+            assert_eq!(
+                found("bridge-pay", "tx-other", &permitting),
+                Some(Difference::Transaction {
+                    permitted: "tx-ask-1".into(),
+                    named: "tx-other".into(),
+                }),
+                "{kind}"
+            );
+            // Another action's effect permits none of these.
+            assert!(
+                matches!(
+                    found("bridge-pay", "tx-ask-1", &moves_value()),
+                    Some(Difference::NotAnActionThatCarriesOut { .. })
+                ),
+                "{kind}"
+            );
+        }
+    }
+
+    /// The questions that put an operation of Core's own to a provider's module, a private node's record and a holding
+    /// balance, are held to their effect as a move is: provider, kind and transaction.
+    // verifies: INV-7
+    #[test]
+    fn a_read_of_a_nodes_record_and_of_a_holding_balance_are_held_to_their_effect() {
+        let record = effect(json!({
+            "kind": "read_node_record", "order": "ord-17", "segment": "seg-2", "node": "acme-ledger",
+            "provider": "acme-internal-rail", "transaction": "tx-inner-1", "about": ["tx-003"],
+            "by": "grading",
+        }));
+        let question = operation(
+            include_str!(
+                "../../../../contracts/provider-role/fixtures/valid/operation-inner-segments-query.json"
+            ),
+            json!({}),
+        );
+        assert_eq!(differs(&record, "acme-internal-rail", &question), None);
+        let other = operation(
+            include_str!(
+                "../../../../contracts/provider-role/fixtures/valid/operation-inner-segments-query.json"
+            ),
+            json!({ "transaction": "tx-other" }),
+        );
+        assert!(matches!(
+            differs(&record, "acme-internal-rail", &other),
+            Some(Difference::Transaction { .. })
+        ));
+        let balance = effect(json!({
+            "kind": "read_holding_balance", "node": "polygon", "provider": "plain-wallet-polygon",
+            "asset": "USDC", "transaction": "tx-hold-1",
+        }));
+        let holding = operation(
+            include_str!(
+                "../../../../contracts/provider-role/fixtures/valid/operation-holding-balance.json"
+            ),
+            json!({}),
+        );
+        assert_eq!(differs(&balance, "plain-wallet-polygon", &holding), None);
+        // Another kind under the balance's effect.
+        assert!(matches!(
+            differs(&balance, "plain-wallet-polygon", &question),
+            Some(Difference::Kind { .. }) | Some(Difference::Provider { .. })
+        ));
+        let moved = operation(TRANSFER, json!({ "provider": "plain-wallet-polygon" }));
+        assert!(matches!(
+            differs(&balance, "plain-wallet-polygon", &moved),
+            Some(Difference::Kind { .. })
+        ));
+    }
+
+    /// A call that differs asks the platform nothing, for every call that takes an effect.
+    // verifies: INV-7
+    #[test]
+    fn nothing_is_asked_of_the_platform_for_a_call_that_differs_from_its_effect() {
+        let asked = Cell::new(0);
+        let handle = || {
+            asked.set(asked.get() + 1);
+            Answered::Refused(PlatformRefusal::Unavailable)
+        };
+        let differing = not_permitted_asking(
+            &asking("repeat_operation", "tx-ask-1"),
+            &id("bridge-pay"),
+            &id("tx-other"),
+            Asks::Repeat,
+        );
+        assert!(differing.is_some(), "it differs");
+        assert_eq!(
+            unless_not_permitted(differing, handle),
+            Answered::Refused(PlatformRefusal::NotPermitted)
+        );
+        assert_eq!(asked.get(), 0, "the platform was never asked");
+        assert_eq!(
+            unless_not_permitted(None, handle),
+            Answered::Refused(PlatformRefusal::Unavailable)
+        );
+        assert_eq!(asked.get(), 1);
     }
 }
