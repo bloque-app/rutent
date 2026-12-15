@@ -369,3 +369,177 @@ pub(crate) fn standing(order: &str, part: &str, history: &History) -> Option<Sta
     }
     standing
 }
+
+/// How long a part the route guard refuses, with nothing moved, is waited on, where no quote's validity names a longer
+/// or shorter wait: fifteen minutes.
+pub const REFUSED_UNMOVED_WAIT_SECONDS: i128 = 15 * 60;
+
+/// Whether `order` is one Core may end for want of a route its guard lets through, by what `history` holds, at `at`
+/// (`REQ-ORD-12`, `REQ-ORD-4`; `REQ-ORD-2` and `INV-4` forbid a route from where no value is evidenced): all three of
+///
+/// 1. an `order_refusal` of the order is logged;
+/// 2. the wait is over: the first such refusal is older, by the log's time, than the validity of the quote shown,
+///    where the log records one (a shown quote's `awaiting.valid_until` less the time it was shown), else
+///    [`REFUSED_UNMOVED_WAIT_SECONDS`];
+/// 3. no `move_value` effect of the order was ever logged. A withdrawal logged and not answered may have sent value, so
+///    this is not the part's `not_past_first_segment`: such an order is never ended here, and `REQ-ORD-1`'s unknown path
+///    applies.
+///
+/// It reads the log's own time and nothing in memory, so a restart, or a refusal the host repeats, changes nothing. The
+/// one place the wait is counted: Core asks it before asking policy, and policy's own source answers by it.
+pub fn refused_and_unmoved_past_its_wait(
+    order: &crate::router_api::Id,
+    at: &crate::router_api::Timestamp,
+    history: &History,
+) -> bool {
+    let _ = (order, at, history);
+    false
+}
+
+#[cfg(test)]
+mod refused_unmoved {
+    use super::*;
+    use crate::core_internal::{
+        Actor, Awaiting, Outcome as EntryOutcome, Receipt, ShownAs, TimeSource, VerifiedKind, When,
+    };
+    use crate::router_api::{Id, Timestamp};
+    use alloc::format;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    fn id(text: &str) -> Id {
+        Id::new(text).expect("an id")
+    }
+
+    fn time(minutes: i64) -> Timestamp {
+        serde_json::from_value(serde_json::json!(format!(
+            "2027-01-{:02}T{:02}:{:02}:00Z",
+            15 + minutes / 1440,
+            minutes / 60 % 24,
+            minutes % 60
+        )))
+        .expect("a timestamp")
+    }
+
+    fn core() -> Actor {
+        serde_json::from_value(serde_json::json!({
+            "acts": "core-1", "party": "operator", "kind": "component", "role": "core"
+        }))
+        .expect("an actor")
+    }
+
+    fn receipt(index: u64) -> Receipt {
+        serde_json::from_value(serde_json::json!({
+            "log": "log-1", "index": index,
+            "entry": { "algorithm": "sha-256", "value": "ab".repeat(32) },
+        }))
+        .expect("a receipt")
+    }
+
+    fn entry(what: crate::core_internal::What, minutes: i64) -> Entry {
+        Entry::Verified(VerifiedEntry {
+            kind: VerifiedKind::Verified,
+            who: core(),
+            what,
+            when: When {
+                at: time(minutes),
+                source: TimeSource::CoreClock,
+            },
+            outcome: EntryOutcome::Observed {},
+        })
+    }
+
+    fn refusal(order: &str, minutes: i64) -> Entry {
+        entry(
+            What::OrderRefusal {
+                request: id("req-1"),
+                order: Some(id(order)),
+                class: crate::core_internal::OrderRefusalClass::NoRouteRightNow,
+            },
+            minutes,
+        )
+    }
+
+    fn log(entries: Vec<Entry>) -> Vec<(Receipt, Entry)> {
+        entries
+            .into_iter()
+            .enumerate()
+            .map(|(i, e)| (receipt(i as u64), e))
+            .collect()
+    }
+
+    fn past(entries: &[(Receipt, Entry)], minutes: i64) -> bool {
+        refused_and_unmoved_past_its_wait(&id("ord-1"), &time(minutes), entries)
+    }
+
+    /// The wait is over once the first refusal is fifteen minutes old, and not before; a later refusal of the same order
+    /// restarts nothing.
+    // verifies: REQ-ORD-12, REQ-ORD-4
+    #[test]
+    fn the_wait_ends_fifteen_minutes_after_the_first_refusal_and_a_later_one_restarts_nothing() {
+        let held = log(vec![refusal("ord-1", 0), refusal("ord-1", 10)]);
+        assert!(!past(&held, 14));
+        assert!(past(&held, 15));
+        assert!(past(&held, 600));
+    }
+
+    /// No refusal logged, or one of another order, is no wait begun.
+    // verifies: REQ-ORD-12
+    #[test]
+    fn no_refusal_of_the_order_is_no_wait() {
+        assert!(!past(&log(vec![]), 600));
+        assert!(!past(&log(vec![refusal("ord-2", 0)]), 600));
+    }
+
+    /// A move of value the log holds for the order, answered or not, ends it for good: Core never ends it.
+    // verifies: REQ-ORD-1, REQ-ORD-12
+    #[test]
+    fn a_move_of_value_ever_logged_forbids_the_end() {
+        let moved_for = |order: &str| {
+            let text = include_str!(
+                "../../core-internal/fixtures/valid/effect-moving-value-on-a-permit.json"
+            )
+            .replace("ord-17", order);
+            let effect: crate::core_internal::Effect =
+                serde_json::from_str(&text).expect("an effect");
+            entry(
+                What::Effect {
+                    action: effect.action,
+                    decision: effect.decision,
+                },
+                0,
+            )
+        };
+        let moved = moved_for("ord-1");
+        let held = log(vec![moved, refusal("ord-1", 1)]);
+        assert!(!past(&held, 600));
+        // A move of another order's value doesn't.
+        let elsewhere = log(vec![moved_for("ord-2"), refusal("ord-1", 0)]);
+        assert!(past(&elsewhere, 600));
+    }
+
+    /// Where the log records a shown quote's validity, the wait is that long, from the time it was shown.
+    // verifies: REQ-ORD-12, REQ-QTE-10
+    #[test]
+    fn the_wait_is_the_validity_of_the_quote_shown_where_the_log_records_one() {
+        let shown = entry(
+            What::Shown {
+                order: id("ord-1"),
+                shown: serde_json::from_value(serde_json::json!({
+                    "algorithm": "sha-256", "value": "cd".repeat(32)
+                }))
+                .expect("a digest"),
+                shown_as: ShownAs::Quote,
+                awaiting: Some(Awaiting {
+                    requester: id("cust-1"),
+                    valid_until: Some(time(60)),
+                    slow: Vec::new(),
+                }),
+            },
+            0,
+        );
+        let held = log(vec![shown, refusal("ord-1", 1)]);
+        assert!(!past(&held, 60), "a validity of an hour is the wait");
+        assert!(past(&held, 61));
+    }
+}
