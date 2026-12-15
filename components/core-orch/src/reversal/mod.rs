@@ -952,13 +952,21 @@ impl Reversals {
             // `reversal-is-asked-again-only-after-a-refusal`).
             let now = asks::seconds(&journal::now(parts.clock)?);
             self.ask_allowed(at.order, at.segment, now)?;
+            // The reversal's own transaction and amount are what the permit names, so the transaction is drawn before
+            // the decision: a refused decision wastes an identifier, and nothing else.
+            let transaction = parts
+                .segments
+                .claim_transaction(parts.fresh, parts.issued)
+                .map_err(|_| ReversalError::Fresh)?;
             let action = Action::AskReversal {
                 order: at.order.clone(),
                 segment: at.segment.clone(),
                 provider: owing.provider.clone(),
-                // Stub: the operation's own transaction and amount are named by the fix.
-                transaction: None,
-                amount: None,
+                transaction: Some(transaction.clone()),
+                amount: Some(
+                    rutent_contracts::router_api::PositiveAmount::new(&owing.amount)
+                        .ok_or(ReversalError::Unsigned)?,
+                ),
             };
             let request = DecisionRequest {
                 request: parts.fresh.id(),
@@ -970,10 +978,6 @@ impl Reversals {
             let Some(permit) = decision.permit() else {
                 return Err(ReversalError::NotPermitted(decision.outcome));
             };
-            let transaction = parts
-                .segments
-                .claim_transaction(parts.fresh, parts.issued)
-                .map_err(|_| ReversalError::Fresh)?;
             // A private node's publisher books the reversal Core carries out there: its record may list it.
             parts.segments.note_reversal_ran(at.order, &transaction);
             let operation = ProviderOperation::Reversal(ReversalOperation {

@@ -2774,9 +2774,9 @@ impl Segments {
             origin_reserve: live.origin_reserve.clone(),
             authorisation: live.authorisation.clone(),
             route: live.route.clone(),
-            // Stub: the operation's own transaction and amount are named by the fix.
-            transaction: None,
-            amount: None,
+            // The operation the permit names: the one built above, so nothing else is carried out under it.
+            transaction: Some(transaction.clone()),
+            amount: Some(amount.clone()),
         };
         let request = DecisionRequest {
             request: parts.fresh.id(),
