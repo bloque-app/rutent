@@ -225,7 +225,7 @@ fn ticks_missed_while_the_host_was_down_run_once_after_start_up() {
     assert!(!second.did(Job::HoldingCheck) && !second.did(Job::PublishersRecords));
 }
 
-// verifies: AC-39
+// verifies: REQ-AUD-15
 #[test]
 fn period_longer_than_the_shortest_jobs_cadence_is_refused_at_start_up() {
     // The shortest cadence above zero is the holding check's hour by default; most jobs run on every tick.
@@ -369,7 +369,7 @@ fn answered(host: &mut CoreHost, body: &[u8]) -> Value {
     serde_json::from_slice(&body).expect("a JSON answer")
 }
 
-// verifies: AC-39, NFR-6
+// verifies: REQ-AUD-15, NFR-6
 #[test]
 fn a_live_cadence_shorter_than_the_running_period_is_refused_and_the_host_still_starts_after_a_restart()
  {
