@@ -601,7 +601,7 @@ fn line_of(found: Option<NotTheOneItPermits>) -> String {
     format!("{NOT_PERMITTED_PREFIX}order={order} segment={segment} differed: {differed}")
 }
 
-/// The line for an operation that isn't the one `effect` permits ([`line_of`]).
+/// The line for an operation that isn't the one `effect` permits.
 pub fn not_permitted_line(
     effect: &Effect,
     provider: &Id,
@@ -612,7 +612,7 @@ pub fn not_permitted_line(
     ))
 }
 
-/// The line for a question that isn't the one `effect` permits ([`line_of`]).
+/// The line for a question that isn't the one `effect` permits.
 pub fn not_permitted_asking_line(
     effect: &Effect,
     provider: &Id,
