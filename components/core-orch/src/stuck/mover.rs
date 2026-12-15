@@ -228,7 +228,31 @@ pub struct HandOnRefusal {
 impl Mover {
     /// The refusals not yet handed on, oldest first; the list is emptied.
     pub fn take_refusals(&self) -> Vec<HandOnRefusal> {
-        Vec::new()
+        self.refused
+            .lock()
+            .map(|mut queue| std::mem::take(&mut *queue))
+            .unwrap_or_default()
+    }
+
+    /// Names a refusal for the journal, once while it waits there.
+    pub(super) fn refuse_hand_on(
+        &self,
+        order: &Id,
+        part: &Id,
+        linked: &Id,
+        reason: crate::hand_on::EndsDiffer,
+    ) {
+        let refusal = HandOnRefusal {
+            order: order.clone(),
+            part: part.clone(),
+            linked: linked.clone(),
+            reason,
+        };
+        if let Ok(mut queue) = self.refused.lock()
+            && !queue.contains(&refusal)
+        {
+            queue.push(refusal);
+        }
     }
 }
 
@@ -1122,14 +1146,18 @@ impl Delivering<'_> {
         .ok()?;
         // And its ends are the stuck order's own: the operator never chooses where the money goes (`INV-10`).
         let linked = crate::hand_on::acceptance_of(&entries, &route.acceptance)?;
-        crate::hand_on::linked_keeps_ends(
+        if let Err(reason) = crate::hand_on::linked_keeps_ends(
             &entries,
             carrying.order,
             carrying.part,
             linked_order,
             linked.authorisation,
-        )
-        .ok()?;
+        ) {
+            // Named for the journal, which the refusal's `Failed` result doesn't carry.
+            self.mover
+                .refuse_hand_on(carrying.order, carrying.part, linked_order, reason);
+            return None;
+        }
         // A node the into-segment's closing kept as a reserve's lends no wallet, whatever the register names there now:
         // the value leaves only by its owner's own tuples (F2).
         if parts

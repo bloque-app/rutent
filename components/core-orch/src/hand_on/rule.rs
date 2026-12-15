@@ -418,6 +418,22 @@ pub fn linked_keeps_ends(
             _ => None,
         })
         .ok_or(EndsDiffer::NoAuthorisation)?;
+    // AMD-011: only the stuck order's requester accepts the new order, as its customer; the authorisation covers the
+    // stuck part alone (none named covers the linked order's one part); and it names no origin account of its own: the
+    // value starts at the holding account where it rests.
+    if linked.given_by.role != Role::Customer
+        || requester_of(recorded, order) != Some(&linked.given_by.party)
+    {
+        return Err(EndsDiffer::GivenBy);
+    }
+    if let Some(covered) = &linked.parts
+        && !matches!(covered.as_slice(), [only] if only == part)
+    {
+        return Err(EndsDiffer::Parts);
+    }
+    if linked.origin_account.is_some() {
+        return Err(EndsDiffer::OriginAccount);
+    }
     let (kept, new) = (&stuck.authorisation.destination, &linked.destination);
     if kept.reserve != new.reserve || kept.node != new.node {
         return Err(EndsDiffer::Destination);

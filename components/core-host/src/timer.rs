@@ -261,8 +261,17 @@ impl HandOnRefused {
 
 /// Every hand-on `round` names as refused for its ends.
 pub fn hand_on_refusals(round: &Round) -> Vec<HandOnRefused> {
-    let _ = round;
-    Vec::new()
+    round
+        .runs
+        .hand_on_refused
+        .iter()
+        .map(|refusal| HandOnRefused {
+            order: refusal.order.as_str().to_owned(),
+            part: refusal.part.as_str().to_owned(),
+            linked: refusal.linked.as_str().to_owned(),
+            reason: refusal.reason.token().to_owned(),
+        })
+        .collect()
 }
 
 /// Every reversal of `round` closed by its part's resolution, as the schedule's read of the tick names it
@@ -597,6 +606,12 @@ impl Timer {
                 closed.push(closure);
             }
         }
+        // A hand-on the mover refused for its ends is written once for each refusal it names.
+        let mut refused = Vec::new();
+        for refusal in hand_on_refusals(&round) {
+            eprintln!("{}", refusal.line());
+            refused.push(refusal);
+        }
         let (orders, stuck, moved_on) = done_with(&round);
         self.closed
             .retain(|(order, _)| !orders.iter().any(|o| o.as_str() == order));
@@ -643,7 +658,7 @@ impl Timer {
             errors,
             gradings: told,
             closures: closed,
-            hand_on_refusals: Vec::new(),
+            hand_on_refusals: refused,
         })
     }
 
