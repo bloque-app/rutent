@@ -383,7 +383,7 @@ fn an_order_refused_and_unmoved_past_its_wait_is_read_from_the_log_alone() {
         Actor, OrderRefusalClass, Outcome, TimeSource, VerifiedEntry, VerifiedKind, When,
     };
     let at =
-        |minutes: u32| Timestamp::new(&format!("2026-01-01T00:{minutes:02}:00Z")).expect("a time");
+        |minutes: u32| Timestamp::new(format!("2026-01-01T00:{minutes:02}:00Z")).expect("a time");
     let core: Actor = serde_json::from_value(serde_json::json!({
         "acts": "core-1", "party": "operator", "kind": "component", "role": "core"
     }))
