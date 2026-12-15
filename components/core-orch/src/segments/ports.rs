@@ -266,45 +266,66 @@ pub struct NotTheOneItPermits {
     pub differs: Difference,
 }
 
-/// The kinds of operation each action that carries one out permits, and the provider and transaction it names.
+/// What an action that carries an operation out permits, and the provider, transaction and amount it names.
 struct Permits {
-    order: Id,
+    order: Option<Id>,
     segment: Option<Id>,
     provider: Id,
     kinds: &'static [&'static str],
-    /// The transaction the action names, where it names one.
-    transaction: Option<Id>,
+    /// How the action names the operation's transaction (and amount).
+    naming: Naming,
+}
+
+/// How an action names the operation's transaction and amount.
+enum Naming {
+    /// A move's or a reversal's action names them, or, recorded before it did, names none and permits none.
+    Optionally {
+        transaction: Option<Id>,
+        amount: Option<String>,
+    },
+    /// The action names the transaction, and no amount.
+    Transaction(Id),
 }
 
 /// What `action` permits a call to carry out, or `None` for an action that carries no operation out. A segment's move
-/// is one of the four kinds that move value; a reversal's is the reversal; a stuck order's delivery is a deposit at
-/// the provider and under the transaction its decide step named (`REQ-AUZ-4`). A hand-on's own moves don't pass
-/// through here.
+/// is one of the four kinds that move value, under the transaction and for the amount its action names; a reversal's is
+/// the reversal, the same; a stuck order's delivery is a deposit at the provider and under the transaction its decide
+/// step named (`REQ-AUZ-4`); a private node's record is read by the inner segments query, and a holding balance by the
+/// holding balance question, each under the transaction its action names. A hand-on's own moves don't pass through here.
 fn permits(action: &Action) -> Option<Permits> {
     match action {
         Action::MoveValue {
             order,
             segment,
             provider,
+            transaction,
+            amount,
             ..
         } => Some(Permits {
-            order: order.clone(),
+            order: Some(order.clone()),
             segment: Some(segment.clone()),
             provider: provider.clone(),
             kinds: &["withdrawal", "deposit", "transfer", "conversion"],
-            transaction: None,
+            naming: Naming::Optionally {
+                transaction: transaction.clone(),
+                amount: amount.as_ref().map(|a| a.amount().as_str().to_owned()),
+            },
         }),
         Action::AskReversal {
             order,
             segment,
             provider,
-            ..
+            transaction,
+            amount,
         } => Some(Permits {
-            order: order.clone(),
+            order: Some(order.clone()),
             segment: Some(segment.clone()),
             provider: provider.clone(),
             kinds: &["reversal"],
-            transaction: None,
+            naming: Naming::Optionally {
+                transaction: transaction.clone(),
+                amount: amount.as_ref().map(|a| a.amount().as_str().to_owned()),
+            },
         }),
         Action::ResolveStuck {
             order,
@@ -312,11 +333,35 @@ fn permits(action: &Action) -> Option<Permits> {
             transaction,
             ..
         } => Some(Permits {
-            order: order.clone(),
+            order: Some(order.clone()),
             segment: None,
             provider: by.clone(),
             kinds: &["deposit"],
-            transaction: Some(transaction.clone()),
+            naming: Naming::Transaction(transaction.clone()),
+        }),
+        Action::ReadNodeRecord {
+            order,
+            segment,
+            provider,
+            transaction,
+            ..
+        } => Some(Permits {
+            order: Some(order.clone()),
+            segment: Some(segment.clone()),
+            provider: provider.clone(),
+            kinds: &["inner_segments_query"],
+            naming: Naming::Transaction(transaction.clone()),
+        }),
+        Action::ReadHoldingBalance {
+            provider,
+            transaction,
+            ..
+        } => Some(Permits {
+            order: None,
+            segment: None,
+            provider: provider.clone(),
+            kinds: &["holding_balance"],
+            naming: Naming::Transaction(transaction.clone()),
         }),
         _ => None,
     }
@@ -355,7 +400,7 @@ pub fn not_permitted(
     };
     let found = |differs| {
         Some(NotTheOneItPermits {
-            order: Some(permitted.order.clone()),
+            order: permitted.order.clone(),
             segment: permitted.segment.clone(),
             differs,
         })
@@ -368,7 +413,12 @@ pub fn not_permitted(
     }
     let sent = serde_json::to_value(&operation.statement).unwrap_or(serde_json::Value::Null);
     let text = |field: &str| sent[field].as_str().unwrap_or_default().to_owned();
-    let (kind, named, transaction) = (text("kind"), text("provider"), text("transaction"));
+    let (kind, named, transaction, amount) = (
+        text("kind"),
+        text("provider"),
+        text("transaction"),
+        text("amount"),
+    );
     if !permitted.kinds.contains(&kind.as_str()) {
         return found(Difference::Kind {
             permitted: permitted.kinds.join(" or "),
@@ -381,12 +431,27 @@ pub fn not_permitted(
             named,
         });
     }
-    if let Some(wanted) = &permitted.transaction
-        && transaction != wanted.as_str()
-    {
+    let (wanted, wanted_amount) = match &permitted.naming {
+        Naming::Transaction(transaction) => (transaction.clone(), None),
+        Naming::Optionally {
+            transaction: Some(transaction),
+            amount: Some(amount),
+        } => (transaction.clone(), Some(amount.clone())),
+        // Recorded before the action named its operation: it permits none to be carried out.
+        Naming::Optionally { .. } => return found(Difference::NamesNoOperation),
+    };
+    if transaction != wanted.as_str() {
         return found(Difference::Transaction {
             permitted: wanted.as_str().to_owned(),
             named: transaction,
+        });
+    }
+    if let Some(wanted) = wanted_amount
+        && amount != wanted
+    {
+        return found(Difference::Amount {
+            permitted: wanted,
+            named: amount,
         });
     }
     None
@@ -412,7 +477,69 @@ pub fn not_permitted_asking(
     transaction: &Id,
     asks: Asks,
 ) -> Option<NotTheOneItPermits> {
-    let _ = (effect, provider, transaction, asks);
+    let (order, segment, permitted_provider, permitted_transaction) = match (&effect.action, asks) {
+        (
+            Action::AskStatus {
+                order,
+                segment,
+                provider,
+                transaction,
+            },
+            Asks::Status,
+        )
+        | (
+            Action::RepeatOperation {
+                order,
+                segment,
+                provider,
+                transaction,
+            },
+            Asks::Repeat,
+        )
+        | (
+            Action::ReadRecordedAnswer {
+                order,
+                segment,
+                provider,
+                transaction,
+            },
+            Asks::Recorded,
+        ) => (order, segment, provider, transaction),
+        (action, _) => {
+            let named = |field: &str| {
+                serde_json::to_value(action)
+                    .ok()
+                    .and_then(|v| v[field].as_str().map(str::to_owned))
+                    .and_then(Id::new)
+            };
+            return Some(NotTheOneItPermits {
+                order: named("order"),
+                segment: named("segment"),
+                differs: Difference::NotAnActionThatCarriesOut {
+                    action: action_kind(action),
+                },
+            });
+        }
+    };
+    let found = |differs| {
+        Some(NotTheOneItPermits {
+            order: Some(order.clone()),
+            segment: Some(segment.clone()),
+            differs,
+        })
+    };
+    if provider != permitted_provider {
+        return found(Difference::Provider {
+            permitted: permitted_provider.as_str().to_owned(),
+            given: provider.as_str().to_owned(),
+        });
+    }
+    if transaction != permitted_transaction {
+        return found(Difference::Transaction {
+            permitted: permitted_transaction.as_str().to_owned(),
+            named: transaction.as_str().to_owned(),
+        });
+    }
     None
 }
 
@@ -422,7 +549,9 @@ pub(crate) fn unless_not_permitted(
     found: Option<NotTheOneItPermits>,
     handle: impl FnOnce() -> Answered,
 ) -> Answered {
-    let _ = found;
+    if found.is_some() {
+        return Answered::Refused(PlatformRefusal::NotPermitted);
+    }
     handle()
 }
 
@@ -436,18 +565,17 @@ pub(crate) fn carry_out_permitted(
     operation: &Statement<Operation>,
     handle: impl FnOnce(&Id, &Statement<Operation>) -> Handled,
 ) -> Answered {
-    if not_permitted(effect, provider, operation).is_some() {
-        return Answered::Refused(PlatformRefusal::NotPermitted);
-    }
-    match handle(provider, operation) {
-        // The module answered, so it may have moved value: an answer that can't be kept is no answer, and its
-        // outcome is unknown, never a refusal that would say nothing moved.
-        Handled::Answered(result) => match serde_json::to_vec(&*result) {
-            Ok(bytes) => Answered::Bytes(bytes),
-            Err(_) => Answered::Refused(PlatformRefusal::OutcomeUnknown),
-        },
-        Handled::Refused(refusal) => Answered::Refused(refusal),
-    }
+    unless_not_permitted(not_permitted(effect, provider, operation), || {
+        match handle(provider, operation) {
+            // The module answered, so it may have moved value: an answer that can't be kept is no answer, and its
+            // outcome is unknown, never a refusal that would say nothing moved.
+            Handled::Answered(result) => match serde_json::to_vec(&*result) {
+                Ok(bytes) => Answered::Bytes(bytes),
+                Err(_) => Answered::Refused(PlatformRefusal::OutcomeUnknown),
+            },
+            Handled::Refused(refusal) => Answered::Refused(refusal),
+        }
+    })
 }
 
 impl<W: World> Modules for Platform<W> {
@@ -491,17 +619,19 @@ impl<W: World> Modules for Platform<W> {
         asking: &Id,
         about: &Statement<Operation>,
     ) -> Answered {
-        let _permitted = effect;
-        let Some(asking) = Identifier::new(asking.as_str()) else {
-            return Answered::Refused(PlatformRefusal::NotHandled);
-        };
-        match Platform::status(self, provider.as_str(), &asking, about) {
-            Handled::Answered(result) => serde_json::to_vec(&*result).map_or(
-                Answered::Refused(PlatformRefusal::OutcomeUnknown),
-                Answered::Bytes,
-            ),
-            Handled::Refused(refusal) => Answered::Refused(refusal),
-        }
+        let found = not_permitted_asking(effect, provider, asking, Asks::Status);
+        unless_not_permitted(found, || {
+            let Some(asking) = Identifier::new(asking.as_str()) else {
+                return Answered::Refused(PlatformRefusal::NotHandled);
+            };
+            match Platform::status(self, provider.as_str(), &asking, about) {
+                Handled::Answered(result) => serde_json::to_vec(&*result).map_or(
+                    Answered::Refused(PlatformRefusal::OutcomeUnknown),
+                    Answered::Bytes,
+                ),
+                Handled::Refused(refusal) => Answered::Refused(refusal),
+            }
+        })
     }
 
     fn ask_for_record(
@@ -510,14 +640,16 @@ impl<W: World> Modules for Platform<W> {
         provider: &Id,
         question: &Statement<Operation>,
     ) -> Answered {
-        let _permitted = effect;
-        match Platform::handle(self, provider.as_str(), question) {
-            Handled::Answered(result) => serde_json::to_vec(&*result).map_or(
-                Answered::Refused(PlatformRefusal::OutcomeUnknown),
-                Answered::Bytes,
-            ),
-            Handled::Refused(refusal) => Answered::Refused(refusal),
-        }
+        let found = not_permitted(effect, provider, question);
+        unless_not_permitted(found, || {
+            match Platform::handle(self, provider.as_str(), question) {
+                Handled::Answered(result) => serde_json::to_vec(&*result).map_or(
+                    Answered::Refused(PlatformRefusal::OutcomeUnknown),
+                    Answered::Bytes,
+                ),
+                Handled::Refused(refusal) => Answered::Refused(refusal),
+            }
+        })
     }
 
     fn ask_for_balance(
@@ -526,36 +658,42 @@ impl<W: World> Modules for Platform<W> {
         provider: &Id,
         question: &Statement<Operation>,
     ) -> Answered {
-        let _permitted = effect;
-        match Platform::handle(self, provider.as_str(), question) {
-            Handled::Answered(result) => serde_json::to_vec(&*result).map_or(
-                Answered::Refused(PlatformRefusal::OutcomeUnknown),
-                Answered::Bytes,
-            ),
-            Handled::Refused(refusal) => Answered::Refused(refusal),
-        }
+        let found = not_permitted(effect, provider, question);
+        unless_not_permitted(found, || {
+            match Platform::handle(self, provider.as_str(), question) {
+                Handled::Answered(result) => serde_json::to_vec(&*result).map_or(
+                    Answered::Refused(PlatformRefusal::OutcomeUnknown),
+                    Answered::Bytes,
+                ),
+                Handled::Refused(refusal) => Answered::Refused(refusal),
+            }
+        })
     }
 
     fn repeat_operation(&mut self, effect: &Effect, provider: &Id, transaction: &Id) -> Answered {
-        let _permitted = effect;
-        match Platform::repeat_operation(self, provider.as_str(), transaction.as_str()) {
-            Handled::Answered(result) => serde_json::to_vec(&*result).map_or(
-                Answered::Refused(PlatformRefusal::OutcomeUnknown),
-                Answered::Bytes,
-            ),
-            Handled::Refused(refusal) => Answered::Refused(refusal),
-        }
+        let found = not_permitted_asking(effect, provider, transaction, Asks::Repeat);
+        unless_not_permitted(found, || {
+            match Platform::repeat_operation(self, provider.as_str(), transaction.as_str()) {
+                Handled::Answered(result) => serde_json::to_vec(&*result).map_or(
+                    Answered::Refused(PlatformRefusal::OutcomeUnknown),
+                    Answered::Bytes,
+                ),
+                Handled::Refused(refusal) => Answered::Refused(refusal),
+            }
+        })
     }
 
     fn recorded_answer(&mut self, effect: &Effect, provider: &Id, transaction: &Id) -> Answered {
-        let _permitted = effect;
-        match Platform::recorded_answer(self, provider.as_str(), transaction.as_str()) {
-            Handled::Answered(result) => serde_json::to_vec(&*result).map_or(
-                Answered::Refused(PlatformRefusal::OutcomeUnknown),
-                Answered::Bytes,
-            ),
-            Handled::Refused(refusal) => Answered::Refused(refusal),
-        }
+        let found = not_permitted_asking(effect, provider, transaction, Asks::Recorded);
+        unless_not_permitted(found, || {
+            match Platform::recorded_answer(self, provider.as_str(), transaction.as_str()) {
+                Handled::Answered(result) => serde_json::to_vec(&*result).map_or(
+                    Answered::Refused(PlatformRefusal::OutcomeUnknown),
+                    Answered::Bytes,
+                ),
+                Handled::Refused(refusal) => Answered::Refused(refusal),
+            }
+        })
     }
 
     fn take_events(&mut self) -> Events {
@@ -1080,17 +1218,18 @@ mod permit {
     // verifies: INV-7
     #[test]
     fn nothing_is_handed_to_the_platform_for_an_operation_its_effect_does_not_permit() {
+        let moves = naming(moves_value(), "tx-003", "1000000");
         let asked = Cell::new(0);
         let handle = |_: &Id, _: &Statement<Operation>| {
             asked.set(asked.get() + 1);
             Handled::Refused(PlatformRefusal::Unavailable)
         };
         let reversal = operation(REVERSAL, json!({}));
-        let answered = carry_out_permitted(&moves_value(), &id("bridge-pay"), &reversal, handle);
+        let answered = carry_out_permitted(&moves, &id("bridge-pay"), &reversal, handle);
         assert_eq!(answered, Answered::Refused(PlatformRefusal::NotPermitted));
         assert_eq!(asked.get(), 0, "the platform was never called");
         let transfer = operation(TRANSFER, json!({}));
-        let answered = carry_out_permitted(&moves_value(), &id("bridge-pay"), &transfer, handle);
+        let answered = carry_out_permitted(&moves, &id("bridge-pay"), &transfer, handle);
         assert_eq!(asked.get(), 1, "the permitted operation is handed over");
         assert_eq!(answered, Answered::Refused(PlatformRefusal::Unavailable));
     }
