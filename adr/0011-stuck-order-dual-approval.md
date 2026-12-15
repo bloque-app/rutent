@@ -1,5 +1,5 @@
 ---
-status: Accepted (Pablo, 2026-11-06, decision-form item `stuck-order-dual-approval`)
+status: Accepted (Pablo, 2026-11-06, decision-form item `stuck-order-dual-approval`); amended 2026-12-15 (actors are compared by their chains, as OBL-2 and the code have it)
 decision_item: stuck-order-dual-approval
 supersedes: adopts suggestions/ADR-011-stuck-order-approval.md
 ---
@@ -43,3 +43,22 @@ experience shows a need, but that extension is not adopted now absent such evide
   `ARCHITECTURE.md` §6 already lists operator-compromise as accepted residual risk under `R119`, and this ADR
   doesn't change that.
 - `AC-6` (stuck resolution with separation of duties) is this ADR's direct conformance test.
+
+## Amendment: two actors are compared by their chains (2026-12-15)
+
+Recorded after the compliance review of 14 Dec 2026, checked against the code at `m4` `2af2f52f`. It records what
+`OBL-2` (as `AMD-005` and `AMD-009` amended it) and the code require, which is stricter than the Decision above.
+
+- **The Decision compares accountable persons.** `OBL-2` (`SPEC.md:819`) compares chains: the operator's staff must
+  include two actors "whose chains of accountable parties meet nowhere below the operator", each holding both steps'
+  permissions, since actors whose chains meet there count as one.
+- **The code compares chains** (`one_actor`, `components/core-authz/src/stuck/mod.rs:445-458`). Two logins count as
+  one actor when they are one login or act for one party, when either's chain reaches the other's party, or when
+  their chains meet anywhere below the operator's own party. Only actors whose chains meet at the operator's party
+  itself, desks directly under it, are two. ADR-0015 records the chain model.
+- **Where it applies.** Decider against mover, and reporter against confirmer of a stuck move's outcome
+  (`stuck/mod.rs:586`, `:603-650`). A confirmer must also not be the customer or the holder's desk. The same rule
+  confirms an unknown segment outcome (`REQ-AUZ-4` as `AMD-010` amended it).
+- **The steps, as built.** Decide, move, report, then confirm or decline, each its own operator call and permission
+  (ARCHITECTURE.md §5.1, "Stuck orders: the calls"). Handing an order on (`REQ-ORD-43`) is a resolution of the decide
+  step, not a call of its own.

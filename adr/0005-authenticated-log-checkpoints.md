@@ -1,5 +1,5 @@
 ---
-status: Accepted (Pablo, 2026-11-06, decision-form item `log-checkpoints-mechanism`)
+status: Accepted (Pablo, 2026-11-06, decision-form item `log-checkpoints-mechanism`); amended 2026-12-15 (erasure is recorded in ADR-0016)
 decision_item: log-checkpoints-mechanism
 supersedes: merges suggestions/ADR-004-authenticated-log.md and suggestions/ADR-014-public-checkpoints-and-replay.md
 ---
@@ -68,3 +68,15 @@ checking itself.
   already covers this at the operator-obligation level, so it is not re-opened here as a rutent design question.
 - Every party's receipt (option 2 above) is the only artifact in this design that can later demonstrate an
   omission from the log — this is worth stating plainly to the appointed checker when `OBL-4` names one.
+
+## Amendment: erasure is decided, in ADR-0016 (2026-12-15)
+
+Recorded after the compliance review of 14 Dec 2026. It changes no decision above.
+
+The third consequence above leaves erasure unruled. `REQ-AUD-13` rules what erasure may touch, and `T-020-37` built
+it; ADR-0016 records how. An erasure never changes the log: only a kept statement's bytes outside the log go, and the
+log's commitment to them stays. Retention, and whose clock defines "when", stay the operator's (`OBL-9`).
+
+On `THR-131`: this ADR calls it "unchanged and accepted", and `SPEC.md` gives it the ending "Mitigated (detects only)"
+through `REQ-ORD-41`'s replay (`SPEC.md:601`). Both say a match shows consistency with the public exit, not that the
+segments happened. The SPEC's wording governs.
