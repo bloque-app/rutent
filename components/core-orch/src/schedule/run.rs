@@ -1097,6 +1097,7 @@ impl Jobs<'_> {
             .publisher_of_node(&start.node)
             .and_then(Id::new);
         let mut done = Err("the hand-ons weren't lent".to_owned());
+        let mut late = None;
         self.ports_mut().with_hand_on(&mut |hand_on, parts| {
             done = hand_on
                 .hand_on(
@@ -1128,9 +1129,19 @@ impl Jobs<'_> {
                         )
                         .map(|_| handed)
                 })
-                .map_err(|why| format!("{why:?}"));
+                .map_err(|why| {
+                    late = ends_that_differ(&why).or(late);
+                    format!("{why:?}")
+                });
         });
         self.ports_mut().fed();
+        // The guard inside the hand-on, which the customer's later destination can trip after the move: the host's
+        // journal names it, where the text above is all the round carries.
+        if let Some(reason) = late {
+            self.ports()
+                .mover()
+                .refuse_hand_on(order, &part, &linked, reason);
+        }
         done
     }
 }
@@ -1230,6 +1241,7 @@ impl Jobs<'_> {
     ) -> Result<HandedOn, String> {
         let core = self.ports().actors().core;
         let mut done = Err("the hand-ons weren't lent".to_owned());
+        let mut late = None;
         self.ports_mut().with_hand_on(&mut |hand_on, parts| {
             hand_on.hold_reserve(&reserved.linked);
             done = hand_on
@@ -1268,9 +1280,17 @@ impl Jobs<'_> {
                         )
                         .map(|_| handed)
                 })
-                .map_err(|why| format!("{why:?}"));
+                .map_err(|why| {
+                    late = ends_that_differ(&why).or(late);
+                    format!("{why:?}")
+                });
         });
         self.ports_mut().fed();
+        if let Some(reason) = late {
+            self.ports()
+                .mover()
+                .refuse_hand_on(order, part, &reserved.linked, reason);
+        }
         done
     }
 }
@@ -1294,8 +1314,10 @@ fn mover_of(history: &[(Receipt, Entry)], decision: &Receipt) -> Option<Actor> {
 /// The ends that differ, where `why` is the hand-on's own refusal of a linked order whose ends are not the stuck order's:
 /// what the journal names for it, which the hand-on's text in `HandedOnRan::handed` doesn't carry.
 fn ends_that_differ(why: &crate::hand_on::HandOnError) -> Option<crate::hand_on::EndsDiffer> {
-    let _ = why;
-    None
+    match why {
+        crate::hand_on::HandOnError::EndsDiffer(reason) => Some(*reason),
+        _ => None,
+    }
 }
 
 /// `inputs`, the customer's, with the destination's account as the deposit's: the held one, over any input of that name

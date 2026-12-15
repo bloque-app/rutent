@@ -446,6 +446,9 @@ pub struct Timer {
     told: BTreeMap<(String, String, GradedBy), String>,
     /// The reversals a closure line was written for, by order and segment, while the order is open: written once.
     closed: std::collections::BTreeSet<(String, String)>,
+    /// The hand-on refusals a line was written for, by order and reason, while the order is open: written once per run
+    /// of the host, so the guard inside the hand-on, which refuses again each tick, is not told each time.
+    refused: std::collections::BTreeSet<(String, String)>,
 }
 
 /// The tick running now, if one is, read from any thread: what tells a tick that hangs (`T-033-02`'s exporter and the
@@ -545,6 +548,7 @@ impl Timer {
             signals: Signals::default(),
             told: BTreeMap::new(),
             closed: std::collections::BTreeSet::new(),
+            refused: std::collections::BTreeSet::new(),
         }
     }
 
@@ -609,11 +613,18 @@ impl Timer {
         // A hand-on the mover refused for its ends is written once for each refusal it names.
         let mut refused = Vec::new();
         for refusal in hand_on_refusals(&round) {
-            eprintln!("{}", refusal.line());
-            refused.push(refusal);
+            if self
+                .refused
+                .insert((refusal.order.clone(), refusal.reason.clone()))
+            {
+                eprintln!("{}", refusal.line());
+                refused.push(refusal);
+            }
         }
         let (orders, stuck, moved_on) = done_with(&round);
         self.closed
+            .retain(|(order, _)| !orders.iter().any(|o| o.as_str() == order));
+        self.refused
             .retain(|(order, _)| !orders.iter().any(|o| o.as_str() == order));
         self.told.retain(|(order, segment, by), _| {
             !orders.iter().any(|o| o.as_str() == order)

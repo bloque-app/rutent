@@ -83,10 +83,14 @@ asked anything, and the hand-on refuses it before anything is recorded.
   tick: one line, `rutent-core-host: hand-on refused, the linked order's ends differ order=<id> part=<id> linked=<id>
   reason=<token>`. The token is one of `destination`, `beneficiary_account`, `to_asset`, `no_authorisation` (the log
   holds no authorisation to compare), `given_by`, `parts` or `origin_account`. The host writes a line for each refusal
-  the mover names, held in memory only: a refusal not yet written when the host stops is not written after a restart,
+  the mover names, once per run of the host for each order and reason, held in memory only: a refusal not yet written when the host stops is not written after a restart,
   and the mover's refusal is always in the log's `Failed` result.
-- **In the hand-on itself** the reason is typed (`EndsDiffer`, the same words), returned to the caller that runs the
-  hand-on, which reports it. Nothing is recorded.
+- **In the hand-on itself** (the guard that runs once the move is done, which the customer's later destination can trip:
+  the move was done while the linked order kept the ends, and the customer then moved them) the reason is typed
+  (`EndsDiffer`, the same words) and nothing is recorded. The schedule meets the refusal again each tick, so the same
+  journal line is written for it, once per run of the host for each order and reason, not each tick. The line comes
+  again after a restart of the host, and a second refusal of the same order for the same reason (another linked order,
+  say) is not written again while the host runs. The tick's own read of the hand-on keeps the reason as text only.
 
 What the rule does not hold: the other inputs the linked order's kept statement carries (a beneficiary's name, say),
 which the log keeps only as a salted commitment. The deposit's account is always the held destination's: Core sets
