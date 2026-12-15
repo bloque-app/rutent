@@ -520,6 +520,23 @@ impl Jobs<'_> {
             .work_left(order, &placed.part, &route.segments)
         {
             ran.ran = Some(self.run_route(order, started, &placed.part, &route));
+            // What the customer is told follows the guard: it can't proceed while the guard refuses the part, and is
+            // accepted again once it passes (`REQ-ORD-18`).
+            match &ran.ran {
+                Some(Ok(Ran::Refused { refused, .. })) => {
+                    let class = refused.class;
+                    self.ports_mut()
+                        .with_intake(&mut |intake| intake.route_refused(order, class));
+                    if let Err(why) = self.end_refused(order) {
+                        ran.ran = Some(Err(why));
+                    }
+                }
+                Some(Ok(Ran::Segments(_))) => {
+                    self.ports_mut()
+                        .with_intake(&mut |intake| intake.route_passes(order));
+                }
+                _ => {}
+            }
             ran.asked
                 .extend(self.ask_unknown(order, &placed.part, &route.segments));
         } else if !ran.reversed.iter().any(ReversalRan::completed)
@@ -944,6 +961,35 @@ impl Jobs<'_> {
             });
         }
         recorded
+    }
+
+    /// Ends `order`, as Core, where its route guard refused it, nothing of it ever moved, and the wait is over by the log's
+    /// time (`REQ-ORD-12`, `REQ-ORD-4`): no route is recalculated from where no value is evidenced (`REQ-ORD-2`, `INV-4`),
+    /// so a part the guard keeps refusing is ended `no_route_right_now`, neither stuck nor raised. The reading is the
+    /// contract's ([`rutent_contracts::core_internal::refused_and_unmoved_past_its_wait`]), the one place the wait is
+    /// counted; policy rules over the same reading before the end is recorded. Nothing is asked before the wait is over.
+    fn end_refused(&mut self, order: &Id) -> Result<(), String> {
+        let history = self.ports().history();
+        let Some(now) = self.ports().clock().now().timestamp() else {
+            return Err("Core's clock reads no time a timestamp can hold".to_owned());
+        };
+        if !rutent_contracts::core_internal::refused_and_unmoved_past_its_wait(
+            order, &now, &history,
+        ) {
+            return Ok(());
+        }
+        let core = self.ports().actors().core;
+        let mut ended = Err("the reversals weren't lent".to_owned());
+        self.ports_mut()
+            .with_reversal_desk(&mut |reversals, parts, desk| {
+                reversals.follow(order, &history);
+                ended = reversals
+                    .end(parts, &mut *desk.decisions, order, &core)
+                    .map(|_| ())
+                    .map_err(|why| format!("ending an order its guard refused: {why:?}"));
+            });
+        self.ports_mut().fed();
+        ended
     }
 
     /// Declares `part` of `order` stuck where Core can't name the route it runs on now (#316's round-3 L7): its

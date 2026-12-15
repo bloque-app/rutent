@@ -469,6 +469,10 @@ struct Kept {
     /// Rebuilt from the log by a Core that reopened (`T-020-46`): `asked` holds what the log holds of the request,
     /// and a repeat is held to that.
     reopened: bool,
+    /// The acceptance an accepted order is told under, while the route guard refuses its part at run time and the order
+    /// is told it can't proceed instead ([`Intake::route_refused`]); it is told accepted again once the guard passes
+    /// ([`Intake::route_passes`]).
+    guarded: Option<Id>,
 }
 
 impl Kept {
@@ -913,6 +917,7 @@ impl Intake {
                     run: run.map(Box::new),
                     logged,
                     reopened: true,
+                    guarded: None,
                 },
             );
         }
@@ -1034,6 +1039,35 @@ impl Intake {
                 .and_then(|kept| kept.run.as_deref_mut());
         }
         self.others.get_mut(order.as_str())
+    }
+
+    /// The route guard refused a part of the accepted `order` at run time, `class` the refusal's class: the customer is told
+    /// the order can't proceed, `class`, from now on ([`Status::CantProceed`]) until the guard passes
+    /// ([`Intake::route_passes`]), a status read like any other (`REQ-ORD-18`, `REQ-ORD-19`). An order not accepted, or one
+    /// told so already, is left as it is.
+    pub fn route_refused(&mut self, order: &Id, class: OrderRefusalClass) {
+        if let Some(kept) = self
+            .orders
+            .get(order.as_str())
+            .and_then(|key| self.requests.get_mut(key))
+            && let Status::Accepted { acceptance } = &kept.status
+        {
+            kept.guarded = Some(acceptance.clone());
+            kept.status = Status::CantProceed { class };
+        }
+    }
+
+    /// The route guard passed the part of `order` it refused: the customer is told it is accepted again, under its
+    /// acceptance. An order the guard never refused is left as it is.
+    pub fn route_passes(&mut self, order: &Id) {
+        if let Some(kept) = self
+            .orders
+            .get(order.as_str())
+            .and_then(|key| self.requests.get_mut(key))
+            && let Some(acceptance) = kept.guarded.take()
+        {
+            kept.status = Status::Accepted { acceptance };
+        }
     }
 
     /// Holds `record`, the decision record of a route Core recalculated, held to the log's digest (`T-020-61`).
@@ -1205,7 +1239,8 @@ impl Intake {
         // missing (failing closed, `T-020-46`).
         let held = self.is_held(order.as_str());
         let kept = self.kept_for(desk.actors, caller, order)?;
-        if let Status::Accepted { .. } = kept.status {
+        // An accepted order is told as it stands, the guard's refusal of it at run time included: it is never quoted again.
+        if matches!(kept.status, Status::Accepted { .. }) || kept.guarded.is_some() {
             return Ok(kept.told());
         }
         if held {
@@ -1990,6 +2025,7 @@ fn opened(desk: &mut Desk<'_, '_>, request: OrderRequest) -> Result<Kept, Intake
         run: None,
         logged: false,
         reopened: false,
+        guarded: None,
     };
     let refused = |desk: &mut Desk<'_, '_>, kept: &mut Kept, class| {
         let what = refusal(&kept.asked.request, None, class);
