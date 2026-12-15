@@ -7,7 +7,7 @@ spec_version: 0.4.2 (accepted 2026-11-05 as 0.4.1; 0.4.2 applies the owner's dec
 sad: ARCHITECTURE.md, accepted 2026-11-06
 adrs: adr/0001 to adr/0014, all accepted
 date: 2026-11-06
-updated: 2026-12-01
+updated: 2026-12-15
 ---
 
 # rutent: implementation plan
@@ -46,7 +46,16 @@ items. §7 shows that every requirement has a place.
 `REQ-*`, `INV-*`, `AC-*`, `NFR-*`, `GUA-*`, `OBL-*`, `ASM-*`, `DEF-*`, `THR-*` and `PS-*` are `SPEC.md`'s and
 `PRODUCT.md`'s. `CMP-*` are the SAD's components. Narthex's own identifiers are always written with the prefix
 "Narthex", as in Narthex `REQ-CHN-11`, so they are never read as rutent's. `REQ-AUZ-10` is withdrawn and is never
-cited. Identifiers are stable; a withdrawn one is never reused.
+cited. Identifiers are stable; a withdrawn one is never reused. A withdrawn or retired task id goes in the table of retired
+identifiers below, with what became of its work, and the plan check must refuse a task row that takes one again
+(`T-032-07`). `T-031-11` was reused in error, which is why the table and the check exist.
+
+#### Retired identifiers
+
+| Identifier | What became of it |
+|---|---|
+| `T-031-11` | Withdrawn on 2026-12-01 (`409c7921`), when the Colombian rail it named moved out of `M4` into `F-055` as `T-055-03`. The id was reused in error on 2026-12-06 (`1381e218`) for the work of `module-interface` 7.0.0, outside-part state and the state journal's takeover: 14 commits, 202 files, 167 of them under `contracts/`. Commits can't change, so those commits and their pull requests (#500, #511, #517) keep `T-031-11` in their subjects. The plan names that work `T-031-19` (§4.5). Read any `T-031-11` in a commit subject from 2026-12-06 on as `T-031-19`. |
+| `T-031-09`, `T-031-10`, `T-031-12` to `T-031-18`, as written in `12567a04` (2026-12-01) | Rows for the providers joining after the release, renumbered `T-055-01` to `T-055-10` the same day (`409c7921`): `T-031-09` is `T-055-01`, and so on in order, `T-031-17` is `T-055-09` and `T-031-18` is `T-055-10`. `T-031-09` and `T-031-10` were then taken again on 2 and 3 December by §4.5's matching and pool rows. No work was done under the old meanings. `T-031-12` to `T-031-18` stay retired and unused. |
 
 ### Rulings applied in v0.1.0
 
