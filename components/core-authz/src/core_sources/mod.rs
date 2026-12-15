@@ -425,8 +425,11 @@ impl<L: LogEntries, A: AcceptedAdvertisements, R> CoreSources<L, A, R> {
                 self.log
                     .read(|entries| shown_in(entries, order, segment, showing, decided_at))?,
             ),
-            // Stub: the reading is not made yet.
-            Source::RefusedUnmoved { .. } => said(false),
+            Source::RefusedUnmoved { order, decided_at } => said(self.log.read(|entries| {
+                rutent_contracts::core_internal::refused_and_unmoved_past_its_wait(
+                    order, decided_at, entries,
+                )
+            })?),
             Source::Declarations(reserve) => match self.declaration(reserve)? {
                 None => Reply::Missing,
                 Some(d) => match input.as_str() {

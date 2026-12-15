@@ -437,6 +437,7 @@ fn needs_of(asked: Asked<'_>) -> Option<Needs> {
                 // Ending an order, and disputing a showing of fault (`REQ-ORD-12`, `REQ-ORD-11`, `T-020-61`): the order's
                 // requester, or its agent, in the customer's role; or an operator's login holding the permission. Which
                 // party a showing names is the reversals' to hold (`Reversals::dispute`). Decided, and never an effect.
+                // An end alone is also Core's own, where its guard refused the order and nothing moved (below).
                 Action::EndOrder { order } | Action::DisputeFault { order, .. } => {
                     match caller.role {
                         Role::Customer => Some(vec![requester(caller, order)].into()),
@@ -449,6 +450,25 @@ fn needs_of(asked: Asked<'_>) -> Option<Needs> {
                             },
                         )
                         .map(Needs::from),
+                        // Core's own actor ends an order it refused for want of a route its guard lets through, with
+                        // nothing moved (`REQ-ORD-12`, `REQ-ORD-4`; no recalculation is possible from where no value is
+                        // evidenced, `REQ-ORD-2`, `INV-4`): listed for carrying the order on, and the log showing all of
+                        // an `order_refusal` of it, its wait over by the log's time, and no `move_value` effect of it
+                        // ever, answered or not (`Source::RefusedUnmoved`). Only an end, which is no other action's Core
+                        // arm; the other roles' arms above are unchanged.
+                        Role::Core if matches!(request.action, Action::EndOrder { .. }) => Some(
+                            vec![
+                                listed(caller, Permission::CarryOnward),
+                                Need {
+                                    input: order.clone(),
+                                    from: Source::RefusedUnmoved {
+                                        order: order.clone(),
+                                        decided_at: request.at.clone(),
+                                    },
+                                },
+                            ]
+                            .into(),
+                        ),
                         Role::Core
                         | Role::Provider
                         | Role::Verifier
