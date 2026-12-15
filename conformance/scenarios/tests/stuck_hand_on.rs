@@ -321,12 +321,17 @@ fn stuck_with_a_linked_order_ending(
     .expect("recorded");
     assert_eq!(declared.state, OrderState::Stuck);
     follow(&core, &mut stuck).expect("its ends are Core's");
+    // As intake's `accept_linked` gives it: no origin account of its own (the value starts at the holding account where
+    // it rests), then whatever `ends` changes.
     seed_linked_ending(
         &mut core,
         &Named::another(2),
         &customer(),
         &linked_record(LINKED),
-        ends,
+        |a| {
+            a.origin_account = None;
+            ends(a);
+        },
     );
     (world, core, stuck)
 }
@@ -3355,8 +3360,22 @@ fn the_operator_moves(
     (core, mover, wallet, effect, resolved)
 }
 
-fn a_linked_order_ending_differently(why: &str, ends: Ending) {
+fn a_linked_order_ending_differently(
+    why: &str,
+    reason: rutent_core_orch::hand_on::EndsDiffer,
+    ends: Ending,
+) {
     let (core, mover, wallet, effect, resolved) = the_operator_moves(None, ends);
+    assert_eq!(
+        mover.take_refusals(),
+        vec![rutent_core_orch::stuck::HandOnRefusal {
+            order: id(ORDER),
+            part: id(PART),
+            linked: id(LINKED),
+            reason,
+        }],
+        "{why}: the mover names the refusal for the journal, once"
+    );
     assert_eq!(resolved, Resolved::Failed, "{why}");
     assert_eq!(wallet.shown, 0, "{why}: the wallet is shown nothing");
     assert!(wallet.handed.is_empty(), "{why}");
@@ -3368,28 +3387,40 @@ fn a_linked_order_ending_differently(why: &str, ends: Ending) {
 // verifies: REQ-ORD-43, INV-10
 #[test]
 fn hand_on_to_a_linked_order_ending_at_another_account_is_refused_before_the_wallet_is_asked() {
-    a_linked_order_ending_differently("another beneficiary account", |a| {
-        a.destination.account = id("acct-elsewhere");
-    });
+    a_linked_order_ending_differently(
+        "another beneficiary account",
+        rutent_core_orch::hand_on::EndsDiffer::BeneficiaryAccount,
+        |a| {
+            a.destination.account = id("acct-elsewhere");
+        },
+    );
 }
 
 // verifies: REQ-ORD-43, INV-10
 #[test]
 fn hand_on_to_a_linked_order_ending_at_another_destination_is_refused_before_the_wallet_is_asked() {
-    a_linked_order_ending_differently("another destination reserve", |a| {
-        a.destination.reserve = id("sim-reserve-elsewhere");
-    });
+    a_linked_order_ending_differently(
+        "another destination reserve",
+        rutent_core_orch::hand_on::EndsDiffer::Destination,
+        |a| {
+            a.destination.reserve = id("sim-reserve-elsewhere");
+        },
+    );
 }
 
 // verifies: REQ-ORD-43, INV-10
 #[test]
 fn hand_on_to_a_linked_order_delivering_another_asset_is_refused_before_the_wallet_is_asked() {
-    a_linked_order_ending_differently("another to asset", |a| {
-        a.to_asset = Denomination {
-            id: "EUR".into(),
-            ..a.to_asset.clone()
-        };
-    });
+    a_linked_order_ending_differently(
+        "another to asset",
+        rutent_core_orch::hand_on::EndsDiffer::ToAsset,
+        |a| {
+            a.to_asset = Denomination {
+                id: "EUR".into(),
+                ..a.to_asset.clone()
+            };
+        },
+    );
 }
 
 /// The pure rule, typed: the linked order's authorisation, which its acceptance names, is held to the one in force for
@@ -3470,18 +3501,26 @@ fn the_linked_orders_ends_are_held_to_the_stuck_orders_one_refusal_each() {
 #[test]
 fn hand_on_to_a_linked_order_ending_at_an_account_differing_only_in_case_is_refused() {
     // Ids are compared exactly: a fold of case would be a second account.
-    a_linked_order_ending_differently("an account differing only in case", |a| {
-        a.destination.account = id(&a.destination.account.as_str().to_uppercase());
-    });
+    a_linked_order_ending_differently(
+        "an account differing only in case",
+        rutent_core_orch::hand_on::EndsDiffer::BeneficiaryAccount,
+        |a| {
+            a.destination.account = id(&a.destination.account.as_str().to_uppercase());
+        },
+    );
 }
 
 // verifies: REQ-ORD-43, INV-10
 #[test]
 fn hand_on_to_a_linked_order_ending_at_another_node_is_refused_before_the_wallet_is_asked() {
     // The reserve and the account are the stuck order's own: the node alone differs.
-    a_linked_order_ending_differently("another destination node", |a| {
-        a.destination.node.network = "elsewhere".into();
-    });
+    a_linked_order_ending_differently(
+        "another destination node",
+        rutent_core_orch::hand_on::EndsDiffer::Destination,
+        |a| {
+            a.destination.node.network = "elsewhere".into();
+        },
+    );
 }
 
 /// The ends the operator's hand-on keeps are the ones in force for the part: the customer's later authorisation
@@ -3555,6 +3594,16 @@ fn the_reserve_arm_refuses_a_linked_order_ending_elsewhere_before_the_reserve_is
         a.destination.account = id("acct-elsewhere");
     });
     assert_eq!(arm.resolved, Resolved::Failed);
+    assert_eq!(
+        arm.mover.take_refusals(),
+        vec![rutent_core_orch::stuck::HandOnRefusal {
+            order: id(ORDER),
+            part: id(PART),
+            linked: id(LINKED),
+            reason: rutent_core_orch::hand_on::EndsDiffer::BeneficiaryAccount,
+        }],
+        "the arm names the refusal for the journal, once"
+    );
     assert!(arm.asks.is_empty(), "the reserve is asked nothing");
     assert_eq!(
         count(&arm.core, |w| matches!(w, What::ReserveStart { .. })),
@@ -3588,4 +3637,99 @@ fn the_linked_authorisation_is_bound_to_the_linked_order() {
         .err(),
         Some(EndsDiffer::NoAuthorisation)
     );
+}
+
+/// The linked order's authorisation, in the entries the log holds, changed by `change`: the one its acceptance names
+/// (`auth-ord-2`), as a log that policy never wrote could hold it. The rule reads the log, not what policy let by.
+fn entries_with_linked(
+    core: &Core,
+    change: impl FnOnce(&mut rutent_contracts::core_internal::Authorisation),
+) -> Vec<Entry> {
+    let mut entries: Vec<Entry> = recorded_with_receipts(core)
+        .into_iter()
+        .map(|(_, e)| e)
+        .collect();
+    let mut change = Some(change);
+    for entry in &mut entries {
+        if let Entry::Verified(v) = entry
+            && let What::Authorise {
+                authorisation: a, ..
+            } = &mut v.what
+            && a.authorisation.as_str() == "auth-ord-2"
+            && let Some(change) = change.take()
+        {
+            change(a);
+        }
+    }
+    assert!(
+        change.is_none(),
+        "the linked order's authorisation is in the log"
+    );
+    entries
+}
+
+/// The linked order's authorisation is the stuck order's requester's, for exactly the stuck part and naming no origin
+/// account of its own (`REQ-ORD-43`, `AMD-011`): the requester alone accepts the new order, each part is handed on to
+/// one new order, and the value starts at the holding account where it rests. Each binding refuses on its own.
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn the_linked_authorisation_is_the_requesters_for_the_stuck_part_alone_with_no_origin_account_of_its_own()
+ {
+    use rutent_core_orch::hand_on::{EndsDiffer, linked_keeps_ends};
+    type Change = fn(&mut rutent_contracts::core_internal::Authorisation);
+    let cases: [(&str, Change, Option<EndsDiffer>); 9] = [
+        ("as it is", |_| {}, None),
+        (
+            "given by another party's customer",
+            |a| a.given_by.party = id("another-customer"),
+            Some(EndsDiffer::GivenBy),
+        ),
+        (
+            "given by the operator, acting",
+            |a| a.given_by = segments_support::resolving::staff("desk-a", "alice"),
+            Some(EndsDiffer::GivenBy),
+        ),
+        (
+            "for the stuck part alone",
+            |a| a.parts = Some(vec![id(PART)]),
+            None,
+        ),
+        (
+            "for another part alone",
+            |a| a.parts = Some(vec![id("p2")]),
+            Some(EndsDiffer::Parts),
+        ),
+        (
+            "for the stuck part and another",
+            |a| a.parts = Some(vec![id(PART), id("p2")]),
+            Some(EndsDiffer::Parts),
+        ),
+        (
+            "for no part at all",
+            |a| a.parts = Some(Vec::new()),
+            Some(EndsDiffer::Parts),
+        ),
+        (
+            "naming an origin account",
+            |a| a.origin_account = Some(id("acct-1")),
+            Some(EndsDiffer::OriginAccount),
+        ),
+        (
+            "naming no origin account",
+            |a| a.origin_account = None,
+            None,
+        ),
+    ];
+    for (why, change, expected) in cases {
+        let (_, core, _) = stuck_with_a_linked_order();
+        let entries = entries_with_linked(&core, change);
+        let held = linked_keeps_ends(
+            &entries,
+            &id(ORDER),
+            &id(PART),
+            &id(LINKED),
+            &id("auth-ord-2"),
+        );
+        assert_eq!(held.err(), expected, "{why}");
+    }
 }

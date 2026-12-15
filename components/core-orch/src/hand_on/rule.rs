@@ -368,6 +368,28 @@ pub enum EndsDiffer {
     BeneficiaryAccount,
     /// The asset delivered differs.
     ToAsset,
+    /// The linked order's authorisation was not given by the stuck order's requester, as its customer.
+    GivenBy,
+    /// The linked order's authorisation covers parts other than exactly the stuck part handed on.
+    Parts,
+    /// The linked order's authorisation names an origin account: Core names none for a handed-on order, whose value
+    /// starts at the holding account where it rests.
+    OriginAccount,
+}
+
+impl EndsDiffer {
+    /// The word the journal writes for it.
+    pub fn token(self) -> &'static str {
+        match self {
+            EndsDiffer::NoAuthorisation => "no_authorisation",
+            EndsDiffer::Destination => "destination",
+            EndsDiffer::BeneficiaryAccount => "beneficiary_account",
+            EndsDiffer::ToAsset => "to_asset",
+            EndsDiffer::GivenBy => "given_by",
+            EndsDiffer::Parts => "parts",
+            EndsDiffer::OriginAccount => "origin_account",
+        }
+    }
 }
 
 /// Holds the linked order's ends to the stuck order's, as the log holds them: the authorisation in force for `part` of

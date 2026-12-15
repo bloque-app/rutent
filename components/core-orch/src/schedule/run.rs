@@ -142,6 +142,8 @@ pub struct Runs {
     pub started: Vec<Id>,
     /// Each part of each started order, as the run took it.
     pub parts: Vec<PartRan>,
+    /// The hand-ons the mover refused since the last tick because the linked order's ends differ.
+    pub hand_on_refused: Vec<crate::stuck::HandOnRefusal>,
 }
 
 impl Runs {
@@ -437,6 +439,7 @@ impl Jobs<'_> {
             handed_on,
             started,
             parts,
+            hand_on_refused: Vec::new(),
         }
     }
 
