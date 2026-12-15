@@ -462,6 +462,18 @@ fn an_order_refused_and_unmoved_past_its_wait_is_read_from_the_log_alone() {
     // A move of value logged, answered or not, forbids it, whenever it was logged; another order's doesn't.
     assert_eq!(answer(vec![moved("ord-1"), refused("ord-1", 0)], 59), no);
     assert_eq!(answer(vec![refused("ord-1", 0), moved("ord-1")], 59), no);
+    // The withdrawal answered, its result logged after it: a done withdrawal is as moved as an unanswered one.
+    assert_eq!(
+        answer(
+            vec![
+                moved("ord-1"),
+                entry(What::Result { effect: receipt(0) }, 0),
+                refused("ord-1", 0)
+            ],
+            59
+        ),
+        no
+    );
     assert_eq!(answer(vec![moved("ord-2"), refused("ord-1", 0)], 59), yes);
     // A log that can't be read is not known.
     let mut blind = CoreSources::new(Log(None), Store(true), YesToAll::default());
