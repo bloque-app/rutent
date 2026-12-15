@@ -88,6 +88,19 @@ pub enum RouteRefusal {
     BatchedPayout(usize),
 }
 
+impl RouteRefusal {
+    /// The reason's name, as a line of the host's journal gives it: the variant in snake case, with no figures and no
+    /// operation in it.
+    pub fn name(&self) -> &'static str {
+        ""
+    }
+
+    /// The place of the operation the reason is about, where it names one.
+    pub fn place(&self) -> Option<usize> {
+        None
+    }
+}
+
 /// A refused route: why, and the class the caller is told.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use = "a refused route is recorded with `record_route_refusal`"]
@@ -240,4 +253,52 @@ pub fn record_route_refusal(
     });
     entry.check().map_err(AppendFailure::Refused)?;
     journal::append(log, &entry)
+}
+
+#[cfg(test)]
+mod names {
+    use super::*;
+
+    /// Each reason has a name of its own and, where it is about one operation, its place.
+    // verifies: REQ-ORD-39
+    #[test]
+    fn each_reason_has_its_own_name_and_its_place() {
+        let reasons = [
+            (RouteRefusal::NotAList, "not_a_list", None),
+            (RouteRefusal::NotTyped(1), "not_typed", Some(1)),
+            (RouteRefusal::OutOfOrder(2), "out_of_order", Some(2)),
+            (
+                RouteRefusal::AssetChangeOutsideExchange(1),
+                "asset_change_outside_exchange",
+                Some(1),
+            ),
+            (RouteRefusal::NoWithdrawalFirst, "no_withdrawal_first", None),
+            (RouteRefusal::NoDepositLast, "no_deposit_last", None),
+            (
+                RouteRefusal::NotFromAnInnerNode,
+                "not_from_an_inner_node",
+                None,
+            ),
+            (
+                RouteRefusal::BelowEvidenceFloor(0),
+                "below_evidence_floor",
+                Some(0),
+            ),
+            (
+                RouteRefusal::NoHoldingAccount(1),
+                "no_holding_account",
+                Some(1),
+            ),
+            (
+                RouteRefusal::ProviderNotListed(0),
+                "provider_not_listed",
+                Some(0),
+            ),
+            (RouteRefusal::NoPublicRecord(2), "no_public_record", Some(2)),
+            (RouteRefusal::BatchedPayout(2), "batched_payout", Some(2)),
+        ];
+        for (reason, name, place) in reasons {
+            assert_eq!((reason.name(), reason.place()), (name, place), "{reason:?}");
+        }
+    }
 }

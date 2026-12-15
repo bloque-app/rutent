@@ -247,6 +247,38 @@ pub fn closures(round: &Round) -> Vec<Closure> {
     found
 }
 
+/// The prefix of the line the core host writes when the route guard refused a part before a segment was handed over
+/// ([`Refusal::line`]).
+pub const ROUTE_REFUSED_PREFIX: &str =
+    "rutent-core-host: ALERT route guard refused a part, nothing handed over ";
+
+/// A part the route guard refused before one of its segments was handed over: Core recorded its refusal as no route
+/// right now and hands nothing over, each tick, until the guard passes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// The order.
+    pub order: String,
+    /// The part.
+    pub part: String,
+    /// The place of the segment the guard refused, where the reason names one.
+    pub place: Option<usize>,
+    /// The typed reason's name, and nothing else of it.
+    pub reason: &'static str,
+}
+
+impl Refusal {
+    /// The line the host writes for it: [`ROUTE_REFUSED_PREFIX`] and `order=<id> part=<id> place=<n> reason=<name>`.
+    pub fn line(&self) -> String {
+        String::new()
+    }
+}
+
+/// Every part of `round` the route guard refused, as the schedule's read of the tick names it.
+pub fn refusals(round: &Round) -> Vec<Refusal> {
+    let _ = round;
+    Vec::new()
+}
+
 /// Every grading outcome of `round`, per segment, where the operator reads it (the engineer's ruling on the status
 /// answers' silent waits): each status question's answer that said the move settled, what it came to (settled, or
 /// why not), whether the schedule or a part's run asked it; and each segment whose result counted but whose evidence
@@ -370,6 +402,9 @@ pub struct Ticked {
     /// The reversals closed by their resolution it wrote a line for ([`closures`]): each once, never again while its
     /// order is open.
     pub closures: Vec<Closure>,
+    /// The parts the route guard refused it wrote a line for ([`refusals`]): each once per reason, never again while
+    /// the reason stands.
+    pub refusals: Vec<Refusal>,
 }
 
 /// The timer's signals (`T-033-02` exports them).
@@ -605,6 +640,7 @@ impl Timer {
             errors,
             gradings: told,
             closures: closed,
+            refusals: Vec::new(),
         })
     }
 
