@@ -956,6 +956,9 @@ impl Reversals {
                 order: at.order.clone(),
                 segment: at.segment.clone(),
                 provider: owing.provider.clone(),
+                // Stub: the operation's own transaction and amount are named by the fix.
+                transaction: None,
+                amount: None,
             };
             let request = DecisionRequest {
                 request: parts.fresh.id(),

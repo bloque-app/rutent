@@ -6638,3 +6638,36 @@ fn a_public_movement_keeps_what_the_into_segment_paid_only_where_core_compared_i
         Some(Holder::Operator { reference }) if reference.as_str() == "holding-ledger-in"
     ));
 }
+
+/// A move's and a reversal's action may name the operation it permits, by its transaction and amount, so carrying out
+/// another is refused; one recorded without them still loads and names none (`INV-7`, `REQ-AUZ-1`).
+// verifies: REQ-AUZ-1, INV-7
+#[test]
+fn a_moving_action_names_its_operations_transaction_and_amount_and_older_ones_still_load() {
+    for (name, kind) in [
+        ("effect-moving-value-naming-its-operation", "move_value"),
+        (
+            "effect-asking-a-reversal-naming-its-operation",
+            "ask_reversal",
+        ),
+    ] {
+        assert_accepted_by_both(name);
+        let value = fixture("valid", name);
+        assert_eq!(value["action"]["kind"], kind, "{name}");
+        assert_eq!(value["action"]["transaction"], "tx-003", "{name}");
+        assert_eq!(value["action"]["amount"], "1000000", "{name}");
+        let effect: Effect = serde_json::from_value(fixture("valid", name)).unwrap();
+        assert_eq!(
+            serde_json::to_value(&effect).unwrap(),
+            value,
+            "{name} serialises as it was read"
+        );
+    }
+    // Recorded before the bump: no transaction or amount, still valid, and serialised without them.
+    let older = fixture("valid", "effect-moving-value-on-a-permit");
+    assert!(older["action"].get("transaction").is_none());
+    let effect: Effect = serde_json::from_value(older.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&effect).unwrap(), older);
+    // A null is no transaction.
+    assert_rejected("effect-moving-value-naming-a-null-transaction");
+}

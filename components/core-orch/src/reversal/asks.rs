@@ -522,6 +522,7 @@ impl Reversals {
                                 order,
                                 segment,
                                 provider,
+                                ..
                             },
                         ..
                     } => {

@@ -3319,6 +3319,8 @@ fn customers_acceptance_is_policys_permitted_decision_and_the_carrier_cites_it()
         order: id(ORDER),
         segment: id("p1-s2"),
         provider: id(EXCHANGE),
+        transaction: None,
+        amount: None,
     };
     world.policy.decide(&another).unwrap();
     assert_eq!(
