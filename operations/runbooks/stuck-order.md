@@ -82,9 +82,9 @@ asked anything, and the hand-on refuses it before anything is recorded.
   the move's effect and its `Failed` result, and not the reason. The reason is in the core host's journal, on its next
   tick: one line, `rutent-core-host: hand-on refused, the linked order's ends differ order=<id> part=<id> linked=<id>
   reason=<token>`. The token is one of `destination`, `beneficiary_account`, `to_asset`, `no_authorisation` (the log
-  holds no authorisation to compare), `given_by`, `parts` or `origin_account`. The host writes a line for each refusal
-  the mover names, once per run of the host for each order and reason, held in memory only: a refusal not yet written when the host stops is not written after a restart,
-  and the mover's refusal is always in the log's `Failed` result.
+  holds no authorisation to compare), `given_by`, `parts` or `origin_account`. The host writes a line once per run of
+  the host for each order and reason, and holds that in memory only: a refusal not yet written when the host stops is
+  not written after a restart, and the mover's refusal is always in the log's `Failed` result.
 - **In the hand-on itself** (the guard that runs once the move is done, which the customer's later destination can trip:
   the move was done while the linked order kept the ends, and the customer then moved them) the reason is typed
   (`EndsDiffer`, the same words) and nothing is recorded. The schedule meets the refusal again each tick, so the same

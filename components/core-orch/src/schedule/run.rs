@@ -1096,10 +1096,8 @@ impl Jobs<'_> {
             .publishers()
             .publisher_of_node(&start.node)
             .and_then(Id::new);
-        let mut done = Err("the hand-ons weren't lent".to_owned());
-        let mut late = None;
-        self.ports_mut().with_hand_on(&mut |hand_on, parts| {
-            done = hand_on
+        self.lent_hand_on(order, &part, &linked, &mut |hand_on, parts| {
+            hand_on
                 .hand_on(
                     parts,
                     Handing {
@@ -1129,18 +1127,36 @@ impl Jobs<'_> {
                         )
                         .map(|_| handed)
                 })
-                .map_err(|why| {
-                    late = ends_that_differ(&why).or(late);
-                    format!("{why:?}")
-                });
+        })
+    }
+
+    /// Runs `run` over the hand-on the deployment lends: the hand-on's text for the round, and, where its own guard
+    /// refused the linked order for its ends (which the customer's later destination can trip after the move), the
+    /// reason named for the host's journal through the mover, once per refusal. The wallet's path and the reserve's
+    /// both end here.
+    fn lent_hand_on(
+        &mut self,
+        order: &Id,
+        part: &Id,
+        linked: &Id,
+        run: &mut dyn FnMut(
+            &mut crate::hand_on::HandOn,
+            &mut crate::hand_on::Parts<'_>,
+        ) -> Result<HandedOn, crate::hand_on::HandOnError>,
+    ) -> Result<HandedOn, String> {
+        let mut done = Err("the hand-ons weren't lent".to_owned());
+        let mut late = None;
+        self.ports_mut().with_hand_on(&mut |hand_on, parts| {
+            done = run(hand_on, parts).map_err(|why| {
+                late = ends_that_differ(&why).or(late);
+                format!("{why:?}")
+            });
         });
         self.ports_mut().fed();
-        // The guard inside the hand-on, which the customer's later destination can trip after the move: the host's
-        // journal names it, where the text above is all the round carries.
         if let Some(reason) = late {
             self.ports()
                 .mover()
-                .refuse_hand_on(order, &part, &linked, reason);
+                .refuse_hand_on(order, part, linked, reason);
         }
         done
     }
@@ -1240,11 +1256,10 @@ impl Jobs<'_> {
         reserved: ReservedHandOn,
     ) -> Result<HandedOn, String> {
         let core = self.ports().actors().core;
-        let mut done = Err("the hand-ons weren't lent".to_owned());
-        let mut late = None;
-        self.ports_mut().with_hand_on(&mut |hand_on, parts| {
+        let linked = reserved.linked.clone();
+        self.lent_hand_on(order, part, &linked, &mut |hand_on, parts| {
             hand_on.hold_reserve(&reserved.linked);
-            done = hand_on
+            hand_on
                 .hand_on(
                     parts,
                     Handing {
@@ -1280,18 +1295,7 @@ impl Jobs<'_> {
                         )
                         .map(|_| handed)
                 })
-                .map_err(|why| {
-                    late = ends_that_differ(&why).or(late);
-                    format!("{why:?}")
-                });
-        });
-        self.ports_mut().fed();
-        if let Some(reason) = late {
-            self.ports()
-                .mover()
-                .refuse_hand_on(order, part, &reserved.linked, reason);
-        }
-        done
+        })
     }
 }
 
