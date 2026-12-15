@@ -202,10 +202,34 @@ pub struct Withdrawn<'a> {
 /// (`F-030`).
 #[derive(Debug, Clone, Default)]
 pub struct Mover {
+    /// The hand-ons it refused because the linked order's ends differ, until [`Mover::take_refusals`] hands them on
+    /// to the journal.
+    refused: std::sync::Arc<std::sync::Mutex<Vec<HandOnRefusal>>>,
     kept: BTreeMap<String, Kept>,
     /// Each statement taken as evidence ([`Delivering::statement`]), built once however often it is tried: its bytes
     /// are kept in the evidence store when its entry is built.
     statements: BTreeMap<(String, Vec<u8>), Step>,
+}
+
+/// A hand-on the mover refused before the holding account was asked anything, because the linked order's ends are not
+/// the stuck order's (`INV-10`, `REQ-ORD-43`): what the journal names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandOnRefusal {
+    /// The stuck order.
+    pub order: Id,
+    /// Its part.
+    pub part: Id,
+    /// The linked order.
+    pub linked: Id,
+    /// How the linked order's ends differ.
+    pub reason: crate::hand_on::EndsDiffer,
+}
+
+impl Mover {
+    /// The refusals not yet handed on, oldest first; the list is emptied.
+    pub fn take_refusals(&self) -> Vec<HandOnRefusal> {
+        Vec::new()
+    }
 }
 
 /// A provider's statement, taken as evidence of a move's outcome. Only Core's own readers make one

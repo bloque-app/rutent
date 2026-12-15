@@ -780,3 +780,48 @@ fn a_reversal_closed_by_its_resolution_is_written_once_with_the_entry_that_close
     let again = timer.turn(|| round(vec![closed("p1-s2")])).clone();
     assert!(again.closures.is_empty(), "{:?}", again.closures);
 }
+
+/// A hand-on the mover refused because the linked order's ends differ is written on its own greppable line, naming the
+/// stuck order, its part, the linked order and the reason, once for each refusal the mover names; the tick that has none
+/// writes none.
+// verifies: REQ-ORD-43, REQ-OPS-1
+#[test]
+fn a_hand_on_refused_for_its_ends_is_written_with_the_reason() {
+    use rutent_core_orch::hand_on::EndsDiffer;
+    use rutent_core_orch::stuck::HandOnRefusal;
+    let id = |text: &str| rutent_contracts::router_api::Id::new(text).expect("an id");
+    let refusal = |linked: &str, reason| HandOnRefusal {
+        order: id("ord-3"),
+        part: id("p1"),
+        linked: id(linked),
+        reason,
+    };
+    let mut timer = Timer::new(&rutent_core_host::settings::Tick {
+        period_ms: 1000,
+        late_after_periods: 10,
+        failures_in_a_row: 3,
+    });
+    let first = timer
+        .turn(|| {
+            let mut round = Round::default();
+            round.runs.hand_on_refused = vec![
+                refusal("ord-4", EndsDiffer::BeneficiaryAccount),
+                refusal("ord-5", EndsDiffer::Parts),
+            ];
+            round
+        })
+        .clone();
+    assert_eq!(
+        first
+            .hand_on_refusals
+            .iter()
+            .map(|r| r.line())
+            .collect::<Vec<_>>(),
+        [
+            "rutent-core-host: hand-on refused, the linked order's ends differ order=ord-3 part=p1 linked=ord-4 reason=beneficiary_account",
+            "rutent-core-host: hand-on refused, the linked order's ends differ order=ord-3 part=p1 linked=ord-5 reason=parts",
+        ]
+    );
+    let again = timer.turn(Round::default).clone();
+    assert!(again.hand_on_refusals.is_empty());
+}
