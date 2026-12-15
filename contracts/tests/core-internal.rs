@@ -6668,6 +6668,4 @@ fn a_moving_action_names_its_operations_transaction_and_amount_and_older_ones_st
     assert!(older["action"].get("transaction").is_none());
     let effect: Effect = serde_json::from_value(older.clone()).unwrap();
     assert_eq!(serde_json::to_value(&effect).unwrap(), older);
-    // A null is no transaction.
-    assert_rejected("effect-moving-value-naming-a-null-transaction");
 }

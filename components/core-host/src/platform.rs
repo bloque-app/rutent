@@ -31,7 +31,7 @@ use rutent_contracts::provider_role::{Operation, Statement};
 use rutent_contracts::router_api::{DecisionRecord, Id};
 use rutent_core_audit::log::store::FileStore;
 use rutent_core_orch::rounds::Providers;
-use rutent_core_orch::segments::{Answered, Modules, Uses};
+use rutent_core_orch::segments::{Answered, Asks, Modules, NotTheOneItPermits, Uses};
 use rutent_prov::catalogue::Instant;
 use rutent_prov::egress::{
     MappedDialer, MappedNames, NameMap, SystemResolver, ThreadedResolver, TlsConnector,
@@ -350,7 +350,14 @@ impl Modules for Running<'_> {
         asking: &Id,
         about: &Statement<Operation>,
     ) -> Answered {
-        Modules::status(self.platform, effect, provider, asking, about)
+        let answered = Modules::status(self.platform, effect, provider, asking, about);
+        if answered == Answered::Refused(PlatformRefusal::NotPermitted) {
+            eprintln!(
+                "{}",
+                not_permitted_asking_line(effect, provider, asking, Asks::Status)
+            );
+        }
+        answered
     }
 
     fn ask_for_record(
@@ -359,7 +366,11 @@ impl Modules for Running<'_> {
         provider: &Id,
         question: &Statement<Operation>,
     ) -> Answered {
-        Modules::ask_for_record(self.platform, effect, provider, question)
+        let answered = Modules::ask_for_record(self.platform, effect, provider, question);
+        if answered == Answered::Refused(PlatformRefusal::NotPermitted) {
+            eprintln!("{}", not_permitted_line(effect, provider, question));
+        }
+        answered
     }
 
     fn ask_for_balance(
@@ -368,15 +379,33 @@ impl Modules for Running<'_> {
         provider: &Id,
         question: &Statement<Operation>,
     ) -> Answered {
-        Modules::ask_for_balance(self.platform, effect, provider, question)
+        let answered = Modules::ask_for_balance(self.platform, effect, provider, question);
+        if answered == Answered::Refused(PlatformRefusal::NotPermitted) {
+            eprintln!("{}", not_permitted_line(effect, provider, question));
+        }
+        answered
     }
 
     fn repeat_operation(&mut self, effect: &Effect, provider: &Id, transaction: &Id) -> Answered {
-        Modules::repeat_operation(self.platform, effect, provider, transaction)
+        let answered = Modules::repeat_operation(self.platform, effect, provider, transaction);
+        if answered == Answered::Refused(PlatformRefusal::NotPermitted) {
+            eprintln!(
+                "{}",
+                not_permitted_asking_line(effect, provider, transaction, Asks::Repeat)
+            );
+        }
+        answered
     }
 
     fn recorded_answer(&mut self, effect: &Effect, provider: &Id, transaction: &Id) -> Answered {
-        Modules::recorded_answer(self.platform, effect, provider, transaction)
+        let answered = Modules::recorded_answer(self.platform, effect, provider, transaction);
+        if answered == Answered::Refused(PlatformRefusal::NotPermitted) {
+            eprintln!(
+                "{}",
+                not_permitted_asking_line(effect, provider, transaction, Asks::Recorded)
+            );
+        }
+        answered
     }
 
     fn take_events(&mut self) -> Events {
@@ -554,28 +583,48 @@ impl Uses for ProxyUses<'_, '_> {
 /// permits: a bug in Core, not anything of the provider's ([`not_permitted_line`]).
 pub const NOT_PERMITTED_PREFIX: &str = "rutent-core-host: ALERT a bug in Core: an operation was not the one its effect permits, and nothing was sent ";
 
-/// The line for an operation that isn't the one `effect` permits: [`NOT_PERMITTED_PREFIX`], the order and the segment
-/// the effect names, and what differed.
+/// The line for what `found` says differs: [`NOT_PERMITTED_PREFIX`], the order and the segment the effect names, and
+/// what differed. The platform refused the call, so a `None` is still a line, never an empty one.
+fn line_of(found: Option<NotTheOneItPermits>) -> String {
+    let (order, segment, differed) = match found {
+        Some(found) => (
+            found
+                .order
+                .map_or_else(|| "-".to_owned(), |o| o.as_str().to_owned()),
+            found
+                .segment
+                .map_or_else(|| "-".to_owned(), |s| s.as_str().to_owned()),
+            found.differs.to_string(),
+        ),
+        None => ("-".to_owned(), "-".to_owned(), "nothing found".to_owned()),
+    };
+    format!("{NOT_PERMITTED_PREFIX}order={order} segment={segment} differed: {differed}")
+}
+
+/// The line for an operation that isn't the one `effect` permits ([`line_of`]).
 pub fn not_permitted_line(
     effect: &Effect,
     provider: &Id,
     operation: &Statement<Operation>,
 ) -> String {
-    let (order, segment, differed) =
-        match rutent_core_orch::segments::not_permitted(effect, provider, operation) {
-            Some(found) => (
-                found
-                    .order
-                    .map_or_else(|| "-".to_owned(), |o| o.as_str().to_owned()),
-                found
-                    .segment
-                    .map_or_else(|| "-".to_owned(), |s| s.as_str().to_owned()),
-                found.differs.to_string(),
-            ),
-            // The platform refused it, and this finds nothing: say so, never leave the line empty.
-            None => ("-".to_owned(), "-".to_owned(), "nothing found".to_owned()),
-        };
-    format!("{NOT_PERMITTED_PREFIX}order={order} segment={segment} differed: {differed}")
+    line_of(rutent_core_orch::segments::not_permitted(
+        effect, provider, operation,
+    ))
+}
+
+/// The line for a question that isn't the one `effect` permits ([`line_of`]).
+pub fn not_permitted_asking_line(
+    effect: &Effect,
+    provider: &Id,
+    transaction: &Id,
+    asks: Asks,
+) -> String {
+    line_of(rutent_core_orch::segments::not_permitted_asking(
+        effect,
+        provider,
+        transaction,
+        asks,
+    ))
 }
 
 #[cfg(test)]
@@ -608,5 +657,30 @@ mod not_permitted {
         assert!(line.contains("segment=seg-2"), "{line}");
         assert!(line.contains("kind"), "{line}");
         assert!(line.contains("reversal"), "{line}");
+    }
+
+    /// A question that differs from its effect has its line too: the transaction it was asked under is not the
+    /// one its action names.
+    // verifies: INV-7
+    #[test]
+    fn the_line_of_a_question_names_what_differed() {
+        let asking: Effect = serde_json::from_value(serde_json::json!({
+            "action": {
+                "kind": "repeat_operation", "order": "ord-17", "segment": "seg-2",
+                "provider": "bridge-pay", "transaction": "tx-003",
+            },
+            "decision": effect().decision,
+            "receipt": effect().receipt,
+        }))
+        .expect("an effect");
+        let line = not_permitted_asking_line(
+            &asking,
+            &Id::new("bridge-pay").expect("an id"),
+            &Id::new("tx-other").expect("an id"),
+            Asks::Repeat,
+        );
+        assert!(line.starts_with(NOT_PERMITTED_PREFIX), "{line}");
+        assert!(line.contains("order=ord-17"), "{line}");
+        assert!(line.contains("tx-other"), "{line}");
     }
 }
