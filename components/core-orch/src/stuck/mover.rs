@@ -235,7 +235,7 @@ impl Mover {
     }
 
     /// Names a refusal for the journal, once while it waits there.
-    pub(super) fn refuse_hand_on(
+    pub(crate) fn refuse_hand_on(
         &self,
         order: &Id,
         part: &Id,

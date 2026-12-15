@@ -1291,6 +1291,13 @@ fn mover_of(history: &[(Receipt, Entry)], decision: &Receipt) -> Option<Actor> {
     })
 }
 
+/// The ends that differ, where `why` is the hand-on's own refusal of a linked order whose ends are not the stuck order's:
+/// what the journal names for it, which the hand-on's text in `HandedOnRan::handed` doesn't carry.
+fn ends_that_differ(why: &crate::hand_on::HandOnError) -> Option<crate::hand_on::EndsDiffer> {
+    let _ = why;
+    None
+}
+
 /// `inputs`, the customer's, with the destination's account as the deposit's: the held one, over any input of that name
 /// (`beneficiary.address`). Every other input goes on as it was kept.
 fn held_destination(
@@ -1304,6 +1311,19 @@ fn held_destination(
 #[cfg(test)]
 mod held_destination_view {
     use super::*;
+
+    /// The guard inside the hand-on refuses with a typed reason, and the schedule names that reason for the journal: any
+    /// other refusal of the hand-on names none.
+    // verifies: REQ-ORD-43, INV-10
+    #[test]
+    fn the_hand_ons_own_refusal_for_its_ends_names_its_reason() {
+        use crate::hand_on::{EndsDiffer, HandOnError};
+        assert_eq!(
+            ends_that_differ(&HandOnError::EndsDiffer(EndsDiffer::Parts)),
+            Some(EndsDiffer::Parts)
+        );
+        assert_eq!(ends_that_differ(&HandOnError::NotTheOperator), None);
+    }
 
     /// The deposit's account is the held destination's, whatever the kept statement named at `beneficiary.address`; the
     /// other inputs the customer stated are carried on unchanged (they are the provider's to read, not Core's to hold).

@@ -825,3 +825,52 @@ fn a_hand_on_refused_for_its_ends_is_written_with_the_reason() {
     let again = timer.turn(Round::default).clone();
     assert!(again.hand_on_refusals.is_empty());
 }
+
+/// The same refusal is written once per run of the host for an order and a reason, however often the schedule meets
+/// it again: the guard inside the hand-on refuses each tick until the customer's destination is back, and the journal
+/// is not told each time. Another reason for the order is another line.
+// verifies: REQ-ORD-43, REQ-OPS-1
+#[test]
+fn a_hand_on_refused_again_for_the_same_order_and_reason_is_written_once() {
+    use rutent_core_orch::hand_on::EndsDiffer;
+    use rutent_core_orch::stuck::HandOnRefusal;
+    let id = |text: &str| rutent_contracts::router_api::Id::new(text).expect("an id");
+    let round = |refusals: Vec<(&str, EndsDiffer)>| {
+        let mut round = Round::default();
+        round.runs.hand_on_refused = refusals
+            .into_iter()
+            .map(|(linked, reason)| HandOnRefusal {
+                order: id("ord-3"),
+                part: id("p1"),
+                linked: id(linked),
+                reason,
+            })
+            .collect();
+        round
+    };
+    let mut timer = Timer::new(&rutent_core_host::settings::Tick {
+        period_ms: 1000,
+        late_after_periods: 10,
+        failures_in_a_row: 3,
+    });
+    let first = timer
+        .turn(|| round(vec![("ord-4", EndsDiffer::BeneficiaryAccount)]))
+        .clone();
+    assert_eq!(first.hand_on_refusals.len(), 1);
+    let again = timer
+        .turn(|| round(vec![("ord-4", EndsDiffer::BeneficiaryAccount)]))
+        .clone();
+    assert!(
+        again.hand_on_refusals.is_empty(),
+        "{:?}",
+        again.hand_on_refusals
+    );
+    let other = timer
+        .turn(|| round(vec![("ord-4", EndsDiffer::Destination)]))
+        .clone();
+    assert_eq!(
+        other.hand_on_refusals.len(),
+        1,
+        "another reason, another line"
+    );
+}
