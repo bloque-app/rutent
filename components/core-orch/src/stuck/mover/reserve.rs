@@ -706,14 +706,25 @@ impl Delivering<'_> {
                 )
                 .is_ok()
                     && acceptance_of(&entries, &route.acceptance).is_some_and(|accepted| {
-                        linked_keeps_ends(
+                        match linked_keeps_ends(
                             &entries,
                             carrying.order,
                             carrying.part,
                             linked_order,
                             accepted.authorisation,
-                        )
-                        .is_ok()
+                        ) {
+                            Ok(()) => true,
+                            Err(reason) => {
+                                // Named for the journal, which the refusal's `Failed` result doesn't carry.
+                                self.mover.refuse_hand_on(
+                                    carrying.order,
+                                    carrying.part,
+                                    linked_order,
+                                    reason,
+                                );
+                                false
+                            }
+                        }
                     })
             }
             _ => false,

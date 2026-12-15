@@ -395,10 +395,9 @@ fn started_linked(
     // composes none in the customer's name (the review of #355, H2). With none in force, the linked order never starts.
     let authorised = ports.in_force(order, &authorisation)?;
     // The customer's inputs, as Core kept them at its acceptance, and the destination's account as the deposit's.
-    let mut inputs = crate::intake::linked::linked_inputs(history, &mut |c| ports.kept(c), order);
-    inputs.insert(
-        DESTINATION_INPUT.to_owned(),
-        authorised.destination.account.as_str().to_owned(),
+    let inputs = held_destination(
+        crate::intake::linked::linked_inputs(history, &mut |c| ports.kept(c), order),
+        &authorised.destination.account,
     );
     started_on(
         history,
@@ -435,11 +434,13 @@ impl Jobs<'_> {
         }
         // A hand-on recorded now starts its linked order, which the next tick builds and runs.
         let handed_on = self.hand_ons();
+        // The hand-ons the mover refused for their ends since the last tick: the host writes them to its journal.
+        let hand_on_refused = self.ports().mover().take_refusals();
         Runs {
             handed_on,
             started,
             parts,
-            hand_on_refused: Vec::new(),
+            hand_on_refused,
         }
     }
 
@@ -1288,6 +1289,36 @@ fn mover_of(history: &[(Receipt, Entry)], decision: &Receipt) -> Option<Actor> {
         }) if receipt == decision => Some(request.caller.clone()),
         _ => None,
     })
+}
+
+/// `inputs`, the customer's, with the destination's account as the deposit's: the held one, over any input of that name
+/// (`beneficiary.address`). Every other input goes on as it was kept.
+fn held_destination(
+    mut inputs: std::collections::BTreeMap<String, String>,
+    account: &Id,
+) -> std::collections::BTreeMap<String, String> {
+    inputs.insert(DESTINATION_INPUT.to_owned(), account.as_str().to_owned());
+    inputs
+}
+
+#[cfg(test)]
+mod held_destination_view {
+    use super::*;
+
+    /// The deposit's account is the held destination's, whatever the kept statement named at `beneficiary.address`; the
+    /// other inputs the customer stated are carried on unchanged (they are the provider's to read, not Core's to hold).
+    // verifies: REQ-ORD-43, INV-10
+    #[test]
+    fn the_linked_orders_deposit_account_is_the_held_destinations_over_any_kept_input() {
+        let kept = std::collections::BTreeMap::from([
+            (DESTINATION_INPUT.to_owned(), "0xelsewhere".to_owned()),
+            ("beneficiary.name".to_owned(), "Ann".to_owned()),
+        ]);
+        let held = held_destination(kept, &Id::new("acct-held").unwrap());
+        assert_eq!(held[DESTINATION_INPUT], "acct-held");
+        assert_eq!(held["beneficiary.name"], "Ann");
+        assert_eq!(held.len(), 2);
+    }
 }
 
 #[cfg(test)]
