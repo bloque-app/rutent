@@ -1,5 +1,8 @@
 # module-interface changelog
 
+## 7.1.0
+- `PlatformRefusal` gains `NotPermitted`: the operation isn't the one its effect permits, so Core sent nothing and the platform was never asked. It says nothing of the operation took effect, as every reason but `OutcomeUnknown` does, and is a bug in the caller, not the provider's. A new variant of a `#[non_exhaustive]` enum, so a minor: a Rust match on it already needs a wildcard arm. No schema of this contract names a platform refusal, so no schema or fixture changes. Ignorable: yes. (DEC-4, REQ-AUZ-1, INV-7)
+
 ## 7.0.0
 - `OperationKind` gains `HandOnStart` (`hand_on_start`), provider-role 5.0.0's request that a reserve start a linked
   order's route from value it holds for a stuck order (`REQ-ORD-16`; Shape A, lane A3): a module whose `handles` lists

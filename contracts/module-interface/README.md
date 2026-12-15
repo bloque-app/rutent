@@ -411,7 +411,7 @@ Since 2.3.0 the reasons a platform gives are the contract's, in Rust, naming no 
   (`VersionExploited`, `REQ-MDL-20`), a statement key whose store couldn't answer (`StatementKeyUnavailable`, which
   may pass) or that can't sign as declared (`StatementKeyMisconfigured`, which won't until it is fixed), both judged
   before the module is handed the operation (`REQ-MDL-6`, `THR-4`), and a module that passed something out and then
-  gave no answer the platform passes on (`OutcomeUnknown`, `REQ-ORD-1`).
+  gave no answer the platform passes on (`OutcomeUnknown`, `REQ-ORD-1`), and since 7.1.0 an operation that is not the one its effect permits, which Core refuses before it asks the platform (`NotPermitted`, `INV-7`, `REQ-AUZ-1`).
 
   Every reason but `OutcomeUnknown` says that nothing of the operation took effect: the platform handed it to no
   module, or the module passed nothing out, no outbound call and no cross-module call, before it ended. Once it

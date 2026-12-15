@@ -9,8 +9,8 @@
 
 use rutent_contracts::core_internal::calls::{AppendFailure, Log, Operator};
 use rutent_contracts::core_internal::{
-    About, Actor, Effect, Entry, Outcome, Receipt, RouteEnd, TimeSource, VerifiedEntry,
-    VerifiedKind, What, When,
+    About, Action, Actor, Effect, Entry, Outcome, Receipt, Resolution, RouteEnd, TimeSource,
+    VerifiedEntry, VerifiedKind, What, When,
 };
 use rutent_contracts::module_interface::{Identifier, PlatformRefusal};
 use rutent_contracts::provider_role::{EvidenceGrade, Operation, Statement};
@@ -161,6 +161,238 @@ pub trait Modules {
     ) -> Result<String, LifecycleRefusal>;
 }
 
+/// What differed between an operation Core was about to carry out and the effect that permits it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Difference {
+    /// The effect's action isn't one that carries an operation out.
+    NotAnActionThatCarriesOut {
+        /// The action's kind, as the log names it.
+        action: String,
+    },
+    /// The provider the operation is handed to isn't the one the action names.
+    Provider {
+        /// The provider the action names.
+        permitted: String,
+        /// The provider the call gave.
+        given: String,
+    },
+    /// The provider the operation itself names isn't the one the action names.
+    OperationsProvider {
+        /// The provider the action names.
+        permitted: String,
+        /// The provider the operation names.
+        named: String,
+    },
+    /// The operation is of a kind the action doesn't permit.
+    Kind {
+        /// The kinds the action permits.
+        permitted: String,
+        /// The kind the operation is of.
+        named: String,
+    },
+    /// The operation's transaction isn't the one the action names.
+    Transaction {
+        /// The transaction the action names.
+        permitted: String,
+        /// The transaction the operation names.
+        named: String,
+    },
+}
+
+impl core::fmt::Display for Difference {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Difference::NotAnActionThatCarriesOut { action } => {
+                write!(f, "the effect's action, {action}, carries no operation out")
+            }
+            Difference::Provider { permitted, given } => {
+                write!(
+                    f,
+                    "provider: the effect permits {permitted}, the call gave {given}"
+                )
+            }
+            Difference::OperationsProvider { permitted, named } => {
+                write!(
+                    f,
+                    "provider: the effect permits {permitted}, the operation names {named}"
+                )
+            }
+            Difference::Kind { permitted, named } => {
+                write!(
+                    f,
+                    "kind: the effect permits {permitted}, the operation is a {named}"
+                )
+            }
+            Difference::Transaction { permitted, named } => {
+                write!(
+                    f,
+                    "transaction: the effect permits {permitted}, the operation names {named}"
+                )
+            }
+        }
+    }
+}
+
+/// An operation that isn't the one its effect permits, with the order and segment the effect names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotPermitted {
+    /// The order the effect's action names.
+    pub order: Option<Id>,
+    /// The segment the effect's action names, where it names one.
+    pub segment: Option<Id>,
+    /// What differed.
+    pub differs: Difference,
+}
+
+/// The kinds of operation each action that carries one out permits, and the provider and transaction it names.
+struct Permits {
+    order: Id,
+    segment: Option<Id>,
+    provider: Id,
+    kinds: &'static [&'static str],
+    /// The transaction the action names, where it names one.
+    transaction: Option<Id>,
+}
+
+/// What `action` permits a call to carry out, or `None` for an action that carries no operation out. A segment's move
+/// is one of the four kinds that move value; a reversal's is the reversal; a stuck order's delivery is a deposit at
+/// the provider and under the transaction its decide step named (`REQ-AUZ-4`). A hand-on's own moves don't pass
+/// through here.
+fn permits(action: &Action) -> Option<Permits> {
+    match action {
+        Action::MoveValue {
+            order,
+            segment,
+            provider,
+            ..
+        } => Some(Permits {
+            order: order.clone(),
+            segment: Some(segment.clone()),
+            provider: provider.clone(),
+            kinds: &["withdrawal", "deposit", "transfer", "conversion"],
+            transaction: None,
+        }),
+        Action::AskReversal {
+            order,
+            segment,
+            provider,
+        } => Some(Permits {
+            order: order.clone(),
+            segment: Some(segment.clone()),
+            provider: provider.clone(),
+            kinds: &["reversal"],
+            transaction: None,
+        }),
+        Action::ResolveStuck {
+            order,
+            resolution: Resolution::Deliver { by, .. },
+            transaction,
+            ..
+        } => Some(Permits {
+            order: order.clone(),
+            segment: None,
+            provider: by.clone(),
+            kinds: &["deposit"],
+            transaction: Some(transaction.clone()),
+        }),
+        _ => None,
+    }
+}
+
+/// The kind an action is logged as, for a line that names it.
+fn action_kind(action: &Action) -> String {
+    serde_json::to_value(action)
+        .ok()
+        .and_then(|v| v["kind"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "an action".to_owned())
+}
+
+/// Whether `operation`, to be handed to `provider`, is the one `effect` permits, and what differs where it isn't: the
+/// provider (the call's and the operation's own), the operation's kind, and its transaction where the action names
+/// one. An effect whose action carries no operation out permits none (`INV-7`, `REQ-AUZ-1`).
+pub fn not_permitted(
+    effect: &Effect,
+    provider: &Id,
+    operation: &Statement<Operation>,
+) -> Option<NotPermitted> {
+    let Some(permitted) = permits(&effect.action) else {
+        let named = |field: &str| {
+            serde_json::to_value(&effect.action)
+                .ok()
+                .and_then(|v| v[field].as_str().map(str::to_owned))
+                .and_then(Id::new)
+        };
+        return Some(NotPermitted {
+            order: named("order"),
+            segment: named("segment"),
+            differs: Difference::NotAnActionThatCarriesOut {
+                action: action_kind(&effect.action),
+            },
+        });
+    };
+    let found = |differs| {
+        Some(NotPermitted {
+            order: Some(permitted.order.clone()),
+            segment: permitted.segment.clone(),
+            differs,
+        })
+    };
+    if provider != &permitted.provider {
+        return found(Difference::Provider {
+            permitted: permitted.provider.as_str().to_owned(),
+            given: provider.as_str().to_owned(),
+        });
+    }
+    let sent = serde_json::to_value(&operation.statement).unwrap_or(serde_json::Value::Null);
+    let text = |field: &str| sent[field].as_str().unwrap_or_default().to_owned();
+    let (kind, named, transaction) = (text("kind"), text("provider"), text("transaction"));
+    if !permitted.kinds.contains(&kind.as_str()) {
+        return found(Difference::Kind {
+            permitted: permitted.kinds.join(" or "),
+            named: kind,
+        });
+    }
+    if named != permitted.provider.as_str() {
+        return found(Difference::OperationsProvider {
+            permitted: permitted.provider.as_str().to_owned(),
+            named,
+        });
+    }
+    if let Some(wanted) = &permitted.transaction
+        && transaction != wanted.as_str()
+    {
+        return found(Difference::Transaction {
+            permitted: wanted.as_str().to_owned(),
+            named: transaction,
+        });
+    }
+    None
+}
+
+/// Hands `operation` over through `handle` only where `effect` permits it, and answers a refusal that says nothing
+/// moved where it doesn't, with the platform never asked (`INV-7`): the check is before the platform, so a caller that
+/// passes another operation under a valid effect has nothing sent. Nothing is recorded here; the host writes the line
+/// that names what differed.
+pub(crate) fn carry_out_permitted(
+    effect: &Effect,
+    provider: &Id,
+    operation: &Statement<Operation>,
+    handle: impl FnOnce(&Id, &Statement<Operation>) -> Handled,
+) -> Answered {
+    if not_permitted(effect, provider, operation).is_some() {
+        return Answered::Refused(PlatformRefusal::NotPermitted);
+    }
+    match handle(provider, operation) {
+        // The module answered, so it may have moved value: an answer that can't be kept is no answer, and its
+        // outcome is unknown, never a refusal that would say nothing moved.
+        Handled::Answered(result) => match serde_json::to_vec(&*result) {
+            Ok(bytes) => Answered::Bytes(bytes),
+            Err(_) => Answered::Refused(PlatformRefusal::OutcomeUnknown),
+        },
+        Handled::Refused(refusal) => Answered::Refused(refusal),
+    }
+}
+
 impl<W: World> Modules for Platform<W> {
     fn operation_deadline(&self) -> std::time::Duration {
         Platform::deadline(self)
@@ -190,16 +422,9 @@ impl<W: World> Modules for Platform<W> {
         provider: &Id,
         operation: &Statement<Operation>,
     ) -> Answered {
-        let _permitted = effect;
-        match Platform::handle(self, provider.as_str(), operation) {
-            // The module answered, so it may have moved value: an answer that can't be kept is no answer, and its
-            // outcome is unknown, never a refusal that would say nothing moved.
-            Handled::Answered(result) => match serde_json::to_vec(&*result) {
-                Ok(bytes) => Answered::Bytes(bytes),
-                Err(_) => Answered::Refused(PlatformRefusal::OutcomeUnknown),
-            },
-            Handled::Refused(refusal) => Answered::Refused(refusal),
-        }
+        carry_out_permitted(effect, provider, operation, |provider, operation| {
+            Platform::handle(self, provider.as_str(), operation)
+        })
     }
 
     fn status(
@@ -595,5 +820,211 @@ impl Grading for ProvidersWord {
             cites: settled.evidence.clone(),
             entries: vec![entry],
         }
+    }
+}
+
+#[cfg(test)]
+mod permit {
+    use std::cell::Cell;
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn effect(action: Value) -> Effect {
+        let mut effect: Value = serde_json::from_str(include_str!(
+            "../../../../contracts/core-internal/fixtures/valid/effect-moving-value-on-a-permit.json"
+        ))
+        .expect("an effect fixture");
+        effect["action"] = action;
+        serde_json::from_value(effect).expect("an effect")
+    }
+
+    /// The fixture's own action: it moves value at `bridge-pay`, for segment `seg-2` of order `ord-17`.
+    fn moves_value() -> Effect {
+        effect(serde_json::from_str::<Value>(include_str!(
+            "../../../../contracts/core-internal/fixtures/valid/effect-moving-value-on-a-permit.json"
+        ))
+        .expect("an effect fixture")["action"]
+            .clone())
+    }
+
+    fn asks_reversal() -> Effect {
+        effect(json!({
+            "kind": "ask_reversal", "order": "ord-17", "segment": "seg-2", "provider": "bridge-pay",
+        }))
+    }
+
+    fn resolves_stuck() -> Effect {
+        let mut stuck: Value = serde_json::from_str(include_str!(
+            "../../../../contracts/core-internal/fixtures/valid/effect-resolving-a-stuck-order.json"
+        ))
+        .expect("an effect fixture");
+        let action = stuck["action"].take();
+        effect(action)
+    }
+
+    /// An operation from the provider-role fixtures, with `changes` set on its statement.
+    fn operation(fixture: &str, changes: Value) -> Statement<Operation> {
+        let mut operation: Value = serde_json::from_str(fixture).expect("an operation fixture");
+        for (key, value) in changes.as_object().expect("changes") {
+            operation["statement"][key] = value.clone();
+        }
+        serde_json::from_value(operation).expect("an operation")
+    }
+
+    const TRANSFER: &str = include_str!(
+        "../../../../contracts/provider-role/fixtures/valid/operation-transfer-between-two-nodes.json"
+    );
+    const REVERSAL: &str = include_str!(
+        "../../../../contracts/provider-role/fixtures/valid/operation-reversal-of-a-failed-transfer.json"
+    );
+    const DEPOSIT: &str = include_str!(
+        "../../../../contracts/provider-role/fixtures/valid/operation-deposit-as-a-dry-run.json"
+    );
+
+    fn id(text: &str) -> Id {
+        Id::new(text).expect("an id")
+    }
+
+    fn differs(
+        effect: &Effect,
+        provider: &str,
+        operation: &Statement<Operation>,
+    ) -> Option<Difference> {
+        not_permitted(effect, &id(provider), operation).map(|n| n.differs)
+    }
+
+    /// The operation a permitted move carries is the one the effect permits: sent.
+    // verifies: INV-7
+    #[test]
+    fn the_operation_an_effect_permits_is_sent() {
+        let transfer = operation(TRANSFER, json!({}));
+        assert_eq!(differs(&moves_value(), "bridge-pay", &transfer), None);
+        let reversal = operation(REVERSAL, json!({}));
+        assert_eq!(differs(&asks_reversal(), "bridge-pay", &reversal), None);
+        let deposit = operation(
+            DEPOSIT,
+            json!({ "provider": "bank-co", "transaction": "tx-e21" }),
+        );
+        assert_eq!(differs(&resolves_stuck(), "bank-co", &deposit), None);
+    }
+
+    /// Another provider under a valid effect: the call's, or the one the operation itself names.
+    // verifies: INV-7
+    #[test]
+    fn an_operation_for_another_provider_than_the_effect_names_is_not_permitted() {
+        let transfer = operation(TRANSFER, json!({}));
+        assert_eq!(
+            differs(&moves_value(), "another-pay", &transfer),
+            Some(Difference::Provider {
+                permitted: "bridge-pay".into(),
+                given: "another-pay".into(),
+            })
+        );
+        let named_elsewhere = operation(TRANSFER, json!({ "provider": "another-pay" }));
+        assert_eq!(
+            differs(&moves_value(), "bridge-pay", &named_elsewhere),
+            Some(Difference::OperationsProvider {
+                permitted: "bridge-pay".into(),
+                named: "another-pay".into(),
+            })
+        );
+    }
+
+    /// Another kind under a valid effect: a reversal under a move of value, and a move of value under a reversal.
+    // verifies: INV-7
+    #[test]
+    fn an_operation_of_another_kind_than_the_effect_permits_is_not_permitted() {
+        let reversal = operation(REVERSAL, json!({}));
+        assert!(matches!(
+            differs(&moves_value(), "bridge-pay", &reversal),
+            Some(Difference::Kind { named, .. }) if named == "reversal"
+        ));
+        let transfer = operation(TRANSFER, json!({}));
+        assert!(matches!(
+            differs(&asks_reversal(), "bridge-pay", &transfer),
+            Some(Difference::Kind { named, .. }) if named == "transfer"
+        ));
+        // A stuck order's delivery is a deposit, and nothing else.
+        let deposit_as_transfer = operation(
+            TRANSFER,
+            json!({ "provider": "bank-co", "transaction": "tx-e21" }),
+        );
+        assert!(matches!(
+            differs(&resolves_stuck(), "bank-co", &deposit_as_transfer),
+            Some(Difference::Kind { .. })
+        ));
+    }
+
+    /// Another transaction under a valid effect, where the effect names one: a stuck order's delivery goes under the
+    /// transaction its decide step named.
+    // verifies: INV-7
+    #[test]
+    fn an_operation_under_another_transaction_than_the_effect_names_is_not_permitted() {
+        let deposit = operation(
+            DEPOSIT,
+            json!({ "provider": "bank-co", "transaction": "tx-other" }),
+        );
+        assert_eq!(
+            differs(&resolves_stuck(), "bank-co", &deposit),
+            Some(Difference::Transaction {
+                permitted: "tx-e21".into(),
+                named: "tx-other".into(),
+            })
+        );
+    }
+
+    /// An effect whose action carries no operation out permits none, however it was permitted.
+    // verifies: INV-7
+    #[test]
+    fn an_effect_whose_action_carries_no_operation_out_permits_none() {
+        let asks_status = effect(json!({
+            "kind": "ask_status", "order": "ord-17", "segment": "seg-2", "provider": "bridge-pay",
+            "transaction": "tx-ask-1",
+        }));
+        let transfer = operation(TRANSFER, json!({}));
+        assert!(matches!(
+            differs(&asks_status, "bridge-pay", &transfer),
+            Some(Difference::NotAnActionThatCarriesOut { action }) if action == "ask_status"
+        ));
+    }
+
+    /// What the effect names reaches the refusal: the order, and the segment where it names one.
+    // verifies: INV-7
+    #[test]
+    fn a_refusal_names_the_order_and_the_segment_of_the_effect() {
+        let reversal = operation(REVERSAL, json!({}));
+        let found =
+            not_permitted(&moves_value(), &id("bridge-pay"), &reversal).expect("it differs");
+        assert_eq!(found.order, Some(id("ord-17")));
+        assert_eq!(found.segment, Some(id("seg-2")));
+        let deposit = operation(
+            DEPOSIT,
+            json!({ "provider": "bank-co", "transaction": "tx-x" }),
+        );
+        let found = not_permitted(&resolves_stuck(), &id("bank-co"), &deposit).expect("it differs");
+        assert_eq!(found.order, Some(id("ord-21")));
+        assert_eq!(found.segment, None);
+    }
+
+    /// A call that differs from its effect asks the platform nothing and answers a refusal that says nothing moved; one
+    /// that matches is handed over.
+    // verifies: INV-7
+    #[test]
+    fn nothing_is_handed_to_the_platform_for_an_operation_its_effect_does_not_permit() {
+        let asked = Cell::new(0);
+        let handle = |_: &Id, _: &Statement<Operation>| {
+            asked.set(asked.get() + 1);
+            Handled::Refused(PlatformRefusal::Unavailable)
+        };
+        let reversal = operation(REVERSAL, json!({}));
+        let answered = carry_out_permitted(&moves_value(), &id("bridge-pay"), &reversal, handle);
+        assert_eq!(answered, Answered::Refused(PlatformRefusal::NotPermitted));
+        assert_eq!(asked.get(), 0, "the platform was never called");
+        let transfer = operation(TRANSFER, json!({}));
+        let answered = carry_out_permitted(&moves_value(), &id("bridge-pay"), &transfer, handle);
+        assert_eq!(asked.get(), 1, "the permitted operation is handed over");
+        assert_eq!(answered, Answered::Refused(PlatformRefusal::Unavailable));
     }
 }
