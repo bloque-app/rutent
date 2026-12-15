@@ -5,7 +5,7 @@
 | id | `AMD-014` |
 | date | 2026-12-14 |
 | changes | `REQ-ORD-23`, `REQ-ORD-13` |
-| status | applied. The loss when a reserve states one credit twice is `AMD-022`, for Wednesday. |
+| status | applied. The loss when a reserve states one credit twice is `AMD-022`, awaiting a ruling. |
 | source | `T-020-18`, `T-020-50`; `contracts/provider-role/CHANGELOG.md:125-133` and the arrival entries of 4.0.0; `contracts/provider-role/README.md:363-377`; `contracts/src/core_internal/relations.rs:3603-3606` (`one-order-per-deposit`) |
 
 ## Before

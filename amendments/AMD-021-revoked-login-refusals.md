@@ -5,7 +5,7 @@
 | id | `AMD-021` |
 | date | 2026-12-14 |
 | changes | `REQ-AUD-1` |
-| status | for Wednesday |
+| status | awaiting a ruling |
 | source | `T-030-03` (#382), decided on 2026-12-03 in its review: record a revoked login's first refusal, count the rest; `contracts/core-internal/CHANGELOG.md:134-146`; `components/core-host/src/calls.rs:486-510` |
 
 ## What the code does

@@ -5,7 +5,7 @@
 | id | `AMD-019` |
 | date | 2026-12-14 |
 | changes | `REQ-CAT-23`, `REQ-AUD-15`, `REQ-ORD-40`, `INV-1`, `AC-39` |
-| status | for Wednesday |
+| status | awaiting a ruling |
 | source | The reserve-owned holding account design of `F-020` ("Shape A" in the code): PRs #646 (`70eafa3c`), #647 (`33c30d57`), #649 (`ccf2d0c9`), #651 (`0aa46133`), #648 (`c4edc22d`), merged 13 Dec 2026; `contracts/provider-role/CHANGELOG.md:4-30`; `contracts/core-internal/CHANGELOG.md:4-24`, `:34-61`; `components/prov/src/catalogue/mod.rs:380-395`; `components/core-audit/src/compare/holding.rs:76-82` |
 
 ## What the code does
@@ -55,6 +55,6 @@ moves what value at a public node rests on, from a wallet balance anyone can rea
 ## Recommendation
 
 Accept, with the labels as written: a reserve's own books can't equal the sum held for rutent's orders, so "covers" is
-the only check that can hold there, and the reserve's word is labelled as every private-node statement is. Ask on
-Wednesday whether such a node should also count as its reserve's word for the evidence floor (`REQ-ORD-39`), as a
+the only check that can hold there, and the reserve's word is labelled as every private-node statement is.
+To be ruled: whether such a node should also count as its reserve's word for the evidence floor (`REQ-ORD-39`), as a
 private node's does.
