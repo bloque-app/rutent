@@ -392,8 +392,43 @@ pub fn refused_and_unmoved_past_its_wait(
     at: &crate::router_api::Timestamp,
     history: &History,
 ) -> bool {
-    let _ = (order, at, history);
-    false
+    let ours = |name: &crate::router_api::Id| name.as_str() == order.as_str();
+    let mut first_refused = None;
+    let mut shown: Option<(i128, Option<i128>)> = None;
+    for (_, entry) in history {
+        let Entry::Verified(v) = entry else { continue };
+        match &v.what {
+            What::Effect {
+                action: Action::MoveValue { order: moved, .. },
+                ..
+            } if ours(moved) => return false,
+            What::OrderRefusal {
+                order: Some(refused),
+                ..
+            } if ours(refused) && first_refused.is_none() => {
+                first_refused = Some(v.when.at.unix_nanos());
+            }
+            What::Shown {
+                order: shown_of,
+                awaiting: Some(awaiting),
+                ..
+            } if ours(shown_of) => {
+                shown = Some((
+                    v.when.at.unix_nanos(),
+                    awaiting.valid_until.as_ref().map(|t| t.unix_nanos()),
+                ));
+            }
+            _ => {}
+        }
+    }
+    let Some(first) = first_refused else {
+        return false;
+    };
+    let wait = match shown {
+        Some((shown_at, Some(valid_until))) if valid_until > shown_at => valid_until - shown_at,
+        _ => REFUSED_UNMOVED_WAIT_SECONDS * 1_000_000_000,
+    };
+    at.unix_nanos() - first >= wait
 }
 
 #[cfg(test)]

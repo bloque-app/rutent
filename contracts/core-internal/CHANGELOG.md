@@ -1,6 +1,13 @@
 # core-internal changelog
 
 ## 4.0.0
+- Within the unreleased 4.0.0 (the engineer's ruling of 2026-12-15, `REQ-ORD-12`, `REQ-ORD-4`, `INV-4`): the reading
+  `refused_and_unmoved_past_its_wait(order, at, history)` and its constant `REFUSED_UNMOVED_WAIT_SECONDS` (900), a Rust
+  function beside `resting_node`, with no change to any entry, schema, fixture or relation. It says whether the log
+  holds an `order_refusal` of the order whose first is older than the shown quote's validity (an `awaiting.valid_until`
+  less the time it was shown), else fifteen minutes, and no `move_value` effect of the order ever. Core asks it before
+  it asks policy to end such an order, and core-authz's answer to the end by Core's own actor is the same reading.
+  Ignorable: yes. (DEC-4, REQ-ORD-12)
 - Within the unreleased 4.0.0 (Shape A, lane A2: the reserve's own start of a route handed on, `REQ-ORD-40`,
   `REQ-ORD-43`, `INV-5`): `What::ReserveStart` (`call: reserve_start`), the start proof of a linked order whose first
   segment is the resting reserve's own tuple, with no withdrawal. It carries the linked `order`, `handed_on_from`, the
