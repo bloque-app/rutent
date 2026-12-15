@@ -544,15 +544,15 @@ pub fn not_permitted_asking(
 }
 
 /// Answers the refusal that says nothing moved where `found` says the call isn't the one its effect permits, and
-/// otherwise asks `handle`, which is never called for a call that differs.
+/// otherwise asks the platform through `then`, which is never called for a call that differs.
 pub(crate) fn unless_not_permitted(
     found: Option<NotTheOneItPermits>,
-    handle: impl FnOnce() -> Answered,
+    then: impl FnOnce() -> Answered,
 ) -> Answered {
     if found.is_some() {
         return Answered::Refused(PlatformRefusal::NotPermitted);
     }
-    handle()
+    then()
 }
 
 /// Hands `operation` over through `handle` only where `effect` permits it, and answers a refusal that says nothing

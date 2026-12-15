@@ -1035,27 +1035,26 @@ fn production_platform_answers_the_question_of_a_private_nodes_record() {
         provider,
         node,
         about,
+        transaction,
         ..
     } = &effect.action
     else {
         unreachable!()
     };
+    // The question goes under the transaction its effect names: another one is not what the effect permits.
+    let transaction = transaction.as_str().to_owned();
     let (provider, node) = (provider.as_str().to_owned(), node.as_str().to_owned());
     let about: Vec<String> = about.iter().map(|t| t.as_str().to_owned()).collect();
-    let Answered::Bytes(bytes) = core.ask_record_of_the_platform(
-        &effect,
-        &provider,
-        &node,
-        "tx-production-question",
-        &about,
-    ) else {
+    let Answered::Bytes(bytes) =
+        core.ask_record_of_the_platform(&effect, &provider, &node, &transaction, &about)
+    else {
         panic!("the production platform didn't answer");
     };
     let answer: Statement<ResultBody> = serde_json::from_slice(&bytes).expect("a result");
     let ResultBody::InnerSegmentsQuery(result) = answer.statement else {
         panic!("not an answer to the question of a record");
     };
-    assert_eq!(result.transaction, "tx-production-question");
+    assert_eq!(result.transaction, transaction);
     assert_eq!(result.node, node);
     assert!(matches!(result.outcome, InnerSegmentsOutcome::Answered(_)));
 }
