@@ -17,16 +17,15 @@ One file per amendment, `AMD-NNN-<short-name>.md`, with these fields:
 | `id` | `AMD-NNN`, numbered from 001. Stable forever and never reused, as every identifier in `SPEC.md` is. |
 | `date` | When the amendment was written. For one recorded after the fact, also the date of the edit it records. |
 | `changes` | The `SPEC.md` identifiers it changes (`REQ-*`, `INV-*`, `AC-*`, `THR-*`, `OBL-*`, rows of a table by name). |
-| `status` | `applied`, `applied (recorded after the fact)`, `for Wednesday` (waits for the owner and lead's review of 16 Dec 2026), `withdrawn`, or `superseded by AMD-NNN`. |
+| `status` | `applied`, `applied (recorded after the fact)`, `held` (waits for the owner and lead to rule), `withdrawn`, or `superseded by AMD-NNN`. |
 | `source` | The ruling, pull request or commit it comes from, and the code or contract it records, cited as `path:line` at the commit named. |
 | Before | The text of each changed row as it stood, verbatim. |
 | After | The text proposed or applied, verbatim. |
 | Why | What the change records or decides, in plain words. |
 
 What may be applied without a ruling: text that only records what the code and contracts at `m4` already do and
-contradicts nothing in `SPEC.md`. What waits for a ruling (`for Wednesday`): a design choice, anything that weakens a
-MUST, and anything that changes who bears a loss. `WEDNESDAY.md` lists those, one paragraph each, with a
-recommendation.
+contradicts nothing in `SPEC.md`. What waits for a ruling (`held`): a design choice, anything that weakens a
+MUST, and anything that changes who bears a loss. Each one's `Why` says what it decides.
 
 ## Codes used here
 
@@ -57,12 +56,12 @@ Status as of `SPEC.md` v0.5.0-draft. Code citations are at `origin/m4` `236b0003
 | [`AMD-015`](AMD-015-batched-payouts.md) | A reserve that pays deposits out in batches can't end a route | `REQ-ORD-33` | applied |
 | [`AMD-016`](AMD-016-outbound-answer-record.md) | An outbound call's record names what the destination answered | `REQ-MDL-8`, `REQ-MDL-11` | applied |
 | [`AMD-017`](AMD-017-held-after-restore.md) | Orders a restored state lacks are held for the operator | `REQ-OPS-3` | applied |
-| [`AMD-018`](AMD-018-shared-credential-proxy.md) | The shared credential proxy in v0 | accepted-limits table, `THR-79` (`REQ-MDL-6`, `REQ-MDL-9` unchanged, binding before any outside provider) | for Wednesday |
-| [`AMD-019`](AMD-019-reserve-owned-holding.md) | Holding accounts a reserve owns at a public node | `REQ-CAT-23`, `REQ-AUD-15`, `REQ-ORD-40`, `INV-1`, `AC-39` | for Wednesday |
-| [`AMD-020`](AMD-020-reversal-closed-by-resolution.md) | A stuck resolution closes the part's owed reversals, unpaid | `REQ-CAT-7` | for Wednesday |
-| [`AMD-021`](AMD-021-revoked-login-refusals.md) | A revoked login's repeated refusals are counted, not recorded | `REQ-AUD-1` | for Wednesday |
-| [`AMD-022`](AMD-022-arrival-stated-twice.md) | A reserve that states one credit twice bears the loss | `REQ-ORD-23` | for Wednesday |
-| [`AMD-023`](AMD-023-checker-is-operator-staff.md) | The appointed checker is the operator's own staff in v0 | accepted-limits table (`REQ-AUD-9`, `REQ-AUD-10`, `INV-6`, `GUA-3` unchanged) | for Wednesday |
+| [`AMD-018`](AMD-018-shared-credential-proxy.md) | The shared credential proxy in v0 | accepted-limits table, `THR-79` (`REQ-MDL-6`, `REQ-MDL-9` unchanged, binding before any outside provider) | held |
+| [`AMD-019`](AMD-019-reserve-owned-holding.md) | Holding accounts a reserve owns at a public node | `REQ-CAT-23`, `REQ-AUD-15`, `REQ-ORD-40`, `INV-1`, `AC-39` | held |
+| [`AMD-020`](AMD-020-reversal-closed-by-resolution.md) | A stuck resolution closes the part's owed reversals, unpaid | `REQ-CAT-7` | held |
+| [`AMD-021`](AMD-021-revoked-login-refusals.md) | A revoked login's repeated refusals are counted, not recorded | `REQ-AUD-1` | held |
+| [`AMD-022`](AMD-022-arrival-stated-twice.md) | A reserve that states one credit twice bears the loss | `REQ-ORD-23` | held |
+| [`AMD-023`](AMD-023-checker-is-operator-staff.md) | The appointed checker is the operator's own staff in v0 | accepted-limits table (`REQ-AUD-9`, `REQ-AUD-10`, `INV-6`, `GUA-3` unchanged) | held |
 
 ## Behaviours checked that need no amendment
 

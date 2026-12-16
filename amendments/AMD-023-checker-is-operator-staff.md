@@ -5,7 +5,7 @@
 | id | `AMD-023` |
 | date | 2026-12-14 |
 | changes | the "Accepted under earlier rulings" table (a new row, limit of `THR-129`); `REQ-AUD-9`, `REQ-AUD-10`, `INV-6`, `GUA-3` keep their text |
-| status | for Wednesday |
+| status | held |
 | source | Owner's form answer `m4-appointed-checker` of 2026-12-01 (`PLAN.md:103`); `T-033-06` (`PLAN.md:1129`) |
 
 ## What the plan does
