@@ -516,10 +516,10 @@ fn the_rule_across_two_orders_holds_after_the_value_was_handed_on() {
     );
 }
 
-// verifies: REQ-ORD-43
 // Through a whole order: the guard that comes first is that a part handed on has ended, and so has its order, and an
 // ended part takes no input. `after_handed_on` is the second line, and has a test of its own just below
 // (`a_part_already_handed_on_takes_no_second_hand_on_from_after_handed_on`, below).
+// verifies: REQ-ORD-43
 #[test]
 fn a_part_handed_on_is_handed_on_to_one_order_at_most() {
     let mut run = waiting("ord-first");
