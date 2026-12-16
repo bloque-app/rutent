@@ -308,6 +308,11 @@ mod names {
                 None,
             ),
             (
+                RouteRefusal::Malformed(3, Violation("an account the node has no use for")),
+                "malformed",
+                Some(3),
+            ),
+            (
                 RouteRefusal::BelowEvidenceFloor(0),
                 "below_evidence_floor",
                 Some(0),
@@ -328,5 +333,15 @@ mod names {
         for (reason, name, place) in reasons {
             assert_eq!((reason.name(), reason.place()), (name, place), "{reason:?}");
         }
+    }
+
+    /// What a malformed operation says of itself stays out of the name: the violation's text is not in it.
+    // verifies: REQ-ORD-39
+    #[test]
+    fn a_malformed_operations_violation_text_does_not_reach_its_name() {
+        let reason = RouteRefusal::Malformed(3, Violation("the account 4417 holds 90 units"));
+        assert_eq!(reason.name(), "malformed");
+        assert!(!reason.name().contains("4417"));
+        assert!(!reason.name().contains("account"));
     }
 }
