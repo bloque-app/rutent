@@ -1721,7 +1721,9 @@ fn record_to_the_other_reserve(
 /// authorisation to the other reserve's bank, permitted by policy, and the customer's acceptance of it; the route
 /// from the ledger where the value sits is held to that authorisation and recorded as `destination_changed`, the
 /// part's destination is the customer's, Core's stuck ends follow it, and the log admits every entry. An
-/// acceptance of the terms the part waited under is no acceptance of the new ones.
+/// acceptance of the terms the part waited under is no acceptance of the new ones. The customer's path keeps no
+/// stuck order's ends (the operator's hand-on does, `stuck_hand_on.rs`): it changes the destination under its own
+/// checks, and this test holds it so.
 // verifies: REQ-ORD-43, INV-10, REQ-ORD-34
 #[test]
 fn customers_new_destination_is_taken_from_where_the_value_sits() {

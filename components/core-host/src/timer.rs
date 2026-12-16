@@ -229,6 +229,51 @@ impl Closure {
     }
 }
 
+/// The prefix of the line the core host writes for a hand-on the mover refused because the linked order's ends differ
+/// ([`HandOnRefused::line`]).
+pub const HAND_ON_REFUSED_PREFIX: &str =
+    "rutent-core-host: hand-on refused, the linked order's ends differ ";
+
+/// A hand-on of a stuck part the mover refused before the holding account was asked anything: the linked order does not
+/// keep the stuck order's ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandOnRefused {
+    /// The stuck order.
+    pub order: String,
+    /// Its part.
+    pub part: String,
+    /// The linked order.
+    pub linked: String,
+    /// How its ends differ: [`rutent_core_orch::hand_on::EndsDiffer::token`].
+    pub reason: String,
+}
+
+impl HandOnRefused {
+    /// The line the host writes for it: [`HAND_ON_REFUSED_PREFIX`] and
+    /// `order=<id> part=<id> linked=<id> reason=<token>`.
+    pub fn line(&self) -> String {
+        format!(
+            "{HAND_ON_REFUSED_PREFIX}order={} part={} linked={} reason={}",
+            self.order, self.part, self.linked, self.reason
+        )
+    }
+}
+
+/// Every hand-on `round` names as refused for its ends.
+pub fn hand_on_refusals(round: &Round) -> Vec<HandOnRefused> {
+    round
+        .runs
+        .hand_on_refused
+        .iter()
+        .map(|refusal| HandOnRefused {
+            order: refusal.order.as_str().to_owned(),
+            part: refusal.part.as_str().to_owned(),
+            linked: refusal.linked.as_str().to_owned(),
+            reason: refusal.reason.token().to_owned(),
+        })
+        .collect()
+}
+
 /// Every reversal of `round` closed by its part's resolution, as the schedule's read of the tick names it
 /// ([`rutent_core_orch::schedule::ReversalRan::closed_by_resolution`]).
 pub fn closures(round: &Round) -> Vec<Closure> {
@@ -370,6 +415,8 @@ pub struct Ticked {
     /// The reversals closed by their resolution it wrote a line for ([`closures`]): each once, never again while its
     /// order is open.
     pub closures: Vec<Closure>,
+    /// The hand-ons the mover refused for their ends that it wrote a line for ([`hand_on_refusals`]), one line each.
+    pub hand_on_refusals: Vec<HandOnRefused>,
 }
 
 /// The timer's signals (`T-033-02` exports them).
@@ -399,6 +446,9 @@ pub struct Timer {
     told: BTreeMap<(String, String, GradedBy), String>,
     /// The reversals a closure line was written for, by order and segment, while the order is open: written once.
     closed: std::collections::BTreeSet<(String, String)>,
+    /// The hand-on refusals a line was written for, by order and reason, while the order is open: written once per run
+    /// of the host, so the guard inside the hand-on, which refuses again each tick, is not told each time.
+    refused: std::collections::BTreeSet<(String, String)>,
 }
 
 /// The tick running now, if one is, read from any thread: what tells a tick that hangs (`T-033-02`'s exporter and the
@@ -498,6 +548,7 @@ impl Timer {
             signals: Signals::default(),
             told: BTreeMap::new(),
             closed: std::collections::BTreeSet::new(),
+            refused: std::collections::BTreeSet::new(),
         }
     }
 
@@ -559,8 +610,21 @@ impl Timer {
                 closed.push(closure);
             }
         }
+        // A hand-on the mover refused for its ends is written once for each refusal it names.
+        let mut refused = Vec::new();
+        for refusal in hand_on_refusals(&round) {
+            if self
+                .refused
+                .insert((refusal.order.clone(), refusal.reason.clone()))
+            {
+                eprintln!("{}", refusal.line());
+                refused.push(refusal);
+            }
+        }
         let (orders, stuck, moved_on) = done_with(&round);
         self.closed
+            .retain(|(order, _)| !orders.iter().any(|o| o.as_str() == order));
+        self.refused
             .retain(|(order, _)| !orders.iter().any(|o| o.as_str() == order));
         self.told.retain(|(order, segment, by), _| {
             !orders.iter().any(|o| o.as_str() == order)
@@ -605,6 +669,7 @@ impl Timer {
             errors,
             gradings: told,
             closures: closed,
+            hand_on_refusals: refused,
         })
     }
 

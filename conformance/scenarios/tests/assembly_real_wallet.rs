@@ -17,9 +17,10 @@ use rutent_scenarios::on_tick::OnTick;
 use std::collections::BTreeMap;
 
 use execution_support::*;
+use rutent_contracts::core_internal::calls::Authorisations;
 use rutent_contracts::core_internal::{
-    About, Action, Actor, ActorKind, Answer, Attribution, Decided, Entry, Receipt, Resolution,
-    Role, What,
+    About, Action, Actor, ActorKind, Answer, Attribution, Decided, Entry, Outcome, Receipt,
+    Resolution, Role, What,
 };
 use rutent_contracts::provider_role::{BalanceVerification, Denomination, Operation};
 use rutent_contracts::router_api::{Id, PositiveAmount, Request};
@@ -1006,6 +1007,88 @@ fn stuck_order_of_the_assembled_core_is_handed_on_through_the_real_plain_wallet(
     );
     // The assembled Core's log is the real one, which admits each entry as it is appended: a run that returned
     // settled has every entry of the move admitted.
+}
+
+/// The guard inside the hand-on, tripped late: the move was done while the linked order kept the stuck order's ends, and
+/// the customer then moved the destination. The tick's hand-on is refused with the typed reason, which the round names
+/// for the host's journal (`Runs::hand_on_refused`), and nothing is handed on. Dropping the schedule's naming of it
+/// (`schedule/run.rs`, after the lent hand-on) fails this test.
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn a_hand_on_whose_destination_the_customer_moved_after_the_move_is_named_for_the_journal_by_the_tick()
+ {
+    let mut stuck = stuck_at_the_public_node();
+    let wallet = stuck.wallet.clone();
+    let linked = stuck
+        .core
+        .accept_linked(&linked_order(&stuck))
+        .expect("the linked order is accepted");
+    let (bob, decision) = operator_decides(&mut stuck, &linked, &wallet.provider);
+    let decision = decision.expect("asked");
+    let carries_out = Decided {
+        request: decision.request.clone(),
+        decision: decision.decision.clone(),
+    };
+    let moved = stuck
+        .core
+        .move_stuck_in_core(&stuck.order, &carries_out, &bob)
+        .expect("moved");
+    let Moved::CarriedOut {
+        resolved: Resolved::Done,
+        ..
+    } = moved
+    else {
+        panic!("the move is done: {moved:?}")
+    };
+    // The customer gives a later authorisation for the part, ending at another account.
+    let mut later = recorded(&stuck.core)
+        .into_iter()
+        .find_map(|(_, e)| match e {
+            Entry::Verified(v) if matches!(v.outcome, Outcome::Permitted {}) => match v.what {
+                What::Authorise {
+                    authorisation: a, ..
+                } if a.order == stuck.order => Some(a),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the order's authorisation");
+    later.authorisation = id("auth-moved");
+    later.destination.account = id("acct-moved");
+    later.parts = Some(vec![stuck.part.clone()]);
+    later.given_by = kit::customer();
+    stuck.core.registers().accounts.insert(
+        "acct-moved".to_owned(),
+        kit::customer().party.as_str().to_owned(),
+    );
+    let decided = stuck.core.policy().authorise(&later).expect("asked");
+    assert!(decided.permit().is_some(), "{decided:?}");
+
+    let round = stuck.core.tick();
+    let handed = round
+        .runs
+        .handed_on(&stuck.order)
+        .cloned()
+        .expect("the tick tried the hand-on");
+    let why = handed.expect_err("the linked order's ends are no longer the stuck order's");
+    assert!(why.contains("EndsDiffer(BeneficiaryAccount)"), "{why}");
+    assert_eq!(
+        round.runs.hand_on_refused,
+        vec![rutent_core_orch::stuck::HandOnRefusal {
+            order: stuck.order.clone(),
+            part: stuck.part.clone(),
+            linked: linked.order.clone(),
+            reason: rutent_core_orch::hand_on::EndsDiffer::BeneficiaryAccount,
+        }]
+    );
+    assert!(
+        !stuck
+            .core
+            .verified_whats()
+            .iter()
+            .any(|w| matches!(w, What::HoldingWithdrawal { order, .. } if *order == linked.order)),
+        "nothing started the linked order"
+    );
 }
 
 /// Whether the wallet itself answers that it holds the base amount for `order`: its own word, asked outside any
