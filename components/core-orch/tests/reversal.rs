@@ -1969,6 +1969,54 @@ fn a_restart_draws_a_fresh_reversal_transaction_after_a_refusal() {
     assert_ne!(went_under(&asked), before.as_str());
 }
 
+/// What Core claims transactions from is one pool for a move and a reversal, end to end through `ask`: the transaction a
+/// refused reversal decision kept is never claimed by a move on the same segments, and one a move claimed is never drawn
+/// by the reversal's next ask, whichever the source of identifiers offers first. (If `ask` drew its own identifier, the
+/// kept one would be free for the move, and the move's for the reversal.)
+// verifies: INV-7
+#[test]
+fn a_kept_reversal_transaction_is_not_a_moves_and_a_moves_is_not_the_next_reversals() {
+    /// A source that offers these, in order.
+    struct Offers(Vec<Id>);
+    impl Fresh for Offers {
+        fn id(&mut self) -> Id {
+            self.0.remove(0)
+        }
+    }
+    let mut world = exchange_failed();
+    world.policy.refusing = true;
+    assert!(matches!(
+        world.ask("p1-s2"),
+        Err(ReversalError::NotPermitted(_))
+    ));
+    let kept = named_by(&reversal_requests(&world)[0]);
+    // A move's claim on the same segments, the source offering the kept one first: it names another.
+    let moved = world
+        .segments
+        .claim_transaction(
+            &mut Offers(vec![kept.clone(), id("id-0500")]),
+            &world.issued,
+        )
+        .expect("a claim");
+    assert_eq!(moved, id("id-0500"));
+    assert_ne!(moved, kept);
+    // The kept one is retired by an effect recorded for it; the source of identifiers then offers the move's first to
+    // the reversal's next draw, which passes it by.
+    let amount = match &reversal_requests(&world)[0].action {
+        Action::AskReversal {
+            amount: Some(a), ..
+        } => a.amount().as_str().to_owned(),
+        other => panic!("{other:?}"),
+    };
+    record_effect_naming(&world, &kept, &amount);
+    world.reversals.follow(&id(ORDER), &history_of(&world));
+    world.ids = Ids(499);
+    world.policy.refusing = false;
+    let asked = world.ask("p1-s2").expect("asked");
+    assert_ne!(went_under(&asked), moved.as_str(), "the move's was drawn");
+    assert_ne!(went_under(&asked), kept.as_str(), "the kept one was drawn");
+}
+
 // verifies: REQ-ORD-3
 #[test]
 fn failed_providers_own_statement_does_not_complete_its_reversal() {

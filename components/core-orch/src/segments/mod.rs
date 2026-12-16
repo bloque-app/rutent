@@ -4262,8 +4262,9 @@ impl Segments {
     }
 
     /// A fresh transaction, claimed: never one the rounds asked under, nor one a segment or a stuck resolution ran
-    /// under, so a stuck resolution's is its own (`stuck-resolution-transaction-is-its-own`, `T-020-11`).
-    pub(crate) fn claim_transaction(
+    /// under, so a stuck resolution's is its own (`stuck-resolution-transaction-is-its-own`, `T-020-11`). One pool serves
+    /// a move, a reversal and every other question: a transaction claimed for one is never drawn for another.
+    pub fn claim_transaction(
         &mut self,
         fresh: &mut dyn Fresh,
         issued: &Issued,
