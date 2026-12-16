@@ -1,5 +1,5 @@
 ---
-status: Accepted (Pablo, 2026-11-06, decision-form item `stuck-order-dual-approval`); amended 2026-12-15 (actors are compared by their chains, as OBL-2 and the code have it)
+status: Accepted (Pablo, 2026-11-06, ruling `stuck-order-dual-approval`); amended 2026-12-15 (actors are compared by their chains, as OBL-2 and the code have it)
 decision_item: stuck-order-dual-approval
 supersedes: adopts suggestions/ADR-011-stuck-order-approval.md
 ---

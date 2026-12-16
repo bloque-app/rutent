@@ -1,5 +1,5 @@
 ---
-status: Accepted (Pablo, 2026-11-06, decision-form item `reversal-confirmation-source`); amended 2026-12-15 (the publisher clause and the origin reserve's own word, as the spec and the code have them)
+status: Accepted (Pablo, 2026-11-06, ruling `reversal-confirmation-source`); amended 2026-12-15 (the publisher clause and the origin reserve's own word, as the spec and the code have them)
 decision_item: reversal-confirmation-source
 supersedes: adopts suggestions/ADR-007-reversal-confirmation.md
 ---

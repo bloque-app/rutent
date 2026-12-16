@@ -1,5 +1,5 @@
 ---
-status: Accepted (Pablo, 2026-11-06, decision-form item `balance-check-allowance-priority`); amended 2026-12-15 (the per-account bound is built, T-012-04)
+status: Accepted (Pablo, 2026-11-06, ruling `balance-check-allowance-priority`); amended 2026-12-15 (the per-account bound is built, T-012-04)
 decision_item: balance-check-allowance-priority
 supersedes: adopts suggestions/ADR-010-balance-check-allowance.md
 ---
@@ -58,4 +58,4 @@ allowance bucket above stays unbuilt (`DEC-15`); what this amendment records is 
 - **"Logged" is the catalogue's own record.** The count and the check log are kept in memory in the catalogue
   (`balance.rs:147-157`, `:292`), so a restart resets them. Separately, each question Core signs and sends to a
   provider in a routing round is appended to the authenticated log (`components/core-orch/src/rounds/mod.rs:1189-1201`).
-  Whether a count that resets on restart meets `REQ-CAT-3` is held (ARCHITECTURE.md §11).
+  Whether a count that resets on restart meets `REQ-CAT-3` is not decided (ARCHITECTURE.md §11).

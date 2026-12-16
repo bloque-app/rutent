@@ -1,5 +1,5 @@
 ---
-status: Accepted (Pablo, 2026-11-06, decision-form item `log-checkpoints-mechanism`); amended 2026-12-15 (erasure is recorded in ADR-0016)
+status: Accepted (Pablo, 2026-11-06, ruling `log-checkpoints-mechanism`); amended 2026-12-15 (erasure is recorded in ADR-0016)
 decision_item: log-checkpoints-mechanism
 supersedes: merges suggestions/ADR-004-authenticated-log.md and suggestions/ADR-014-public-checkpoints-and-replay.md
 ---

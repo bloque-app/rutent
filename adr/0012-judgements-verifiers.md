@@ -1,5 +1,5 @@
 ---
-status: Accepted (Pablo, 2026-11-06, decision-form item `judgements-verifier-model`); amended 2026-12-15 (only the operator can join a person's references; the stuck-order loss rule; deferred to v1 by DEC-16)
+status: Accepted (Pablo, 2026-11-06, ruling `judgements-verifier-model`); amended 2026-12-15 (only the operator can join a person's references; the stuck-order loss rule; deferred to v1 by DEC-16)
 decision_item: judgements-verifier-model
 supersedes: adopts suggestions/ADR-008-judgements.md
 ---

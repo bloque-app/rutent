@@ -1,5 +1,5 @@
 ---
-status: Accepted (Pablo, 2026-11-06, decision-form item `module-sandbox-boundary`); amended by EXP-2 (Pablo, 2026-11-07, items `exp2-adopt-format` and `licence-llvm-exception`); amended 2026-12-15 (the Wasmtime pin is 48.0.9)
+status: Accepted (Pablo, 2026-11-06, ruling `module-sandbox-boundary`); amended by EXP-2 (Pablo, 2026-11-07, rulings `exp2-adopt-format` and `licence-llvm-exception`); amended 2026-12-15 (the Wasmtime pin is 48.0.9)
 decision_item: module-sandbox-boundary, exp2-adopt-format
 supersedes: adopts suggestions/ADR-002-module-format-sandbox.md
 ---

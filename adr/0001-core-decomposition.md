@@ -1,5 +1,5 @@
 ---
-status: Accepted (Pablo, 2026-11-06, decision-form item `core-decomposition`); amended 2026-12-15 (the dependency rule CI enforces, recorded)
+status: Accepted (Pablo, 2026-11-06, ruling `core-decomposition`); amended 2026-12-15 (the dependency rule CI enforces, recorded)
 decision_item: core-decomposition
 supersedes: none (no suggestions/ADR-0xx precedent — Core's internal shape is not addressed by any draft)
 ---
