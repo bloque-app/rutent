@@ -34,7 +34,7 @@ reserve itself operates on a public or private node) — not elevated to a fact 
 - **Unresolved by this ADR, carried forward as an open design point**: a node with several reserves, where value
   returns to a *different* reserve than the one that saw it leave, has no settlement path yet. Flagged in
   `suggestions/README.md`'s own gap list; not blocking this ADR's adoption, since the common case (single reserve
-  per node) is fully covered, but should become its own decision-form item before a multi-reserve node is ever
+  per node) is fully covered, but should be ruled on separately before a multi-reserve node is ever
   admitted to the catalogue.
 - This mechanism catches *forgery* (a false statement from a party that would need to lie outright), not
   *falsehood* (two colluding parties agreeing on a false statement) — the same caveat ADR-0007 and ADR-0009 both

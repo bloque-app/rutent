@@ -58,7 +58,7 @@ commitment. A second format is only adopted if it earns its own upkeep cost, not
 ## Amendment: EXP-2's outcome (2026-11-07)
 
 Accepted by the owner on 2026-11-07 (item `exp2-adopt-format`: "Wasm only for M2; drop PolkaVM for v0"), and
-promoted from `EXP-2`'s draft (Narthex `REQ-EXP-5`). It decides the format the Decision above left to the
+promoted from `EXP-2`'s draft (`REQ-EXP-5`). It decides the format the Decision above left to the
 experiment, and keeps the process boundary. The experiment's record stays under
 [`experiments/2026-11-07-module-format/`](../experiments/2026-11-07-module-format/).
 

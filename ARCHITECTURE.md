@@ -1,8 +1,8 @@
 ---
 name: rutent architecture
-status: accepted by the owner on 2026-11-06 (decision-form item accept-sad), ending STEP-2. Digests SPEC.md v0.4.1 (accepted 2026-11-05); SPEC.md v0.4.2 (2026-11-23) adds no identifier. Produced under Narthex STEP-2 (REQ-CHN-8 to REQ-CHN-10, REQ-CHN-12); every ADR it links to is accepted.
+status: accepted by the owner on 2026-11-06 (ruling `accept-sad`), ending STEP-2. Digests SPEC.md v0.4.1 (accepted 2026-11-05); SPEC.md v0.4.2 (2026-11-23) adds no identifier. Produced in STEP-2; every ADR it links to is accepted.
 date: 2026-11-06
-updated: 2026-12-15 (§5.1: what `M4` built for production, checked against the code at `m4` `2af2f52f`: the core host and its tick, carrying out a permitted effect, the operator transport and the operator's CA, the deployment topology, the reader host and the Kreivo reader, the stuck-order calls, holding accounts and balance checks; §7 allocates `REQ-MOD-5`; §10 lists ADR-0015 to ADR-0020 and the amendments of 2026-12-15; §11, known tensions); 2026-11-26 (§2, §3 and §5: each public network's reader is a reader service, a separate process reached over mTLS and listed by a decided catalogue change, ADR-0007 as amended on the owner's finding of 2026-11-25 and his form answers of 2026-11-26); 2026-11-23 (§6's threat-model revisit, as re-checked by F-025's T-025-04, on ruling `recheck-amendments` of 2026-11-18)
+updated: 2026-12-15 (§5.1: what `M4` built for production, checked against the code at `m4` `2af2f52f`: the core host and its tick, carrying out a permitted effect, the operator transport and the operator's CA, the deployment topology, the reader host and the Kreivo reader, the stuck-order calls, holding accounts and balance checks; §7 allocates `REQ-MOD-5`; §10 lists ADR-0015 to ADR-0020 and the amendments of 2026-12-15; §11, known tensions); 2026-11-26 (§2, §3 and §5: each public network's reader is a reader service, a separate process reached over mTLS and listed by a decided catalogue change, ADR-0007 as amended on 2026-11-26 (rulings `reader-registration-path` and `reader-answer-trust`)); 2026-11-23 (§6's threat-model revisit, as re-checked by F-025's T-025-04, on ruling `recheck-amendments` of 2026-11-18)
 ---
 
 # rutent — Software Architecture Document
@@ -10,7 +10,7 @@ updated: 2026-12-15 (§5.1: what `M4` built for production, checked against the 
 This SAD covers the five areas `REQ-CHN-8` requires (components; interfaces and contracts; data model; deployment
 view; security architecture), allocates every requirement to a component, names each component's build mode
 (`REQ-CHN-10`), and revisits the threat model against this design (`REQ-CHN-7`). Every architecture decision it
-assumes is an ADR in `adr/`, each linked to its decision-form item (`REQ-CHN-9`); where Pablo has not yet ruled, the
+assumes is an ADR in `adr/`, each linked to its ruling (`REQ-CHN-9`); where no ruling exists yet, the
 ADR is "Proposed" and this SAD is provisional wherever that ADR is load-bearing.
 
 `SPEC.md` decides; this document proposes how to build what it requires, and is itself subject to Pablo's
@@ -195,7 +195,7 @@ apart from the execution store (ADR-0005); the evidence checker is operator-run,
 - **Durable-store / host contract** (ADR-0002): `CMP-STM` is written against a host-agnostic contract — an
   interface for durable transition storage and recorded-input delivery — so the execution environment can be
   replaced without losing in-flight orders (`REQ-OPS-3`). Which concrete runtime implements that contract was
-  left to a milestone-1 experiment (Pablo, 2026-11-06, decision form item `runtime-host-seam`). `EXP-1` chose
+  left to a milestone-1 experiment (Pablo, 2026-11-06, ruling `runtime-host-seam`). `EXP-1` chose
   VOS: `CMP-STM` runs as a VOS program on three replicas, at a pinned and mirrored `vos-core` commit, with the
   purpose-built store as the ruled fallback (Pablo, 2026-11-08, `exp1-adopt-runtime`; ADR-0002 as amended). Its
   costs were measured on one host only; `F-033` measures them again over a network (`G-42`).
@@ -580,7 +580,7 @@ The rest of v0's scope, and how it splits into milestones, belongs in `PLAN.md`,
 | `adr/0004-outside-part-credential-proxy.md` | Shared credential proxy now, per-provider before outside providers; resolver interface | **Accepted** (Pablo, 2026-11-06, `credential-proxy-model` and `credential-proxy-scope`) |
 | `adr/0005-authenticated-log-checkpoints.md` | Merkle log + salted, size-hiding checkpoints; amended: erasure is ADR-0016's | **Accepted** (Pablo, 2026-11-06, `log-checkpoints-mechanism`); amended 2026-12-15 (recorded) |
 | `adr/0006-route-search-quoting.md` | Hop-limited search over a snapshot; simple threshold splitting, in v1 and not v0 | **Accepted** (Pablo, 2026-11-06, `route-search-algorithm` and `v0-before-v1`) |
-| `adr/0007-transition-evidence-checker.md` | Four-grade evidence scale; `CMP-EVIDENCE`; amended: each public network's reader is a reader service, reached over mTLS and listed by a decided catalogue change | **Accepted** (Pablo, 2026-11-06, `evidence-grading-checker`); amended (Pablo, in chat, 2026-11-25, the demo's finding 7; form, 2026-11-26, `reader-registration-path` and `reader-answer-trust`) |
+| `adr/0007-transition-evidence-checker.md` | Four-grade evidence scale; `CMP-EVIDENCE`; amended: each public network's reader is a reader service, reached over mTLS and listed by a decided catalogue change | **Accepted** (Pablo, 2026-11-06, `evidence-grading-checker`); amended (Pablo, 2026-11-25, the demo's finding 7; 2026-11-26, rulings `reader-registration-path` and `reader-answer-trust`) |
 | `adr/0008-reversal-confirmation.md` | Origin reserve's own signed statement; amended: not the failed provider's publisher, and the origin reserve's own word counts, labelled | **Accepted** (Pablo, 2026-11-06, `reversal-confirmation-source`); amended 2026-12-15 (to `REQ-ORD-3` and the code) |
 | `adr/0009-report-difference-detection.md` | Detection-only comparison, no state/value power | **Accepted** (Pablo, 2026-11-06, `report-difference-detection-scope`) |
 | `adr/0010-reversal-backing.md` | Third-party-held bond sized to the per-provider ceiling | **Accepted** (Pablo, 2026-11-06, `reversal-bonding-model`), with a scope note: a reversal guarantee while every provider is Bloque's own (v0); counsel before v1 |
