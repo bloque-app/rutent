@@ -92,7 +92,7 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `protocol_cutover.rs` | 5 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `publishers_binding.rs` | 5 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `publishers_record.rs` | 19 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `publishers_record.rs` | 2 | internal | the 2 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
+| `publishers_record.rs` | 3 | internal | the 3 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `publishers_record_retry.rs` | 1 | internal | injects its own grading into the segments' kit and reads the kit's log: no transport equivalent; covered in-process |
 | `quoting.rs` | 2 | order | an order quoted and run end to end (`T-030-16`'s later parts, then `T-030-02`'s end-to-end order) |
 | `reader_adapter.rs` | 22 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`); the reader host runs no reader |
@@ -139,7 +139,7 @@ tampering with Core's internals, or none of Core at all: all of `closing.rs`, `r
 - `landing.rs`: `reversed_segments_landing_is_not_restored_after_core_reopens`
 - `module_scenarios.rs`: `stale_mark_taken_unrecorded_is_taken_again_when_a_release_is_published_while_its_provider_waits`
 - `person_records.rs`: `records_after_a_third_party_payment_hold_a_reference_at_most`, `record_names_whose_judgement_was_relied_on_and_by_whom`
-- `publishers_record.rs`: `closing_books_drop_an_orders_records_once_its_segments_have_settled`, `production_platform_answers_the_question_of_a_private_nodes_record`
+- `publishers_record.rs`: `closing_books_drop_an_orders_records_once_its_segments_have_settled`, `production_platform_answers_the_question_of_a_private_nodes_record`, `production_platform_refuses_each_call_that_is_not_the_one_its_effect_permits`
 - `reader_adapter.rs`: `reader_request_ids_are_drawn_from_cores_random_source_and_never_repeat`, `one_grading_reads_each_movement_once_from_its_reader`, `public_records_stay_cores_seam_and_the_deployment_hands_core_no_reader_of_its_own`, `leaf_handed_as_the_ca_or_listed_by_its_digest_fails_closed`
 - `reopened.rs`: `in_flight_segment_whose_decision_record_is_unreadable_is_held_at_its_stated_value`, `stuck_parts_kept_decision_and_move_are_rebuilt_from_the_log`, `done_move_is_counted_as_moved_after_a_restart`, `transactions_the_log_names_are_held_as_used_after_a_restart`, `order_whose_inputs_statement_names_another_order_is_held_on_reopening`
 - `report_pairs.rs`: `reports_differing_by_less_than_one_increment_on_the_running_platform_raise_nothing`, `reports_differing_by_one_increment_or_more_on_the_running_platform_raise_the_difference`, `pair_that_cant_be_built_leaves_the_segment_settled_and_the_part_running_to_its_end`, `pairs_a_restart_dropped_are_surfaced_unbuilt_after_core_reopens`
