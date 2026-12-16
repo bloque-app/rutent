@@ -874,3 +874,160 @@ fn a_hand_on_refused_again_for_the_same_order_and_reason_is_written_once() {
         "another reason, another line"
     );
 }
+
+/// The route guard's refusal of a part's segment is written, once per reason: the order, the part, the place and the
+/// typed reason's name, so whoever runs the system can tell which check fired. A second tick with the same reason
+/// writes nothing more; another reason, a new line; and a part that goes through and is refused again is written again.
+// verifies: REQ-ORD-39, REQ-ORD-33
+#[test]
+fn a_part_the_route_guard_refused_is_written_once_per_reason_with_its_place() {
+    use rutent_contracts::core_internal::OrderRefusalClass;
+    use rutent_core_orch::schedule::PartRan;
+    use rutent_core_orch::segments::Ran;
+    use rutent_core_orch::snapshot::{RouteRefusal, RouteRefused};
+    let id = |text: &str| rutent_contracts::router_api::Id::new(text).expect("an id");
+    let receipt: rutent_contracts::core_internal::Receipt =
+        serde_json::from_value(serde_json::json!({
+            "log": "log-1",
+            "index": 9,
+            "entry": { "algorithm": "sha-256", "value": "cd".repeat(32) },
+        }))
+        .expect("a receipt");
+    let refused = |reason| {
+        Ok(Ran::Refused {
+            refused: RouteRefused {
+                reason,
+                class: OrderRefusalClass::NoRouteRightNow,
+            },
+            receipt: receipt.clone(),
+        })
+    };
+    let round = |order: &str, ran| {
+        let mut round = Round::default();
+        round.runs.parts = vec![PartRan {
+            order: id(order),
+            part: id("p1"),
+            carried_on: Vec::new(),
+            ran: Some(ran),
+            recalculated: None,
+            no_route: None,
+            asked: Vec::new(),
+            reversed: Vec::new(),
+        }];
+        round
+    };
+    let mut timer = Timer::new(&rutent_core_host::settings::Tick {
+        period_ms: 1000,
+        late_after_periods: 10,
+        failures_in_a_row: 3,
+    });
+    let lines =
+        |ticked: &timer::Ticked| ticked.refusals.iter().map(|r| r.line()).collect::<Vec<_>>();
+    let first = timer
+        .turn(|| round("ord-3", refused(RouteRefusal::NoPublicRecord(2))))
+        .clone();
+    assert_eq!(
+        lines(&first),
+        [
+            "rutent-core-host: ALERT route guard refused a part, nothing handed over order=ord-3 part=p1 place=2 reason=no_public_record"
+        ]
+    );
+    assert!(first.errors.is_empty(), "{:?}", first.errors);
+    // The same reason on the next tick: nothing more.
+    let again = timer
+        .turn(|| round("ord-3", refused(RouteRefusal::NoPublicRecord(2))))
+        .clone();
+    assert!(lines(&again).is_empty(), "{:?}", lines(&again));
+    // Another reason is a new line.
+    let other = timer
+        .turn(|| round("ord-3", refused(RouteRefusal::NoHoldingAccount(1))))
+        .clone();
+    assert_eq!(
+        lines(&other),
+        [
+            "rutent-core-host: ALERT route guard refused a part, nothing handed over order=ord-3 part=p1 place=1 reason=no_holding_account"
+        ]
+    );
+    // The part's run passes the guard (a tick with no refusal), and the same reason again is a new episode.
+    let passes = timer
+        .turn(|| round("ord-3", Ok(Ran::Segments(Vec::new()))))
+        .clone();
+    assert!(lines(&passes).is_empty());
+    let back = timer
+        .turn(|| round("ord-3", refused(RouteRefusal::NoHoldingAccount(1))))
+        .clone();
+    assert_eq!(lines(&back).len(), 1, "{:?}", lines(&back));
+    // Another order's part is its own.
+    let elsewhere = timer
+        .turn(|| round("ord-4", refused(RouteRefusal::NoHoldingAccount(1))))
+        .clone();
+    assert_eq!(lines(&elsewhere).len(), 1);
+    assert!(lines(&elsewhere)[0].contains("order=ord-4"));
+}
+
+/// A part refused, its order then closed, and the same part refused again for the same reason: the close forgot the
+/// first refusal, so the second is a new line. And a malformed operation's line carries its name and place and none
+/// of what the violation says.
+// verifies: REQ-ORD-39, REQ-ORD-33
+#[test]
+fn a_refusal_after_the_order_closed_is_written_again_and_a_malformed_one_carries_no_payload() {
+    use rutent_contracts::core_internal::OrderRefusalClass;
+    use rutent_contracts::router_api::Violation;
+    use rutent_core_orch::schedule::PartRan;
+    use rutent_core_orch::segments::Ran;
+    use rutent_core_orch::snapshot::{RouteRefusal, RouteRefused};
+    let id = |text: &str| rutent_contracts::router_api::Id::new(text).expect("an id");
+    let receipt: rutent_contracts::core_internal::Receipt =
+        serde_json::from_value(serde_json::json!({
+            "log": "log-1",
+            "index": 9,
+            "entry": { "algorithm": "sha-256", "value": "cd".repeat(32) },
+        }))
+        .expect("a receipt");
+    // The part is refused on every tick; `closed` says whether its order is closed in that tick's round.
+    let round = |closed: bool, reason: RouteRefusal| {
+        let mut round = Round::default();
+        round.runs.parts = vec![PartRan {
+            order: id("ord-5"),
+            part: id("p1"),
+            carried_on: Vec::new(),
+            ran: Some(Ok(Ran::Refused {
+                refused: RouteRefused {
+                    reason,
+                    class: OrderRefusalClass::NoRouteRightNow,
+                },
+                receipt: receipt.clone(),
+            })),
+            recalculated: None,
+            no_route: None,
+            asked: Vec::new(),
+            reversed: Vec::new(),
+        }];
+        if closed {
+            round.closed = vec![id("ord-5")];
+        }
+        round
+    };
+    let mut timer = Timer::new(&rutent_core_host::settings::Tick {
+        period_ms: 1000,
+        late_after_periods: 10,
+        failures_in_a_row: 3,
+    });
+    let lines =
+        |ticked: &timer::Ticked| ticked.refusals.iter().map(|r| r.line()).collect::<Vec<_>>();
+    let malformed = || RouteRefusal::Malformed(2, Violation("the account 4417 holds 90 units"));
+    let first = timer.turn(|| round(false, malformed())).clone();
+    assert_eq!(
+        lines(&first),
+        [
+            "rutent-core-host: ALERT route guard refused a part, nothing handed over order=ord-5 part=p1 place=2 reason=malformed"
+        ]
+    );
+    assert!(!lines(&first)[0].contains("4417"));
+    // The tick in which the order closes: the same refusal, already written, and then the close forgets it.
+    let closing = timer.turn(|| round(true, malformed())).clone();
+    assert!(lines(&closing).is_empty(), "{:?}", lines(&closing));
+    // The same part and reason after the close: a new line.
+    let after = timer.turn(|| round(false, malformed())).clone();
+    assert_eq!(lines(&after), lines(&first));
+}
