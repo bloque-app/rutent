@@ -15,7 +15,7 @@ use rutent_contracts::core_internal::{
 use rutent_contracts::module_interface::{Identifier, PlatformRefusal};
 use rutent_contracts::provider_role::{EvidenceGrade, Operation, Statement};
 use rutent_contracts::router_api::{
-    DecisionRecord, FeeFormula, Id, Operation as RouterOperation, Timestamp,
+    DecisionRecord, FeeFormula, Id, Operation as RouterOperation, PositiveAmount, Timestamp,
 };
 use rutent_prov::catalogue::Instant;
 use rutent_prov::module::lifecycle::{LifecycleRefusal, SegmentRecord};
@@ -281,7 +281,7 @@ enum Naming {
     /// A move's or a reversal's action names them, or, recorded before it did, names none and permits none.
     Optionally {
         transaction: Option<Id>,
-        amount: Option<String>,
+        amount: Option<PositiveAmount>,
     },
     /// The action names the transaction, and no amount.
     Transaction(Id),
@@ -308,7 +308,7 @@ fn permits(action: &Action) -> Option<Permits> {
             kinds: &["withdrawal", "deposit", "transfer", "conversion"],
             naming: Naming::Optionally {
                 transaction: transaction.clone(),
-                amount: amount.as_ref().map(|a| a.amount().as_str().to_owned()),
+                amount: amount.clone(),
             },
         }),
         Action::AskReversal {
@@ -324,7 +324,7 @@ fn permits(action: &Action) -> Option<Permits> {
             kinds: &["reversal"],
             naming: Naming::Optionally {
                 transaction: transaction.clone(),
-                amount: amount.as_ref().map(|a| a.amount().as_str().to_owned()),
+                amount: amount.clone(),
             },
         }),
         Action::ResolveStuck {
@@ -376,8 +376,14 @@ fn action_kind(action: &Action) -> String {
 }
 
 /// Whether `operation`, to be handed to `provider`, is the one `effect` permits, and what differs where it isn't: the
-/// provider (the call's and the operation's own), the operation's kind, and its transaction where the action names
-/// one. An effect whose action carries no operation out permits none (`INV-7`, `REQ-AUZ-1`).
+/// provider (the call's and the operation's own), the operation's kind, and its transaction and amount where the
+/// action names them. An effect whose action carries no operation out permits none (`INV-7`, `REQ-AUZ-1`).
+///
+/// What the permit pins is the provider, the kind, the transaction and the amount, and no more: not the operation's
+/// destination account, asset, node or session. A call that reads (a private node's record, a holding balance) pins
+/// its provider, kind and transaction, not the `node`, `about` or `asset` it asks of; the late status question pins
+/// the provider and transaction, and the platform answers it from its own record of that transaction. So "names the
+/// operation" is not "pins the whole statement".
 pub fn not_permitted(
     effect: &Effect,
     provider: &Id,
@@ -446,11 +452,13 @@ pub fn not_permitted(
             named: transaction,
         });
     }
+    // Both amounts as one `PositiveAmount`, compared as values: the operation's text must itself be one, so a text no
+    // permit could name (zero, a leading zero, a sign) differs as well.
     if let Some(wanted) = wanted_amount
-        && amount != wanted
+        && PositiveAmount::new(amount.as_str()).as_ref() != Some(&wanted)
     {
         return found(Difference::Amount {
-            permitted: wanted,
+            permitted: wanted.amount().as_str().to_owned(),
             named: amount,
         });
     }
@@ -545,6 +553,9 @@ pub fn not_permitted_asking(
 
 /// Answers the refusal that says nothing moved where `found` says the call isn't the one its effect permits, and
 /// otherwise asks the platform through `then`, which is never called for a call that differs.
+///
+/// The parameter is `then`, not `handle`: the authorisation scan reads a function parameter named `handle` as a
+/// carrier (`Handled` is what a module's call answers), and a closure here that is only a continuation is not one.
 pub(crate) fn unless_not_permitted(
     found: Option<NotTheOneItPermits>,
     then: impl FnOnce() -> Answered,
