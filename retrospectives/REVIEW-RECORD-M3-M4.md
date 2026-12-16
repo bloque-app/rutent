@@ -1,7 +1,7 @@
 # Review record: merged pull requests into `m3` and `m4`
 
-Counted on 2026-12-15 against `bloque-app/rutent`, for the pull requests merged into `m3` and `m4` up to `m4` at
-`2af2f52f`. It records what GitHub holds. It does not re-review anything.
+Counted on 2026-12-15 against `bloque-app/rutent`, for the pull requests merged into `m3` and `m4` as of `m4` at
+`2af2f52f`; the counts are as of that commit, and pull requests merged since are not in them. It records what GitHub holds. It does not re-review anything.
 
 ## Method
 
@@ -13,7 +13,7 @@ Counted on 2026-12-15 against `bloque-app/rutent`, for the pull requests merged 
    review but at least one pull request comment. **No record** means no review, no comment and no inline comment.
 
 The counts do not read every comment body; the four comment-only pull requests sampled each
-hold a reviewer's verdict ("Verdict: CHANGES", "Clean review: FAIL at <sha>"). Reviews may also live outside GitHub, in the review chat files (REVIEW-WORKFLOW.md section 6), which this count does not see.
+hold a reviewer's verdict ("Verdict: CHANGES", "Clean review: CHANGES at <sha>"). A review not posted on the pull request is not in the public record, and this count does not see it.
 
 ## Result
 
@@ -22,7 +22,7 @@ hold a reviewer's verdict ("Verdict: CHANGES", "Clean review: FAIL at <sha>"). R
 | `m3` | 108 | 45 | 11 | **52** |
 | `m4` | 197 | 35 | 150 | **12** |
 
-An earlier count (14 Dec) gave 52 of 108 for `m3`, which reproduces exactly. For `m4` it said 12 of 194 merged; the count today is
+An earlier count (14 Dec) gave 52 of 108 for `m3`, which reproduces exactly. For `m4` it said 12 of 194 merged; the count at that commit is
 12 of 197, since three more merged. No pull request into `m3` or `m4` has an inline review comment that the other
 two counts missed.
 
@@ -34,8 +34,8 @@ two counts missed.
 
 ## What this does and does not show
 
-- It shows which merges leave no review trail on GitHub. It does not show the change was unreviewed: the review
-  chat files (outside the repository) may hold the review.
+- It shows which merges leave no review trail on GitHub. It does not show the change was unreviewed: a review not
+  posted on the pull request is not in the public record.
 - `m3` took per-task pull requests from 17 Nov (HOUSE-RULES.md, "Commits, branches and pull requests"). 50 of the 52
   with no record merged on 17 and 18 Nov, the first two days of that practice; one each merged on 24 and 25 Nov. `m4`
   is much better, mostly because a reviewer's verdict is posted as a pull request comment there (HOUSE-RULES.md,

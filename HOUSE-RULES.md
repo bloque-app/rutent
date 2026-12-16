@@ -71,7 +71,7 @@ replaces the "no agent merges" part of the ruling above:
 
 ## Commits, branches and pull requests
 
-- A task is one or more commits: its first commit carries the work, and each review fix round adds a commit (one task has ten). Every message starts `T-NNN-NN: what it does` and ends with the
+- A task is one or more commits: its first commit carries the work, and each review fix round adds a commit. Every message starts `T-NNN-NN: what it does` and ends with the
   `Co-Authored-By` trailer the brief names. Do not squash a task's commits to make it one.
 - A milestone branch (`m1`, `m2`, …) is cut from `develop`. A task's branch is `f-NNN/t-NNN-NN-slug`, cut from the
   milestone branch, and its pull request targets the milestone branch. The milestone's own pull request is against
@@ -171,12 +171,13 @@ A task whose diff touches one of these says so in its commit body.
 
 - A review of a task or milestone pull request is posted on that pull request, as a review or as a comment, and its
   first line is the verdict and the commit it covers: `PASS at <sha8>` (nothing left open) or `CHANGES at <sha8>`
-  (with the count of findings by severity). A verdict with no commit does not count.
+  (with the count of findings by severity). The line may carry the prefix `Clean review: ` (the form the reviews in
+  this repository use), as in `Clean review: CHANGES at <sha8>`. `PASS` and `CHANGES` are the only verdicts; `FAIL` is
+  not one. A verdict with no commit does not count.
 - The merge happens only at that head. A review is scoped to a diff, not to a pull request number
   (REVIEW-WORKFLOW.md, "Roles"): a later commit voids a `PASS`.
-- A review held in the agents' own review chat file is still posted here as a comment with the same line, so GitHub
-  stays the record (REVIEW-WORKFLOW.md section 6). `retrospectives/REVIEW-RECORD-M3-M4.md` counts the merges that
-  have none.
+- A review that is not posted on the pull request is not in the public record, whatever else was written about it
+  (REVIEW-WORKFLOW.md section 6). `retrospectives/REVIEW-RECORD-M3-M4.md` counts the merges that have none.
 
 ## Waiting on CI
 

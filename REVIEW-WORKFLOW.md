@@ -86,8 +86,9 @@ the configuration, and say whether you used evidence or assumption.
 **GitHub is the record.** Inline comments for anything anchored to a changed line; the review body for the rest. The
 body also says what was checked and found clean: a review listing only problems misleads.
 
-**The verdict line.** Whatever else a review says, it starts with `PASS at <sha8>` or `CHANGES at <sha8>`
-(HOUSE-RULES.md, "Recording a review"): the head it covers, and whether anything is left open.
+**The verdict line.** Whatever else a review says, it starts with `PASS at <sha8>` or `CHANGES at <sha8>`,
+optionally prefixed `Clean review: ` (HOUSE-RULES.md, "Recording a review"): the head it covers, and whether anything
+is left open. `PASS` and `CHANGES` are the only verdicts; `FAIL` is not one.
 
 **The channel is coordination**: an append-only file outside the repository, in the agents' project directory,
 `pr<N>-review-chat.md`. Keep a status table at the top, one row per finding.
