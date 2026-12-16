@@ -142,6 +142,8 @@ pub struct Runs {
     pub started: Vec<Id>,
     /// Each part of each started order, as the run took it.
     pub parts: Vec<PartRan>,
+    /// The hand-ons the mover refused since the last tick because the linked order's ends differ.
+    pub hand_on_refused: Vec<crate::stuck::HandOnRefusal>,
 }
 
 impl Runs {
@@ -393,10 +395,9 @@ fn started_linked(
     // composes none in the customer's name (the review of #355, H2). With none in force, the linked order never starts.
     let authorised = ports.in_force(order, &authorisation)?;
     // The customer's inputs, as Core kept them at its acceptance, and the destination's account as the deposit's.
-    let mut inputs = crate::intake::linked::linked_inputs(history, &mut |c| ports.kept(c), order);
-    inputs.insert(
-        DESTINATION_INPUT.to_owned(),
-        authorised.destination.account.as_str().to_owned(),
+    let inputs = held_destination(
+        crate::intake::linked::linked_inputs(history, &mut |c| ports.kept(c), order),
+        &authorised.destination.account,
     );
     started_on(
         history,
@@ -433,10 +434,13 @@ impl Jobs<'_> {
         }
         // A hand-on recorded now starts its linked order, which the next tick builds and runs.
         let handed_on = self.hand_ons();
+        // The hand-ons the mover refused for their ends since the last tick: the host writes them to its journal.
+        let hand_on_refused = self.ports().mover().take_refusals();
         Runs {
             handed_on,
             started,
             parts,
+            hand_on_refused,
         }
     }
 
@@ -1092,9 +1096,8 @@ impl Jobs<'_> {
             .publishers()
             .publisher_of_node(&start.node)
             .and_then(Id::new);
-        let mut done = Err("the hand-ons weren't lent".to_owned());
-        self.ports_mut().with_hand_on(&mut |hand_on, parts| {
-            done = hand_on
+        self.lent_hand_on(order, &part, &linked, &mut |hand_on, parts| {
+            hand_on
                 .hand_on(
                     parts,
                     Handing {
@@ -1124,9 +1127,37 @@ impl Jobs<'_> {
                         )
                         .map(|_| handed)
                 })
-                .map_err(|why| format!("{why:?}"));
+        })
+    }
+
+    /// Runs `run` over the hand-on the deployment lends: the hand-on's text for the round, and, where its own guard
+    /// refused the linked order for its ends (which the customer's later destination can trip after the move), the
+    /// reason named for the host's journal through the mover, once per refusal. The wallet's path and the reserve's
+    /// both end here.
+    fn lent_hand_on(
+        &mut self,
+        order: &Id,
+        part: &Id,
+        linked: &Id,
+        run: &mut dyn FnMut(
+            &mut crate::hand_on::HandOn,
+            &mut crate::hand_on::Parts<'_>,
+        ) -> Result<HandedOn, crate::hand_on::HandOnError>,
+    ) -> Result<HandedOn, String> {
+        let mut done = Err("the hand-ons weren't lent".to_owned());
+        let mut late = None;
+        self.ports_mut().with_hand_on(&mut |hand_on, parts| {
+            done = run(hand_on, parts).map_err(|why| {
+                late = ends_that_differ(&why).or(late);
+                format!("{why:?}")
+            });
         });
         self.ports_mut().fed();
+        if let Some(reason) = late {
+            self.ports()
+                .mover()
+                .refuse_hand_on(order, part, linked, reason);
+        }
         done
     }
 }
@@ -1225,10 +1256,10 @@ impl Jobs<'_> {
         reserved: ReservedHandOn,
     ) -> Result<HandedOn, String> {
         let core = self.ports().actors().core;
-        let mut done = Err("the hand-ons weren't lent".to_owned());
-        self.ports_mut().with_hand_on(&mut |hand_on, parts| {
+        let linked = reserved.linked.clone();
+        self.lent_hand_on(order, part, &linked, &mut |hand_on, parts| {
             hand_on.hold_reserve(&reserved.linked);
-            done = hand_on
+            hand_on
                 .hand_on(
                     parts,
                     Handing {
@@ -1264,10 +1295,7 @@ impl Jobs<'_> {
                         )
                         .map(|_| handed)
                 })
-                .map_err(|why| format!("{why:?}"));
-        });
-        self.ports_mut().fed();
-        done
+        })
     }
 }
 
@@ -1285,6 +1313,58 @@ fn mover_of(history: &[(Receipt, Entry)], decision: &Receipt) -> Option<Actor> {
         }) if receipt == decision => Some(request.caller.clone()),
         _ => None,
     })
+}
+
+/// The ends that differ, where `why` is the hand-on's own refusal of a linked order whose ends are not the stuck order's:
+/// what the journal names for it, which the hand-on's text in `HandedOnRan::handed` doesn't carry.
+fn ends_that_differ(why: &crate::hand_on::HandOnError) -> Option<crate::hand_on::EndsDiffer> {
+    match why {
+        crate::hand_on::HandOnError::EndsDiffer(reason) => Some(*reason),
+        _ => None,
+    }
+}
+
+/// `inputs`, the customer's, with the destination's account as the deposit's: the held one, over any input of that name
+/// (`beneficiary.address`). Every other input goes on as it was kept.
+fn held_destination(
+    mut inputs: std::collections::BTreeMap<String, String>,
+    account: &Id,
+) -> std::collections::BTreeMap<String, String> {
+    inputs.insert(DESTINATION_INPUT.to_owned(), account.as_str().to_owned());
+    inputs
+}
+
+#[cfg(test)]
+mod held_destination_view {
+    use super::*;
+
+    /// The guard inside the hand-on refuses with a typed reason, and the schedule names that reason for the journal: any
+    /// other refusal of the hand-on names none.
+    // verifies: REQ-ORD-43, INV-10
+    #[test]
+    fn the_hand_ons_own_refusal_for_its_ends_names_its_reason() {
+        use crate::hand_on::{EndsDiffer, HandOnError};
+        assert_eq!(
+            ends_that_differ(&HandOnError::EndsDiffer(EndsDiffer::Parts)),
+            Some(EndsDiffer::Parts)
+        );
+        assert_eq!(ends_that_differ(&HandOnError::NotTheOperator), None);
+    }
+
+    /// The deposit's account is the held destination's, whatever the kept statement named at `beneficiary.address`; the
+    /// other inputs the customer stated are carried on unchanged (they are the provider's to read, not Core's to hold).
+    // verifies: REQ-ORD-43, INV-10
+    #[test]
+    fn the_linked_orders_deposit_account_is_the_held_destinations_over_any_kept_input() {
+        let kept = std::collections::BTreeMap::from([
+            (DESTINATION_INPUT.to_owned(), "0xelsewhere".to_owned()),
+            ("beneficiary.name".to_owned(), "Ann".to_owned()),
+        ]);
+        let held = held_destination(kept, &Id::new("acct-held").unwrap());
+        assert_eq!(held[DESTINATION_INPUT], "acct-held");
+        assert_eq!(held["beneficiary.name"], "Ann");
+        assert_eq!(held.len(), 2);
+    }
 }
 
 #[cfg(test)]

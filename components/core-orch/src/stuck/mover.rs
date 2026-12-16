@@ -202,10 +202,58 @@ pub struct Withdrawn<'a> {
 /// (`F-030`).
 #[derive(Debug, Clone, Default)]
 pub struct Mover {
+    /// The hand-ons it refused because the linked order's ends differ, until [`Mover::take_refusals`] hands them on
+    /// to the journal.
+    refused: std::sync::Arc<std::sync::Mutex<Vec<HandOnRefusal>>>,
     kept: BTreeMap<String, Kept>,
     /// Each statement taken as evidence ([`Delivering::statement`]), built once however often it is tried: its bytes
     /// are kept in the evidence store when its entry is built.
     statements: BTreeMap<(String, Vec<u8>), Step>,
+}
+
+/// A hand-on the mover refused before the holding account was asked anything, because the linked order's ends are not
+/// the stuck order's (`INV-10`, `REQ-ORD-43`): what the journal names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandOnRefusal {
+    /// The stuck order.
+    pub order: Id,
+    /// Its part.
+    pub part: Id,
+    /// The linked order.
+    pub linked: Id,
+    /// How the linked order's ends differ.
+    pub reason: crate::hand_on::EndsDiffer,
+}
+
+impl Mover {
+    /// The refusals not yet handed on, oldest first; the list is emptied.
+    pub fn take_refusals(&self) -> Vec<HandOnRefusal> {
+        self.refused
+            .lock()
+            .map(|mut queue| std::mem::take(&mut *queue))
+            .unwrap_or_default()
+    }
+
+    /// Names a refusal for the journal, once while it waits there.
+    pub(crate) fn refuse_hand_on(
+        &self,
+        order: &Id,
+        part: &Id,
+        linked: &Id,
+        reason: crate::hand_on::EndsDiffer,
+    ) {
+        let refusal = HandOnRefusal {
+            order: order.clone(),
+            part: part.clone(),
+            linked: linked.clone(),
+            reason,
+        };
+        if let Ok(mut queue) = self.refused.lock()
+            && !queue.contains(&refusal)
+        {
+            queue.push(refusal);
+        }
+    }
 }
 
 /// A provider's statement, taken as evidence of a move's outcome. Only Core's own readers make one
@@ -1096,6 +1144,20 @@ impl Delivering<'_> {
             &route.plan,
         )
         .ok()?;
+        // And its ends are the stuck order's own: the operator never chooses where the money goes (`INV-10`).
+        let linked = crate::hand_on::acceptance_of(&entries, &route.acceptance)?;
+        if let Err(reason) = crate::hand_on::linked_keeps_ends(
+            &entries,
+            carrying.order,
+            carrying.part,
+            linked_order,
+            linked.authorisation,
+        ) {
+            // Named for the journal, which the refusal's `Failed` result doesn't carry.
+            self.mover
+                .refuse_hand_on(carrying.order, carrying.part, linked_order, reason);
+            return None;
+        }
         // A node the into-segment's closing kept as a reserve's lends no wallet, whatever the register names there now:
         // the value leaves only by its owner's own tuples (F2).
         if parts

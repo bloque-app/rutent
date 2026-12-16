@@ -781,6 +781,100 @@ fn a_reversal_closed_by_its_resolution_is_written_once_with_the_entry_that_close
     assert!(again.closures.is_empty(), "{:?}", again.closures);
 }
 
+/// A hand-on the mover refused because the linked order's ends differ is written on its own greppable line, naming the
+/// stuck order, its part, the linked order and the reason, once for each refusal the mover names; the tick that has none
+/// writes none.
+// verifies: REQ-ORD-43, REQ-OPS-1
+#[test]
+fn a_hand_on_refused_for_its_ends_is_written_with_the_reason() {
+    use rutent_core_orch::hand_on::EndsDiffer;
+    use rutent_core_orch::stuck::HandOnRefusal;
+    let id = |text: &str| rutent_contracts::router_api::Id::new(text).expect("an id");
+    let refusal = |linked: &str, reason| HandOnRefusal {
+        order: id("ord-3"),
+        part: id("p1"),
+        linked: id(linked),
+        reason,
+    };
+    let mut timer = Timer::new(&rutent_core_host::settings::Tick {
+        period_ms: 1000,
+        late_after_periods: 10,
+        failures_in_a_row: 3,
+    });
+    let first = timer
+        .turn(|| {
+            let mut round = Round::default();
+            round.runs.hand_on_refused = vec![
+                refusal("ord-4", EndsDiffer::BeneficiaryAccount),
+                refusal("ord-5", EndsDiffer::Parts),
+            ];
+            round
+        })
+        .clone();
+    assert_eq!(
+        first
+            .hand_on_refusals
+            .iter()
+            .map(|r| r.line())
+            .collect::<Vec<_>>(),
+        [
+            "rutent-core-host: hand-on refused, the linked order's ends differ order=ord-3 part=p1 linked=ord-4 reason=beneficiary_account",
+            "rutent-core-host: hand-on refused, the linked order's ends differ order=ord-3 part=p1 linked=ord-5 reason=parts",
+        ]
+    );
+    let again = timer.turn(Round::default).clone();
+    assert!(again.hand_on_refusals.is_empty());
+}
+
+/// The same refusal is written once per run of the host for an order and a reason, however often the schedule meets
+/// it again: the guard inside the hand-on refuses each tick until the customer's destination is back, and the journal
+/// is not told each time. Another reason for the order is another line.
+// verifies: REQ-ORD-43, REQ-OPS-1
+#[test]
+fn a_hand_on_refused_again_for_the_same_order_and_reason_is_written_once() {
+    use rutent_core_orch::hand_on::EndsDiffer;
+    use rutent_core_orch::stuck::HandOnRefusal;
+    let id = |text: &str| rutent_contracts::router_api::Id::new(text).expect("an id");
+    let round = |refusals: Vec<(&str, EndsDiffer)>| {
+        let mut round = Round::default();
+        round.runs.hand_on_refused = refusals
+            .into_iter()
+            .map(|(linked, reason)| HandOnRefusal {
+                order: id("ord-3"),
+                part: id("p1"),
+                linked: id(linked),
+                reason,
+            })
+            .collect();
+        round
+    };
+    let mut timer = Timer::new(&rutent_core_host::settings::Tick {
+        period_ms: 1000,
+        late_after_periods: 10,
+        failures_in_a_row: 3,
+    });
+    let first = timer
+        .turn(|| round(vec![("ord-4", EndsDiffer::BeneficiaryAccount)]))
+        .clone();
+    assert_eq!(first.hand_on_refusals.len(), 1);
+    let again = timer
+        .turn(|| round(vec![("ord-4", EndsDiffer::BeneficiaryAccount)]))
+        .clone();
+    assert!(
+        again.hand_on_refusals.is_empty(),
+        "{:?}",
+        again.hand_on_refusals
+    );
+    let other = timer
+        .turn(|| round(vec![("ord-4", EndsDiffer::Destination)]))
+        .clone();
+    assert_eq!(
+        other.hand_on_refusals.len(),
+        1,
+        "another reason, another line"
+    );
+}
+
 /// The route guard's refusal of a part's segment is written, once per reason: the order, the part, the place and the
 /// typed reason's name, so whoever runs the system can tell which check fired. A second tick with the same reason
 /// writes nothing more; another reason, a new line; and a part that goes through and is refused again is written again.

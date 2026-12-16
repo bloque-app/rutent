@@ -46,6 +46,13 @@
 //! effect's result is done, this module records the part's `handed_on` and the linked order's route the same way
 //! (`stuck-resolved-follows-a-done-resolution`).
 //!
+//! The linked order keeps the stuck order's ends: the destination (its reserve and node), the account at it (the
+//! beneficiary's) and the asset delivered, as the log holds the two orders' authorisations
+//! ([`linked_keeps_ends`], [`HandOnError::EndsDiffer`], `INV-10`). The operator never chooses where the money goes, so
+//! a linked order that ends elsewhere is refused before anything is recorded, and the production mover refuses it
+//! before the holding account is asked anything. The customer's own destination change and resume are held to their
+//! own checks ([`HandOn::change_destination`], [`HandOn::resume`]), which this doesn't touch.
+//!
 //! Every value-moving effect of the linked order, or of the new route, stays under policy's decision and its own
 //! authorisation, as every move does (`F-021`).
 //!
@@ -79,8 +86,9 @@ use crate::snapshot::{Clock, Exposures, OrchestrationLog};
 use crate::stuck::{Stuck, StuckError, is_receipt_of};
 
 pub use rule::{
-    Accepted, InForce, Refused, Unproven, acceptance_of, after_failed_final_deposit,
-    destination_change, fresh_terms, in_force, new_terms, proves_start, requester_of, waited_from,
+    Accepted, EndsDiffer, InForce, Refused, Unproven, acceptance_of, after_failed_final_deposit,
+    destination_change, fresh_terms, in_force, linked_keeps_ends, new_terms, proves_start,
+    requester_of, waited_from,
 };
 pub use withdrawn::{
     ReserveStartInLog, accepted_in_the_log, linked_segment_id, reserve_started_in_the_log,
@@ -168,6 +176,9 @@ pub enum HandOnError {
     NotItsAuthorisation,
     /// The operator's hand-on isn't stated by the operator.
     NotTheOperator,
+    /// The linked order doesn't keep the stuck order's ends (destination, to asset, the beneficiary's account): the
+    /// operator never chooses where the money goes, so nothing was recorded or asked (`INV-10`, `REQ-ORD-43`).
+    EndsDiffer(EndsDiffer),
     /// No done `resolve_stuck` effect handing this part on to the linked order is in the log
     /// (`stuck-resolved-follows-a-done-resolution`).
     NoDoneResolution,
@@ -1368,6 +1379,18 @@ impl HandOn {
             handing.acceptance,
             handing.plan,
         )?;
+        // The operator never chooses where the money goes: the linked order keeps the stuck order's ends
+        // (`INV-10`, `REQ-ORD-43`). The customer's own hand-on is held to its own checks above.
+        if matches!(handing.basis, Basis::Resolution { .. }) {
+            linked_keeps_ends(
+                &entries,
+                handing.order,
+                handing.part,
+                handing.linked,
+                accepted.authorisation,
+            )
+            .map_err(HandOnError::EndsDiffer)?;
+        }
         let now = now(parts.clock)?;
         let route_chosen = RecordedInput {
             record_id: stm::RecordId::new(parts.fresh.id().as_str())

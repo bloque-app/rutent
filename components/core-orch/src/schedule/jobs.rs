@@ -2239,6 +2239,38 @@ mod tests {
         }
     }
 
+    /// What the mover names as a hand-on it refused for its ends reaches the tick's round, through the run's own read of
+    /// the mover (`run_orders`): the host's journal writes it from there, and the mover is emptied of it.
+    // verifies: REQ-ORD-43, INV-10
+    #[test]
+    fn a_hand_on_the_mover_refused_for_its_ends_reaches_the_ticks_round() {
+        use crate::hand_on::EndsDiffer;
+        let mut deployment = bare();
+        let (order, part, linked) = (
+            id("ord-1").unwrap(),
+            id("p1").unwrap(),
+            id("ord-2").unwrap(),
+        );
+        deployment
+            .mover
+            .refuse_hand_on(&order, &part, &linked, EndsDiffer::Parts);
+        let mut schedule = Schedule::new();
+        let round = schedule.tick(1_764_000_000, &mut Jobs::new(&mut deployment));
+        assert_eq!(
+            round.runs.hand_on_refused,
+            [crate::stuck::HandOnRefusal {
+                order,
+                part,
+                linked,
+                reason: EndsDiffer::Parts,
+            }]
+        );
+        assert!(
+            deployment.mover.take_refusals().is_empty(),
+            "the round took it"
+        );
+    }
+
     /// A late answer is presented by the provider its segment was handed to, never by the maker its envelope claims
     /// (`T-020-68`, the check of `T-020-60`; the review of #359): `handed_over_by` takes the provider Core follows for the
     /// segment, and the late-answers job reads no maker from the answer's bytes. An answer naming another provider in

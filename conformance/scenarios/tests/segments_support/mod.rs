@@ -1766,6 +1766,18 @@ fn seed_chosen(
 /// the reserve's signed yes for its one part from the reserve's ledger, the acceptance `requester` gave, and its
 /// decision record, under `decision_record`. Its `route_chosen`, naming `handed_on_from`, is the hand-on's to record.
 pub fn seed_linked(core: &mut Core, named: &Named, requester: &Actor, decision_record: &Id) {
+    seed_linked_ending(core, named, requester, decision_record, |_| {});
+}
+
+/// [`seed_linked`], `ends` run on the linked order's authorisation before policy is asked: an order whose ends are
+/// not the stuck order's (`INV-10`).
+pub fn seed_linked_ending(
+    core: &mut Core,
+    named: &Named,
+    requester: &Actor,
+    decision_record: &Id,
+    ends: impl FnOnce(&mut Authorisation),
+) {
     // A route handed on starts with the kit's route's deposit, from where the value rests: its last reserve's
     // (`T-020-39`), which says yes to it and stands as its origin reserve; the kit's own reserve where it runs alone.
     let (order, authorisation) = (id(&named.order), id(&named.authorisation()));
@@ -1863,6 +1875,10 @@ pub fn seed_linked(core: &mut Core, named: &Named, requester: &Actor, decision_r
     if requester.party != customer().party {
         authorisation.origin_account = None;
     }
+    // As intake's `accept_linked` gives it: a linked order names no origin account of its own, the value starting at
+    // the holding account where it rests, and the operator's hand-on holds it so (`INV-10`, `REQ-ORD-43`).
+    authorisation.origin_account = None;
+    ends(&mut authorisation);
     let authorised = core.policy.authorise(&authorisation).unwrap();
     assert!(
         authorised.permit().is_some(),
