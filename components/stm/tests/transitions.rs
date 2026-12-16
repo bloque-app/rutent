@@ -516,6 +516,36 @@ fn the_rule_across_two_orders_holds_after_the_value_was_handed_on() {
     );
 }
 
+// verifies: REQ-ORD-43
+// The guard: `after_handed_on` (`contracts/src/state_machine/rules.rs`) applies only to a stuck part or one waiting
+// after a failed final deposit, and a part handed on is neither.
+#[test]
+fn a_part_handed_on_is_handed_on_to_one_order_at_most() {
+    let mut run = waiting("ord-first");
+    let hand = |linked: &str, acceptance: &str| Observed::HandedOn {
+        linked_order: id(linked),
+        acceptance: id(acceptance),
+    };
+    assert_eq!(
+        run.about_part("p1", hand("ord-second", "acc-1")),
+        Outcome::Applied {}
+    );
+    // A second hand-on of the same part, to another order: nothing applies, and the part stays handed on to the
+    // first.
+    let after_first = run.order().parts.clone();
+    assert_ne!(
+        run.about_part("p1", hand("ord-other", "acc-2")),
+        Outcome::Applied {}
+    );
+    assert_eq!(run.order().parts, after_first);
+    // Nor does the same order, accepted anew, start a second one.
+    assert_ne!(
+        run.about_part("p1", hand("ord-other", "acc-1")),
+        Outcome::Applied {}
+    );
+    assert_eq!(run.order().parts, after_first);
+}
+
 // verifies: REQ-ORD-42, REQ-STM-1
 #[test]
 fn an_order_of_two_parts_closes_only_when_both_have_ended() {
