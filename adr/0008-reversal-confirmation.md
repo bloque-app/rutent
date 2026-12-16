@@ -42,7 +42,7 @@ reserve itself operates on a public or private node) — not elevated to a fact 
 
 ## Amendment: the publisher, and the origin reserve's own word (2026-12-15)
 
-Recorded after the compliance review of 14 Dec 2026 (finding F2), checked against the code at `m4` `2af2f52f`. It
+Recorded after the ADRs were checked against the code, checked against the code at `m4` `2af2f52f`. It
 corrects how this ADR restates `REQ-ORD-3`; option 4 stays the decision.
 
 - **The Context's restatement is short.** `REQ-ORD-3` (`SPEC.md:229`) requires a statement from a party other than

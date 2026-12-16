@@ -44,7 +44,7 @@ deferred past v1 per `OVERVIEW.md`), where a check might no longer be session-sc
 
 ## Amendment: the per-account bound is built (2026-12-15)
 
-Recorded after the compliance review of 14 Dec 2026 (finding F5), checked against the code at `m4` `2af2f52f`. The
+Recorded after the ADRs were checked against the code, checked against the code at `m4` `2af2f52f`. The
 allowance bucket above stays unbuilt (`DEC-15`); what this amendment records is a simpler bound that is built.
 
 - `REQ-CAT-3` (`SPEC.md:175`) requires how often balance checks happen to be bounded and logged, per account, with

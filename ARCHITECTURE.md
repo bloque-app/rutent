@@ -2,7 +2,7 @@
 name: rutent architecture
 status: accepted by the owner on 2026-11-06 (decision-form item accept-sad), ending STEP-2. Digests SPEC.md v0.4.1 (accepted 2026-11-05); SPEC.md v0.4.2 (2026-11-23) adds no identifier. Produced under Narthex STEP-2 (REQ-CHN-8 to REQ-CHN-10, REQ-CHN-12); every ADR it links to is accepted.
 date: 2026-11-06
-updated: 2026-12-15 (§5.1: what `M4` built for production, checked against the code at `m4` `2af2f52f`: the core host and its tick, carrying out a permitted effect, the operator transport and the operator's CA, the deployment topology, the reader host and the Kreivo reader, the stuck-order calls, holding accounts and balance checks; §7 allocates `REQ-MOD-5`; §10 lists ADR-0015 to ADR-0020 and the amendments of 2026-12-15; §11, known tensions; after the compliance review of 14 Dec 2026, finding D6); 2026-11-26 (§2, §3 and §5: each public network's reader is a reader service, a separate process reached over mTLS and listed by a decided catalogue change, ADR-0007 as amended on the owner's finding of 2026-11-25 and his form answers of 2026-11-26); 2026-11-23 (§6's threat-model revisit, as re-checked by F-025's T-025-04, on the owner's item recheck-amendments of 2026-11-18)
+updated: 2026-12-15 (§5.1: what `M4` built for production, checked against the code at `m4` `2af2f52f`: the core host and its tick, carrying out a permitted effect, the operator transport and the operator's CA, the deployment topology, the reader host and the Kreivo reader, the stuck-order calls, holding accounts and balance checks; §7 allocates `REQ-MOD-5`; §10 lists ADR-0015 to ADR-0020 and the amendments of 2026-12-15; §11, known tensions); 2026-11-26 (§2, §3 and §5: each public network's reader is a reader service, a separate process reached over mTLS and listed by a decided catalogue change, ADR-0007 as amended on the owner's finding of 2026-11-25 and his form answers of 2026-11-26); 2026-11-23 (§6's threat-model revisit, as re-checked by F-025's T-025-04, on the owner's item recheck-amendments of 2026-11-18)
 ---
 
 # rutent — Software Architecture Document
@@ -253,7 +253,7 @@ rows and its code. Where the code and a plan row differ, it says what the code d
   - a reversal a stuck resolution closed unpaid, once per segment (`timer.rs:208`, `:549-559`);
   - signals: a tick past its bound, a hung tick, and failed ticks in a row (`timer.rs:464-466`, `:576-579`,
     `:592-596`), also held for the metrics exporter (`T-033-02`);
-  - the reader re-check's notes (`components/core-host/src/ports.rs:403`, `:412`, `:923-935`);
+  - the reader re-check's notes (`recheck_readers` and `note_of` in `components/core-host/src/ports.rs`);
   - an alert when Core asked the platform to carry out an operation its effect does not permit, and nothing was sent
     (`components/core-host/src/platform.rs:556-577`; see "Carrying out a permitted effect" below).
   None of these is the authenticated log: the log (`CMP-CORE-AUDIT`) is the record, and these lines are for the
@@ -276,8 +276,8 @@ permitted, nothing moved" where the effect does not permit the operation, and ne
 
 What is not checked yet: the amount, the asset and the destination, and, for a segment's move or a reversal, that the
 operation's statement is the one the permit was decided on. Safety on those still rests on `INV-7`: the effect entry
-is logged before anything is sent, so what was permitted is on record. Hardening in progress (Engineer): binding the permit to the operation's statement is open work, not merged
-at this commit. A hand-on's own moves do not pass through `carry_out` (`ports.rs:257-260`).
+is logged before anything is sent, so what was permitted is on record. The permit is not yet bound to the operation's
+statement; `INV-7` covers it. A hand-on's own moves do not pass through `carry_out` (`ports.rs:257-260`).
 
 #### Operator calls: the operator transport
 
@@ -326,15 +326,13 @@ at this commit. A hand-on's own moves do not pass through `carry_out` (`ports.rs
 
 #### Deployment topology
 
-- **Production, as `T-030-12` specifies it** (`PLAN.md:1058`; ruling `m4-deploy-account`, `PLAN.md:97`). Its
-  infrastructure code lives in the operator's private repository, not here, so this paragraph is the plan's, not
-  checked against code: EC2 in the existing
-  production account, `us-east-2`, keys in Vault. One host for the core host, one host per VOS replica (three), and the
-  reader host as a task of its own (`T-030-07`, `PLAN.md:1053`), each from the hardened host image (`T-030-10`,
-  `PLAN.md:1056`). The test deployment is the same code in the test account. The reader port is reachable only from
-  the core host's network, and the reader port and the transport port both sit behind a TCP pass-through, so TLS is
-  never ended in front of rutent. Staff reach hosts through the cloud's session manager, with no open shell port. This
-  repository holds what it deploys.
+- **Production, as `T-030-12` specifies it** (`PLAN.md:1058`; ruling `m4-deploy-account`, `PLAN.md:97`). This
+  paragraph is the plan's, not checked against code. One host for the core host, one host per VOS replica (three),
+  and the reader host as a task of its own (`T-030-07`, `PLAN.md:1053`), each from the hardened host image
+  (`T-030-10`, `PLAN.md:1056`). The test deployment is the same code in a separate test environment. The reader port
+  is reachable only from the core host's network, and the reader port and the transport port both sit behind a TCP
+  pass-through, so TLS is never ended in front of rutent. Hosts have no open shell port. This repository holds what
+  it deploys.
 - **The state machine** (`T-030-06`, `PLAN.md:1052`; `DEC-26`): a three-replica Raft space on VOS, at the pinned
   `vos-core` commit. The core host runs the VOS server as its child (`rutent-stm-vos-serve`). Each replica's host
   passes the host check before its node starts. A backup runs at least every 15 minutes (`m4-backup-window`), and ended
@@ -452,8 +450,8 @@ handing an order on (`AMD-010`, `AMD-011`).
   `compare/holding.rs:75-76`). The evidence store is the one place a reading is kept, outside the log, as
   `REQ-AUD-6` allows; the scenario suite's scan checks that it is there and nowhere else (ADR-0020).
 - **Whose word.** A reading is labelled as checked, as the publisher's word, or as the reserve's word
-  (`contracts/src/core_internal/types.rs:1888-1896`). A holding account a reserve owns and declares is held, pending
-  the owner's ruling (`AMD-019`); the code for it is built (`compare/holding.rs:76-82`).
+  (`contracts/src/core_internal/types.rs:1888-1896`). A holding account a reserve owns and declares is not decided
+  (`AMD-019`); the code for it is built (`compare/holding.rs:76-82`).
 
 #### Balance checks
 
@@ -598,37 +596,37 @@ The rest of v0's scope, and how it splits into milestones, belongs in `PLAN.md`,
 | `adr/0020-balance-evidence-outside-the-log.md` | A holding account's reading kept only in the evidence store | **Accepted, records built behaviour** (2026-12-15; `holding-balance-evidence`, `T-024-20`) |
 
 ADR-0015 to ADR-0020 were written after the fact: each records a mechanism the code already had at `m4` `2af2f52f`
-and that no ADR decided (the compliance review of 14 Dec 2026, §2's gaps). None of them changes behaviour.
+and that no ADR decided (found missing when the ADRs were checked against the code). None of them changes behaviour.
 
 ## 11. Known tensions
 
 Places where an ADR or the built design and `SPEC.md` pull in different directions, without either being plainly
-wrong. Each is **held**: it waits for a ruling, and nothing here changes until one is made. Each names the spec
+wrong. Each is unresolved: nothing here changes until it is decided. Each names the spec
 identifier it touches.
 
 - **ADR-0006's hop limit against `REQ-QTE-14`.** `REQ-QTE-14` (`SPEC.md:165`) requires a route between any two ends
   the catalogue can reach. The router searches under the operator's `max_hops` bound
   (`components/core-host/src/settings.rs:729`, `components/router/src/search.rs:467-468`), so a reachable route
-  longer than the bound is never found. ADR-0006 names this risk. Held.
+  longer than the bound is never found. ADR-0006 names this risk. Unresolved.
 - **ADR-0010's bond against `REQ-CAT-7`.** `REQ-CAT-7` (`SPEC.md:179`) requires a grant to record that the provider
   can pay for its reversals. The grant records a bond and holds the ceiling under it
   (`components/prov/src/catalogue/reversal.rs:4-17`), but while the operator and every provider are one party the bond
-  checks nothing (ADR-0010, Consequences), and nothing checks that a custodian holds it. Held.
+  checks nothing (ADR-0010, Consequences), and nothing checks that a custodian holds it. Unresolved.
 - **ADR-0002's VOS licence against `REQ-MOD-5`.** `REQ-MOD-5` (`SPEC.md:117`) releases the platform under MIT and
   decides each dependency's licence case by case. The state-machine program links `vos-sdk`, AGPL-3.0-or-later
-  (`licences/RECORD:446-447`, held by `components/stm/vos-program/Cargo.lock`, `:703-704`), permitted under `DEC-6`.
-  It fits the case-by-case clause; whether the MIT sentence still describes the shipped state machine is held.
+  (`licences/RECORD:446-447`, held by `components/stm/vos-program/Cargo.lock`, `:278`), permitted under `DEC-6`.
+  It fits the case-by-case clause; whether the MIT sentence still describes the shipped state machine is not decided.
 - **Threat endings stated differently.** ADR-0005 calls `THR-131` "unchanged and accepted" where `SPEC.md:601` says
   "Mitigated (detects only)" (ADR-0005's amendment says the SPEC's wording governs). ADR-0007 calls `THR-124`
   "unchanged, accepted" (`adr/0007-transition-evidence-checker.md:48-49`) where `SPEC.md:595` says "Mitigated
-  (bounds)". Held.
+  (bounds)". Unresolved.
 - **The balance-check count resets on restart against `REQ-CAT-3`.** The per-account bound is built, but its count and
-  check log are in memory (§5.1, "Balance checks"; ADR-0013's amendment). Held.
+  check log are in memory (§5.1, "Balance checks"; ADR-0013's amendment). Unresolved.
 - **The permit does not yet bind the operation's statement** (`INV-7`, `REQ-AUZ-1`). §5.1, "Carrying out a
-  permitted effect". Hardening in progress (Engineer).
+  permitted effect". The permit is not yet bound to the operation's statement; `INV-7` covers it.
 - **The shared credential proxy against `REQ-MDL-6` and `REQ-MDL-9`.** ADR-0004 accepts one proxy for every provider
-  while all are the operator's own; `AMD-018` proposes the spec's side. Held.
+  while all are the operator's own; `AMD-018` proposes the spec's side. Unresolved.
 - **ADR-0008's node with several reserves.** Value returning to a different reserve than the one it left has no
-  settlement path (ADR-0008, Consequences; `REQ-ORD-3`). No such node is admitted. Held.
+  settlement path (ADR-0008, Consequences; `REQ-ORD-3`). No such node is admitted. Unresolved.
 - **`REQ-CAT-5`'s timing link** needs no ADR: `SPEC.md` accepts it as a limit for v0 (the limit of `THR-47`,
   `SPEC.md:746`), and no mechanism is built for it.

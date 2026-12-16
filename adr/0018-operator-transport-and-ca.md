@@ -1,5 +1,5 @@
 ---
-status: Accepted, records built behaviour (2026-12-15). Written after the fact, from the code at `m4` `2af2f52f`; the decisions it records are the owner's ruling `m4-operator-ca` (form, 2026-12-01) and the task rows `T-030-03`, `T-030-12` and `T-030-15`, with the contract `operator-transport` (`T-030-20`).
+status: Accepted, records built behaviour (2026-12-15). Written after the fact, from the code at `m4` `2af2f52f`; the decisions it records are the ruling `m4-operator-ca` and the task rows `T-030-03`, `T-030-12` and `T-030-15`, with the contract `operator-transport` (`T-030-20`).
 decision_item: m4-operator-ca
 supersedes: none
 ---
@@ -17,8 +17,8 @@ ruled the CA's shape (`m4-operator-ca`, `PLAN.md:98`).
 
 ## Options considered
 
-The plan rows record the choice, not alternatives. The owner chose the CA's shape on the form from an offline root
-with an online intermediate; the transport follows the reader link's choice of `rustls` with client certificates,
+The plan rows record the choice, not alternatives. The CA's shape is an offline root with an online intermediate
+(ruling `m4-operator-ca`); the transport follows the reader link's choice of `rustls` with client certificates,
 so one TLS setup serves both.
 
 ## Decision (as built)

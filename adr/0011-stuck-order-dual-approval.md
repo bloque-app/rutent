@@ -46,7 +46,7 @@ experience shows a need, but that extension is not adopted now absent such evide
 
 ## Amendment: two actors are compared by their chains (2026-12-15)
 
-Recorded after the compliance review of 14 Dec 2026, checked against the code at `m4` `2af2f52f`. It records what
+Recorded after the ADRs were checked against the code, checked against the code at `m4` `2af2f52f`. It records what
 `OBL-2` (as `AMD-005` and `AMD-009` amended it) and the code require, which is stricter than the Decision above.
 
 - **The Decision compares accountable persons.** `OBL-2` (`SPEC.md:819`) compares chains: the operator's staff must

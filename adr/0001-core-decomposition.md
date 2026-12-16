@@ -50,7 +50,7 @@ satisfy a reuse requirement.
 
 ## Amendment: the dependency rule that is enforced (2026-12-15)
 
-Recorded after the compliance review of 14 Dec 2026, checked against the code at `m4` `2af2f52f`. It changes no
+Recorded after the ADRs were checked against the code, checked against the code at `m4` `2af2f52f`. It changes no
 decision above.
 
 This ADR does not itself state a dependency rule. "The three outer libraries import nothing of ours but

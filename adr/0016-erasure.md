@@ -1,6 +1,6 @@
 ---
 status: Accepted, records built behaviour (2026-12-15). Written after the fact, from the code at `m4` `2af2f52f`; the decisions it records were made in `T-020-37`, `T-020-42` and `T-021-13`, and the owner's item `erasure-of-cited-evidence`.
-decision_item: none of its own (ADR-0005 left erasure unruled; the compliance review of 14 Dec 2026 found the gap)
+decision_item: none of its own (ADR-0005 left erasure unruled; the gap was found when the ADRs were checked against the code)
 supersedes: none; settles what ADR-0005's consequences left unruled
 ---
 

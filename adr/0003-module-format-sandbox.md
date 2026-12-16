@@ -150,7 +150,7 @@ and `M2`'s module admission and runtime (`F-013`) build on it.
 
 ## Amendment: the Wasmtime pin (2026-12-15)
 
-Recorded after the compliance review of 14 Dec 2026. It changes no decision above.
+Recorded after the ADRs were checked against the code. It changes no decision above.
 
 The Decision above names Wasmtime 48.0.8. The pin in the code is **48.0.9**: `components/prov/Cargo.toml:45`
 (`=48.0.9`), `Cargo.lock:2100-2101`, and `WASMTIME_VERSION` at `components/prov/src/module/engine.rs:11`. `T-025-06`

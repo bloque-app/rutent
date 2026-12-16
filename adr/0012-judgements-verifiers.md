@@ -62,7 +62,7 @@ privacy mechanism, not the SD-JWT format itself, which is deferred until judgeme
 
 ## Amendment: who can join references, who bears a stuck order's loss, and the deferral (2026-12-15)
 
-Recorded after the compliance review of 14 Dec 2026 (findings F3 and F4). It corrects two sentences above to the
+Recorded after the ADRs were checked against the code. It corrects two sentences above to the
 spec, and records the plan's deferral. The mechanism, option 4, is unchanged.
 
 - **Only the operator can join a person's references.** The Context's second sentence says per-provider references

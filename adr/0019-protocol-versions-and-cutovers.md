@@ -1,6 +1,6 @@
 ---
 status: Accepted, records built behaviour (2026-12-15). Written after the fact, from the code at `m4` `2af2f52f`; the decisions it records were made in the task rows `T-020-54` and `T-030-08`.
-decision_item: none of its own (the compliance review of 14 Dec 2026 found no ADR deciding this mechanism)
+decision_item: none of its own (found missing when the ADRs were checked against the code; no ADR decided this mechanism)
 supersedes: none
 ---
 

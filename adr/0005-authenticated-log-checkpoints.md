@@ -71,7 +71,7 @@ checking itself.
 
 ## Amendment: erasure is decided, in ADR-0016 (2026-12-15)
 
-Recorded after the compliance review of 14 Dec 2026. It changes no decision above.
+Recorded after the ADRs were checked against the code. It changes no decision above.
 
 The third consequence above leaves erasure unruled. `REQ-AUD-13` rules what erasure may touch, and `T-020-37` built
 it; ADR-0016 records how. An erasure never changes the log: only a kept statement's bytes outside the log go, and the
