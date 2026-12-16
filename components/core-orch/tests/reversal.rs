@@ -1867,8 +1867,91 @@ fn a_refused_reversal_decision_records_nothing_and_keeps_its_transaction_for_the
     );
 }
 
-/// The kept transaction is in memory only: a Core that restarts draws a fresh one, at most one more for the segment,
-/// and never the one a refused decision named before.
+/// Records, in the world's log, an effect of `ask_reversal` naming `transaction` for `p1-s2`: what a permitted ask would
+/// have recorded before it was sent. It is not sent.
+fn record_effect_naming(world: &World, transaction: &Id, amount: &str) {
+    let entry: Entry = serde_json::from_value(json!({
+        "kind": "verified",
+        "who": { "party": "operator", "acts": "rutent-core", "role": "core", "kind": "component" },
+        "what": {
+            "call": "effect",
+            "action": {
+                "kind": "ask_reversal",
+                "order": ORDER,
+                "segment": "p1-s2",
+                "provider": EXCHANGE,
+                "transaction": transaction,
+                "amount": amount,
+            },
+            "decision": {
+                "request": "req-recorded",
+                "decision": "dec-recorded",
+                "answer": "permit",
+                "receipt": {
+                    "log": "log-1",
+                    "index": 0,
+                    "entry": { "algorithm": "sha-256", "value": "cd".repeat(32) },
+                },
+            },
+        },
+        "when": { "at": "2026-11-09T04:53:20Z", "source": "core_clock" },
+        "outcome": { "status": "to_take_effect" },
+    }))
+    .expect("an effect entry");
+    push(&world.log.entries, entry);
+}
+
+fn history_of(world: &World) -> Vec<(Receipt, Entry)> {
+    world
+        .log
+        .entries()
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (receipt_of(i, e), e.clone()))
+        .collect()
+}
+
+/// A refusal keeps a transaction; an effect then recorded for it (not sent) retires it, so the next ask, after a
+/// restart that rebuilds Core from the log or without one that only follows the log, draws another. Under a restart
+/// nothing is kept in memory; here the log holds the effect.
+// verifies: INV-7, REQ-ORD-3
+#[test]
+fn an_effect_recorded_for_the_kept_transaction_retires_it_with_or_without_a_restart() {
+    for restart in [true, false] {
+        let mut world = exchange_failed();
+        world.policy.refusing = true;
+        assert!(matches!(
+            world.ask("p1-s2"),
+            Err(ReversalError::NotPermitted(_))
+        ));
+        let kept = named_by(&reversal_requests(&world)[0]);
+        let amount = match &reversal_requests(&world)[0].action {
+            Action::AskReversal {
+                amount: Some(a), ..
+            } => a.amount().as_str().to_owned(),
+            other => panic!("{other:?}"),
+        };
+        record_effect_naming(&world, &kept, &amount);
+        let history = history_of(&world);
+        if restart {
+            world.reversals = Reversals::reopened(&history, &mut |_| None);
+        } else {
+            world.reversals.follow(&id(ORDER), &history);
+        }
+        world.policy.refusing = false;
+        let before = reversal_requests(&world).len();
+        let asked = world.ask("p1-s2").expect("asked");
+        let new: Vec<Id> = reversal_requests(&world)[before..]
+            .iter()
+            .map(named_by)
+            .collect();
+        assert_ne!(went_under(&asked), kept.as_str(), "restart {restart}");
+        assert!(new.iter().all(|t| t != &kept), "restart {restart}: {new:?}");
+    }
+}
+
+/// The kept transaction is in memory only: a Core that restarts draws a fresh one, and never the one a refused decision
+/// named before.
 // verifies: INV-7, REQ-ORD-3
 #[test]
 fn a_restart_draws_a_fresh_reversal_transaction_after_a_refusal() {
@@ -1879,13 +1962,7 @@ fn a_restart_draws_a_fresh_reversal_transaction_after_a_refusal() {
         Err(ReversalError::NotPermitted(_))
     ));
     let before = named_by(&reversal_requests(&world)[0]);
-    let history: Vec<(Receipt, Entry)> = world
-        .log
-        .entries()
-        .iter()
-        .enumerate()
-        .map(|(i, e)| (receipt_of(i, e), e.clone()))
-        .collect();
+    let history = history_of(&world);
     world.reversals = Reversals::reopened(&history, &mut |_| None);
     world.policy.refusing = false;
     let asked = world.ask("p1-s2").expect("asked");
