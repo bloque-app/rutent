@@ -517,8 +517,9 @@ fn the_rule_across_two_orders_holds_after_the_value_was_handed_on() {
 }
 
 // verifies: REQ-ORD-43
-// The guard: `after_handed_on` (`contracts/src/state_machine/rules.rs`) applies only to a stuck part or one waiting
-// after a failed final deposit, and a part handed on is neither.
+// Through a whole order: the guard that comes first is that a part handed on has ended, and so has its order, and an
+// ended part takes no input. `after_handed_on` is the second line, and has a test of its own in the contract's tests
+// (`a_part_already_handed_on_takes_no_second_hand_on_from_after_handed_on`).
 #[test]
 fn a_part_handed_on_is_handed_on_to_one_order_at_most() {
     let mut run = waiting("ord-first");
@@ -530,20 +531,21 @@ fn a_part_handed_on_is_handed_on_to_one_order_at_most() {
         run.about_part("p1", hand("ord-second", "acc-1")),
         Outcome::Applied {}
     );
-    // A second hand-on of the same part, to another order: nothing applies, and the part stays handed on to the
-    // first.
+    // A second hand-on of the same part, to another order, to the same order accepted anew, and to another order under
+    // the first's acceptance: nothing applies, and the part stays handed on to the first.
     let after_first = run.order().parts.clone();
-    assert_ne!(
-        run.about_part("p1", hand("ord-other", "acc-2")),
-        Outcome::Applied {}
-    );
-    assert_eq!(run.order().parts, after_first);
-    // Nor does the same order, accepted anew, start a second one.
-    assert_ne!(
-        run.about_part("p1", hand("ord-other", "acc-1")),
-        Outcome::Applied {}
-    );
-    assert_eq!(run.order().parts, after_first);
+    for (linked, acceptance) in [
+        ("ord-other", "acc-2"),
+        ("ord-second", "acc-2"),
+        ("ord-other", "acc-1"),
+    ] {
+        assert_ne!(
+            run.about_part("p1", hand(linked, acceptance)),
+            Outcome::Applied {},
+            "{linked} {acceptance}"
+        );
+        assert_eq!(run.order().parts, after_first, "{linked} {acceptance}");
+    }
 }
 
 // verifies: REQ-ORD-42, REQ-STM-1

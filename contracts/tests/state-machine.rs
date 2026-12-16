@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use jsonschema::{Registry, Validator};
+use rutent_contracts::state_machine::rules::{after_hand_on_taken_back, after_handed_on};
 use rutent_contracts::state_machine::{
     Destination, Id, NodeId, NodeRef, NotApplicableReason, Observed, Order, OrderState, Outcome,
     Part, RecordedInput, ResolvedTo, Segment, SegmentPlan, SegmentState, Timestamp, VERSION,
@@ -1031,4 +1032,48 @@ fn a_stuck_part_s_resolution_ends_it_where_its_value_went_and_nothing_else_is_re
             "{state:?}"
         );
     }
+}
+
+/// A part handed on is not handed on again: the rule itself, with nothing before it. (Through a whole order the
+/// guard that ends the part and its order answers first, so this asks `after_handed_on` directly.)
+// verifies: REQ-ORD-43
+#[test]
+fn a_part_already_handed_on_takes_no_second_hand_on_from_after_handed_on() {
+    let order = Id::new("ord-first").unwrap();
+    let to = |name: &str| Id::new(name).unwrap();
+    let waiting = part_of("order-waiting-for-the-customer-after-a-failed-final-deposit");
+    // The control: the same part before its hand-on is handed on.
+    let mut before = waiting.clone();
+    assert_eq!(
+        after_handed_on(&mut before, &order, &to("ord-second")),
+        Outcome::Applied {}
+    );
+    assert_eq!(before.state, OrderState::HandedOn);
+    assert_eq!(before.linked_order, Some(to("ord-second")));
+    // Handed on to ord-second, it takes no hand-on to another order and none to the same order again: each answers
+    // other than applied and leaves the state and the linked order as they were.
+    let handed = before;
+    for linked in ["ord-other", "ord-second"] {
+        let mut part = handed.clone();
+        assert_ne!(
+            after_handed_on(&mut part, &order, &to(linked)),
+            Outcome::Applied {},
+            "{linked}"
+        );
+        assert_eq!(part.state, OrderState::HandedOn, "{linked}");
+        assert_eq!(part.linked_order, Some(to("ord-second")), "{linked}");
+    }
+    // The bound is one live hand-on at a time: once the first is taken back, a new one applies.
+    let mut part = handed;
+    assert_eq!(
+        after_hand_on_taken_back(&mut part, &to("ord-second")),
+        Outcome::Applied {}
+    );
+    assert_eq!(part.state, OrderState::WaitingForCustomer);
+    assert_eq!(part.linked_order, None);
+    assert_eq!(
+        after_handed_on(&mut part, &order, &to("ord-third")),
+        Outcome::Applied {}
+    );
+    assert_eq!(part.linked_order, Some(to("ord-third")));
 }
