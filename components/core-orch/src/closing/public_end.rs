@@ -87,6 +87,8 @@ enum Of {
         network: Id,
         candidates: rutent_contracts::reader::Ambiguous,
     },
+    /// The segment's evidence waits on a network no listing names (`UnlistedNetwork`).
+    Unlisted { network: Id },
 }
 
 impl Of {
@@ -95,6 +97,7 @@ impl Of {
         match self {
             Of::Mismatch { .. } => Kind::Mismatch,
             Of::Ambiguous { .. } => Kind::Ambiguous,
+            Of::Unlisted { .. } => Kind::Unlisted,
         }
     }
 }
@@ -104,6 +107,7 @@ impl Of {
 enum Kind {
     Mismatch,
     Ambiguous,
+    Unlisted,
 }
 
 /// A mismatch or an ambiguous movement graded or read from the log, and whether its raise is made.
@@ -217,6 +221,29 @@ impl Unraised {
         });
     }
 
+    /// A segment whose evidence waits on `network`, which no listing names (`UnlistedNetwork`, `REQ-CAT-22`): raised once
+    /// per segment, citing its result's receipt `result`; ignored where it is pending or raised already, as when the
+    /// segment is graded again on the next pass or after a restart that kept the raise in the log.
+    pub(super) fn unlisted(&mut self, (order, segment): (Id, Id), network: Id, result: Receipt) {
+        let key = (order.clone(), segment.clone(), Kind::Unlisted);
+        if self.settled.contains(&key)
+            || self
+                .pending
+                .iter()
+                .any(|p| p.order == order && p.segment == segment && p.of.kind() == Kind::Unlisted)
+        {
+            return;
+        }
+        self.pending.push(Pending {
+            order,
+            segment,
+            of: Of::Unlisted { network },
+            index: None,
+            receipt: Some(result),
+            raised: None,
+        });
+    }
+
     /// The receipts of the entries the grading answered for `segment` of `order`, once appended.
     pub(super) fn bind(&mut self, order: &Id, segment: &Id, receipts: &[Receipt]) {
         for pending in &mut self.pending {
@@ -258,11 +285,21 @@ impl Unraised {
                 what: What::Raise { raise },
                 ..
             }) = entry
-                && let Difference::AmbiguousMovement { order, segment, .. } = &raise.difference
             {
-                rebuilt
-                    .settled
-                    .push((order.clone(), segment.clone(), Kind::Ambiguous));
+                match &raise.difference {
+                    Difference::AmbiguousMovement { order, segment, .. } => {
+                        rebuilt
+                            .settled
+                            .push((order.clone(), segment.clone(), Kind::Ambiguous))
+                    }
+                    // A segment whose wait on an unlisted network the log holds a raise of is never raised again.
+                    Difference::UnlistedNetwork { order, segment, .. } => {
+                        rebuilt
+                            .settled
+                            .push((order.clone(), segment.clone(), Kind::Unlisted))
+                    }
+                    _ => {}
+                }
             }
         }
         for (receipt, entry) in history {
@@ -351,6 +388,11 @@ impl Unraised {
                             segment: pending.segment.clone(),
                             network: network.clone(),
                             candidates: candidates.clone(),
+                        },
+                        Of::Unlisted { network } => Difference::UnlistedNetwork {
+                            order: pending.order.clone(),
+                            segment: pending.segment.clone(),
+                            network: network.clone(),
                         },
                     };
                     let raise = Raise {

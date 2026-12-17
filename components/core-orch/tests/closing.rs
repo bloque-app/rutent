@@ -4371,7 +4371,10 @@ fn a_wait_on_an_unlisted_network_is_raised_once_citing_the_segments_result() {
         "it cites the segment's result"
     );
     assert_eq!(raises_in(&log), [(raise.clone(), Outcome::Done {})]);
-    assert!(!part.settled.borrow().contains(&0), "the segment still waits");
+    assert!(
+        !part.settled.borrow().contains(&0),
+        "the segment still waits"
+    );
 
     // A restart that lost Core's record: the log holds the raise, so grading again raises nothing more.
     let mut rebuilt = Closing::recorded(&log.entries());
@@ -4395,7 +4398,13 @@ fn a_wait_on_an_unlisted_network_is_raised_once_citing_the_segments_result() {
     let mut ev = grading(&catalogue, &started, &books, &mut fresh);
     let (graded, _) = other.try_grade(&mut ev, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
     assert!(
-        matches!(graded, Graded::Waits(Short::ReaderUnreadable { why: Unreadable::NotStarted, .. })),
+        matches!(
+            graded,
+            Graded::Waits(Short::ReaderUnreadable {
+                why: Unreadable::NotStarted,
+                ..
+            })
+        ),
         "{graded:?}"
     );
     raise_now(&mut ev, &other_log, &mut channel, &mut ids, 0).unwrap();

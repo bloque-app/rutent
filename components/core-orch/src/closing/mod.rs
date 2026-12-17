@@ -1066,6 +1066,15 @@ impl Evidenced<'_> {
                     });
                 }
                 Err(why) => {
+                    // A network no listing names has no reader to wait for: the operator is told once, advisory, and the
+                    // segment goes on waiting (`REQ-CAT-22`, `UnlistedNetwork`).
+                    if why == Unreadable::NotListed {
+                        self.closing.unraised.unlisted(
+                            (settled.order.clone(), settled.segment.clone()),
+                            id(&network)?,
+                            settled.result.clone(),
+                        );
+                    }
                     return Err(Short::ReaderUnreadable {
                         network: network.clone(),
                         why,
