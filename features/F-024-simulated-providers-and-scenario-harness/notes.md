@@ -717,7 +717,7 @@ real file says `off` or `on` when `T-024-10` flips it.
 | `m3` row with no passing verifier | `m3 row whose only tests failed is reported` |
 | `m3` row with no tagged test | `m3 row with no tagged test is reported` |
 | deferred row without its decision | `deferred row without its plan decision is reported` |
-| partly met row without its ruling id | `partly met row without its ruling id is reported` |
+| partly met row without its ruling id | `partly met row without its form item is reported` |
 | inspection row without a check or review | `inspection row naming no check or review is reported` |
 | strict switch turned off against `develop` | `strict switch turned off after develop has it on fails`; the binary's test against a base |
 | reclassification reported | `m3 row reclassified against develop is reported`, and the two excuse tests |
