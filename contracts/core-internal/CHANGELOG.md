@@ -1287,7 +1287,7 @@
      for the failed provider's own word. That widens admission in one case only: the provider that delivered to a
      later inner node fails out of it and vouches for itself as that node's reserve, as `REQ-ORD-3`'s second
      sentence allows; the origin reserve's word at a node not its own was refused before too (on `reserve`, now on
-     `whose`), and no admitted history moved. A reversible reading, on the owner's form as ADR-0008's open question
+     `whose`), and no admitted history moved. A reversible reading, for the owner's ruling as ADR-0008's open question
      (`T-020-12`'s gaps; `T-020-27`). (REQ-ORD-1, REQ-ORD-3, INV-4)
   12. `decision-is-for-its-caller`: a `decide` entry whose actor isn't its request's caller is refused (`T-022-02`'s
      probe). (REQ-AUZ-1)
@@ -1399,7 +1399,7 @@
      `tx-status-1`. (REQ-ORD-1, REQ-ORD-38)
   4. `handed-on-route-starts-on-its-holding-record` held a route handed on's first move to a holding record whose
      `holder` was the move's `origin_reserve`, so a plain wallet holding the value, with the linked route's first
-     provider running the move (`T-020-33`, the owner's form `hand-on-wallet-holder`), was refused. The row now holds
+     provider running the move (`T-020-33`, the owner's ruling `hand-on-wallet-holder`), was refused. The row now holds
      the record (still required) to the holding account the hand-on named (`holder`: an operator's `resolve_stuck`
      effect's `by`, or, for the customer's hand-on, which names none, the linked route's first provider), at the node the first segment moves from (`node`), and the move to the provider the linked route's plan
      names (`provider`). Two admitted cases and five refused ones; the old `--holder` stays refused, now on the hand-on's
@@ -1436,9 +1436,9 @@
   holding the pair) sent and fx-desk's about `p1-s2` received. Twenty-eight schemas, 158 valid fixtures, 165 invalid
   ones, 698 admission cases and 50 attribution cases; 109 relations and 5 closing ones, three stated. Outside
   `contracts/`: `core-audit`'s log tests (the pair on the real log). (DEC-4, DEC-20, T-020-38)
-- Folded into 1.0.0 before its release: the contract round for the owner's decision-form answers of 2026-11-18
+- Folded into 1.0.0 before its release: the contract round for the owner's rulings of 2026-11-18
   (`T-020-39`). 1.0.0 isn't on `develop`, so it folds into the unreleased major, as `T-020-30`, `T-020-36` and
-  `T-020-38` did. Each change, by its form item:
+  `T-020-38` did. Each change, by its ruling id:
   1. Item `rollback-permission`: `CatalogueChange::RollBack` (`roll_back`), a release's staging ended with the version
      in force kept (ADR-0014), a decided change of its own about one release, naming the staged version. One valid
      fixture and one invalid (no version, which the Rust types refuse). Policy has no rule for it until `T-021-12`.

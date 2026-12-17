@@ -5,7 +5,7 @@ Readings taken where `SPEC.md` or `PLAN.md` is silent or ambiguous, recorded per
 ## T-031-02, Kreivo's reader: what this PR builds, and what waits
 
 The row's light chain spec is its trust root. Under the owner's ruling `light-client-egress`, it comes from the KSM
-Operator, never from a public node, and it is on the form as `act-kreivo-chainspec`. Until it arrives, the engineer
+Operator, never from a public node, and it is as ruling `act-kreivo-chainspec`. Until it arrives, the engineer
 asked for the parts that don't need it (2026-12-01):
 
 - **Built.**

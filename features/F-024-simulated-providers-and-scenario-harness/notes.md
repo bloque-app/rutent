@@ -2,7 +2,7 @@
 
 ## T-024-01: the simulated providers
 
-Readings taken without asking, each reversible; the owner's form overrules any of them.
+Readings taken without asking, each reversible; the owner's ruling overrules any of them.
 
 - **The guests sit in `components/prov/module-guests/sim/`**, a member of the module guests' workspace, not in
   `conformance/`. The licence check reads the `Cargo.lock`s under `experiments/` and `components/` only
@@ -42,7 +42,7 @@ Readings taken without asking, each reversible; the owner's form overrules any o
 
 ## T-024-02: the assembly and the scenario harness
 
-Readings taken without asking, each reversible; the owner's form overrules any of them.
+Readings taken without asking, each reversible; the owner's ruling overrules any of them.
 
 ### What is wired, once (`conformance/scenarios/src/assembly/`)
 
@@ -283,7 +283,7 @@ that adds blocks (for `T-024-04`'s and `T-024-05`'s scenarios).
 
 ## T-024-03: routing, quoting and acceptance scenarios
 
-Readings taken without asking, each reversible; the owner's form overrules any of them.
+Readings taken without asking, each reversible; the owner's ruling overrules any of them.
 
 **Tests** (`conformance/scenarios/tests/`): `routing.rs` (`AC-2`, `AC-3`, `AC-33`, `GUA-2`/`REQ-QTE-13`), `quoting.rs`
 (`AC-13`, `AC-14`), `acceptance.rs` (`AC-15`, `AC-23`, `AC-24`, `AC-43`), with `routing_support/` for the shared world.
@@ -355,7 +355,7 @@ the price rule above holds its cause.
 
 ## T-024-04: execution and closing scenarios
 
-Readings taken without asking, each reversible; the owner's form overrules any of them.
+Readings taken without asking, each reversible; the owner's ruling overrules any of them.
 
 **Tests** (`conformance/scenarios/tests/`): `execution.rs` (`AC-28`, `AC-32`, `AC-10`, `AC-11`, `AC-31`) over the base
 reserve, and `execution_routes.rs` (`AC-1`, `AC-2`'s full route, `AC-30`, `AC-26`, `AC-27`) over the joined providers,
@@ -480,7 +480,7 @@ records' content (maker, publisher, node, label, transaction, assets, amounts, f
 ## T-024-05: private-node scenarios
 
 Branch `f-024/t-024-05-private-node-scenarios`, from `m3` at `d0a7cf2c`. Edits `conformance/` only; `components/` and
-`contracts/` are untouched. Readings taken without asking, each reversible; the owner's form overrules any of them.
+`contracts/` are untouched. Readings taken without asking, each reversible; the owner's ruling overrules any of them.
 
 **Tests** (`conformance/scenarios/tests/private_nodes.rs`, the eight the row names, each with exactly its plan tags).
 - `AC-29`: the route `sim-join-in`, `-exchange`, `-ramp`, `-out`. The decision record's chosen operations are a
@@ -587,7 +587,7 @@ chain on the new version, so a toolchain release never turns a branch red by its
 
 ## T-024-09: the requirement-to-evidence table
 
-Readings taken without asking, each reversible; the owner's form overrules any of them.
+Readings taken without asking, each reversible; the owner's ruling overrules any of them.
 
 ### What was built
 
@@ -613,7 +613,7 @@ Readings taken without asking, each reversible; the owner's form overrules any o
   notes. `REQ-AUD-10`, `REQ-AUD-12` and `AC-25` are `m3` with their `M4` owners (`F-033`, `F-033`, `F-030`) and
   `REQ-CPL-12` is `m3` with its verifier half's owner, `F-053`. Every other row is `m3`.
 
-### How CI hands the table its results (the reading the plan leaves to the form)
+### How CI hands the table its results (the reading the plan leaves to the owner's ruling)
 
 - The Test step now runs `cargo test --workspace --no-fail-fast 2>&1 | tee $RUNNER_TEMP/test-results.txt`, with
   `shell: bash` so that the pipe keeps `-o pipefail` and a red test still fails the step (the default shell has no
@@ -641,7 +641,7 @@ Readings taken without asking, each reversible; the owner's form overrules any o
 
 ### The ratchet against `develop` (the `evidence-scope-gate` item)
 
-- **The default of the form item is applied: ratchet only.** The file is not added to `CODEOWNERS` as a path of its
+- **The default of the ruling id is applied: ratchet only.** The file is not added to `CODEOWNERS` as a path of its
   own (`.github/` is already guarded, and `PLAN.md` §4.4 gives `T-025-05` the review of the file), so no edit of
   the file needs the owner's click at the release into `main`. What guards it is the comparison below, which covers
   the moves the row names (the switch, and `m3` to `m4` or `deferred`) and no others; see the gaps.
@@ -668,8 +668,8 @@ Readings taken without asking, each reversible; the owner's form overrules any o
   own, and an inspection row is "verified" by naming them, as the row says.
 - A `deferred` row needs one `DEC-`, `ASM-` or `F-` identifier the plan or the specification defines. It does not
   check that the cited decision's text names the identifier (the ratchet checks that only on a move).
-- `partly` rows are counted apart from verified ones, and need a `form:<item>`; the item's existence on the form is
-  not checked (the form is outside this repository).
+- `partly` rows are counted apart from verified ones, and need a `form:<item>`; the item's existence open for the owner's ruling is
+  not checked (the rulings are not kept in this repository).
 
 ### Gaps (with owners)
 
@@ -690,11 +690,10 @@ Readings taken without asking, each reversible; the owner's form overrules any o
   the head has as `inspect` or `partly` is `reclassified` unless a cited row (`DEC-`, `F-` or `T-`) newly places the
   id in a clause saying `inspect` or `partly`. Besides, **`PLAN.md`'s `T-024-09` row decides which ids may be in those
   classes**: inspection for the ids in the parentheses after "verified by inspection", partly met for those after
-  "partly met with the form item it waits on". They are read from the row (a row reworded out of recognition allows
+  "partly met with the ruling id it waits on". They are read from the row (a row reworded out of recognition allows
   nothing), and a test ties the real row to `REQ-MOD-2`, `REQ-MOD-3`, `REQ-MOD-5`, `NFR-7`, `REQ-EXT-2` and
-  `REQ-CAT-5`. A `form:` item must be one of the ids in `decisions/questions.json` when the repository holds it; it
-  doesn't (the form is untracked and lives outside this repository), so the check is skipped and the report says
-  "form items not checked". A plan edit cannot widen those sets: every id the head's row allows and `develop`'s does
+  `REQ-CAT-5`. A `form:` item is an owner's ruling id; the rulings are not kept in this repository, so the check is skipped and the report says
+  "ruling ids not checked". A plan edit cannot widen those sets: every id the head's row allows and `develop`'s does
   not is `allowance-widened`, always, and the `T-024-09` row excuses no move (only `DEC-` and `F-` rows do). A
   `review:` notes file must not be empty. A deferral is excused only by a clause that
   says "defer".
@@ -718,7 +717,7 @@ real file says `off` or `on` when `T-024-10` flips it.
 | `m3` row with no passing verifier | `m3 row whose only tests failed is reported` |
 | `m3` row with no tagged test | `m3 row with no tagged test is reported` |
 | deferred row without its decision | `deferred row without its plan decision is reported` |
-| partly met row without its form item | `partly met row without its form item is reported` |
+| partly met row without its ruling id | `partly met row without its ruling id is reported` |
 | inspection row without a check or review | `inspection row naming no check or review is reported` |
 | strict switch turned off against `develop` | `strict switch turned off after develop has it on fails`; the binary's test against a base |
 | reclassification reported | `m3 row reclassified against develop is reported`, and the two excuse tests |
@@ -729,7 +728,7 @@ real file says `off` or `on` when `T-024-10` flips it.
 | the scan skips `experiments/` and other workspaces | `only the tests the root workspace runs are scanned` |
 | inspection and partly met only for the ids the plan names | `inspection and partly met are allowed only for the ids the plan names` |
 | a move into inspect or partly met is a reclassification | `m3 row moved to inspected or partly met is reported unless a changed row places it` |
-| a form item the decisions file lacks | `a form item the decisions file lacks is reported`; the binary's test of the decisions file |
+| a ruling id the decisions file lacks | `a ruling id the decisions file lacks is reported`; the binary's test of the decisions file |
 | a review's notes must not be empty | the same binary test |
 | unit tests joined by binary and exact module path | `a unit test of a crate that never compiled is vouched for by no test elsewhere`; `inline modules are part of a unit tests path` |
 | the allowed sets only narrow | `a plan edit that widens the allowed sets is reported and excuses its own move` |
@@ -744,7 +743,7 @@ real file says `off` or `on` when `T-024-10` flips it.
 ## Rows added after review (`plan/m3-owed-rows`)
 
 - `T-024-03`'s gaps now have owners: Core's own charge check, with the assembly's stand-in deleted, is `T-020-14`;
-  signed terms and holds in intake is `T-020-15`; the evidence floor as a logged change stays on the owner's form,
+  signed terms and holds in intake is `T-020-15`; the evidence floor as a logged change stays for the owner's ruling,
   with no row; the verifier half of `AC-24` is `T-024-12`.
 - New `F-024` rows: `T-024-11` (`REQ-CPL-9` through the assembly with an agent acting), `T-024-12` (the verifier
   half of `REQ-CPL-12`, and `AC-24`'s) and `T-024-13` (a gross, charged segment end to end, with the closing's
@@ -756,7 +755,7 @@ real file says `off` or `on` when `T-024-10` flips it.
 
 ## T-024-06: failure, stuck, reversal and ending scenarios
 
-Readings taken without asking, each reversible; the owner's form overrules any of them.
+Readings taken without asking, each reversible; the owner's ruling overrules any of them.
 
 **Tests** (`conformance/scenarios/tests/`, each carrying exactly the `AC-*` of its plan bracket): `failure.rs` (`AC-42`,
 `AC-12`, `AC-40`, `AC-5`), `ending.rs` (`AC-7`, `AC-8`, `AC-9`, `AC-41`) and `reversing.rs` (`AC-4`, `AC-6`), with
@@ -890,7 +889,7 @@ nothing hung; the stand-in was written before the test file compiled, so "red fi
 
 ## T-024-11: `REQ-CPL-9` through the assembly, with an agent acting
 
-Readings taken without asking, each reversible; the owner's form overrules any of them.
+Readings taken without asking, each reversible; the owner's ruling overrules any of them.
 
 **Tests** (`conformance/scenarios/tests/presence.rs`): the three the row names. In each, the customer's agent (its party
 the customer's, its login `agent-1`, kind `Agent`) is listed in `Registers` and scoped to what the order takes
@@ -948,7 +947,7 @@ first two were written passing, the code being there):
 
 ## T-024-16: two reads of `rutent-records` made exact
 
-Readings taken without asking, each reversible; the owner's form overrules any of them.
+Readings taken without asking, each reversible; the owner's ruling overrules any of them.
 
 **Tag check** (`tools/records/src/tags.rs`): `scan_tests` now finds a test attribute anywhere in a line's code (strings
 and `//` comments cut out first), so `mod t { #[test] fn x() {} }`, `#[allow(..)] #[test] fn x`, `#[cfg(test)] mod t {
@@ -1296,7 +1295,7 @@ under a 420 s hard alarm, none hung; the suite is the whole `invariants` binary,
 ## T-024-07: authorisation, audit and module scenarios
 
 Branch `f-024/t-024-07-authz-audit-module-scenarios`, from `m3` at `d0a7cf2c`. Readings taken without asking, each
-reversible and failing closed; the owner's form overrules any of them. Nothing in `components/` or `contracts/` changed.
+reversible and failing closed; the owner's ruling overrules any of them. Nothing in `components/` or `contracts/` changed.
 Owner rulings that bind: Core is its own party; a decision is for its caller.
 
 **Tests** (`conformance/scenarios/tests/`), each on the assembled Core through the assembly's own policy engine, log
@@ -1372,7 +1371,7 @@ the crate's hold on it (the compile-fail doc tests) stands.
 
 **Defaults taken.**
 - `AC-17`: an unreachable verifier gives not known, never a refusal (the engine's, and `REQ-AUZ-5`'s; `AC-17`'s wording says
-  refusal, and `F-021`'s notes keep `spec-ac17-not-known` on the owner's form). The test holds that nothing is permitted and
+  refusal, and `F-021`'s notes keep `spec-ac17-not-known` for the owner's ruling). The test holds that nothing is permitted and
   nothing moves, and the exact record the engine gives; the plan's test name is kept. The verifier is the assembly's source
   stand-in under a deployment rule asking for the payer's judgement before any move, not the simulated verifier module
   through the platform, which is `T-024-12`'s.
@@ -1398,12 +1397,12 @@ the crate's hold on it (the compile-fail doc tests) stands.
    of `core-orch` writes the effect, its `done` result, the `BoundStore::erase` call and the `erasure` entry (the order
    `T-022-03`'s notes give). Owner: `F-020`. With both, the scenario is small: decide, effect, result, erase, entry, then the
    outside checker over the history, the reference named by its entry and the statement answering `Erased`.
-2. `AC-17`'s wording against `REQ-AUZ-5`: pending on the form (`spec-ac17-not-known`); no change here.
+2. `AC-17`'s wording against `REQ-AUZ-5`: pending on the owner's ruling (`spec-ac17-not-known`); no change here.
 3. A provider's release and its acceptance aren't recorded in Core's log: the platform's `accept` is called by the kit, and
    the decided `accept_module` catalogue change exists only for the operator's plain wallet (`Core::accept_release`).
    `AC-21`'s fresh acceptance is shown at the platform, not as a record. Owner: `F-020` with `F-021` (`T-020-08`'s successor).
 4. An upgrade in the middle of a segment is not driven: no fault hook at the platform's seam does it, and pinned segments are
-   held by prov's lifecycle tests. Owner: `F-024`, if the form wants it.
+   held by prov's lifecycle tests. Owner: `F-024`, if the owner rules for it.
 5. The evidence store's own findings (`missing`, `refused_erasures`, `unsettled_erasures`) still don't reach the outside
    checker (`T-022-04`'s gap for `T-024-02`); nothing here reads them. Owner: `F-033` with the lead.
 
@@ -1430,7 +1429,7 @@ so each rule-off stands in for seeing the test fail first; none hung; every one 
 
 ## T-024-12: the verifier half of `REQ-CPL-12` and of `AC-24`
 
-Readings taken without asking, each reversible; the owner's form overrules any of them. `T-020-23` (the writer of
+Readings taken without asking, each reversible; the owner's ruling overrules any of them. `T-020-23` (the writer of
 `reliance` entries) is merged and this row runs on it: the scenarios declare which input rests on a judgement
 (`Core::rests_on`, then `run`), and the `reliance` follows by itself.
 
@@ -1513,7 +1512,7 @@ the route kit was being built, when two needs on one provider were refused by th
 ## T-024-18: the kit's owed items from T-024-12, T-024-15 and T-025-02
 
 Branch `f-024/t-024-18-kit-owed-items`, from `m3` at `7bc8be82` (which has `T-020-30`'s class grant). Readings taken without
-asking, each reversible; the owner's form overrules any of them. `T-024-08`'s invariants are not on `m3` yet, so item 5's
+asking, each reversible; the owner's ruling overrules any of them. `T-024-08`'s invariants are not on `m3` yet, so item 5's
 `--test invariants` needs that row merged first (see the gaps).
 
 **Tests** (the six the row names, plus one for item 5):
@@ -1651,7 +1650,7 @@ Run locally, `evidence-table --strict`, over the `ci` job's log of run 443728221
 `559b1d58`; runner timestamps cut), since the workspace suite is too heavy for the reference machine: exit 0, **232 rows: 211
 verified, 5 inspected, 1 partly met, 0 unverified, 3 M4's, 12 deferred**; 0 table findings, 0 against the base. The same line
 is what that run's two evidence-table steps printed. Every `M3` row has a passing verifier but one: `REQ-CAT-5` is partly met by
-the plan's own reading of this row (`T-024-09`'s row: partly met, with the form item it waits on, is listed, not verified).
+the plan's own reading of this row (`T-024-09`'s row: partly met, with the ruling id it waits on, is listed, not verified).
 
 | Status | Count |
 |---|---|
@@ -1662,8 +1661,8 @@ the plan's own reading of this row (`T-024-09`'s row: partly met, with the form 
 | M4 | 3 |
 | deferred | 12 |
 
-**Partly met.** `REQ-CAT-5`: waits on the form item `cat5-timing-residual` (timing correlation between a tuple's questions, a
-residual only the owner can accept; `T-020-06`, `T-025-05` reviewed it and did not count it closed). Owner: Pablo, on the form.
+**Partly met.** `REQ-CAT-5`: waits on the ruling `cat5-timing-residual` (timing correlation between a tuple's questions, a
+residual only the owner can accept; `T-020-06`, `T-025-05` reviewed it and did not count it closed). Owner: Pablo.
 
 ### The M4 and deferred rows, with owners and decisions
 
@@ -1706,7 +1705,7 @@ repository records with an owner are not listed here.
 
 ### The strict run
 
-Strict CI run at this row's commit `5293e64b`: `ci` run `44384830692`, green; its strict step ran with the switch on and reported `232 rows: 211 verified, 5 inspected, 1 partly met, 0 unverified, 3 M4's, 12 deferred` and `0 table findings, 0 against the base (strict mode, the switch on)`. At the milestone's tip `74249d38`, with this row merged, `ci` run `44394538585` ran the table strictly with the switch on: `232 rows: 211 verified, 5 inspected, 1 partly met, 0 unverified, 3 M4's, 12 deferred` and `0 table findings, 0 against the base (strict mode, the switch on)`; every other check at that commit passed, `STM on VOS` run `44394538454` included. The run's evidence-table step reports form items not checked, as `decisions/` sits outside the repository, so `form:cat5-timing-residual` is not validated against the form in CI.
+Strict CI run at this row's commit `5293e64b`: `ci` run `44384830692`, green; its strict step ran with the switch on and reported `232 rows: 211 verified, 5 inspected, 1 partly met, 0 unverified, 3 M4's, 12 deferred` and `0 table findings, 0 against the base (strict mode, the switch on)`. At the milestone's tip `74249d38`, with this row merged, `ci` run `44394538585` ran the table strictly with the switch on: `232 rows: 211 verified, 5 inspected, 1 partly met, 0 unverified, 3 M4's, 12 deferred` and `0 table findings, 0 against the base (strict mode, the switch on)`; every other check at that commit passed, `STM on VOS` run `44394538454` included. The run's evidence-table step reports ruling ids not checked, as `decisions/` sits outside the repository, so `form:cat5-timing-residual` is not validated against the owner's rulings in CI.
 
 ### The second run, after the owner's answers of 2026-11-18
 

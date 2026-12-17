@@ -6,7 +6,7 @@
 | date | 2026-12-14, recording an edit of 2026-11-23 |
 | changes | `AC-17` |
 | status | applied (recorded after the fact) |
-| source | Decision-form item `spec-ac17-not-known`, answered by the owner on 2026-11-18; applied in commit `19ded70b` (SPEC.md 0.4.2) |
+| source | Ruling `spec-ac17-not-known`, given by the owner on 2026-11-18; applied in commit `19ded70b` (SPEC.md 0.4.2) |
 
 ## Before
 

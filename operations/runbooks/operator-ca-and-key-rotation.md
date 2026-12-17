@@ -97,7 +97,7 @@ runbook's.
 
 **If the operator's own key is stolen**, that is not a case of this runbook's: a key-change entry the stolen key signed
 proves nothing, so the case is **always a fresh deployment identity** (halt, a new identity, re-announce it), even if the
-owner chooses to have a key-change entry at all (`m4-key-rotation`, on the form, reserved).
+owner chooses to have a key-change entry at all (`m4-key-rotation`, open for the owner's ruling, reserved).
 
 ## What never happens
 

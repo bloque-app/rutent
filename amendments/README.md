@@ -30,7 +30,7 @@ MUST, and anything that changes who bears a loss. Each one's `Why` says what it 
 ## Codes used here
 
 Task codes (`T-020-18`), features (`F-020`), plan decisions (`DEC-10`) and milestones (`M4`) are defined in
-`PLAN.md`. Names in backticks such as `m4-backup-window` are items of the owner's decision form, each quoted in
+`PLAN.md`. Names in backticks such as `m4-backup-window` are the ids of the owner's rulings, each stated in
 `PLAN.md` §1 where the plan uses it. `#634` is a pull request in this repository.
 
 ## Index

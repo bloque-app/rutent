@@ -1,7 +1,7 @@
 # F-030 notes
 
 Readings taken where `SPEC.md` or `PLAN.md` is silent or ambiguous, recorded per Narthex `REQ-SKL-24`. Each is
-reversible; the owner's form overrules any of them.
+reversible; the owner's ruling overrules any of them.
 
 ## T-030-01: the production assembly
 
@@ -51,7 +51,7 @@ reversible; the owner's form overrules any of them.
   statement by, and the R-DIGEST test then runs over that path.
 
 **R-HANDLES holds as `F-025` records it.** Core's three parts run in this one process. The engine holds the policy
-handle, which only the host makes and which isn't `Clone`; orchestration holds the general handle alone. The form item
+handle, which only the host makes and which isn't `Clone`; orchestration holds the general handle alone. The ruling id
 stands.
 
 **R-DIGEST's condition is met.** `Source::Kept` is answered by Core's own sources (`CoreSources`) from the log's stated
@@ -1783,7 +1783,7 @@ in `agents/builder-c/T-030-10-plan.md`.
 ### R-FUZZ: accepted for v0 (`m4-fuzz`)
 
 `F-025`'s fuzzing verdict (R-FUZZ) asked for a coverage-guided fuzzer of the admitting compiler, run with `F-030`'s
-hardening. The owner accepted its absence for v0 on the form on 2026-12-01 (`m4-fuzz`). The nightly fuzzing of the
+hardening. The owner accepted its absence for v0 on 2026-12-01 (`m4-fuzz`). The nightly fuzzing of the
 admitting compiler is written as an `F-013` row with `M5`'s tables. This is the record of that acceptance for the
 release record (`T-034-02`): v0 ships with the admitting compiler fuzzed by `F-025`'s corpus runs and the
 property-based suites, not by a guided fuzzer.
