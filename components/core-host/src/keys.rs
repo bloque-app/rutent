@@ -87,7 +87,8 @@ pub fn resolve(keys: &settings::Keys, deployment: &str) -> Result<Resolved, KeyR
         Ok(SigningKey::from_bytes(&seed))
     };
     // The key of the commitments to a destination's owner is of its own: a missing or unreadable one is not a reason for the
-    // host not to start (the orders that need it wait, and are retried each tick), so it is `None`, never an error.
+    // host not to start. It is read once, here (the host holds no store token afterwards): absent or unreadable, the orders
+    // that need it wait until the host restarts with the key, and the host says so as it starts (`destination_owner_alert`).
     let destination_owner =
         owner_key_of(Name::new(DESTINATION_OWNER_KEY).map(|named| store.resolve(&owner, &named)));
     Ok(Resolved {

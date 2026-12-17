@@ -440,6 +440,7 @@ impl CoreHost {
         let mut start_alerts = Vec::new();
         if let Some(line) = keys::destination_owner_alert(&destination_owner) {
             eprintln!("{line}");
+            start_alerts.push(line);
         }
         let deployment = Deployment {
             name: settings.deployment.name.clone(),
