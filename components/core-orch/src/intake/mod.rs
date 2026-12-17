@@ -121,10 +121,8 @@ pub trait Destinations {
     /// Tells the assembly that the filing of an automatic deposit waits on a destination not resolved yet, while the
     /// money has already arrived: `reserve` holds it, and `arrival` is the receipt of its entry in the log. An order
     /// at intake has moved nothing, so it has no such call; this one is for the deposit, which no longer is refused and
-    /// recorded but waits. The default does nothing.
-    fn money_waiting(&mut self, reserve: &Id, arrival: &Receipt) {
-        let _ = (reserve, arrival);
-    }
+    /// recorded but waits. Every assembly answers it: a host that did nothing here would leave the wait unseen.
+    fn money_waiting(&mut self, reserve: &Id, arrival: &Receipt);
 }
 
 /// The register of actors policy reads (`F-021`'s `ActsFor`): whether an actor, as external authentication

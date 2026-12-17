@@ -1294,6 +1294,8 @@ mod tests {
             order: id("ord-17"),
             segment: id("seg-2"),
             provider: id("bridge-pay"),
+            transaction: None,
+            amount: None,
         });
         // And asking it for its late status (`T-021-09`).
         actions.push(Action::AskStatus {

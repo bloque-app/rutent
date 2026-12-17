@@ -11,6 +11,7 @@
   it before it asks policy to end such an order, and core-authz's answer to the end by Core's own actor, a component, is
   the same reading.
   Ignorable: yes. (DEC-4, REQ-ORD-12)
+- Within the unreleased 4.0.0 (`INV-7`, `REQ-AUZ-1`; the follow-up to the carry-out check): the `move_value` and `ask_reversal` actions gain `transaction` and `amount`, optional, naming the operation the permit is for: the transaction it goes under at the provider and the amount it moves, so carrying out another transaction or another amount to the same provider is refused (`NotPermitted`, module-interface 7.1.0). Core writes both. Optional because an action recorded before it named them still loads: it names no operation and permits none to be carried out. Two valid fixtures, `effect-moving-value-naming-its-operation` and `effect-asking-a-reversal-naming-its-operation`. What the permit pins is the provider, the kind, the transaction and the amount, and no more: not an operation's destination account, asset, node or session, and a read of a private node's record or a holding balance pins its provider, kind and transaction, not the `node`, `about` or `asset` it asks of. No relation changes. Ignorable: yes. (DEC-4, REQ-AUZ-1, INV-7)
 - Within the unreleased 4.0.0 (Shape A, lane A2: the reserve's own start of a route handed on, `REQ-ORD-40`,
   `REQ-ORD-43`, `INV-5`): `What::ReserveStart` (`call: reserve_start`), the start proof of a linked order whose first
   segment is the resting reserve's own tuple, with no withdrawal. It carries the linked `order`, `handed_on_from`, the
