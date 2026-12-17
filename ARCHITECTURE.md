@@ -308,7 +308,7 @@ statement; `INV-7` covers it. A hand-on's own moves do not pass through `carry_o
 
 #### The operator's CA
 
-- **Ruling** `m4-operator-ca` (`PLAN.md:98`): an offline root that the owner holds, and an intermediate whose key is
+- **Ruling** `m4-operator-ca` (`PLAN.md:98`): an offline root the operator holds, and an intermediate whose key is
   in the key store, which issues leaf certificates online.
 - **Built.** The core host's settings name the root's certificate and the accepted intermediates, each by the SHA-256
   digest of its certificate (`components/core-host/src/settings.rs:594-605`). A chain through any other intermediate
