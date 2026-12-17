@@ -7,7 +7,7 @@ use rutent_deployment_bdd::Deployment;
 use serde_json::Value;
 
 /// The simulated network, as `make` names it.
-const SIM_NETWORK: &str = "sim-reserve-a-bank";
+const SIM_NETWORK: &str = "sim-reserve-ledger";
 
 // verifies: REQ-CAT-22, DEC-28
 #[test]

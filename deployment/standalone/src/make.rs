@@ -56,7 +56,7 @@ pub const LAUNCH_ORIGIN_HOST: &str = "origin.launch-stub.example";
 /// The path under [`MOUNT`] of the readers' keys.
 pub const READER_KEYS: &str = "rutent/readers/keys";
 /// The simulated reserve's network, which the sim chain keeps and a test run's reader reads (`T-030-02`).
-pub const SIM_NETWORK: &str = "sim-reserve-a-bank";
+pub const SIM_NETWORK: &str = "sim-reserve-ledger";
 /// The simulated reader's name.
 pub const SIM_READER: &str = "sim-reader";
 /// The name the sim chain's ingest leaf holds (`--tls-cert`), under the run's intermediate (`T-030-02`).
