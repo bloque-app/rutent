@@ -851,7 +851,12 @@ pub enum Short {
     /// settle on, so the segment doesn't settle yet. It appends no `evidence` entry, isn't graded down to its
     /// provider's word, and its movement isn't counted as not found; the next pass asks again, and the stuck watch
     /// times a segment that stays unreadable (`INV-3`, `REQ-ORD-29`).
-    ReaderUnreadable(crate::closing::Unreadable),
+    ReaderUnreadable {
+        /// The network whose reader was asked.
+        network: String,
+        /// Why it can't be read.
+        why: crate::closing::Unreadable,
+    },
     /// The listing of the network the segment's public movement is on names no spelling of the route asset Core would
     /// match it by (the network listing's `assets`): Core asks the network's reader nothing, never a guess at the
     /// token and never a provider's word for it, so nothing is graded and the segment waits, its reason told to the

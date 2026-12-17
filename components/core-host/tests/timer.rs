@@ -535,7 +535,10 @@ fn grading_outcomes_are_written_as_greppable_lines_once_per_reason() {
         .clone();
     assert!(again.gradings.is_empty(), "{:?}", again.gradings);
     // Its reason changed: written again.
-    let unreadable = AnswerUnsettled::Waits(Short::ReaderUnreadable(Unreadable::NotStarted));
+    let unreadable = AnswerUnsettled::Waits(Short::ReaderUnreadable {
+        network: "evm-a".to_owned(),
+        why: Unreadable::NotStarted,
+    });
     let changed = timer
         .turn(|| {
             round(

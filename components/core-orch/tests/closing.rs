@@ -2522,7 +2522,10 @@ fn unreadable_network_waits_settles_nothing_and_closes_no_part() {
             &w,
             W.1,
         ),
-        Graded::Waits(Short::ReaderUnreadable(Unreadable::NotStarted))
+        Graded::Waits(Short::ReaderUnreadable {
+            network: "co-ach".to_owned(),
+            why: Unreadable::NotStarted,
+        })
     );
     assert!(
         closing.evidences("co-ach", "ach-77").is_none(),
@@ -4235,7 +4238,7 @@ fn ambiguous_match_leaves_only_its_own_segment_waiting_and_raised() {
         assert!(
             matches!(
                 graded,
-                Graded::Waits(Short::ReaderUnreadable(Unreadable::Ambiguous(ref named))) if *named == candidates
+                Graded::Waits(Short::ReaderUnreadable { why: Unreadable::Ambiguous(ref named), .. }) if *named == candidates
             ),
             "{graded:?}"
         );

@@ -547,7 +547,7 @@ impl GradingOutcome {
             Short::MovementShared => "movement_shared",
             Short::Unreadable => "result_unreadable",
             Short::Refused(_) => "evidence_refused",
-            Short::ReaderUnreadable(_) => "reader_unreadable",
+            Short::ReaderUnreadable { .. } => "reader_unreadable",
             Short::NoSpelling { network, asset } => {
                 return GradingOutcome {
                     outcome: "waits",

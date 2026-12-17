@@ -277,18 +277,26 @@ fn in_route_terms(mut net: Network, spelled: &str, asset: &str) -> Network {
     net
 }
 
+/// The [`Short`] a reader's `why` makes of a read of `network`.
+fn unread(network: &str) -> impl Fn(Unreadable) -> Short + '_ {
+    move |why| Short::ReaderUnreadable {
+        network: network.to_owned(),
+        why,
+    }
+}
+
 /// `name`, as its records stand for the movements `ids`: `None` for a network Core reads no record of.
 fn network_of(
     records: &dyn PublicRecords,
     name: &str,
     ids: &[&MovementId],
 ) -> Result<Option<Network>, Short> {
-    let Some(rules) = records.rules(name).map_err(Short::ReaderUnreadable)? else {
+    let Some(rules) = records.rules(name).map_err(unread(name))? else {
         return Ok(None);
     };
     let mut statuses = BTreeMap::new();
     for id in ids {
-        let status = records.status(name, id).map_err(Short::ReaderUnreadable)?;
+        let status = records.status(name, id).map_err(unread(name))?;
         statuses.insert((*id).clone(), status);
     }
     Ok(Some(Network {
@@ -961,7 +969,12 @@ impl Evidenced<'_> {
                     asset: asset.as_str().to_owned(),
                 });
             }
-            Err(unreadable) => return Err(Short::ReaderUnreadable(unreadable)),
+            Err(why) => {
+                return Err(Short::ReaderUnreadable {
+                    network: network.to_owned(),
+                    why,
+                });
+            }
         };
         Ok(Matching {
             transaction: settled.transaction.clone(),
@@ -1023,9 +1036,17 @@ impl Evidenced<'_> {
                         candidates.clone(),
                         settled.result.clone(),
                     );
-                    return Err(Short::ReaderUnreadable(Unreadable::Ambiguous(candidates)));
+                    return Err(Short::ReaderUnreadable {
+                        network: network.clone(),
+                        why: Unreadable::Ambiguous(candidates),
+                    });
                 }
-                Err(unreadable) => return Err(Short::ReaderUnreadable(unreadable)),
+                Err(why) => {
+                    return Err(Short::ReaderUnreadable {
+                        network: network.clone(),
+                        why,
+                    });
+                }
             };
             let ids: Vec<&MovementId> = moved.iter().map(|m| &m.id).collect();
             match (network_of(&self.records, &network, &ids)?, moved) {
@@ -1658,7 +1679,7 @@ impl Evidenced<'_> {
         let moved = self
             .records
             .movement(&network, &matching)
-            .map_err(Short::ReaderUnreadable)?;
+            .map_err(unread(&network))?;
         let exit_movement = match (movement, &moved) {
             (Some((n, id_, _, by)), _) => Some(public_movement(n, id_, None, by)?),
             (None, Some(moved)) => {
