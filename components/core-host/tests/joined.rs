@@ -217,6 +217,75 @@ fn private_rail_order_is_quoted_and_accepted_through_intake_on_the_core_host() {
     assert_eq!(told.1["status"]["status"], "accepted", "{}", told.1);
 }
 
+/// The private rail's order, accepted, is refused by the route guard at its closing deposit on every tick, before a restart
+/// and after it: the deposit goes into the private rail from the rail's own ledger, which is no public movement, so the
+/// grading can't close it (`closing/mod.rs`, `can_close`; the guard's reason is `no_public_record` at place 1). The customer
+/// is told it can't proceed right now, as the part is refused (`REQ-ORD-18`), until the rail can close. It was refused on
+/// the base too, once and silently, and then never tried again.
+// verifies: REQ-ORD-33, REQ-ORD-18
+#[test]
+fn private_rail_order_whose_deposit_cannot_close_is_refused_each_tick_and_told_so() {
+    let (deployment, mut host) = started("joined-order-refused");
+    rig::joined_and_admitted(&deployment, &mut host);
+    let quoted = rig::quote_order(
+        &deployment,
+        &mut host,
+        "client-order-2",
+        "session-2",
+        AMOUNT,
+    );
+    assert!(quoted.digest().is_some(), "quoted: {}", quoted.quoted.1);
+    let accepted = rig::accept_order(&deployment, &mut host, &quoted);
+    assert_eq!(accepted.1["status"]["status"], "accepted", "{}", accepted.1);
+    let reasons = |host: &mut CoreHost| -> Vec<String> {
+        (0..2)
+            .flat_map(|_| {
+                rutent_core_host::timer::refusals(&host.tick())
+                    .iter()
+                    .map(|r| format!("{} {:?}", r.reason, r.place))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    assert_eq!(
+        reasons(&mut host),
+        ["no_public_record Some(1)", "no_public_record Some(1)"],
+        "refused each tick before a restart"
+    );
+    let mut host = restarted(&deployment, host);
+    assert_eq!(
+        reasons(&mut host),
+        ["no_public_record Some(1)", "no_public_record Some(1)"],
+        "and after it"
+    );
+    let told = {
+        let settings = deployment.settings();
+        let (root, customer) = (
+            deployment.root(),
+            deployment.caller(rig::CUSTOMER, support::Under::Accepted),
+        );
+        support::serve_calls(&mut host, &settings, move |at| {
+            support::https(
+                at,
+                &root,
+                &customer,
+                "told",
+                &json!({ "key": "client-order-2" }),
+            )
+        })
+        .expect("answered")
+    };
+    assert_eq!(
+        (
+            told.1["status"]["status"].as_str(),
+            told.1["status"]["class"].as_str()
+        ),
+        (Some("cant_proceed"), Some("no_route_right_now")),
+        "{}",
+        told.1
+    );
+}
+
 /// The exchange joins beside the reserve, its release admitted and accepted as the reserve's is. Its conversion needs
 /// neither a session nor an input, so the core host's own refresh asks it, under a transaction of its own and about no
 /// order; the module's signed answer is appended about that transaction alone, admitted by the core host's real log
