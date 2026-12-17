@@ -285,6 +285,8 @@ impl PublicRecords for Networks {
     }
 
     fn spelling(&self, network: &str, asset: &str) -> Result<Option<Id>, Unreadable> {
+        // As the real readers: a network no listing names has no spelling either (`REQ-CAT-22`).
+        self.readable(network)?;
         self.spellings_asked
             .borrow_mut()
             .push((network.to_owned(), asset.to_owned()));
