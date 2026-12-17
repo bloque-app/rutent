@@ -217,33 +217,43 @@ fn private_rail_order_is_quoted_and_accepted_through_intake_on_the_core_host() {
     assert_eq!(told.1["status"]["status"], "accepted", "{}", told.1);
 }
 
-/// The router never quotes a route the guard can't close (`REQ-ORD-33`): the simulated reserve's private rail, whose closing
-/// deposit leaves its own ledger (a node the operator holds no public account for), is no route, so the order is told
-/// there is none right now at its quote, and never accepted to be refused tick after tick. The router and the guard ask one
-/// rule (`closing::closes`).
+/// The router never quotes a route the guard can't close, and the guard never passes it (`REQ-ORD-33`): the shape that was
+/// the simulated reserve's own, a private rail (the bank side) reached by a deposit from a private ledger that is no public
+/// node, is left out of the snapshot before any ranking (`NotClosable`) and so never quoted; the one rule both ask
+/// ([`Catalogue::deposit_could_close`], which the guard's `closing::closes` calls) says no for it, and yes once the ledger is
+/// the operator's public wallet node, which is the reserve's shape now.
 // verifies: REQ-ORD-33, REQ-ORD-18
 #[test]
-fn an_order_on_a_route_the_guard_cannot_close_is_not_quoted() {
-    let (deployment, mut host) = started("joined-unclosable");
-    rig::joined_and_admitted(&deployment, &mut host);
-    // The deposit into the private rail from the rail's own ledger is left out of the snapshot before any ranking, so no
-    // route can end in it.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("a time")
-        .as_secs();
-    let built = host
-        .catalogue()
-        .snapshot("closable-check", rutent_prov::catalogue::Instant(now))
-        .expect("a snapshot");
+fn a_deposit_into_a_private_rail_from_a_node_that_is_not_public_is_neither_quoted_nor_passed() {
+    use rutent_prov::catalogue::Endpoint;
+    let deposit = (
+        Endpoint::Inner(rig::LEDGER.to_owned()),
+        Endpoint::Outer(rig::BANK.to_owned()),
+    );
+    let snapshot = |host: &CoreHost| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a time")
+            .as_secs();
+        host.catalogue()
+            .snapshot("closable-check", rutent_prov::catalogue::Instant(now))
+            .expect("a snapshot")
+    };
+    // The private ledger: the router's half, and the guard's.
+    let deployment = rig::deployment_with_private_ledger("joined-unclosable");
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    rig::joined_and_admitted_with_private_ledger(&deployment, &mut host);
     assert!(
-        built.left_out.iter().any(|left| matches!(
+        snapshot(&host).left_out.iter().any(|left| matches!(
             &left.reason,
             rutent_prov::catalogue::LeftOutReason::NotClosable { from, into }
                 if from == rig::LEDGER && into == rig::BANK
         )),
-        "the unclosable deposit is left out: {:?}",
-        built.left_out
+        "the unclosable deposit is left out of the snapshot"
+    );
+    assert!(
+        !host.catalogue().deposit_could_close(&deposit.0, &deposit.1),
+        "the rule the guard asks says no"
     );
     let quoted = rig::quote_order(
         &deployment,
@@ -261,6 +271,20 @@ fn an_order_on_a_route_the_guard_cannot_close_is_not_quoted() {
         quoted.quoted.1["status"]["class"], "no_route_right_now",
         "{}",
         quoted.quoted.1
+    );
+    // The reserve's shape now: the ledger the operator's public wallet node, and the same deposit closes.
+    let (deployment, mut host) = started("joined-closable");
+    rig::joined_and_admitted(&deployment, &mut host);
+    assert!(
+        host.catalogue().deposit_could_close(&deposit.0, &deposit.1),
+        "from a public node, into the private rail, it can close"
+    );
+    assert!(
+        snapshot(&host).left_out.iter().all(|left| !matches!(
+            left.reason,
+            rutent_prov::catalogue::LeftOutReason::NotClosable { .. }
+        )),
+        "nothing is left out as unclosable"
     );
 }
 

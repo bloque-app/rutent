@@ -23,8 +23,9 @@ pub const PROVIDER_KEYS: &str = "rutent/providers/keys";
 pub const PROVIDER_SECRETS: &str = "rutent/providers/secrets";
 /// The process role the simulated providers' modules run in at the proxy.
 pub const PROVIDER_ROLE: &str = "providers";
-/// The simulated providers a run made with `--sim-guests` lets join: the provider, its publisher and its private ledger
-/// node, as `core-host`'s rig names them (`components/core-host/tests/rig`).
+/// The simulated providers a run made with `--sim-guests` lets join: the provider, its publisher and its ledger node, as
+/// `core-host`'s rig names them (`components/core-host/tests/rig`). A reserve's ledger is the operator's public wallet node
+/// and its bank side the declared-private rail its orders close into; the exchange's node is its publisher's private one.
 ///
 /// The third is the launch stub (`D-M1`): a reserve whose holding balance comes from its outside part, built on the
 /// outside-part runner, which calls [`LAUNCH_ORIGIN_HOST`] once per question.
@@ -36,6 +37,9 @@ pub const SIM_PROVIDERS: [(&str, &str, &str); 3] = [
 /// The launch stub's provider (`D-M1`), whose binaries are `launch-stub-{sandboxed,outside}.wasm` in the guests'
 /// directory.
 pub const LAUNCH_STUB: &str = "launch-stub";
+/// The operator's own wallet provider that holds the account at each simulated reserve's ledger (an operator's module, never a
+/// publisher's).
+pub const SIM_OPERATOR_WALLET: &str = "sim-operator-wallet";
 /// The one destination the launch stub's outside part calls: a name under `.example`, which a run made with
 /// `--sim-guests` maps, under the core host's test profile, to the harness's own server on loopback
 /// ([`crate::run::Ports::launch_origin`]), whose leaf the run's intermediate issues for this name.
@@ -811,9 +815,27 @@ pub fn register_sim_providers(run: &Run) -> Result<(), Failed> {
     let mut settings: Value =
         serde_json::from_slice(&std::fs::read(&path).map_err(|e| failed(path.display(), e))?)
             .map_err(|e| failed(path.display(), e))?;
+    // A reserve's ledger is the operator's public wallet node, as a real route's is where a closing deposit leaves it into a
+    // private rail (`REQ-ORD-33`): the operator holds an account at it. Only the exchange's node stays its publisher's private
+    // one. The rail the reserves' orders close INTO, their bank side, stays a declared-private outer node.
+    settings["registers"]["holding_accounts"] = json!(
+        SIM_PROVIDERS
+            .iter()
+            .filter(|(provider, ..)| *provider != "sim-join-exchange")
+            .enumerate()
+            .map(|(i, (_, _, node))| json!({
+                "node": node,
+                "provider": SIM_OPERATOR_WALLET,
+                "address": format!("0x{:040x}", 0xc1 + i),
+                "asset": "COP",
+                "decimals": 2,
+            }))
+            .collect::<Vec<_>>()
+    );
     settings["registers"]["publisher_accounts"] = json!(
         SIM_PROVIDERS
             .iter()
+            .filter(|(provider, ..)| *provider == "sim-join-exchange")
             .map(|(provider, publisher, node)| json!({
                 "node": node, "publisher": publisher, "module": provider, "asset": "COP", "decimals": 2,
             }))
