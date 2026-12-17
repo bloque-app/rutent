@@ -9,7 +9,8 @@ publish.workspace = true
 workspace = true
 
 [features]
-# Lets the test kit make a `stuck::Stated` of its own; never enabled by a build of the assembly.
+# Lets the test kit make a `stuck::Stated`, draw a transaction by hand (`Segments::claim_transaction_for_test`) and read how many
+# a move kept (`Segments::kept_move_transactions`); never enabled by a build of the assembly.
 test-support = []
 # The test hooks on Core's adapter for each public network's reader (`T-020-60`'s round 1, L5): a random source of a
 # test's choosing, a question asked whatever the network's standing, a host set with no check, a check at a clock of
@@ -32,7 +33,7 @@ rustls = { version = "0.23.37", default-features = false, features = ["ring", "s
 
 [dev-dependencies]
 # This crate's own tests, with the reader test hooks (above).
-rutent-core-orch = { path = ".", features = ["reader-test-hooks"] }
+rutent-core-orch = { path = ".", features = ["reader-test-hooks", "test-support"] }
 ed25519-dalek = "2.2.0"
 jsonschema = { version = "0.60.2", default-features = false }
 proptest = "1.12.0"

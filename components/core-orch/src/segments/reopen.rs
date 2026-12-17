@@ -1814,6 +1814,15 @@ mod refused_in_log_tests {
         )
     }
 
+    /// A Core that reopens keeps no transaction for a move's next try (`INV-7`): what a refused move kept lives in memory only,
+    /// so the log's hand-over of the order, however many it holds, rebuilds none, and the segment draws a fresh one.
+    // verifies: INV-7
+    #[test]
+    fn a_reopened_core_keeps_no_transaction_for_a_moves_next_try() {
+        let segments = reopened(vec![hand_over("ord-17"), refusal("ord-17", "req-a")]);
+        assert_eq!(segments.kept_moves.len(), 0);
+    }
+
     /// A refusal the log holds and the order's hand-over after it: the guard passed, so the refusal is history and a Core
     /// that reopens answers no later refusal of the order with it. A refusal after the hand-over, and the refusals of
     /// another order, stay.
