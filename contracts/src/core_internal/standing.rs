@@ -801,4 +801,50 @@ mod refused_unmoved {
             600
         ));
     }
+
+    /// A `move_value` effect of `order` for the tests below.
+    fn move_of(order: &str) -> Entry {
+        let text =
+            include_str!("../../core-internal/fixtures/valid/effect-moving-value-on-a-permit.json")
+                .replace("ord-17", order);
+        let effect: crate::core_internal::Effect = serde_json::from_str(&text).expect("an effect");
+        entry(
+            What::Effect {
+                action: effect.action,
+                decision: effect.decision,
+            },
+            0,
+        )
+    }
+
+    /// A withdrawal logged and never answered may have sent value: the order is never ended.
+    // verifies: REQ-ORD-1, REQ-ORD-12
+    #[test]
+    fn a_withdrawal_logged_and_never_answered_forbids_the_end() {
+        assert!(!past(
+            &log(vec![move_of("ord-1"), refusal("ord-1", 0)]),
+            600
+        ));
+        assert!(past(&log(vec![refusal("ord-1", 0)]), 600));
+    }
+
+    /// A withdrawal answered done (its result logged after it) moved value for certain: the order is never ended, and a
+    /// reading that forbade only unanswered moves would end it.
+    // verifies: REQ-ORD-1, REQ-ORD-12
+    #[test]
+    fn a_withdrawal_answered_done_forbids_the_end() {
+        let answered = log(vec![
+            move_of("ord-1"),
+            entry(What::Result { effect: receipt(0) }, 1),
+            refusal("ord-1", 2),
+        ]);
+        assert!(!past(&answered, 600));
+        // The answer to another order's withdrawal is not this order's.
+        let elsewhere = log(vec![
+            move_of("ord-2"),
+            entry(What::Result { effect: receipt(0) }, 1),
+            refusal("ord-1", 2),
+        ]);
+        assert!(past(&elsewhere, 600));
+    }
 }

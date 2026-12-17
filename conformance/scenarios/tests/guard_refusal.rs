@@ -209,6 +209,84 @@ fn the_order_ends_once_the_wait_is_over_and_not_before() {
     assert!(ended_by_core, "the end is recorded with Core as its actor");
 }
 
+/// An order ended for want of a route stays told it can't proceed across a restart: what a reopened Core tells of it is
+/// what the log holds (the refusal's class), not the in-memory mark of the guard's refusal a restart loses.
+// verifies: REQ-ORD-18, REQ-ORD-12
+#[test]
+fn a_reopened_core_tells_an_order_it_ended_can_not_proceed() {
+    let scenario = scenario();
+    let (mut core, _) = scenario.core(1, &mut Reference);
+    let order = accepted(&mut core, "req-reopened-end");
+    floor(&mut core, EvidenceGrade::PublicRecord);
+    core.tick();
+    core.clock.advance(15 * MINUTE);
+    core.tick();
+    assert!(ended_input(&core, &order));
+    let before = told(&mut core, &order);
+    assert_eq!(
+        before,
+        Status::CantProceed {
+            class: OrderRefusalClass::NoRouteRightNow
+        }
+    );
+    let mut core = scenario.restart(core, 1, &mut Reference);
+    core.tick();
+    assert_eq!(
+        told(&mut core, &order),
+        before,
+        "told the same after a restart"
+    );
+    assert_eq!(state(&mut core, &order), OrderState::EndedWithoutCompleting);
+}
+
+/// The end is decided at Core's clock, not the host's wall time: the scenario's clock is years behind the host's, and the
+/// order is not ended inside its wait by it, and is ended at fifteen minutes by it; the decision's `at` is that time.
+// verifies: REQ-ORD-12, NFR-6
+#[test]
+fn the_end_is_decided_at_cores_clock_never_the_hosts() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let (mut core, _) = scenario().core(1, &mut Reference);
+    let order = accepted(&mut core, "req-clock");
+    floor(&mut core, EvidenceGrade::PublicRecord);
+    core.tick();
+    let host = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i128;
+    let cores = (core.clock.peek() / 1_000_000_000) as i128;
+    assert!(
+        host - cores > 24 * 3600,
+        "the scenario's clock is far behind the host's wall time"
+    );
+    core.clock.advance(14 * MINUTE);
+    core.tick();
+    assert!(
+        !ended_input(&core, &order),
+        "the host's time is long past the wait, Core's is not"
+    );
+    core.clock.advance(MINUTE);
+    core.tick();
+    assert!(ended_input(&core, &order));
+    let cores = (core.clock.peek() / 1_000_000_000) as i128;
+    let decided: Vec<_> = whats(&core)
+        .into_iter()
+        .filter_map(|w| match w {
+            What::Decide { request, .. }
+                if matches!(&request.action, Action::EndOrder { order: o } if o == &order) =>
+            {
+                Some(request.at)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(decided.len(), 1, "one decision to end it");
+    let at = decided[0].unix_nanos() / 1_000_000_000;
+    assert!(
+        (cores - at).abs() < 60,
+        "decided at Core's clock ({cores}), not the host's ({host}): {at}"
+    );
+}
+
 /// A restart neither resets nor shortens the clock: the wait is read from the log's first refusal, so Core reopened ten
 /// minutes in still ends the order at fifteen, not at twenty-five, and not earlier.
 // verifies: REQ-ORD-12, NFR-6
