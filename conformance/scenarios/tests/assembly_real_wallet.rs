@@ -3717,6 +3717,9 @@ fn moves_for(core: &Core, order: &Id) -> usize {
 fn a_linked_orders_last_segment_is_held_when_its_destinations_owner_changed() {
     use rutent_contracts::core_internal::DestinationOutcome;
     let mut stuck = stuck_before_the_second_ramp();
+    // The key kept for commitments to an owner has been asked for by now for the stuck order's own customer acceptance,
+    // which legitimately commits: everything after this is the linked order's, and none of it may read the key.
+    let macs_before = stuck.core.owner_macs_made();
     let wallet = stuck.wallet.clone();
     let asked = linked_on_the_second_ramp(&stuck);
     let linked = stuck
@@ -3737,8 +3740,6 @@ fn a_linked_orders_last_segment_is_held_when_its_destinations_owner_changed() {
         "a linked order delivers to the destination of the order it was handed on from"
     );
     let owner = kit::customer().party.as_str().to_owned();
-    // The key kept for commitments to an owner has been asked for the stuck order's acceptance alone by now.
-    let macs_before = stuck.core.owner_macs_made();
     stuck
         .core
         .registers()

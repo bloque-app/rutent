@@ -347,6 +347,13 @@ pub struct CoreHost {
     pub(crate) reserve_refused: Rc<RefCell<Vec<(String, String)>>>,
 }
 
+/// Writes `line` to the host's journal (its standard error) and keeps it in `alerts`, the lines the host wrote as it started
+/// ([`CoreHost::start_alerts`]): the one place a start line is written, so what an operator reads and what a test reads are one.
+fn announce(alerts: &mut Vec<String>, line: String) {
+    eprintln!("{line}");
+    alerts.push(line);
+}
+
 impl CoreHost {
     /// The prices in force now, which Core quotes from: none where Core's clock can't be read, failing closed.
     pub(crate) fn current_prices(&self) -> Vec<Price> {
@@ -439,8 +446,7 @@ impl CoreHost {
         // (`REQ-ORD-24`, readiness row A12).
         let mut start_alerts = Vec::new();
         if let Some(line) = keys::destination_owner_alert(&destination_owner) {
-            eprintln!("{line}");
-            start_alerts.push(line);
+            announce(&mut start_alerts, line);
         }
         let deployment = Deployment {
             name: settings.deployment.name.clone(),
