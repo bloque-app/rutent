@@ -49,7 +49,7 @@ use crate::intake::{
 use crate::recalc::{Ask, Recalculation, route_end};
 use crate::reversal::{Asked, At, CarriedReversal, Carrier, Confirmation, Owing, ReversalError};
 use crate::rounds::{self, Presence};
-use crate::segments::{CarriedOn, CarryOn, Live, Ran};
+use crate::segments::{CarriedOn, CarryOn, Confirmation as DestinationConfirmation, Live, Ran};
 use crate::stuck::NoRouteLeft;
 
 /// One part of one order, as Core's run took it on a tick.
@@ -532,8 +532,20 @@ impl Jobs<'_> {
                     }
                 }
                 Some(Ok(Ran::Segments(_))) => {
-                    self.ports_mut()
-                        .with_intake(&mut |intake| intake.route_passes(order));
+                    // The last segment's destination didn't confirm as the owner accepted: nothing was handed over, and the
+                    // customer is told why; otherwise the guard passed (`REQ-ORD-24`, `REQ-ORD-18`).
+                    let mut held_back = None;
+                    self.ports_mut().with_segments(&mut |segments, _| {
+                        held_back = segments.not_confirmed(order)
+                    });
+                    match held_back {
+                        Some(why) => self.ports_mut().with_intake(&mut |intake| {
+                            intake.destination_not_confirmed(order, why)
+                        }),
+                        None => self
+                            .ports_mut()
+                            .with_intake(&mut |intake| intake.route_passes(order)),
+                    }
                 }
                 _ => {}
             }
@@ -592,20 +604,119 @@ impl Jobs<'_> {
                 _ => None,
             })
             .collect();
+        let mut ran = self.run_lent(&live, &judgements);
+        // The part stopped right before its last segment, which moves value, for want of a confirmation of its
+        // destination (`REQ-ORD-24`): confirmed now, once, and the part run again with the answer; one that isn't the
+        // owner accepted hands nothing over.
+        let mut asked = false;
+        self.ports_mut()
+            .with_segments(&mut |segments, _| asked = segments.asked_to_confirm(order));
+        if asked {
+            let confirmation = self.confirm_destination(order);
+            self.ports_mut()
+                .with_segments(&mut |segments, _| segments.confirmed(order, confirmation));
+            ran = self.run_lent(&live, &judgements);
+        }
+        ran
+    }
+
+    /// Lends the segments to run the part `live` once.
+    fn run_lent(
+        &mut self,
+        live: &Live<'_>,
+        judgements: &[(
+            rutent_contracts::provider_role::Statement<rutent_contracts::provider_role::Judgement>,
+            crate::reliance::Judgement,
+        )],
+    ) -> Result<Ran, String> {
         let mut ran = Err("the segments weren't lent".to_owned());
         self.ports_mut().with_segments(&mut |segments, parts| {
-            segments.declare_cited(&live, &mut |statement| {
+            segments.declare_cited(live, &mut |statement| {
                 judgements
                     .iter()
                     .find(|(held, _)| held == statement)
                     .map(|(_, found)| found.clone())
             });
             ran = segments
-                .run_part(parts, &live)
+                .run_part(parts, live)
                 .map_err(|why| format!("{why:?}"));
         });
         self.ports_mut().fed();
         ran
+    }
+
+    /// Confirms the destination of `order` again, right before its last segment moves value (`REQ-ORD-24`): resolved
+    /// through the destination register against the owner the customer accepted, and recorded as a `destination_check`
+    /// (every time it is the owner accepted, as the check before value moves; where it isn't, once for each outcome, so a
+    /// wait that goes on writes no entry a tick). Where intake holds no owner (a Core that reopened), the first
+    /// confirmation is the baseline, as acceptance takes it; where the register can't be asked, the order waits.
+    fn confirm_destination(&mut self, order: &Id) -> DestinationConfirmation {
+        use crate::intake::Resolution;
+        use rutent_contracts::core_internal::DestinationOutcome;
+        let mut held = None;
+        self.ports_mut()
+            .with_intake(&mut |intake| held = intake.accepted_destination(order));
+        // An order intake holds no destination of (a linked order) has none to confirm.
+        let Some((destination, accepted)) = held else {
+            return DestinationConfirmation::Same;
+        };
+        let history = self.ports().history();
+        let last = history.iter().rev().find_map(|(_, entry)| match entry {
+            Entry::Verified(v) => match &v.what {
+                What::DestinationCheck {
+                    order: o, outcome, ..
+                } if o.as_str() == order.as_str() => Some(*outcome),
+                _ => None,
+            },
+            Entry::Stated(_) => None,
+        });
+        let mut found = None;
+        self.ports_mut().with_arrivals(&mut |_, desk| {
+            let (confirmation, outcome, owner) = match desk.destinations.resolve(&destination) {
+                Resolution::Owner(now) => match &accepted {
+                    Some(owner) if owner != &now => (
+                        DestinationConfirmation::OwnerChanged,
+                        DestinationOutcome::OwnerChanged,
+                        None,
+                    ),
+                    _ => (
+                        DestinationConfirmation::Same,
+                        DestinationOutcome::Resolved,
+                        Some(now),
+                    ),
+                },
+                Resolution::NotYet => (
+                    DestinationConfirmation::NotYet,
+                    DestinationOutcome::NotYet,
+                    None,
+                ),
+                Resolution::Refused => (
+                    DestinationConfirmation::Refused,
+                    DestinationOutcome::Refused,
+                    None,
+                ),
+            };
+            let recorded = if confirmation == DestinationConfirmation::Same || last != Some(outcome)
+            {
+                crate::intake::check_destination(desk, order, &destination, outcome).is_ok()
+            } else {
+                true
+            };
+            // A check the log couldn't take is no confirmation: the part is asked again on the next tick.
+            found = Some(if recorded {
+                (confirmation, owner)
+            } else {
+                (DestinationConfirmation::NotYet, None)
+            });
+        });
+        let Some((confirmation, owner)) = found else {
+            return DestinationConfirmation::NotYet;
+        };
+        if let Some(owner) = owner {
+            self.ports_mut()
+                .with_intake(&mut |intake| intake.accepted_at(order, owner.clone()));
+        }
+        confirmation
     }
 
     /// Takes a step on the reversal of each segment of `part` that failed owing it (`REQ-ORD-3`, `REQ-ORD-11`,

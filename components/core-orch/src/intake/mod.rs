@@ -236,6 +236,9 @@ pub enum Wait {
     /// Its destination's owner changed since it was asked for: the customer confirms the new owner, then accepts
     /// anew (`REQ-ORD-24`).
     OwnerChanged,
+    /// Its destination, confirmed again right before the last segment would move value, didn't resolve: nothing moved,
+    /// and the order is the customer's to act on (`REQ-ORD-24`, `REQ-ORD-43`).
+    DestinationRefused,
     /// Policy couldn't decide its authorisation: nothing moves on it (`REQ-AUZ-5`).
     PolicyNotKnown,
 }
@@ -1086,6 +1089,62 @@ impl Intake {
             && let Some(acceptance) = kept.guarded.take()
         {
             kept.status = Status::Accepted { acceptance };
+        }
+    }
+
+    /// The destination `order` was asked for and the owner the customer accepted it at, for the segments to confirm it
+    /// again right before the last of them moves value (`REQ-ORD-24`): the owner the customer last accepted, or
+    /// confirmed after it changed. The owner is `None` where intake holds none: a Core that reopened keeps none, and the
+    /// first confirmation is then the baseline ([`Intake::accepted_at`]). `None` for an order intake holds no request
+    /// of (a linked order).
+    pub fn accepted_destination(&self, order: &Id) -> Option<(Destination, Option<Id>)> {
+        let kept = self
+            .orders
+            .get(order.as_str())
+            .and_then(|key| self.requests.get(key))?;
+        Some((
+            kept.request.destination.clone(),
+            kept.changed_owner.clone().or_else(|| kept.owner.clone()),
+        ))
+    }
+
+    /// Takes `owner` as the one `order`'s destination was accepted at, where intake holds none.
+    pub fn accepted_at(&mut self, order: &Id, owner: Id) {
+        if let Some(kept) = self
+            .orders
+            .get(order.as_str())
+            .and_then(|key| self.requests.get_mut(key))
+            && kept.owner.is_none()
+            && kept.changed_owner.is_none()
+        {
+            kept.owner = Some(owner);
+        }
+    }
+
+    /// The destination of the accepted `order` didn't confirm as the owner accepted, right before its last segment was
+    /// to move value (`REQ-ORD-24`): the customer is told what it is, from now on, until a confirmation passes
+    /// ([`Intake::route_passes`], on the run of the part). Another owner and one not resolved yet wait; a destination
+    /// that doesn't resolve waits for the customer to act, and the value stays where it rests. An order not accepted is
+    /// left as it is.
+    pub fn destination_not_confirmed(&mut self, order: &Id, why: crate::segments::Confirmation) {
+        use crate::segments::Confirmation;
+        let wait = match why {
+            Confirmation::Same => return,
+            Confirmation::OwnerChanged => Wait::OwnerChanged,
+            Confirmation::NotYet => Wait::DestinationNotYetResolved,
+            Confirmation::Refused => Wait::DestinationRefused,
+        };
+        if let Some(kept) = self
+            .orders
+            .get(order.as_str())
+            .and_then(|key| self.requests.get_mut(key))
+        {
+            if let Status::Accepted { acceptance } = &kept.status {
+                kept.guarded = Some(acceptance.clone());
+            }
+            if kept.guarded.is_some() {
+                kept.status = Status::Waiting { wait };
+            }
         }
     }
 
@@ -2315,7 +2374,7 @@ fn refuse(
 }
 
 /// Records a `destination_check`.
-fn check_destination(
+pub(crate) fn check_destination(
     desk: &mut Desk<'_, '_>,
     order: &Id,
     destination: &Destination,

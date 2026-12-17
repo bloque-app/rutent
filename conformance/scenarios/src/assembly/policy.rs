@@ -40,6 +40,8 @@ use rutent_core_authz::engine::{self as authz, Engine, Input, Need, Reply, Rulin
 use rutent_core_authz::parties::Scope;
 use rutent_core_authz::roles::Permission;
 
+use std::collections::BTreeSet;
+
 use super::CoreLog;
 use crate::PolicyHandle;
 
@@ -58,6 +60,8 @@ pub struct Registers {
     pub permissions: Vec<(String, Permission)>,
     /// Each account, by reference, and the party that holds it.
     pub accounts: BTreeMap<String, String>,
+    /// The accounts whose owner the destination register doesn't answer yet (not a no): resolved `NotYet`.
+    pub unresolved: BTreeSet<String>,
     /// The register of holding accounts (`REQ-CAT-23`, `T-020-55`): each public inner node, by its identifier, and the
     /// provider whose wallet holds its account, as the operator installed it. The deployment's own configuration, kept
     /// across a reopen as the deployment keeps it, never read from the host's holdings Core carries across one.

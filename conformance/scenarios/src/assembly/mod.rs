@@ -719,7 +719,11 @@ impl Destinations for Owners {
         &mut self,
         destination: &rutent_contracts::core_internal::Destination,
     ) -> Resolution {
-        match self.0.borrow().accounts.get(destination.account.as_str()) {
+        let registers = self.0.borrow();
+        if registers.unresolved.contains(destination.account.as_str()) {
+            return Resolution::NotYet;
+        }
+        match registers.accounts.get(destination.account.as_str()) {
             Some(owner) => Resolution::Owner(kit::id(owner)),
             None => Resolution::Refused,
         }
@@ -1373,7 +1377,11 @@ impl Core {
             catalogue,
             intake: Intake::new(),
             arrivals: rutent_core_orch::arrival::Arrivals::new(),
-            segments: Segments::new(),
+            segments: {
+                let mut segments = Segments::new();
+                segments.confirm_destinations();
+                segments
+            },
             stuck: Stuck::new(),
             mover: Mover::new(),
             holdings,

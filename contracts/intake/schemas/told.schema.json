@@ -46,10 +46,11 @@
   ],
   "$defs": {
     "wait": {
-      "description": "Why an order waits: its destination isn't resolved yet, so accept again later; its destination's owner changed, so the customer confirms the new owner and accepts anew (REQ-ORD-24); or policy couldn't decide its authorisation, so nothing moves on it (REQ-AUZ-5).",
+      "description": "Why an order waits: its destination isn't resolved yet, so accept again later; its destination's owner changed, so the customer confirms the new owner and accepts anew (REQ-ORD-24); its destination, confirmed again right before the last segment would move value, didn't resolve, so nothing moved and the order is the customer's to act on (REQ-ORD-24, REQ-ORD-43); or policy couldn't decide its authorisation, so nothing moves on it (REQ-AUZ-5).",
       "enum": [
         "destination_not_yet_resolved",
         "owner_changed",
+        "destination_refused",
         "policy_not_known"
       ]
     },

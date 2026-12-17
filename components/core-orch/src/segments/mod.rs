@@ -332,12 +332,6 @@ pub enum Ran {
     },
     /// Its segments, in order, up to the one it stopped at.
     Segments(Vec<Accounted>),
-    /// The part is about to hand over its last segment, and no confirmation of its destination was given for this
-    /// attempt: nothing was handed over. The caller confirms the destination ([`Segments::confirmed`]) and runs the
-    /// part again (`REQ-ORD-24`).
-    ConfirmDestination,
-    /// The destination confirmed before the part's last segment was not the one accepted: nothing was handed over.
-    NotConfirmed(Confirmation),
 }
 
 /// What confirming the destination again, right before the last segment moves value, found (`REQ-ORD-24`).
@@ -888,6 +882,11 @@ pub struct Segments {
     /// The confirmation the caller gave for an order's next attempt at its last segment, by order: consumed by it, so
     /// each attempt is confirmed afresh.
     confirmed: BTreeMap<String, Confirmation>,
+    /// The orders whose part stopped before its last segment for want of a confirmation, and the ones whose confirmation
+    /// wasn't the owner accepted, with what it was: read once by the caller ([`Segments::asked_to_confirm`],
+    /// [`Segments::not_confirmed`]).
+    to_confirm: BTreeSet<String>,
+    not_confirmed: BTreeMap<String, Confirmation>,
     /// A carry-on's result the log couldn't take now, by order and segment: its effect's receipt, its outcome, its time
     /// and the answer the segment takes of what came back, written before anything else is tried for the segment, so a
     /// carry-on effect is never followed by a second one without its result (`T-020-60` item (8), from the check of
@@ -1040,8 +1039,9 @@ impl Segments {
     }
 
     /// Holds the last segment of every part to a confirmation of its destination before it is first handed over
-    /// (`REQ-ORD-24`): [`Segments::run_part`] answers [`Ran::ConfirmDestination`] until the caller has given
-    /// [`Segments::confirmed`] for the order, and hands nothing over where the confirmation isn't the same owner.
+    /// (`REQ-ORD-24`): [`Segments::run_part`] stops before it, handing nothing over, and the order is
+    /// [`Segments::asked_to_confirm`] until the caller has given [`Segments::confirmed`] for it; where the confirmation
+    /// isn't the same owner it hands nothing over, and the order is [`Segments::not_confirmed`].
     pub fn confirm_destinations(&mut self) {
         self.confirming = true;
     }
@@ -1051,6 +1051,18 @@ impl Segments {
     pub fn confirmed(&mut self, order: &Id, confirmation: Confirmation) {
         self.confirmed
             .insert(order.as_str().to_owned(), confirmation);
+    }
+
+    /// Whether the last run of `order` stopped before its last segment for want of a confirmation of its destination,
+    /// read once.
+    pub fn asked_to_confirm(&mut self, order: &Id) -> bool {
+        self.to_confirm.remove(order.as_str())
+    }
+
+    /// What the destination was confirmed as, if the last run of `order` stopped before its last segment because it
+    /// wasn't the owner accepted, read once.
+    pub fn not_confirmed(&mut self, order: &Id) -> Option<Confirmation> {
+        self.not_confirmed.remove(order.as_str())
     }
 
     /// Declares that the order's input `input` rests on `judgement`, a reserve's or a verifier's, the stated entry of
@@ -2667,8 +2679,15 @@ impl Segments {
                     if self.confirming && place == ending && !self.flights.contains_key(&key) {
                         match self.confirmed.remove(live.order.as_str()) {
                             Some(Confirmation::Same) => {}
-                            Some(other) => return Ok(Ran::NotConfirmed(other)),
-                            None => return Ok(Ran::ConfirmDestination),
+                            Some(other) => {
+                                self.not_confirmed
+                                    .insert(live.order.as_str().to_owned(), other);
+                                return Ok(Ran::Segments(Vec::new()));
+                            }
+                            None => {
+                                self.to_confirm.insert(live.order.as_str().to_owned());
+                                return Ok(Ran::Segments(Vec::new()));
+                            }
                         }
                     }
                     self.hand_over(parts, live, place, &amount)?

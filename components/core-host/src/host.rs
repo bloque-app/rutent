@@ -603,7 +603,11 @@ impl CoreHost {
             intake: Intake::new(),
             state,
             arrivals: Arrivals::new(),
-            segments: Segments::new(),
+            segments: {
+                let mut segments = Segments::new();
+                segments.confirm_destinations();
+                segments
+            },
             stuck: Stuck::new(),
             mover: Mover::new(),
             holdings: Rc::new(RefCell::new(holdings)),
@@ -993,6 +997,7 @@ impl CoreHost {
         self.intake = reopened.intake;
         self.arrivals = reopened.arrivals;
         self.segments = reopened.segments;
+        self.segments.confirm_destinations();
         self.exposures = reopened.exposures;
         self.hand_on = reopened.hand_on;
         self.stuck = reopened.stuck;

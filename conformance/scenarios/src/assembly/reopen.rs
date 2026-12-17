@@ -349,6 +349,7 @@ impl Core {
         self.intake = reopened.intake;
         self.arrivals = reopened.arrivals;
         self.segments = reopened.segments;
+        self.segments.confirm_destinations();
         self.exposures = reopened.exposures;
         self.hand_on = reopened.hand_on;
         self.stuck = reopened.stuck;
