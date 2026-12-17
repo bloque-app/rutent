@@ -382,7 +382,7 @@ pub const REFUSED_UNMOVED_WAIT_SECONDS: i128 = 15 * 60;
 /// 1. the route guard's own refusal of the order is logged (an `order_refusal` of the class `no_route_right_now`: a
 ///    refusal of another class, at intake, at an automatic deposit's filing, at a hand-on or at a destination whose
 ///    owner changed, starts no wait);
-/// 2. the wait is over: the first such refusal is older, by the log's time, than the validity of the quote shown,
+/// 2. the wait is over: the first such refusal after the order's latest acceptance (or route chosen) is older, by the log's time, than the validity of the quote shown,
 ///    where the log records one (a shown quote's `awaiting.valid_until` less the time it was shown), else
 ///    [`REFUSED_UNMOVED_WAIT_SECONDS`];
 /// 3. the log holds no entry that places value with the order, answered or not (`places_value`, below). A withdrawal logged
@@ -404,6 +404,22 @@ pub fn refused_and_unmoved_past_its_wait(
             return false;
         }
         match &v.what {
+            // The order's acceptance, or the route chosen for it, starts it over: a refusal from before (at intake, before the
+            // customer accepted) is history, and the wait counts from the first guard refusal after the latest of them.
+            What::Acceptance {
+                order: accepted, ..
+            } if ours(accepted.as_str()) => {
+                first_refused = None;
+            }
+            What::Input { input }
+                if ours(input.subject.order.as_str())
+                    && matches!(
+                        input.observed,
+                        crate::state_machine::Observed::RouteChosen { .. }
+                    ) =>
+            {
+                first_refused = None;
+            }
             What::OrderRefusal {
                 order: Some(refused),
                 class: OrderRefusalClass::NoRouteRightNow,
@@ -846,5 +862,51 @@ mod refused_unmoved {
             refusal("ord-1", 2),
         ]);
         assert!(past(&elsewhere, 600));
+    }
+
+    /// A refusal from before the order was accepted starts no wait: the wait counts from the first refusal after the latest
+    /// acceptance of the order, or the latest route chosen for it, and an acceptance after a refusal clears it. Refused (at
+    /// intake, before the customer accepted) at 0, accepted, refused again at 20: not ended at 34, ended at 35, fifteen
+    /// minutes after the refusal that follows its acceptance, not at once.
+    // verifies: REQ-ORD-12
+    #[test]
+    fn the_wait_starts_at_the_first_refusal_after_the_latest_acceptance() {
+        let accepted = fixture(
+            include_str!(
+                "../../core-internal/fixtures/valid/verified-entry-of-an-acceptance-given-on-a-deposit.json"
+            ),
+            &[("ord-23", "ord-1")],
+        );
+        let held = log(vec![
+            refusal("ord-1", 0),
+            accepted.clone(),
+            refusal("ord-1", 20),
+        ]);
+        assert!(!past(&held, 34));
+        assert!(past(&held, 35));
+        // An acceptance after the only refusal clears it: no wait is begun until the guard refuses it again.
+        let cleared = log(vec![refusal("ord-1", 0), accepted.clone()]);
+        assert!(!past(&cleared, 600));
+        // Another order's acceptance clears nothing of this one's.
+        let elsewhere = fixture(
+            include_str!(
+                "../../core-internal/fixtures/valid/verified-entry-of-an-acceptance-given-on-a-deposit.json"
+            ),
+            &[("ord-23", "ord-2")],
+        );
+        assert!(past(&log(vec![refusal("ord-1", 0), elsewhere]), 15));
+    }
+
+    /// The route chosen for the order starts it over like its acceptance does.
+    // verifies: REQ-ORD-12
+    #[test]
+    fn a_route_chosen_after_a_refusal_clears_it() {
+        let chosen = fixture(
+            include_str!(
+                "../../core-internal/fixtures/valid/verified-entry-of-a-recorded-input-route-chosen-three-parts.json"
+            ),
+            &[],
+        );
+        assert!(!past(&log(vec![refusal("ord-1", 0), chosen]), 600));
     }
 }
