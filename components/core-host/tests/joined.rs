@@ -217,6 +217,34 @@ fn private_rail_order_is_quoted_and_accepted_through_intake_on_the_core_host() {
     assert_eq!(told.1["status"]["status"], "accepted", "{}", told.1);
 }
 
+/// The router never quotes a route the guard can't close (`REQ-ORD-33`): the simulated reserve's private rail, whose closing
+/// deposit leaves its own ledger (a node the operator holds no public account for), is no route, so the order is told
+/// there is none right now at its quote, and never accepted to be refused tick after tick. The router and the guard ask one
+/// rule (`closing::closes`).
+// verifies: REQ-ORD-33, REQ-ORD-18
+#[test]
+fn an_order_on_a_route_the_guard_cannot_close_is_not_quoted() {
+    let (deployment, mut host) = started("joined-unclosable");
+    rig::joined_and_admitted(&deployment, &mut host);
+    let quoted = rig::quote_order(
+        &deployment,
+        &mut host,
+        "client-order-3",
+        "session-3",
+        AMOUNT,
+    );
+    assert!(
+        quoted.digest().is_none(),
+        "an unclosable route is no route, never a quote: {}",
+        quoted.quoted.1
+    );
+    assert_eq!(
+        quoted.quoted.1["status"]["class"], "no_route_right_now",
+        "{}",
+        quoted.quoted.1
+    );
+}
+
 /// The exchange joins beside the reserve, its release admitted and accepted as the reserve's is. Its conversion needs
 /// neither a session nor an input, so the core host's own refresh asks it, under a transaction of its own and about no
 /// order; the module's signed answer is appended about that transaction alone, admitted by the core host's real log
