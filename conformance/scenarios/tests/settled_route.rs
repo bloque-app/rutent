@@ -66,7 +66,10 @@ fn an_order_through_a_public_node_the_real_wallet_holds_is_delivered_on_the_publ
     assert_eq!(state(&mut core, &order), OrderState::Complete);
     let evidenced = evidence_of(&core, &order);
     assert!(
-        evidenced.iter().any(|e| e.network.as_deref() == Some(NODE)),
+        evidenced.iter().any(|e| e
+            .movement
+            .as_ref()
+            .is_some_and(|m| m.network.as_str() == NODE)),
         "a segment settled on the public record at the node: {evidenced:?}"
     );
 }
@@ -96,9 +99,10 @@ fn an_order_from_a_private_bank_through_its_public_ledger_is_delivered_on_the_le
     assert_eq!(state(&mut core, &order), OrderState::Complete);
     let evidenced = evidence_of(&core, &order);
     assert!(
-        evidenced
-            .iter()
-            .all(|e| e.network.as_deref() == Some(PRIVATE_BANK_NODE)),
+        evidenced.iter().all(|e| e
+            .movement
+            .as_ref()
+            .is_some_and(|m| m.network.as_str() == PRIVATE_BANK_NODE)),
         "every segment settled on the ledger's network: {evidenced:?}"
     );
 }
