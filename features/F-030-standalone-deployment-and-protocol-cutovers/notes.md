@@ -1551,6 +1551,7 @@ and its key store token's policy; Kreivo's reader, and with it the memory check 
 Checked locally against the pinned key store image (`hashicorp/vault` 2.0.3 by digest): the readers' path answers the
 reader host's token 404 for a key no reader holds and 200 for one written there, every other path 403 (a core key
 that exists among them), every write 403, and the token reads again after the key store's restart.
+CI pulls that image from `public.ecr.aws/hashicorp/vault` instead of Docker Hub (its anonymous pull limit failed runs): the registry changed and the digest did not.
 
 ### Tests (part 1)
 

@@ -67,8 +67,10 @@ env:
   NODE_TOOLCHAIN: nightly-2025-07-14
   GUEST_TOOLCHAIN: nightly-2026-03-20
   PROGRAM: components/stm/vos-program
-  # The development key-store container ci.yml's live resolver step runs, pinned by the same digest.
-  KEY_STORE_IMAGE: hashicorp/vault:2.0.3@sha256:a296a888b118615dc01d5f1a6846e6d4a7277946caaed5b447008fff5fe06b54
+  # The development key-store container ci.yml's live resolver step runs, pinned by the same digest. It is pulled from
+  # HashiCorp's registry on Amazon ECR Public, which has no anonymous pull limit (Docker Hub's answers 429); the digest
+  # is the one of Docker Hub's hashicorp/vault:2.0.3.
+  KEY_STORE_IMAGE: public.ecr.aws/hashicorp/vault@sha256:a296a888b118615dc01d5f1a6846e6d4a7277946caaed5b447008fff5fe06b54
 
 jobs:
   standalone:
@@ -316,6 +318,12 @@ jobs:
       - name: The deployments, made and up
         run: |
           set -o pipefail
+          # Pulled here, with a bounded retry, so the `docker run` of each key store finds the image already local.
+          for attempt in 1 2 3; do
+            docker pull "$KEY_STORE_IMAGE" && break
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep $((attempt * 10))
+          done
           echo $$ | sudo tee "$CGROUP_ROOT/ci/cgroup.procs" > /dev/null
           standalone=deployment/target/release/rutent-standalone
           make() {
