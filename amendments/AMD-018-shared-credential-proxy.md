@@ -17,7 +17,7 @@
 `THR-79`, ending: "Mitigated (bounds): `REQ-MDL-9`, `REQ-MDL-7`"
 
 The accepted-limits table has no row for the shared proxy. Its introduction reads: "Each was ruled on its own item, and
-the lead confirmed them together under R119. The last row was accepted by the owner on the decision form on
+the lead confirmed them together under R119. The last row was accepted by the owner on
 2026-11-18."
 
 ## After (proposed)
@@ -34,7 +34,7 @@ A new row in "Accepted under earlier rulings":
 > | Limit of `THR-79` | `credential-proxy-scope` | In v0 one credential proxy, shared by every provider's outside part, unseals every provider's secrets. It answers each lookup only for the calling process's own provider, so a compromised module still can't read another provider's secrets; a compromise of the proxy itself reaches all of them, against `REQ-MDL-6`'s "only by its own outside part". Bounded to providers the operator runs itself: per-provider proxies replace it, and `REQ-MDL-6` and `REQ-MDL-9` bind in full, before any other provider is admitted (`DEC-10`) |
 
 Introduction: "Each was ruled on its own item, and the lead confirmed them together under R119. The row for `THR-47`
-was accepted by the owner on the decision form on 2026-11-18, and the row for `THR-79` on 2026-11-06."
+was accepted by the owner on 2026-11-18, and the row for `THR-79` on 2026-11-06."
 
 ## Why
 

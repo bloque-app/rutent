@@ -6,7 +6,7 @@
 | date | 2026-12-14, recording an edit of 2026-11-23 |
 | changes | `REQ-ORD-28`, `REQ-CPL-12`, `THR-91`, the stated limit of `THR-91` |
 | status | applied (recorded after the fact). Refined the same day by `AMD-007`. |
-| source | Decision-form item `false-judgement-stuck-bearer`, answered by the owner on 2026-11-18; applied in commit `19ded70b` (SPEC.md 0.4.2) |
+| source | Ruling `false-judgement-stuck-bearer`, given by the owner on 2026-11-18; applied in commit `19ded70b` (SPEC.md 0.4.2) |
 
 ## Before
 

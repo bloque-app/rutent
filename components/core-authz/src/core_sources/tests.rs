@@ -102,6 +102,10 @@ fn cores() -> Vec<Source> {
             },
             decided_at: Timestamp::new("2026-01-01T00:00:00Z").expect("a time"),
         },
+        Source::RefusedUnmoved {
+            order: id("ord-1"),
+            decided_at: Timestamp::new("2026-01-01T00:00:00Z").expect("a time"),
+        },
         Source::Declarations(id("bank-co")),
         Source::Kept(digest('c')),
         Source::KeptAbout(digest('d')),
@@ -366,4 +370,118 @@ fn order_parties_read_the_one_precedence() {
             "{from:?}"
         );
     }
+}
+
+/// What the log holds of an order Core may end for want of a route is read from the log alone (`REQ-ORD-12`, `REQ-ORD-4`,
+/// `REQ-ORD-1`): the answer is yes only where an `order_refusal` of the order is logged, its first older than the wait
+/// at the time the end is decided, and no `move_value` effect of the order was ever logged, answered or not. Each
+/// condition missing in turn is a no, and a log that can't be read is not known.
+// verifies: REQ-ORD-12, REQ-ORD-1
+#[test]
+fn an_order_refused_and_unmoved_past_its_wait_is_read_from_the_log_alone() {
+    use rutent_contracts::core_internal::{
+        Actor, OrderRefusalClass, Outcome, TimeSource, VerifiedEntry, VerifiedKind, When,
+    };
+    let at =
+        |minutes: u32| Timestamp::new(format!("2026-01-01T00:{minutes:02}:00Z")).expect("a time");
+    let core: Actor = serde_json::from_value(serde_json::json!({
+        "acts": "core-1", "party": "operator", "kind": "component", "role": "core"
+    }))
+    .expect("an actor");
+    let receipt = |index: u64| -> Receipt {
+        serde_json::from_value(serde_json::json!({
+            "log": "log-1", "index": index,
+            "entry": {"algorithm": "sha-256", "value": "0".repeat(64)},
+        }))
+        .expect("a receipt")
+    };
+    let entry = |what: What, minutes: u32| {
+        Entry::Verified(VerifiedEntry {
+            kind: VerifiedKind::Verified,
+            who: core.clone(),
+            what,
+            when: When {
+                at: at(minutes),
+                source: TimeSource::CoreClock,
+            },
+            outcome: Outcome::Observed {},
+        })
+    };
+    let refused = |order: &str, minutes: u32| {
+        entry(
+            What::OrderRefusal {
+                request: id("req-1"),
+                order: Some(id(order)),
+                class: OrderRefusalClass::NoRouteRightNow,
+            },
+            minutes,
+        )
+    };
+    let moved = |order: &str| {
+        let text = include_str!(
+            "../../../../contracts/core-internal/fixtures/valid/effect-moving-value-on-a-permit.json"
+        )
+        .replace("ord-17", order);
+        let effect: rutent_contracts::core_internal::Effect =
+            serde_json::from_str(&text).expect("an effect");
+        entry(
+            What::Effect {
+                action: effect.action,
+                decision: effect.decision,
+            },
+            0,
+        )
+    };
+    let answer = |held: Vec<Entry>, decided: u32| {
+        let entries = held
+            .into_iter()
+            .enumerate()
+            .map(|(i, e)| (receipt(i as u64), e))
+            .collect();
+        CoreSources::new(Log(Some(entries)), Store(true), YesToAll::default()).supply(&need(
+            Source::RefusedUnmoved {
+                order: id("ord-1"),
+                decided_at: at(decided),
+            },
+        ))
+    };
+    let yes = Reply::Given(Said::Yes);
+    let no = Reply::Given(Said::No);
+    // Everything shown: refused, unmoved, fifteen minutes on.
+    assert_eq!(answer(vec![refused("ord-1", 0)], 15), yes);
+    // No refusal of the order, or of another's alone.
+    assert_eq!(answer(vec![], 59), no);
+    assert_eq!(answer(vec![refused("ord-2", 0)], 59), no);
+    // Inside the wait.
+    assert_eq!(answer(vec![refused("ord-1", 0)], 14), no);
+    // A later refusal restarts nothing.
+    assert_eq!(
+        answer(vec![refused("ord-1", 0), refused("ord-1", 10)], 15),
+        yes
+    );
+    // A move of value logged, answered or not, forbids it, whenever it was logged; another order's doesn't.
+    assert_eq!(answer(vec![moved("ord-1"), refused("ord-1", 0)], 59), no);
+    assert_eq!(answer(vec![refused("ord-1", 0), moved("ord-1")], 59), no);
+    // The withdrawal answered, its result logged after it: a done withdrawal is as moved as an unanswered one.
+    assert_eq!(
+        answer(
+            vec![
+                moved("ord-1"),
+                entry(What::Result { effect: receipt(0) }, 0),
+                refused("ord-1", 0)
+            ],
+            59
+        ),
+        no
+    );
+    assert_eq!(answer(vec![moved("ord-2"), refused("ord-1", 0)], 59), yes);
+    // A log that can't be read is not known.
+    let mut blind = CoreSources::new(Log(None), Store(true), YesToAll::default());
+    assert_eq!(
+        blind.supply(&need(Source::RefusedUnmoved {
+            order: id("ord-1"),
+            decided_at: at(59),
+        })),
+        Reply::Unreachable
+    );
 }

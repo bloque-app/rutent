@@ -6,8 +6,8 @@ status: revised by T-007-04, 2026-11-07, from the re-score; adopted by the owner
 # EXP-1 outcome
 
 The one-page outcome of `EXP-1` (Narthex `REQ-EXP-4`). Every number names the run that produced it (Narthex
-`REQ-CHN-17`), from the [scoring sheet](scoring.md) and the [run notes](runs/). Adopting it is one item on the
-owner's form, `exp1-adopt-runtime`, with this page as its ref (Narthex `REQ-EXP-7`).
+`REQ-CHN-17`), from the [scoring sheet](scoring.md) and the [run notes](runs/). Adopting it is one ruling,
+`exp1-adopt-runtime`, with this page as its ref (Narthex `REQ-EXP-7`).
 
 This revision replaces the first outcome (VOS dropped, the store adapted), which scored VOS at `1aadf44` as a remote
 key-value store: the state machine outside VOS, one node, the interpreter on macOS. The re-score ran VOS the way it
@@ -142,7 +142,7 @@ The owner approved recording VOS's AGPL crates as permitted for this experiment,
 VOS as v0's runtime on 2026-11-08 (`exp1-adopt-runtime`). Recording the licence for the adoption is a precondition
 of ADR-0002's amendment, not part of that answer: until the owner records it, `licences/RECORD` keeps
 `vos not-adopted ... pending`. This page draws no legal conclusion. `drafts/licence-item.json` stays the item to
-publish if the owner wants the licence ruled on the form.
+publish if the owner wants the licence ruled open for the owner's ruling.
 
 ## The drafts
 

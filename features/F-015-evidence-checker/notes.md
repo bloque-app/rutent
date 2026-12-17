@@ -121,7 +121,7 @@ Readings taken where `SPEC.md` or `PLAN.md` is silent or ambiguous, recorded per
 
 ## T-015-04: the reader host
 
-`DEC-28`, ADR-0007 as amended (the owner's finding 7 of 2026-11-25 and his form answers `reader-registration-path` and
+`DEC-28`, ADR-0007 as amended (the owner's finding 7 of 2026-11-25 and his rulings `reader-registration-path` and
 `reader-answer-trust` of 2026-11-26). Written first as `T-013-12` (issue #324); built from `T-020-59`'s commit
 (`m3` at `a45e302b`). A new crate, `rutent-reader-host`, in `components/reader-host/`, MIT as the workspace and `@core`
 in `licences/RECORD`. It edits `components/reader-host/` (new), the root `Cargo.toml`'s members, `Cargo.lock` (the

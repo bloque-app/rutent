@@ -6,7 +6,7 @@
 | date | 2026-12-14, recording an edit of 2026-11-23 |
 | changes | `REQ-AUD-6` |
 | status | applied (recorded after the fact) |
-| source | Decision-form item `holding-balance-evidence`, answered by the owner on 2026-11-18; applied in commit `19ded70b` (SPEC.md 0.4.2) |
+| source | Ruling `holding-balance-evidence`, given by the owner on 2026-11-18; applied in commit `19ded70b` (SPEC.md 0.4.2) |
 
 ## Before
 

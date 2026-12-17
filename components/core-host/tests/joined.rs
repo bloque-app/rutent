@@ -288,6 +288,67 @@ fn a_deposit_into_a_private_rail_from_a_node_that_is_not_public_is_neither_quote
     );
 }
 
+/// The private rail's order, accepted, is not refused by the route guard, on any tick, before a restart or after it: its
+/// closing deposit leaves the operator's public wallet node into the private rail, which can close (`REQ-ORD-33`). This is the
+/// known defect ROUTER-QUOTES-UNCLOSABLE fixed: the same order, on a private ledger the deposit leaves, was quoted and then
+/// refused tick after tick as `no_public_record` at place 1 (and told it can't proceed), and is now never quoted
+/// ([`a_deposit_into_a_private_rail_from_a_node_that_is_not_public_is_neither_quoted_nor_passed`]).
+// verifies: REQ-ORD-33, REQ-ORD-18
+#[test]
+fn private_rail_order_on_a_closable_route_is_not_refused_by_the_guard_before_or_after_a_restart() {
+    let (deployment, mut host) = started("joined-order-refused");
+    rig::joined_and_admitted(&deployment, &mut host);
+    let quoted = rig::quote_order(
+        &deployment,
+        &mut host,
+        "client-order-2",
+        "session-2",
+        AMOUNT,
+    );
+    assert!(quoted.digest().is_some(), "quoted: {}", quoted.quoted.1);
+    let accepted = rig::accept_order(&deployment, &mut host, &quoted);
+    assert_eq!(accepted.1["status"]["status"], "accepted", "{}", accepted.1);
+    let reasons = |host: &mut CoreHost| -> Vec<String> {
+        (0..2)
+            .flat_map(|_| {
+                rutent_core_host::timer::refusals(&host.tick())
+                    .iter()
+                    .map(|r| format!("{} {:?}", r.reason, r.place))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    assert!(
+        reasons(&mut host).is_empty(),
+        "no refusal on any tick before a restart"
+    );
+    let mut host = restarted(&deployment, host);
+    assert!(reasons(&mut host).is_empty(), "and none after it");
+    let told = {
+        let settings = deployment.settings();
+        let (root, customer) = (
+            deployment.root(),
+            deployment.caller(rig::CUSTOMER, support::Under::Accepted),
+        );
+        support::serve_calls(&mut host, &settings, move |at| {
+            support::https(
+                at,
+                &root,
+                &customer,
+                "told",
+                &json!({ "key": "client-order-2" }),
+            )
+        })
+        .expect("answered")
+    };
+    assert_eq!(
+        told.1["status"]["status"].as_str(),
+        Some("accepted"),
+        "told accepted, as it is: {}",
+        told.1
+    );
+}
+
 /// The exchange joins beside the reserve, its release admitted and accepted as the reserve's is. Its conversion needs
 /// neither a session nor an input, so the core host's own refresh asks it, under a transaction of its own and about no
 /// order; the module's signed answer is appended about that transaction alone, admitted by the core host's real log
