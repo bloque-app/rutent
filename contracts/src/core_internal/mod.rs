@@ -95,7 +95,10 @@ pub use relations::{
     STATED_RELATIONS, StatedCiting, Through, VerifiedCiting, admit_entry, admit_indexed, covers,
     order_of,
 };
-pub use standing::{holder_of_the_order, resting_node, state_machine_takes};
+pub use standing::{
+    REFUSED_UNMOVED_WAIT_SECONDS, holder_of_the_order, refused_and_unmoved_past_its_wait,
+    resting_node, state_machine_takes,
+};
 pub use types::*;
 
 /// The contract's version: the first `## ` heading of `contracts/core-internal/CHANGELOG.md`.
