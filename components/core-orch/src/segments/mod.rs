@@ -518,6 +518,8 @@ pub struct GradingOutcome {
     pub network: Option<String>,
     /// The route asset the reason names, where it names one (`no_spelling`).
     pub asset: Option<String>,
+    /// Why a reader couldn't be read, as [`crate::closing::Unreadable::token`] names it, for `reader_unreadable` alone.
+    pub why: Option<&'static str>,
 }
 
 impl GradingOutcome {
@@ -527,6 +529,7 @@ impl GradingOutcome {
             reason,
             network: None,
             asset: None,
+            why: None,
         }
     }
 
@@ -547,13 +550,22 @@ impl GradingOutcome {
             Short::MovementShared => "movement_shared",
             Short::Unreadable => "result_unreadable",
             Short::Refused(_) => "evidence_refused",
-            Short::ReaderUnreadable { .. } => "reader_unreadable",
+            Short::ReaderUnreadable { network, why } => {
+                return GradingOutcome {
+                    outcome: "waits",
+                    reason: "reader_unreadable",
+                    network: Some(network.clone()),
+                    asset: None,
+                    why: Some(why.token()),
+                };
+            }
             Short::NoSpelling { network, asset } => {
                 return GradingOutcome {
                     outcome: "waits",
                     reason: "no_spelling",
                     network: Some(network.clone()),
                     asset: Some(asset.clone()),
+                    why: None,
                 };
             }
         };
@@ -574,6 +586,7 @@ impl GradingOutcome {
                     reason: "no_spelling",
                     network: Some(network.clone()),
                     asset: Some(asset.clone()),
+                    why: None,
                 };
             }
             N::ReaderUnreadable => ("waits", "reader_unreadable"),
