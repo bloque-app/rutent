@@ -5,8 +5,10 @@
   `refused_and_unmoved_past_its_wait(order, at, history)` and its constant `REFUSED_UNMOVED_WAIT_SECONDS` (900), a Rust
   function beside `resting_node`, with no change to any entry, schema, fixture or relation. It says whether the log
   holds the route guard's own refusal of the order (an `order_refusal` of the class `no_route_right_now`, no other)
-  whose first is older than the shown quote's validity (an `awaiting.valid_until` less the time it was shown), else
-  fifteen minutes, and no entry that places value with the order (`places_value`: a `move_value` effect, an arrival, a
+  whose first after the order's latest acceptance is older than the shown quote's validity (an `awaiting.valid_until`
+  less the time it was shown), else fifteen minutes: the wait counts from the first `no_route_right_now` refusal after
+  the order's latest `acceptance`, or `route_chosen` input, of it, and either one clears an earlier refusal (one at
+  intake, before the customer accepted, starts no wait). It also asks that the log hold no entry that places value with the order (`places_value`: a `move_value` effect, an arrival, a
   reserve start, a holding withdrawal, a handing on, a settled segment and the rest, in one exhaustive list). Core asks
   it before it asks policy to end such an order, and core-authz's answer to the end by Core's own actor, a component, is
   the same reading.
