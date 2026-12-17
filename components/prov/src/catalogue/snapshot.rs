@@ -233,6 +233,17 @@ impl Catalogue {
                 }
             }
             if let Endpoint::Inner(node) = end {
+                // A public inner node is read at the network of its own name (the evidence of a segment at it is its
+                // public record), so it is held to the reader lists the way an outer end is (`REQ-CAT-22`, one rule):
+                // a route over a public node no started reader serves would only wait on a reader that isn't there.
+                if self.nodes.is_public(node) {
+                    if self.nodes.is_withheld_network(node) {
+                        return Err(LeftOutReason::NetworkNotStarted(node.clone()));
+                    }
+                    if !self.nodes.is_started_network(node) {
+                        return Err(LeftOutReason::NetworkNotListed(node.clone()));
+                    }
+                }
                 // A private node is its declaring publisher's: another publisher's provider can't use it.
                 let listed = self.nodes.is_public(node)
                     || self.publishers.publisher_of_node(node) == Some(publisher);

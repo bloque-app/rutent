@@ -230,6 +230,10 @@ fn provider_below_the_tuples_evidence_floor_is_left_out_of_the_snapshot() {
 fn tuple_with_no_evidence_floor_is_left_out_of_the_snapshot() {
     let mut catalogue = Catalogue::new();
     catalogue.add_public_node("polygon").unwrap();
+    // A public inner node is read at the network of its own name: listed and started (`REQ-CAT-22`).
+    catalogue
+        .list_public_network("polygon", true, true)
+        .unwrap();
     catalogue.publish_operator_module("wallet").unwrap();
     catalogue
         .register_public_holding("polygon", "wallet", "polygon-holding")
@@ -342,6 +346,10 @@ fn acme_catalogue_ads() -> rutent_contracts::provider_role::Advertisement {
 fn node_without_a_holding_account_cannot_be_on_a_route() {
     let mut catalogue = Catalogue::new();
     catalogue.add_public_node("polygon").unwrap();
+    // A public inner node is read at the network of its own name: listed and started (`REQ-CAT-22`).
+    catalogue
+        .list_public_network("polygon", true, true)
+        .unwrap();
     let ad = ramp_advertisement();
     let keys = tuples_of(&ad);
     catalogue
