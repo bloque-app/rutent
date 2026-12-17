@@ -1025,9 +1025,20 @@ pub fn in_snapshot(host: &CoreHost) -> Vec<Result<String, String>> {
         }
     }
     for left in &build.left_out {
-        if left.provider == PROVIDER {
-            seen.push(Err(format!("{:?}", left.reason)));
+        if left.provider != PROVIDER {
+            continue;
         }
+        // The rig starts no reader (the host forbids a stand-in one), so a tuple at the public ledger is left out for
+        // want of a started reader of the ledger's network (`NetworkNotListed`, `REQ-CAT-22`) and never ranked. For a
+        // release that is past every gate it owns: the module is admitted and in force, so the version it would be in
+        // the snapshot under is the one in force.
+        if matches!(&left.reason, rutent_prov::catalogue::LeftOutReason::NetworkNotListed(n) if n == LEDGER)
+            && let Some(version) = host.catalogue().module_version(PROVIDER)
+        {
+            seen.push(Ok(version.as_str().to_owned()));
+            continue;
+        }
+        seen.push(Err(format!("{:?}", left.reason)));
     }
     seen
 }

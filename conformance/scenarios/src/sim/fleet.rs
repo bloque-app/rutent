@@ -164,6 +164,19 @@ pub(crate) fn networks_of(spec: &Spec) -> Vec<String> {
     spec.networks()
 }
 
+/// The simulated public networks a provider's tuples need a started reader for: the networks its movements land on
+/// ([`networks_of`]) and each public node its tuples are at, which is read at the network of its own name (`REQ-CAT-22`,
+/// one rule for an inner and an outer end).
+pub(crate) fn listed_of(spec: &Spec) -> Vec<String> {
+    let mut networks = networks_of(spec);
+    for node in spec.public_nodes() {
+        if !networks.contains(&node) {
+            networks.push(node);
+        }
+    }
+    networks
+}
+
 /// The clock every scenario platform's operations run on (`T-013-08`): it stands still, so that whether a quote's or
 /// an operation's call is answered never depends on how long a loaded machine took to start the simulated
 /// providers. Only a scenario that scripts a silent or late provider, which is about a deadline passing, has its
@@ -479,7 +492,7 @@ impl Fleet {
         let networks: BTreeSet<String> = self
             .installed
             .values()
-            .flat_map(|one| networks_of(&one.spec))
+            .flat_map(|one| listed_of(&one.spec))
             .collect();
         networks
             .iter()
@@ -617,7 +630,7 @@ impl Fleet {
             );
         }
         let networks = networks_of(&spec);
-        for network in &networks {
+        for network in &listed_of(&spec) {
             if self.platform.world.network(network).is_none() {
                 let rules = if network == "polygon" || network == "bsc" {
                     NetworkRules {

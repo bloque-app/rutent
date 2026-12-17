@@ -286,6 +286,12 @@ pub fn list_networks_of(catalogue: &mut Catalogue, key: &rutent_prov::catalogue:
         if let rutent_prov::catalogue::Endpoint::Outer(network) = end {
             catalogue.list_public_network(network, true, true).unwrap();
         }
+        // A public inner node is read at the network of its own name (`REQ-CAT-22`).
+        if let rutent_prov::catalogue::Endpoint::Inner(node) = end
+            && catalogue.nodes().is_public(node)
+        {
+            catalogue.list_public_network(node, true, true).unwrap();
+        }
     }
 }
 

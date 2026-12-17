@@ -596,6 +596,12 @@ pub fn list(catalogue: &mut Catalogue, installed: &Installed) {
             if let rutent_prov::catalogue::Endpoint::Outer(network) = end {
                 let _ = catalogue.list_public_network(network, true, true);
             }
+            // A public inner node is read at the network of its own name (`REQ-CAT-22`).
+            if let rutent_prov::catalogue::Endpoint::Inner(node) = end
+                && catalogue.nodes().is_public(node)
+            {
+                let _ = catalogue.list_public_network(node, true, true);
+            }
         }
     }
 }

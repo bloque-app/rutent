@@ -113,7 +113,7 @@ fn accept_linked_naming_an_amount_or_a_caller_or_no_floor_is_refused_before_core
     assert_eq!(host.log().entries().len(), before, "nothing recorded");
 }
 
-/// Core's refusals of an order the core host accepted, over the transport, each caller its certificate's: another
+/// Core's refusals of an order the core host opened, over the transport, each caller its certificate's: another
 /// customer naming the order, in a session of its own, isn't its requester; the requester in a session never opened
 /// isn't in an open one; and the requester in its open session finds no part of the order stuck at the holder it
 /// names, since the order never ran. Nothing is recorded for any of them.
@@ -138,8 +138,11 @@ fn accept_linked_of_an_accepted_order_is_refused_for_another_customer_a_closed_s
         "session-1",
         "1000000",
     );
-    let accepted = rig::accept_order(&deployment, &mut host, &quoted);
-    assert_eq!(accepted.1["status"]["status"], "accepted", "{}", accepted.1);
+    // The rig starts no reader, so the order is opened and never quoted or accepted here (the ledger's network has no
+    // reader, `REQ-CAT-22`); the refusals below are Core's of an order the caller holds no acceptance of or whose part
+    // isn't stuck. The accepted order's own refusals are the assembled Core's
+    // (`conformance/scenarios/tests/assembly_real_wallet.rs`).
+    assert_eq!(quoted.opened.0, 200, "{:?}", quoted.opened);
     let order = quoted.order().to_owned();
 
     let settings = deployment.settings();

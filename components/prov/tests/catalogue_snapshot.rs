@@ -886,6 +886,10 @@ fn of_two_reserves_to_one_rail_family_only_the_one_whose_deposit_can_close_is_a_
     catalogue
         .register_public_holding("ledger-b", "wallet-module", "ledger-b-holding")
         .unwrap();
+    // A public inner node is read at the network of its own name: listed and started (`REQ-CAT-22`).
+    catalogue
+        .list_public_network("ledger-b", true, true)
+        .unwrap();
     for ad in [&unclosable, &closable] {
         let keys = tuples_of(ad);
         catalogue

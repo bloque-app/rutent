@@ -475,6 +475,11 @@ impl Catalogue {
         self.modules.insert(provider.to_owned(), version);
     }
 
+    /// The module version in force for `provider`, if one is admitted.
+    pub fn module_version(&self, provider: &str) -> Option<&Version> {
+        self.modules.get(provider)
+    }
+
     /// The reserve declarations.
     pub fn declarations(&self) -> &DeclarationLog {
         &self.declarations

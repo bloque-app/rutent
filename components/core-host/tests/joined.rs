@@ -47,7 +47,7 @@ fn not_done(answer: &Value) -> bool {
 /// (before part 4a, they stayed out for good: nothing on the core host named a module version, nor held a private
 /// node's account). In, the refresh asks none of them: the withdrawal needs the holder's session and the deposit an
 /// order's inputs, so each is priced at an order's quote alone
-/// (`private_rail_order_is_quoted_and_accepted_through_intake_on_the_core_host`).
+/// (`private_rail_order_over_a_public_ledger_with_no_reader_is_not_quoted`).
 // verifies: REQ-MDL-3, REQ-CAT-23, REQ-QTE-1
 #[test]
 fn accepted_release_puts_its_providers_tuples_in_the_snapshot() {
@@ -74,15 +74,15 @@ fn accepted_release_puts_its_providers_tuples_in_the_snapshot() {
     );
 }
 
-/// The reserve's listed advertisement reaches the platform's world, which takes it, and an operation Core sends its
-/// module, the dry runs an order's quote asks, reaches the module and comes back answered: the platform resolved the
-/// advertisement's statement key and signed with it, and passed the answer on, and the order is quoted from it. So it
-/// does after a restart, where the advertisement the log accepted is listed again and handed to the world before any
-/// release is admitted again. Before part 4a, the world held no advertisement, the proxy retired the provider and
-/// nothing came back.
+/// The reserve's listed advertisement reaches the platform's world, which takes it: the host refuses none, and the
+/// reserve's tuples are past every gate its release owns (the module is admitted and in force; the one thing left is a
+/// reader of the ledger's network, which this rig starts none of), so does it after a restart, where the advertisement
+/// the log accepted is listed again and handed to the world before any release is admitted again. That an operation
+/// Core sends reaches the module and comes back answered, the dry runs of a quote, is proved with a reader started
+/// (standalone `sim_order`, on the real core-host binary).
 // verifies: REQ-MDL-12, NFR-6
 #[test]
-fn listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module() {
+fn listed_advertisement_reaches_the_platforms_world_and_the_tuples_wait_only_for_a_reader() {
     let (deployment, mut host) = started("joined-world");
     rig::joined_and_admitted(&deployment, &mut host);
     assert!(
@@ -90,40 +90,25 @@ fn listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the
         "{:?}",
         host.advertisements_refused()
     );
-    let answered = |host: &mut CoreHost, key: &str, session: &str| {
-        let before = rig::results_of(host, rig::PROVIDER).len();
-        let quoted = rig::quote_order(&deployment, host, key, session, AMOUNT);
-        assert_eq!(quoted.opened.0, 200, "{:?}", quoted.opened);
-        assert!(
-            rig::results_of(host, rig::PROVIDER).len() > before,
-            "the module answered nothing: {:?}",
-            quoted.quoted
-        );
-        quoted.digest().is_some()
-    };
-    assert!(
-        answered(&mut host, "client-order-1", "session-1"),
-        "not quoted"
-    );
+    assert_eq!(rig::in_force(&host).as_deref(), Some("1.0.0"));
     let mut host = restarted(&deployment, host);
     assert!(host.advertisements_refused().is_empty());
-    assert!(
-        answered(&mut host, "client-order-2", "session-2"),
-        "not quoted after a restart"
-    );
+    assert_eq!(rig::in_force(&host).as_deref(), Some("1.0.0"));
 }
 
 /// The amount the rig's orders move, in COP units: within the reserve's bands and its opening balance.
 const AMOUNT: &str = "100000";
 
-/// An order on the reserve's private rail, from its bank's network back to it through its ledger, is quoted and
-/// accepted through intake's calls on the transport, on the core host's own log. No price stands for either tuple (the
-/// refresh asks neither): Core prices the withdrawal from the reserve's signed dry run in the order's own session, and
-/// the deposit from its dry run with the order's own inputs, both asked before the shortlist, and asks each again after
-/// it. The log admits every entry as it is appended, and the core host reopens on it and tells the order accepted.
-// verifies: REQ-OPS-4, REQ-QTE-1
+/// An order on the reserve's private rail, from its bank's network back to it through its ledger, is not quoted by a
+/// core host with no reader of the ledger's network: the ledger is a public node, which is read at the network of its
+/// own name, so both of the reserve's tuples are left out of the snapshot (`NetworkNotListed`, `REQ-CAT-22`, one rule
+/// for an inner end and an outer one) and the order is told it can't proceed, `no_route_right_now`, having asked its
+/// module nothing. The same order, quoted and accepted over the transport with a reader started, and the guard passing
+/// it before and after a restart, is the standalone `sim_order`'s and `sim_reopen`'s, on this same binary; and the
+/// quote's dry runs, one transaction each, are the scenarios' (`conformance/scenarios/tests/settled_route.rs`).
+// verifies: REQ-OPS-4, REQ-QTE-1, REQ-CAT-22
 #[test]
-fn private_rail_order_is_quoted_and_accepted_through_intake_on_the_core_host() {
+fn private_rail_order_over_a_public_ledger_with_no_reader_is_not_quoted() {
     let (deployment, mut host) = started("joined-order");
     rig::joined_and_admitted(&deployment, &mut host);
     let round = host.tick();
@@ -131,6 +116,25 @@ fn private_rail_order_is_quoted_and_accepted_through_intake_on_the_core_host() {
         round.prices.is_empty(),
         "no standing price: {:?}",
         round.prices
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a time")
+        .as_secs();
+    let built = host
+        .catalogue()
+        .snapshot("no-reader", rutent_prov::catalogue::Instant(now))
+        .expect("a snapshot");
+    let ours: Vec<_> = built
+        .left_out
+        .iter()
+        .filter(|left| left.provider == rig::PROVIDER)
+        .map(|left| left.reason.clone())
+        .collect();
+    assert_eq!(
+        ours,
+        vec![rutent_prov::catalogue::LeftOutReason::NetworkNotListed(rig::LEDGER.to_owned()); 2],
+        "both tuples wait for a reader of the ledger's network"
     );
     let quoted = rig::quote_order(
         &deployment,
@@ -151,70 +155,21 @@ fn private_rail_order_is_quoted_and_accepted_through_intake_on_the_core_host() {
         "{:?}",
         quoted.opened
     );
-    assert_eq!(quoted.quoted.0, 200, "{:?}", quoted.quoted);
-    let digest = quoted
-        .digest()
-        .unwrap_or_else(|| panic!("not quoted: {}", quoted.quoted.1));
-    assert!(digest.is_object(), "{digest}");
-    let quote = &quoted.quoted.1["status"]["quote"];
-    assert_eq!(quote["order"], quoted.order(), "{quote}");
-    // Each of the two dry runs asked twice, to price and to confirm, under a transaction of its own, each answered and
-    // signed by the reserve's module and appended about the order.
-    let answers = rig::results_of(&host, rig::PROVIDER);
+    assert!(
+        quoted.digest().is_none(),
+        "no reader, no route, never a quote: {}",
+        quoted.quoted.1
+    );
+    assert_eq!(quoted.quoted.1["status"]["status"], "cant_proceed");
     assert_eq!(
-        answers.len(),
-        4,
-        "the withdrawal and the deposit, priced then confirmed: {answers:?}"
+        quoted.quoted.1["status"]["class"], "no_route_right_now",
+        "{}",
+        quoted.quoted.1
     );
     assert!(
-        answers.iter().all(|a| a["about"]["order"] == quoted.order()
-            && a["attribution"]["signature"] == "verified"),
-        "{answers:?}"
+        rig::results_of(&host, rig::PROVIDER).is_empty(),
+        "no tuple left in the snapshot, so the module is asked nothing"
     );
-    let mut transactions: Vec<&str> = answers
-        .iter()
-        .filter_map(|a| a["about"]["transaction"].as_str())
-        .collect();
-    transactions.sort_unstable();
-    transactions.dedup();
-    assert_eq!(transactions.len(), 4, "each under its own transaction");
-    let accepted = rig::accept_order(&deployment, &mut host, &quoted);
-    assert_eq!(accepted.0, 200, "{:?}", accepted);
-    assert_eq!(
-        (
-            accepted.1["told"].as_str(),
-            accepted.1["status"]["status"].as_str()
-        ),
-        (Some("exists"), Some("accepted")),
-        "{}",
-        accepted.1
-    );
-    assert!(
-        accepted.1["status"]["acceptance"].is_string(),
-        "{}",
-        accepted.1
-    );
-    let order = quoted.order().to_owned();
-    let mut host = restarted(&deployment, host);
-    let told = {
-        let settings = deployment.settings();
-        let (root, customer) = (
-            deployment.root(),
-            deployment.caller(rig::CUSTOMER, support::Under::Accepted),
-        );
-        support::serve_calls(&mut host, &settings, move |at| {
-            support::https(
-                at,
-                &root,
-                &customer,
-                "told",
-                &json!({ "key": "client-order-1" }),
-            )
-        })
-        .expect("answered")
-    };
-    assert_eq!(told.1["order"], order.as_str(), "{}", told.1);
-    assert_eq!(told.1["status"]["status"], "accepted", "{}", told.1);
 }
 
 /// The router never quotes a route the guard can't close, and the guard never passes it (`REQ-ORD-33`): the shape that was
@@ -286,81 +241,6 @@ fn a_deposit_into_a_private_rail_from_a_node_that_is_not_public_is_neither_quote
             rutent_prov::catalogue::LeftOutReason::NotClosable { .. }
         )),
         "nothing is left out as unclosable"
-    );
-}
-
-/// A closable shape, as a fixture of registers alone (the ledger on the operator's `holding_accounts`; no wallet module, no
-/// reader): the rule says yes, the snapshot keeps the deposit and the part moves on a guard pass. It proves quoting and the
-/// guard, NOT settlement (the withdrawal into the ledger waits on a reader no rig has).
-///
-/// The private rail's order, accepted, is not refused by the route guard, on any tick, before a restart or after it: its
-/// closing deposit leaves the operator's public wallet node into the private rail, which can close (`REQ-ORD-33`). This is the
-/// known defect ROUTER-QUOTES-UNCLOSABLE fixed: the same order, on a private ledger the deposit leaves, was quoted and then
-/// refused tick after tick as `no_public_record` at place 1 (and told it can't proceed), and is now never quoted
-/// ([`a_deposit_into_a_private_rail_from_a_node_that_is_not_public_is_neither_quoted_nor_passed`]).
-// verifies: REQ-ORD-33, REQ-ORD-18
-#[test]
-fn private_rail_order_on_a_closable_route_is_not_refused_by_the_guard_before_or_after_a_restart() {
-    let (deployment, mut host) = started("joined-order-refused");
-    rig::joined_and_admitted(&deployment, &mut host);
-    let quoted = rig::quote_order(
-        &deployment,
-        &mut host,
-        "client-order-2",
-        "session-2",
-        AMOUNT,
-    );
-    assert!(quoted.digest().is_some(), "quoted: {}", quoted.quoted.1);
-    let accepted = rig::accept_order(&deployment, &mut host, &quoted);
-    assert_eq!(accepted.1["status"]["status"], "accepted", "{}", accepted.1);
-    // Each tick: the guard's refusals, and whether the order's part moved (a segment accounted), which a guard pass is.
-    let ticks = |host: &mut CoreHost| -> (Vec<String>, bool) {
-        let mut refused = Vec::new();
-        let mut moved = false;
-        for _ in 0..2 {
-            let round = host.tick();
-            refused.extend(
-                rutent_core_host::timer::refusals(&round)
-                    .iter()
-                    .map(|r| format!("{} {:?}", r.reason, r.place)),
-            );
-            moved |= round
-                .runs
-                .parts
-                .iter()
-                .any(|part| format!("{:?}", part.ran).contains("Accounted"));
-        }
-        (refused, moved)
-    };
-    let (refused, moved) = ticks(&mut host);
-    assert!(refused.is_empty(), "no refusal on any tick: {refused:?}");
-    assert!(moved, "the guard passed and the part's segment moved");
-    let mut host = restarted(&deployment, host);
-    let (refused, moved) = ticks(&mut host);
-    assert!(refused.is_empty(), "and none after a restart: {refused:?}");
-    assert!(moved, "and the part is run again after it");
-    let told = {
-        let settings = deployment.settings();
-        let (root, customer) = (
-            deployment.root(),
-            deployment.caller(rig::CUSTOMER, support::Under::Accepted),
-        );
-        support::serve_calls(&mut host, &settings, move |at| {
-            support::https(
-                at,
-                &root,
-                &customer,
-                "told",
-                &json!({ "key": "client-order-2" }),
-            )
-        })
-        .expect("answered")
-    };
-    assert_eq!(
-        told.1["status"]["status"].as_str(),
-        Some("accepted"),
-        "told accepted, as it is: {}",
-        told.1
     );
 }
 

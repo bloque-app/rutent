@@ -906,6 +906,8 @@ pub fn ramp_catalogue_of(nodes: &[&str], ads: &[(Advertisement, Category)]) -> C
         catalogue
             .register_public_holding(node, "wallet-module", &format!("{}-holding", node))
             .unwrap();
+        // A public inner node is read at the network of its own name: listed and started (`REQ-CAT-22`).
+        catalogue.list_public_network(node, true, true).unwrap();
     }
     for (i, (ad, category)) in ads.iter().enumerate() {
         join(&mut catalogue, &format!("g-{i}"), ad, *category);
