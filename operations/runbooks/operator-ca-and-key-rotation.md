@@ -1,7 +1,7 @@
 # The operator's CA: issuing and revoking leaves, rotating the intermediate, and a compromised one
 
-Owned by F-033 (`T-033-01`). For the operator, and for the owner who holds the root (`m4-operator-ca`: **an offline root
-the owner holds, and an intermediate whose key is in the operator's Vault, which issues leaf certificates online**).
+Owned by F-033 (`T-033-01`). For the operator, who holds the root (`m4-operator-ca`: **an offline root
+the operator holds, and an intermediate whose key is in the operator's Vault, which issues leaf certificates online**).
 Where Vault paths, accounts and the ceremony's place are, is the operator's private repository's; none is named here.
 
 ## What the repository's code holds the CA to
@@ -47,10 +47,10 @@ withdrawing its intermediate (case 3).
 
 ## 2. Rotating the intermediate, in a ceremony with the root
 
-The root's key is brought out **by the owner alone and never onto a host, a pipeline or Vault.** The ceremony:
+The root's key is brought out **by the operator alone and never onto a host, a pipeline or Vault.** The ceremony:
 
 1. **Make the new intermediate's key in Vault**, never exported, and a certificate request for it.
-2. **The ceremony:** the owner signs the request with the root's key, offline, and hands back the new intermediate's
+2. **The ceremony:** the operator signs the request with the root's key, offline, and hands back the new intermediate's
    certificate (public). What is recorded, in the operator's private repository: the date, who attended by role, the
    new certificate's SHA-256 digest (DER, lower-case hexadecimal), the root's certificate fingerprint (unchanged), and
    that the root's key went back where it was kept. No private key is recorded or sent anywhere.
@@ -97,11 +97,11 @@ runbook's.
 
 **If the operator's own key is stolen**, that is not a case of this runbook's: a key-change entry the stolen key signed
 proves nothing, so the case is **always a fresh deployment identity** (halt, a new identity, re-announce it), even if the
-owner chooses to have a key-change entry at all (`m4-key-rotation`, on the form, reserved).
+owner chooses to have a key-change entry at all (`m4-key-rotation`, open for the owner's ruling, reserved).
 
 ## What never happens
 
-- The root's key is **never** in Vault, in a pipeline, or on a host; it is brought out by the owner alone for a ceremony
+- The root's key is **never** in Vault, in a pipeline, or on a host; it is brought out by the operator alone for a ceremony
   and returned.
 - An intermediate's private key **never** leaves Vault; a leaf's private key is never in a repository or a ticket.
 - The core host's settings, the revocation list and `operator_ca.intermediates` are **never** changed by hand on a host:

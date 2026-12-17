@@ -6,7 +6,7 @@
 | date | 2026-12-14, recording an edit of 2026-11-23 |
 | changes | `THR-130`, `THR-57` (their ending column) |
 | status | applied (recorded after the fact) |
-| source | Decision-form item `recheck-amendments`, answered by the owner on 2026-11-18 (the threat re-check `T-025-04`'s amendments); applied in commit `19ded70b` (SPEC.md 0.4.2) |
+| source | Ruling `recheck-amendments`, given by the owner on 2026-11-18 (the threat re-check `T-025-04`'s amendments); applied in commit `19ded70b` (SPEC.md 0.4.2) |
 
 ## Before
 

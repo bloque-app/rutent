@@ -35,7 +35,7 @@ Readings taken where `SPEC.md` or `PLAN.md` is silent or ambiguous, recorded per
 - **"The record says its ranking is before the operator's fee."** A wire field on the record, `ranking`, with one
   value, `before_operator_fee`, rather than prose alone, so ranking net of the fee would be a new value a reader
   sees. On the record, not the bounds: it says what the router did, not what the operator chose.
-- **Item for the form, `m3-rank-before-fee`.** `REQ-QTE-2` has the operator's formula follow `REQ-QTE-5`,
+- **Item for the owner's ruling, `m3-rank-before-fee`.** `REQ-QTE-2` has the operator's formula follow `REQ-QTE-5`,
   which lets it depend on the tuple. With a formula per tuple, ranking before the fee may not give `REQ-QTE-11`'s
   lowest total cost. The bounds hold one formula, so the case can't arise yet; allowing it is a major. The property
   `one_operator_formula_at_the_destination_ranks_candidates_the_same_before_and_after_its_fee` pins the reading,
@@ -505,7 +505,7 @@ the code, and their rule-offs stand in.
    stranger's deposit meets none. Ambiguity is still resolved as before, first match else first open, not by holding
    nothing.
 6. **The deposit goes to its holder.** Until the holder's own standing instruction exists (the coordinator's default,
-   on the owner's form), a filing's beneficiary and requester are the account's holder, and its destination must
+   for the owner's ruling), a filing's beneficiary and requester are the account's holder, and its destination must
    resolve to an owner that is the beneficiary; another owner, or a refusal, is `destination_refused`, naming no order,
    and not yet resolved waits with nothing recorded.
 7. **A check is opened only once its question is kept.** The question is signed and its bytes kept before
@@ -1339,7 +1339,7 @@ both admitted by the log; and the same through the session ending) and
   `CarryOnward` for Core's actor and promotion for the operator. So every move is decided as the assembly will decide
   it. One consequence: under `T-021-02`'s default the operator reads an order only by a permission policy holds for
   it, and core-internal grants permissions only to regulators and checkers, so the operator's half of `REQ-ORD-5` is
-  refused, recorded, until the owner's form rules otherwise; `Segments::status` takes the reader's permission for
+  refused, recorded, until the owner rules otherwise; `Segments::status` takes the reader's permission for
   when it does. The state-and-age test pins that.
 - **Rule-off for the review's rules, each red:** the surplus rule (the surplus test); the hold at the amount moved
   (the held test); the answer kept and not carried out again, and the result's stated entry built once (the B2 test,
@@ -1366,7 +1366,7 @@ both admitted by the log; and the same through the session ending) and
   stopping a segment (the no-stall test); the conversion bound (its unit test); the operator's limit where tighter
   (`sign`'s unit test).
 - **Open, for the coordinator:** `REQ-ORD-5`'s operator half against `T-021-02`'s default that the operator reads
-  only by a permission, which core-internal grants only to regulators and checkers (the owner's form); Core's
+  only by a permission, which core-internal grants only to regulators and checkers (the owner's rulings); Core's
   `judge` counting a result from a module the operator publishes, which has no advertisement (first needed by
   `T-020-13`'s hand-on).
 
@@ -1715,7 +1715,7 @@ Each test was written first and seen red on `539576f`; each rule was then switch
   advertised time (the router's `declared_times` over the chosen record) until then; keyed by tuple, so a reserve's
   withdrawal history doesn't time its deposit. The p99 is by nearest rank, so below a hundred samples it is the
   slowest; over the window it falls as well as rises. Both figures are the coordinator's defaults, reversible, on
-  the owner's form. Whole seconds, Core's
+  the owner's rulings. Whole seconds, Core's
   clock; strictly longer than twice: at exactly twice it isn't stuck. An advertised time the record can't give
   (`u64::MAX`) times nothing: no contract-valid record lacks one. The figures (`stuck_call`) are appended before the
   `stuck_declared` (`over_time`) that rests on them, each built once. Readings, reversible.
@@ -2176,7 +2176,7 @@ rule was switched off once, its test seen red, the file restored and touched.
 | M7, the final-deposit guards untested | a wrong account, a wrong asset, a movement not yet final | `evidence_for_another_segment_does_not_close_an_order` (passed when written: the guards were there; each switched off below) |
 | L8, a mid-route refusal appended on every run | kept per order and part, answered as recorded while the guard refuses for the same reason | `refusal_mid_route_is_recorded_once_and_leaves_the_order_to_be_recalculated`, which also reads `recalc::evidenced` at the ledger |
 | L9, `PublishersWord` recorded a check that didn't run | it records no replay entry | none reachable: Core replays only towards a public exit (reading kept) |
-| L10, shared movement | default kept; the reading is on the owner's form | — |
+| L10, shared movement | default kept; the reading is for the owner's ruling | — |
 | L11, no public record possible | `Grading::can_close`: a part whose final deposit's destination Core reads no public record of, and which no publisher declares a private rail, isn't routed (`RouteRefusal::NoPublicRecord`), before anything is handed over; `ProvidersWord` answers that every part can | `reserve_that_cant_give_a_public_record_is_not_routed_to` (the code came first; switched off below) |
 | Billed separately | provider-role 3.1.0: `fee.billed_separately`, optional; core-internal's `fee.billed_separately` is what the provider stated, absent where it said nothing; the operator's fee record says nothing | `segment_within_…` (absent, then `true`); `every_settled_segment_has_its_fee_record_…` (the simulated reserve says nothing) |
 | The fakes and the log | the fake-backed tests record the order's plan and moves, each result's stated entry, and admit every entry the grading answers, and each `segment_settled`, through the real `admit_entry` | every test in `components/core-orch/tests/closing.rs` |
@@ -2223,7 +2223,7 @@ rule was switched off once, its test seen red, the file restored and touched.
 - **The three fake-backed row tests** (inside a private node, across two, one shared movement) need simulated
   shapes the kit doesn't have: a route through a provider's segment inside its private node, one across two
   providers' private nodes, and a reserve answering two orders with one movement. Their done-when ("on the running
-  platform") goes on the owner's form; the shapes are `T-024-01`'s, the scenarios `T-024-05`'s.
+  platform") goes for the owner's ruling; the shapes are `T-024-01`'s, the scenarios `T-024-05`'s.
 - **Contracts, `DEC-20` paths.** core-internal 1.0.0, folded (unreleased): `evidence.movement`, `replay.rests_on` and
   `replay.movement`, `nothing_recorded.nodes`, an optional `fee.billed_separately`, `PublicMovement`, the three rows
   in `contracts/src/core_internal/relations/closing.rs` (registered by one line each in `relations.rs`, `mod.rs` and
@@ -2235,7 +2235,7 @@ rule was switched off once, its test seen red, the file restored and touched.
 
 | Finding | Answer | Test |
 |---|---|---|
-| 1, high: a deposit into a private rail from another private node closed on the customer's payment into the first node | the coordinator's default, on the owner's form: a private rail closes only on the deposit's own movement, which only a deposit from a public node has; otherwise it waits, and `Grading::can_close` refuses a part ending in a deposit from a private node into a private rail, so it isn't routed | `deposit_into_a_private_rail_from_a_private_node_does_not_close` (the reviewer's route) |
+| 1, high: a deposit into a private rail from another private node closed on the customer's payment into the first node | the coordinator's default, for the owner's ruling: a private rail closes only on the deposit's own movement, which only a deposit from a public node has; otherwise it waits, and `Grading::can_close` refuses a part ending in a deposit from a private node into a private rail, so it isn't routed | `deposit_into_a_private_rail_from_a_private_node_does_not_close` (the reviewer's route) |
 | 2a, restart: `Closing::recorded` rebuilt only grade-1 movements | `evidence.movement` names every movement Core checked, at whatever grade it earned, and `Closing::recorded` takes every movement the log names, its own and a node's | `movements_core_checked_are_taken_live_and_after_a_restart` (restart half) |
 | 2b, live: node-level movements never entered Core's record | Core takes every movement it checked, its own and each node's in and out, keyed by order and segment, a node's reused within its order (`Closing::free_for`), exactly as the log's row does | the same test (live half): order B, tied to order A's movements, is graded off them and waits on the deposit, with nothing refused |
 | 3, reading 2 too wide | the row requires the `node` a final deposit names to be its authorised destination's network; whether the rail is declared private stays a residual for `T-025-05` | refused case `final-deposit-closes-on-a-public-record--conflict-naming-another-node` |
@@ -2494,7 +2494,7 @@ Branch `f-020/t-020-13-hand-on`, from `m3` at `066b2a7`, with `m3` at `5d9dcca` 
 - **Defaults taken** (reversible, none asked):
   - a new destination or to asset only for a part waiting at a failed final deposit; a floor wait takes a new floor
     alone. The contract's world fixture `world--in_dest` has a destination change after a floor wait, which the log
-    admits; Core is stricter on `INV-10`'s "after a failed final deposit". For the owner's form.
+    admits; Core is stricter on `INV-10`'s "after a failed final deposit". For the owner's rulings.
   - the customer's path resolves only a part waiting for the customer; a stuck part is the operator's, as a stuck
     resolution (`Basis::Resolution`), though the state machine takes `destination_changed` and `handed_on` from a
     stuck part too.
@@ -2537,7 +2537,7 @@ Branch `f-020/t-020-13-hand-on`, from `m3` at `066b2a7`, with `m3` at `5d9dcca` 
 
 ### T-020-13, review answers (of `55bd1bc`)
 
-The reviewer found 3 high, 5 medium and 2 low; the coordinator ruled on each, reversibly, on the owner's form. Each
+The reviewer found 3 high, 5 medium and 2 low; the coordinator ruled on each, reversibly, for the owner's ruling. Each
 test below was written first against `55bd1bc`'s API, compiled with only inert error variants added, and seen red
 for its own reason before any fix (the run is in the branch's history: nine tests red, each on its assertion; the
 two that write a record for the other reserve first failed on the kit's own record, fixed in the test). The two
@@ -2655,7 +2655,7 @@ rule was switched off once (the table below).
   recorded, the reversal owed and held): the reserve's word is about its own node, and taken for a later node's
   segment it would place the value where it isn't (`INV-4`); the log's `reversal_answers` keys on the order's
   origin reserve too, so it wouldn't catch it.
-- **Defaults taken** (reversible, each for the form):
+- **Defaults taken** (reversible, each for the owner's ruling):
   - The **publisher half** (core-internal's README, "A reversal's evidence and the failed provider's publisher",
     left to `T-020-12`): the coordinator's ruling after the review, replacing the strict default (see the review
     answers). A reserve of the failed provider's publisher completes nothing, except inside that publisher's own
@@ -3101,11 +3101,11 @@ the code under review or on the rule stubbed off, before the fix.
   whose dry run claims 950 000. It was shown before the fix.
 - **2 (high), an automatic deposit started a route with no firm rate.** Arrival's filing ends the order
   `no_route_right_now` when the price names a segment over three days. The edit is in `T-020-04`'s module, on the
-  coordinator's word; ending or waiting for the customer is on the owner's form. One correction to the brief: the
+  coordinator's word; ending or waiting for the customer is for the owner's ruling. One correction to the brief: the
   deposit isn't left free to be filed again. The filing holds the deposit against its order before it routes, and
   `one-order-per-deposit` lets a deposit open one order, so every end at routing, this one included, leaves it
   `NotFileable`, and only a new notice is a new arrival. Waiting for the customer would keep the order open instead;
-  that is the form's choice. Test `automatic_deposit_never_starts_a_route_with_no_firm_rate`: the arrival kit with
+  that is the ruling's choice. Test `automatic_deposit_never_starts_a_route_with_no_firm_rate`: the arrival kit with
   the deposit priced at four days. Before the fix it started; now it ends, and filing again is `NotFileable`.
 - **3 (medium), a stale or foreign held quote.** `Holds::hold` takes the order, and caps the stated validity at the
   earliest expiry of any figure the chosen candidate cites. A figure's expiry is the snapshot's time plus what is
@@ -3385,7 +3385,7 @@ module, the row is that feature's.
 | No writer of `reliance` entries, reserve half (`F-021`'s `T-021-07` notes) | `T-020-23`; the verifier half at the assembly is `T-024-12`; the production verifier stays `F-053`'s |
 | Carry-on refused as `OutsideAuthorisation`; `StatusError::Refused`; `AcceptFault` read from the log | `T-020-24` |
 
-The evidence floor as a logged catalogue change has no row: it stays on the owner's form. The stuck rows (`T-020-16`,
+The evidence floor as a logged catalogue change has no row: it stays for the owner's ruling. The stuck rows (`T-020-16`,
 `T-020-17`, `T-020-20`) edit `stuck/` in turn across waves; `T-020-20`, `T-020-25` and `T-020-27` share wave 26 and
 edit `stuck/`, `segments/` and `reversal/`, so the lead runs them in that order.
 
@@ -3814,7 +3814,7 @@ router-api), a `DEC-20` path, and only the consumer lines that compiling needs (
      that delivered to a later inner node failing out of it and vouching for itself as that node's reserve
      (`REQ-ORD-3`'s second sentence), which a split order's later part needs. At the first node the two readings are
      one reserve, and no admitted history moved; `--the-origin-reserves-own-word-at-a-later-inner-node` was refused
-     before too, its field now `whose` where it was `reserve`. A reversible reading, on the owner's form (ADR-0008's
+     before too, its field now `whose` where it was `reserve`. A reversible reading, for the owner's ruling (ADR-0008's
      open question).
   12. *`decision-is-for-its-caller`*: row (none to point to) on `decide`.
   13. *Role check*: `attribute` refuses (`IN_A_ROLE_ITS_MAKER_DOES_NOT_HOLD`) a statement whose bytes bear its
@@ -4207,7 +4207,7 @@ wallet's signed answer to it), `conformance/scenarios/src/assembly/` (`holding.r
 - **L5.** The unreachable fallback in the shown transaction (`unwrap_or_else(|| linked.clone())`) is removed: the
   transaction parsed for the question's entry is the one kept. Left as they are: the mover's state is in memory
   (gap 2 above), and the label at a private node is tested with a hand-given publisher.
-- **Owner's form, with its default.** SPEC doesn't say whether a confirmer's evidence maker must be a party to the
+- **Owner's ruling, with its default.** SPEC doesn't say whether a confirmer's evidence maker must be a party to the
   order. Default: not required beyond the existing "another party" rule.
 - **Merge.** `origin/m3` (`7ac373aa`) merged with a plain signed merge; `PLAN.md` and these notes kept both sides (the
   row count is 73 with `T-024-17`, whose wave is 29, beside `T-020-31`).
@@ -4361,7 +4361,7 @@ contract is changed: `What::Reliance` and its relation (`reliance-names-its-judg
   caller is told. Tests: `stuck delivery of an input resting on a judgement leaves a reliance before the send` and
   `stuck delivery whose reliance the log refuses sends nothing` (`stuck_mover.rs`), the first of which declares late
   (`TooLate`) and relies on its being kept. Rule-offs: the mover's write switched off, and the late declaration not
-  stored: both red on both tests. (4) The `REQ-ORD-28` / `REQ-CPL-12` residual below goes on the owner's form.
+  stored: both red on both tests. (4) The `REQ-ORD-28` / `REQ-CPL-12` residual below goes for the owner's ruling.
 - **Review of Core's loss paths** (the row's Done when). Inspected: every place in `components/*/src` that names a cost,
   a bearer or a charge. Core writes no entry or call that debits, bills or charges the operator or a customer for a
   judgement's falsity: a `reliance` names the judge and the relying provider and nothing else, and no other path reads
@@ -4491,7 +4491,7 @@ Branch `f-020/t-020-20-stuck-report-correction`, from `m3` at `ea6c290c`. Edits 
   - the evidence trust of the deliver arm is the caller's `Stated`, which only Core's own readers (`Delivering::statement`,
     `Segments::late_statement`) make; a done on a silent segment rests besides on the segments' own record of the late
     result, so a `Stated` made by hand can't settle one (`Ungraded(None)`);
-  - a confirmer's evidence maker need not be a party to the order (the form's default, 2026-11-17): Core reads no maker;
+  - a confirmer's evidence maker need not be a party to the order (the ruling's default, 2026-11-17): Core reads no maker;
   - a declined report is not made again as it stands (same outcome and evidence), beyond the row;
   - a late settlement records no settlement time and keeps the segment's hold (a stuck part's resolution releases it): a
     time the confirmation stretched says nothing of the provider's p99, and the hold over-reports rather than drops;
@@ -4631,7 +4631,7 @@ contract, manifest or `DEC-20` path.
      run in `core-orch`'s fakes, as `T-020-12`'s do, over the router-api fixture's second candidate; "on the running
      platform with simulated providers" waits on a route of that shape in the sim. Owner: `T-024-14`'s sim work.
   3. Where the delivering provider is the failed one, no party confirms and the reversal waits for the stuck orders.
-     Owner: ADR-0008's open point (who confirms at a node whose only reserve failed), a reading for the owner's form.
+     Owner: ADR-0008's open point (who confirms at a node whose only reserve failed), a reading for the owner's ruling.
   4. A route can't run through an inner node with no holding account (`NoHoldingAccount`), so the gate on a registered
      holding account is never what refuses; the no-party test uses a route one provider delivers and fails
      (`Act::FailConversion` in the fake settles a provider's other operations).
@@ -5064,7 +5064,7 @@ Branch `f-020/t-020-33-hand-on-holding-account`, from `m3` at `17f98832`. Edits 
 `tests/assembly_real_wallet.rs`; and `T-020-17`'s `tests/stuck_hand_on.rs`, whose stand-in wallet gains an `account`). The
 commit body says so. `contracts/` is untouched; its one conflicting rule is gap 1.
 
-- **Design.** The form's choice `hand-on-wallet-holder`, built as its applied default: **the decision's `by` names the
+- **Design.** The ruling `hand-on-wallet-holder`, built as its applied default: **the decision's `by` names the
   node's holding account, and the linked route's first provider runs the first move.**
   1. *Decide* (`stuck::within`): `by` of a hand-on is no longer held to be a provider of the part's route (the account of
      a public node, the operator's plain wallet, advertises no tuple and runs no segment); a deliver still is. The
@@ -5311,7 +5311,7 @@ consumer files named below.
 
 ### T-020-36, item 4 (added by the lead): a route handed on, whoever runs its first move
 
-- **Finding** (`T-020-33`, a hand-on through a plain wallet, the owner's form `hand-on-wallet-holder` default):
+- **Finding** (`T-020-33`, a hand-on through a plain wallet, the owner's ruling `hand-on-wallet-holder` default):
   `handed-on-route-starts-on-its-holding-record` held the holding record's `holder` to the move's `origin_reserve`,
   so the wallet holding the value while the linked route's first provider runs the first segment was refused on that
   field.
@@ -5854,13 +5854,13 @@ together as: in v0 the origin stays as the first authorisation set it. Read agai
   policy refuse any move of an origin account once one is in force, the payer's included, so the decision call holds
   what orchestration already does. A part whose authorisation in force names no account yet may have one named once
   (`origin_in_force` answers `Some(None)` there, `funds/mod.rs:303`; `sets_account` at `:476`), and it is held from
-  then. The reading is the owner's own, not one for the form: the notes on both items say the origin is fixed at the
+  then. The reading is the owner's own, not one for the owner's ruling: the notes on both items say the origin is fixed at the
   first authorisation and nobody changes it in v0, and to widen both together later. That is also why the contract's
   `only-the-payer-moves-the-origin-account` stays as it is: it is the widened rule, kept for then, and policy holds
   within it until both are widened.
 - **`false-judgement-stuck-bearer`'s open half.** `SPEC.md` 0.4.2 has `REQ-ORD-28` govern a stuck order a false
   judgement left: the operator bears it, then recovers under contract, the reliance record (`T-020-23`) naming the
-  judge and the provider that relied on it. From whom it recovers is not decided: form item
+  judge and the provider that relied on it. From whom it recovers is not decided: ruling id
   `false-judgement-recovery`.
 
 ## T-020-39: the contract round for the owner's answers of 2026-11-18
@@ -6176,7 +6176,7 @@ fix round 2). The log rule is unchanged.
   reserve's word. A confirmation on `OTHER_RESERVE`'s word, installed beside the route and running nothing of it, is
   the entry the log refuses (`Core::admitted` fails at it with the `party` message); with the log refusing it on
   append, it changes nothing; one on the reporter's own maker's word is refused; the part stays held and can't be
-  decided again. The coordinator puts the consequence on the owner's form; until he rules, the test pins it.
+  decided again. The coordinator puts the consequence for the owner's ruling; until he rules, the test pins it.
 - **`PLAN.md`**: the row's Work says it also gives the kit a second party and ports the stuck scenarios.
 
 ## T-020-43: routing ends no route on a reserve that batches payouts
@@ -6204,7 +6204,7 @@ Branch `f-020/t-020-43-batched-reserves`, from `m3` at `a3bc16b4`. Item `shared-
     here because the row makes them the Work.
 - **Defaults** (reversible, failing closed where they can):
   - a reserve that declares no `payouts` is per order, as built (`T-020-39`); the owner's answer of 2026-11-18 stands
-    as the most conservative reading and is on the form;
+    as the most conservative reading and is open for the owner's ruling;
   - the guard reads the provider's *accepted advertisement*, not the snapshot, so a re-advertised tuple takes effect at
     once for any segment not yet handed over. `closable` runs at every segment not yet in flight and reads the
     deposit at the part's last place, so a reserve that turns `batched` mid-route is refused at the part's next
@@ -6401,7 +6401,7 @@ assembly's `arrivals.rs`; no `contracts/` or `DEC-20` path.
   order, records no acceptance and moves nothing. The refusal loop of
   `customers_acceptance_of_the_slow_route_starts_it` now also tries a listed customer of another party, beside the
   reserve filing it and an unlisted login of the right party.
-  - **What the session's end costs** (said, and an owner choice for the form: *re-offer on the same deposit in a later
+  - **What the session's end costs** (said, and an owner choice for the owner's ruling: *re-offer on the same deposit in a later
     session?*): the wait ends only when the next filing or acceptance looks at it (no timer), and its end leaves
     the deposit spent, since the deposit was held against the order (`one-order-per-deposit`). The funds stay with
     the holder, as the ruling asks, but a customer who leaves the session can't come back to the same deposit: only a
@@ -6497,7 +6497,7 @@ scenario kit; no `contracts/` edit.
   history doesn't hold is refused; the reporter's own party is read by the statements' makers' parties, as the log does.
 - **Gaps.** (1) A private node crossed with no replay or evidence binds no publisher, so its publisher's word is
   refused (T-020-39 gap 5): left to the lead. (2) `party.rs` ports the log's rule; drift is guarded by the differential
-  tests over the contract's cases only. (3) The part with one party only stays held (T-020-39 gap 9), on the owner's form.
+  tests over the contract's cases only. (3) The part with one party only stays held (T-020-39 gap 9), for the owner's ruling.
 - **Rule-off table** below.
 
 Rule-offs (each switched off alone from commit `833f27fa`, its tests run through the lock, the file restored with
@@ -6565,7 +6565,7 @@ tests. The four scenario tests are named by their first words: `confirmation_nam
   without `breaks` must be admitted live, so a dropped case fails.
 - **3. `evidence_of_an_outcome_must_be_a_verified_statement_of_another_party_than_the_reporters`** calls
   `from_a_party` with an unverified statement and with the report's own evidence.
-- Left as is: "a digest naming nothing in the log passes" (on the owner's form).
+- Left as is: "a digest naming nothing in the log passes" (for the owner's ruling).
 - **Rule-offs** (from the fix commit):
 
   | Rule switched off | Red |
@@ -7009,8 +7009,8 @@ through the integrator or the operator. Edits `components/core-orch/src/arrival/
   set_for)` and names that destination (its own node, the credit's asset) in the notices of `set_for`'s credits, never
   another holder's. The scenarios hand-sign their notices as `assembly_arrivals.rs` does, so they don't read it; its own
   test is in `role_arrivals.rs`, and the role suite holds what it signs.
-- **Defaults taken (reversible, fail closed).** (a) The destination's owner must still be the holder (on the owner's
-  form as `standing-instruction-third-party`): a standing instruction naming an account another party owns is
+- **Defaults taken (reversible, fail closed).** (a) The destination's owner must still be the holder (awaiting the owner's
+  ruling as `standing-instruction-third-party`): a standing instruction naming an account another party owns is
   `destination_refused`, until an owner choice says an instruction may pay a third party. (b) A filing naming another
   destination than the notice's is `malformed_request`, not silently replaced by the notice's: the filer states what it
   files, and Core holds it to the reserve's word. (c) A notice whose bytes the store no longer keeps (erased,
@@ -7213,7 +7213,7 @@ name: the assembly's `reopened` (`conformance/scenarios/src/assembly/mod.rs`, `h
   `balance_verification` over a binary search of the amount (at most about 20 questions for six digits); a segment
   whose value moved on before a reopen is read as passed, its release not asked again; the deployment's registers and
   settings are set again on each Core put together.
-- **Owner's form:** the alternative to the inputs commitment, a reopened order asking its customer again for its
+- **Owner's ruling:** the alternative to the inputs commitment, a reopened order asking its customer again for its
   tuples' inputs; built as the commitment, recommended.
 - **Fix round 2** (the reviewer's CHANGES at `a079df9d`, PR #300; `b3092367` and then `m3`'s `98eae9b1` merged first,
   the second for `ad648667`'s `Source::OfOperator` fix, without which `segments`'
@@ -7521,7 +7521,7 @@ name: the assembly's `reopened` (`conformance/scenarios/src/assembly/mod.rs`, `h
 ## T-020-51: a deposit waiting for its customer outlives the filer's session, and its wait ends
 
 Branch `f-020/t-020-51-deposit-wait`, from `1bc91b21` (the batch holding `T-020-46`'s rebuild and `T-020-50`'s deposit
-destination). Finding 8 of the milestone review of 2026-11-24, issue #274; the owner's answer on the form,
+destination). Finding 8 of the milestone review of 2026-11-24, issue #274; the owner's answer open for the owner's ruling,
 `deposit-wait-end`: no re-offer by Core. Edits `components/core-orch/src/arrival/` (`mod.rs`, `filing.rs`, the new
 `reopen.rs`), `core-internal` (a `DEC-20` path, folded into its unreleased 1.0.0: one setting), `core-authz`'s role tests
 (no rule code: `Permission::Setting` takes its kind by itself), and the `F-024` files the commit bodies name: the
@@ -7651,7 +7651,7 @@ assembly's `arrivals.rs` and `reopen.rs`, the scenario `conformance/scenarios/te
 
 ## T-020-53: a stuck decision's evidence fails closed (and finding 4's evidence-store reads)
 
-The Low of `M3`'s milestone review of 2026-11-24. It supersedes `R-DIGEST` (`F-025`) and the form item
+The Low of `M3`'s milestone review of 2026-11-24. It supersedes `R-DIGEST` (`F-025`) and the ruling id
 `stuck-decision-digest-scope`.
 
 - **The rule.** `digests_from_a_party` (`stuck/mod.rs`) holds every digest of a stuck decision to the log: each must
@@ -10177,7 +10177,7 @@ already answers `is_accepted`.
 
 ## T-020-59: the reader contract, and a public network listed with its reader service
 
-`DEC-28`, ADR-0007 as amended (the owner's finding 7 on the demo of 2026-11-25, and his form answers
+`DEC-28`, ADR-0007 as amended (the owner's finding 7 on the demo of 2026-11-25, and his rulings
 `reader-registration-path` and `reader-answer-trust` of 2026-11-26). Edits `contracts/` (`reader/` new, `src/reader/`
 new, `tests/reader.rs` new, `core-internal/`, `CONTRACTS`, `src/lib.rs`, `README.md`, the shared `CHANGELOG.md`),
 `components/core-authz/` (`roles`, and the engine's test list) and `tools/boundary-check/`, all `DEC-20` paths. The new

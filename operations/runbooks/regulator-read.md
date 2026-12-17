@@ -36,7 +36,7 @@ permission named, one never granted, one revoked), and each refused read is reco
 
 - **No expiry.** The call carries a permission, a grantee and a scope, and nothing about time: a grant ends only by
   revocation. A time-limited read is the operator revoking at the date, by its own calendar. An expiry in the grant
-  would be a contract change (`operations`' form item, if the owner wants it); it is not decided here.
+  would be a contract change (`operations`' ruling id, if the owner wants it); it is not decided here.
 - **A narrower scope reads nothing today.** The grant's `scope` is any read Core's policy knows (an order, an order's
   state, a segment, the trail, a resource, evidence, a filed order, the advertised versions), and policy covers a narrower
   read by a grant over a wider one (a permission over one order covers its segments). But the transport gives a regulator

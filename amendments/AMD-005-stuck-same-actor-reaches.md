@@ -6,7 +6,7 @@
 | date | 2026-12-14, recording an edit of 2026-11-23 |
 | changes | `OBL-2` |
 | status | applied (recorded after the fact). Refined the same day by `AMD-009`. |
-| source | Decision-form item `stuck-same-actor-reaches`, answered by the owner on 2026-11-18; applied in commit `19ded70b` (SPEC.md 0.4.2) |
+| source | Ruling `stuck-same-actor-reaches`, given by the owner on 2026-11-18; applied in commit `19ded70b` (SPEC.md 0.4.2) |
 
 ## Before
 
