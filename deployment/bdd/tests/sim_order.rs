@@ -4,14 +4,11 @@
 //!
 //! The simulated reserve's ledger is the operator's public node, as a FIXTURE of registers alone (no wallet module of the
 //! operator's), and the test run's one simulated network is the ledger's (`sim-reserve-ledger`), whose reader the run adds
-//! after it is up (`add-network`), so the router quotes the route and the guard passes it (`REQ-ORD-33`, `REQ-CAT-22`), and
-//! the order is accepted and its withdrawal moves. This test proves quote, accept, guard pass and restart on the real
-//! core-host binary. It does NOT prove settlement: the simulated reserve's guest still records the withdrawal on its bank
-//! network, which no reader serves, and the listing the run adds spells no asset, so the closing never reads the
-//! withdrawal's evidence on the ledger and the customer is told `accepted` for as long as it waits. Delivered at the real
-//! binary is SIM-SETTLED-STANDALONE (the guest's shape, the chain's egress name and leaf, the listing's asset
-//! spelling); the in-process delivered run is `conformance/scenarios/tests/settled_route.rs`. The private-ledger shape,
-//! which the router never quotes, is proven in process (`joined.rs`).
+//! after it is up (`add-network`), listing its spelling of the reserve's asset. The router quotes the route and the guard
+//! passes it (`REQ-ORD-33`, `REQ-CAT-22`), the order is accepted, and the reserve's guest records each movement on the
+//! ledger's network through the sim chain's TLS ingest (`{ledger}.chain.example`, mapped by the run's test profile), which
+//! the reader reads: the closing settles on that public record and the customer is told `delivered`, on the real core-host
+//! binary and across a restart. The in-process equivalent is `conformance/scenarios/tests/settled_route.rs`.
 //!
 //! It runs after `sim_join` (`sim_order` sorts after it), which leaves the reserve granted, admitted and accepted on
 //! the run, and before `stores_scan`. It confirms the reserve's release first, as the platform holds it after any
@@ -26,7 +23,7 @@ const AMOUNT: &str = "100000";
 
 // verifies: REQ-OPS-4, NFR-6, REQ-ORD-33
 #[test]
-fn customers_order_on_the_simulated_reserve_is_quoted_and_accepted_over_the_transport_and_stays_accepted_after_a_restart()
+fn customers_order_on_the_simulated_reserve_is_quoted_accepted_and_delivered_over_the_transport_across_a_restart()
  {
     let deployment = Deployment::from_env();
     deployment.up();
@@ -85,16 +82,29 @@ fn customers_order_on_the_simulated_reserve_is_quoted_and_accepted_over_the_tran
         );
         std::thread::sleep(Duration::from_millis(500));
     }
-    // 2. Then accepted, and only accepted, for the whole bound: the withdrawal moved and no tick settles it, because the
-    //    simulated reserve doesn't yet record on the ledger's network (SIM-SETTLED-STANDALONE). Delivered, or anything
-    //    else, fails at once: delivered here would mean the order settled without the evidence this run can't give.
-    let until = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < until {
+    // 2. Then accepted while the withdrawal moves and the sim chain's record catches up, and then delivered, with its
+    //    evidence, within the bound: the reserve's guest recorded each movement on its ledger's network through the
+    //    chain's TLS ingest, the reader the run added reads it there, and the closing settles on that public record.
+    //    Anything else fails at once.
+    let until = Instant::now() + Duration::from_secs(90);
+    loop {
         let (status, told) = told();
-        assert_eq!(
-            (status.0.as_deref(), status.1.as_deref()),
-            (Some("accepted"), None),
-            "an accepted order, not delivered until SIM-SETTLED-STANDALONE gives the run the ledger's evidence: {told:?}"
+        match (status.0.as_deref(), status.1.as_deref()) {
+            (Some("delivered"), _) => {
+                assert!(
+                    told.1["status"]["evidence"].is_string(),
+                    "delivered with its evidence: {told:?}"
+                );
+                break;
+            }
+            (Some("accepted"), None) => {}
+            other => panic!(
+                "an accepted order is told only accepted until delivered: {other:?}: {told:?}"
+            ),
+        }
+        assert!(
+            Instant::now() < until,
+            "the order was not delivered in 90 s (the closing's evidence on the ledger's network): {told:?}"
         );
         std::thread::sleep(Duration::from_secs(1));
     }
