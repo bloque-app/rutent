@@ -425,6 +425,35 @@ impl Catalogue {
         Some(account)
     }
 
+    /// Whether a deposit from `from` into `to` could close, by the shape of the route alone (`REQ-ORD-33`): a deposit into a
+    /// rail a publisher declares private closes on the public movement into it, which only a deposit from a public node
+    /// makes (an outer node no publisher declares private, or an inner node the operator holds a public account for); a
+    /// deposit to any other outer node closes on that network's own public record, whose reader is the snapshot's and the
+    /// guard's to ask; an inner node is no destination. The one rule the snapshot keeps unclosable deposits out of the
+    /// router's reach by, and the route guard refuses by.
+    pub fn deposit_could_close(&self, from: &Endpoint, to: &Endpoint) -> bool {
+        match to {
+            Endpoint::Outer(network) if self.is_private_node(network) => self.is_public_end(from),
+            Endpoint::Outer(_) => true,
+            Endpoint::Inner(_) => false,
+        }
+    }
+
+    /// Whether `name` is a node some publisher declares private: a rail with no public record of its own (`REQ-ORD-33`,
+    /// `REQ-CAT-22`). The one test of it the snapshot and the route guard both use.
+    pub fn is_private_node(&self, name: &str) -> bool {
+        self.publishers.publisher_of_node(name).is_some()
+    }
+
+    /// Whether `end` is public: an inner node on the operator's public list, or an outer node no publisher declares
+    /// private (and named). The one test of it the snapshot and the route guard both use.
+    pub fn is_public_end(&self, end: &Endpoint) -> bool {
+        match end {
+            Endpoint::Inner(node) => self.nodes.is_public(node),
+            Endpoint::Outer(origin) => !origin.is_empty() && !self.is_private_node(origin),
+        }
+    }
+
     /// The public nodes and every node's holding account.
     pub fn nodes(&self) -> &NodeBook {
         &self.nodes
