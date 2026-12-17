@@ -861,13 +861,18 @@ pub fn closes(
     records: Option<&dyn PublicRecords>,
     deposit: &Operation,
 ) -> bool {
+    let (from, to) = (
+        rutent_prov::catalogue::Endpoint::from(&deposit.from.node),
+        rutent_prov::catalogue::Endpoint::from(&deposit.to.node),
+    );
+    if !catalogue.deposit_could_close(&from, &to) {
+        return false;
+    }
     match &deposit.to.node {
-        NodeRef::Outer(_) if is_private(catalogue, &deposit.to.node) => {
-            is_public(catalogue, &deposit.from.node)
-        }
-        NodeRef::Outer(outer) => {
+        NodeRef::Outer(outer) if !is_private(catalogue, &deposit.to.node) => {
             records.is_none_or(|records| matches!(records.rules(&outer.network), Ok(Some(_))))
         }
+        NodeRef::Outer(_) => true,
         NodeRef::Inner(_) => false,
     }
 }

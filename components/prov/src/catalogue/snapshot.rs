@@ -67,6 +67,15 @@ pub enum LeftOutReason {
     /// A network on it is on no list: no decided listing names its reader service, or a decided delisting took it off.
     /// Nothing is routed over a network Core reads no record of (`REQ-CAT-22`, `DEC-28`, `T-020-60`'s round 1, M2).
     NetworkNotListed(String),
+    /// It is a deposit into a private rail from a node that is no public node: no public movement into the rail could be
+    /// tied to it, so a part ending in it could never close, and the route guard would refuse it tick after tick
+    /// (`REQ-ORD-33`, [`Catalogue::deposit_could_close`]).
+    NotClosable {
+        /// Where the deposit leaves from.
+        from: String,
+        /// The private rail it goes into.
+        into: String,
+    },
     /// A name in it can't be written into the router's snapshot.
     NotRepresentable(&'static str),
 }
@@ -256,6 +265,20 @@ impl Catalogue {
                     });
                 }
             }
+        }
+        // A deposit that nothing could close is no route (`REQ-ORD-33`): it never reaches the router, so no ranking can pick it.
+        if matches!(
+            (&tuple.origin, &tuple.destination),
+            (Endpoint::Inner(_), Endpoint::Outer(_))
+        ) && !self.deposit_could_close(&tuple.origin, &tuple.destination)
+        {
+            let name = |end: &Endpoint| match end {
+                Endpoint::Inner(node) | Endpoint::Outer(node) => node.clone(),
+            };
+            return Err(LeftOutReason::NotClosable {
+                from: name(&tuple.origin),
+                into: name(&tuple.destination),
+            });
         }
         let floor = *self
             .floors

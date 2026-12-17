@@ -425,6 +425,27 @@ impl Catalogue {
         Some(account)
     }
 
+    /// Whether a deposit from `from` into `to` could close, by the shape of the route alone (`REQ-ORD-33`): a deposit into a
+    /// rail a publisher declares private closes on the public movement into it, which only a deposit from a public node
+    /// makes (an outer node no publisher declares private, or an inner node the operator holds a public account for); a
+    /// deposit to any other outer node closes on that network's own public record, whose reader is the snapshot's and the
+    /// guard's to ask; an inner node is no destination. The one rule the snapshot keeps unclosable deposits out of the
+    /// router's reach by, and the route guard refuses by.
+    pub fn deposit_could_close(&self, from: &Endpoint, to: &Endpoint) -> bool {
+        match to {
+            Endpoint::Outer(network) if self.publishers.publisher_of_node(network).is_some() => {
+                match from {
+                    Endpoint::Inner(node) => self.nodes.is_public(node),
+                    Endpoint::Outer(origin) => {
+                        !origin.is_empty() && self.publishers.publisher_of_node(origin).is_none()
+                    }
+                }
+            }
+            Endpoint::Outer(_) => true,
+            Endpoint::Inner(_) => false,
+        }
+    }
+
     /// The public nodes and every node's holding account.
     pub fn nodes(&self) -> &NodeBook {
         &self.nodes

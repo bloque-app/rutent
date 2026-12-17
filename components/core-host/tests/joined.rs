@@ -226,6 +226,25 @@ fn private_rail_order_is_quoted_and_accepted_through_intake_on_the_core_host() {
 fn an_order_on_a_route_the_guard_cannot_close_is_not_quoted() {
     let (deployment, mut host) = started("joined-unclosable");
     rig::joined_and_admitted(&deployment, &mut host);
+    // The deposit into the private rail from the rail's own ledger is left out of the snapshot before any ranking, so no
+    // route can end in it.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a time")
+        .as_secs();
+    let built = host
+        .catalogue()
+        .snapshot("closable-check", rutent_prov::catalogue::Instant(now))
+        .expect("a snapshot");
+    assert!(
+        built.left_out.iter().any(|left| matches!(
+            &left.reason,
+            rutent_prov::catalogue::LeftOutReason::NotClosable { from, into }
+                if from == rig::LEDGER && into == rig::BANK
+        )),
+        "the unclosable deposit is left out: {:?}",
+        built.left_out
+    );
     let quoted = rig::quote_order(
         &deployment,
         &mut host,
