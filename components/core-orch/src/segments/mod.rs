@@ -87,6 +87,7 @@ mod charges;
 mod drain;
 pub(crate) mod journal;
 mod judge;
+mod kept;
 mod landing;
 pub mod lifecycle;
 mod measured;
@@ -867,7 +868,7 @@ pub struct Segments {
     /// until the move's effect is built: the next try of that segment goes under it, so a policy that keeps refusing claims
     /// one transaction, not one a try. Never another segment's, never another provider's; in memory only, so a restart draws
     /// a fresh one.
-    kept_moves: BTreeMap<(String, String), (Id, Id)>,
+    kept_moves: kept::KeptMoves,
     /// A carry-on's result the log couldn't take now, by order and segment: its effect's receipt, its outcome, its time
     /// and the answer the segment takes of what came back, written before anything else is tried for the segment, so a
     /// carry-on effect is never followed by a second one without its result (`T-020-60` item (8), from the check of
@@ -2751,19 +2752,23 @@ impl Segments {
         let cited = sign::cited(live.record, operation).ok_or(SegmentsError::Plan(
             "the record's snapshot names no tuple for the operation",
         ))?;
-        let transaction = match self
-            .kept_moves
-            .get(&at)
-            .filter(|(_, provider)| provider == &operation.provider)
-        {
-            Some((kept, _)) => kept.clone(),
-            None => {
-                let drawn = self.fresh_transaction(parts)?;
-                self.kept_moves
-                    .insert(at.clone(), (drawn.clone(), operation.provider.clone()));
-                drawn
-            }
-        };
+        let transaction =
+            match self
+                .kept_moves
+                .of(live.order.as_str(), segment.as_str(), &operation.provider)
+            {
+                Some(kept) => kept,
+                None => {
+                    let drawn = self.fresh_transaction(parts)?;
+                    self.kept_moves.keep(
+                        live.order.as_str(),
+                        segment.as_str(),
+                        &operation.provider,
+                        &drawn,
+                    );
+                    drawn
+                }
+            };
         let inputs: BTreeMap<String, String> = cited
             .terms
             .required_inputs
@@ -2875,7 +2880,7 @@ impl Segments {
             started,
         );
         // The effect is built: the transaction is the flight's now, and a try after this one finds it there.
-        self.kept_moves.remove(&at);
+        self.kept_moves.built(live.order.as_str(), segment.as_str());
         self.flights.insert(
             at.clone(),
             InFlight {
@@ -4300,9 +4305,18 @@ impl Segments {
         Err(SegmentsError::NoFreshTransaction)
     }
 
+    /// How many segments hold a transaction kept for their move's next try: what a test reads to show the keeping ends
+    /// with the effect. Never part of a build of the assembly.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn kept_move_transactions(&self) -> usize {
+        self.kept_moves.len()
+    }
+
     /// [`Segments::claim_transaction`], for the tests of this crate that draw one by hand to show one pool serves a move and
     /// a reversal. Never part of a build of the assembly (`test-support` is enabled by tests alone).
     #[cfg(feature = "test-support")]
+    #[doc(hidden)]
     pub fn claim_transaction_for_test(
         &mut self,
         fresh: &mut dyn Fresh,

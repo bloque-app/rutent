@@ -653,6 +653,17 @@ fn run_over_each_probed(
     grading: &mut dyn Grading,
     policy: &mut dyn Decisions,
 ) -> (Vec<Ran>, Vec<bool>, KeptLog) {
+    let (ran, refused, _, log) = run_series(modules, catalogues, grading, policy);
+    (ran, refused, log)
+}
+
+/// [`run_over_each_probed`], and after each run how many segments hold a transaction kept for their move's next try.
+fn run_series(
+    modules: &mut Fake,
+    catalogues: Vec<Catalogue>,
+    grading: &mut dyn Grading,
+    policy: &mut dyn Decisions,
+) -> (Vec<Ran>, Vec<bool>, Vec<usize>, KeptLog) {
     let record = record_naming_a_call();
     let clock = std::rc::Rc::clone(&modules.clock);
     let modules_step = modules.step_between_runs;
@@ -701,6 +712,7 @@ fn run_over_each_probed(
     };
     let mut ran = Vec::new();
     let mut refused = Vec::new();
+    let mut kept = Vec::new();
     for catalogue in &catalogues {
         let mut parts = Parts {
             clock: &*clock,
@@ -719,10 +731,11 @@ fn run_over_each_probed(
         };
         ran.push(segments.run_part(&mut parts, &live).unwrap());
         refused.push(segments.guard_refused(&order, &part));
+        kept.push(segments.kept_move_transactions());
         let now = clock.0.get();
         clock.0.set(Reading::at(now.seconds + modules_step));
     }
-    (ran, refused, log)
+    (ran, refused, kept, log)
 }
 
 /// The part run over `run_over`, its first segment left with no outcome known, then a later statement about it judged over
@@ -1883,8 +1896,8 @@ impl Decisions for RefusesMoves {
 }
 
 /// A move policy refuses is asked again on a later run, and every try names the one transaction: a segment whose move is
-/// refused over and over claims one transaction, not one a try; the permitted move goes under it; and the next segment's
-/// is another.
+/// refused over and over claims one transaction, not one a try; the permitted move goes under it, and nothing is kept once
+/// its effect is built; and the next segment's is another.
 // verifies: INV-7, REQ-AUZ-1
 #[test]
 fn a_refused_move_keeps_its_transaction_for_the_next_try_and_the_next_segment_draws_its_own() {
@@ -1897,15 +1910,11 @@ fn a_refused_move_keeps_its_transaction_for_the_next_try_and_the_next_segment_dr
         permits: Permitting(0),
         asked: std::rc::Rc::clone(&asked),
     };
-    run_over_each_with(
+    let (_, _, kept, log) = run_series(
         &mut modules,
-        vec![
-            admitting(),
-            admitting(),
-            admitting(),
-            admitting(),
-            admitting(),
-        ],
+        (0..9)
+            .map(|_| with_the_exchange(admitting_with_wallet(Some("per_order"))))
+            .collect(),
         &mut ProvidersWord,
         &mut policy,
     );
@@ -1915,19 +1924,55 @@ fn a_refused_move_keeps_its_transaction_for_the_next_try_and_the_next_segment_dr
         .filter(|(segment, _)| segment == "p1-s1")
         .map(|(_, transaction)| transaction.as_str())
         .collect();
-    assert!(
-        first.len() >= 2,
-        "the refused move was asked again: {asked:?}"
+    assert_eq!(
+        first.len(),
+        4,
+        "three refusals, then the permit, are four asks of the first segment: {asked:?}"
     );
     assert!(
         first.iter().all(|t| t == &first[0]),
         "every try of one segment's move names one transaction: {first:?}"
+    );
+    // While it is refused the segment holds its transaction; once the permitted move's effect is built, nothing is kept.
+    assert_eq!(&kept[..3], &[1, 1, 1], "kept across the refusals: {kept:?}");
+    assert_eq!(
+        kept[3], 0,
+        "nothing is kept once the effect is built: {kept:?}"
+    );
+    // The permitted try's transaction is the one its effect carries.
+    let carried: Vec<String> = log
+        .0
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Verified(v) => match &v.what {
+                What::Effect {
+                    action:
+                        rutent_contracts::core_internal::Action::MoveValue {
+                            segment,
+                            transaction: Some(t),
+                            ..
+                        },
+                    ..
+                } if segment.as_str() == "p1-s1" => Some(t.as_str().to_owned()),
+                _ => None,
+            },
+            Entry::Stated(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        carried,
+        [first[3]],
+        "the effect carries the permitted try's transaction"
     );
     let others: Vec<&str> = asked
         .iter()
         .filter(|(segment, _)| segment != "p1-s1")
         .map(|(_, transaction)| transaction.as_str())
         .collect();
+    assert!(
+        !others.is_empty(),
+        "a later segment's move was asked: {asked:?}"
+    );
     assert!(
         others.iter().all(|t| *t != first[0]),
         "another segment's move never names it: {asked:?}"
