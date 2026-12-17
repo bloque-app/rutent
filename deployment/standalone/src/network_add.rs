@@ -27,7 +27,7 @@ const ADDED: &str = "networks.added";
 const REQUIRED: [&str; 7] = [
     "name", "network", "version", "identity", "trust", "program", "args",
 ];
-const ALLOWED: [&str; 8] = [
+const ALLOWED: [&str; 9] = [
     "name",
     "network",
     "version",
@@ -36,6 +36,7 @@ const ALLOWED: [&str; 8] = [
     "program",
     "args",
     "light_client",
+    "assets",
 ];
 
 /// Whether `program` is a binary of the release in `bin`: an absolute path straight under it, with no `.` or `..`, and,
@@ -132,6 +133,11 @@ pub fn prepare(run: &Run, entry: &Path) -> Result<(Value, String, String), Faile
             "the run already has a reader {name} or the network {network}"
         ));
     }
+    // The network's spellings of the route assets, which its listing carries so its reader can match a movement
+    // (`T-031-09`): not the reader's own configuration, so taken out of the entry the reader host is given.
+    let assets = reader
+        .as_object_mut()
+        .and_then(|fields| fields.remove("assets"));
     let seed = base64url(&random::<32>()?);
     let statement_key = public_key(&seed)?;
     reader["statement_key"] = json!(statement_key);
@@ -139,7 +145,7 @@ pub fn prepare(run: &Run, entry: &Path) -> Result<(Value, String, String), Faile
     let count = readers.len() as u64;
     config["memory"]["task_bytes"] = json!(READER_HOST_OWN + count * READER_BOUND);
 
-    let listing = json!({
+    let mut listing = json!({
         "identity": reader["identity"],
         "endpoint": { "host_setting": READER_HOST_SETTING, "reader": name },
         "reader": {
@@ -150,6 +156,9 @@ pub fn prepare(run: &Run, entry: &Path) -> Result<(Value, String, String), Faile
         "version": reader["version"],
         "trust": reader["trust"],
     });
+    if let Some(assets) = assets.filter(|a| a.as_object().is_some_and(|m| !m.is_empty())) {
+        listing["assets"] = assets;
+    }
 
     // The seed beside the others, the owner's alone; then the configuration the reader host starts on.
     let seeds_path = run.path("secrets/reader-seeds.json");

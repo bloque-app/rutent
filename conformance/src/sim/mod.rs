@@ -490,6 +490,15 @@ pub fn shape_of(provider: &str) -> Shape {
             publisher: Some("sim-pair-b-publisher".to_owned()),
             ..Shape::default()
         },
+        // The standalone test deployment's reserve (`sim-reserve`): its ledger `sim-reserve-ledger` is the operator's public
+        // node, which a reader serves, and only its bank rail `sim-reserve-bank` is its publisher's declared-private node,
+        // so a withdrawal into the ledger and a deposit out of it are both recorded on the ledger's network
+        // (`SIM-SETTLED-STANDALONE`, `REQ-ORD-33`).
+        "sim-reserve" => Shape {
+            public_node: true,
+            rail_private: true,
+            ..Shape::default()
+        },
         // A reserve out of the joined route's public node whose bank rail its publisher declares private, with no
         // public record of its own (`sim-join-out-private`); and one whose rail has no public record and is declared
         // by no one (`sim-join-out-silent`), which no route can end in (`AC-34`).

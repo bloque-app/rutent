@@ -61,6 +61,22 @@ pub const SIM_NETWORK: &str = "sim-reserve-ledger";
 pub const SIM_READER: &str = "sim-reader";
 /// The name the sim chain's ingest leaf holds (`--tls-cert`), under the run's intermediate (`T-030-02`).
 pub const SIM_CHAIN_HOST: &str = "ingest.sim-chain.example";
+/// How the simulated light-client network spells the route asset `asset`: an asset number in decimal, from the first four
+/// bytes of the SHA-256 of `rutent-sim-asset/{asset}`, as `rutent_scenarios::sim::readers::spelling_of` has the sim reader
+/// answer it.
+pub fn sim_asset_spelling(asset: &str) -> String {
+    let digest = crate::util::sha256(format!("rutent-sim-asset/{asset}").as_bytes());
+    u32::from_str_radix(&digest[..8], 16)
+        .unwrap_or(0)
+        .to_string()
+}
+
+/// The host a simulated reserve's guest reports a movement on the network `network` to: `{network}.chain.example`, the
+/// destination its module declares (`rutent_conformance::sim::chain_host`). A run with the sim chain maps it, under the
+/// test profile, to the sim chain's TLS ingest, and the chain's leaf holds it.
+pub fn sim_chain_name(network: &str) -> String {
+    format!("{network}.chain.example")
+}
 /// The manifest of the stand-ins a test run runs that aren't release binaries (the engineer's ruling of 2026-12-08):
 /// written by `make --sim-reader` from the files it hashes, never by hand, and refused by a production-profile run.
 pub const STAND_INS: &str = "stand-ins.json";
@@ -221,7 +237,12 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     }
     // The sim chain's ingest leaf (`T-030-02`), on a run with the sim chain: it speaks TLS, as a provider's egress calls it.
     if plan.sim_reader.is_some() {
-        let leaf = ca::leaf(&intermediate, &[SIM_CHAIN_HOST], &[], ServerAuth)?;
+        let leaf = ca::leaf(
+            &intermediate,
+            &[SIM_CHAIN_HOST, &sim_chain_name(SIM_NETWORK)],
+            &[],
+            ServerAuth,
+        )?;
         write(
             &run.path("certs/sim-chain.pem"),
             ca::chain(&leaf, &intermediate),
@@ -511,6 +532,9 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 "trust": { "rule": "light_client" },
                 "program": sim.program,
                 "args": ["light-client", "--peer", format!("{SIM_PEER_PUBLIC}:p2p:{SIM_PEER_PORT}")],
+                // The ledger's spelling of the reserve's asset, as the sim reader answers it (a light client's: an asset
+                // number in decimal, drawn from the asset's name), so Core can ask it about a movement of COP.
+                "assets": { "COP": sim_asset_spelling("COP") },
                 "light_client": {
                     "ports": [{ "protocol": "p2p", "port": SIM_PEER_PORT }],
                     "max_connections": 2,
@@ -739,6 +763,12 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         settings["platform"]["egress_names"] = json!({
             LAUNCH_ORIGIN_HOST: format!("127.0.0.1:{}", plan.ports.launch_origin()),
         });
+        // The simulated reserve's guest reports each movement to the network its ledger is, `{ledger}.chain.example`: the
+        // sim chain's TLS ingest, where a run has the sim chain, so the network records it and its reader answers for it.
+        if let Some(sim) = &plan.sim_reader {
+            settings["platform"]["egress_names"][sim_chain_name(SIM_NETWORK)] =
+                json!(sim.chain_ingest().to_string());
+        }
     }
     write(&run.path("settings.json"), pretty(&settings)?)?;
 
