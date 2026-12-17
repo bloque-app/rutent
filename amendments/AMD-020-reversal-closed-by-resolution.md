@@ -5,7 +5,7 @@
 | id | `AMD-020` |
 | date | 2026-12-14 |
 | changes | `REQ-CAT-7` |
-| status | for Wednesday |
+| status | held |
 | source | PR #665 (`236b0003`), merged 14 Dec 2026; `components/core-orch/src/reversal/mod.rs:10-24`; `operations/runbooks/stuck-order.md:47-59` |
 
 ## What the code does
@@ -36,6 +36,6 @@ contract change under review.
 ## Recommendation
 
 Accept the closure as built: once the operator has moved all the value, a reversal back to the origin would pay twice
-(`THR-76`). Decide on Wednesday what clears the listed debt when a provider does pay later; the suggestion is that the
+(`THR-76`). Decide, in the ruling, what clears the listed debt when a provider does pay later; the suggestion is that the
 late statement raises to the operator, who clears the debt by a recorded decision, a small code change after the
 ruling.

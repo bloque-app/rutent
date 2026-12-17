@@ -1,7 +1,7 @@
 ---
 name: rutent specification
 version: 0.5.0-draft
-status: accepted by the lead on 2026-11-05 (R142); v0.4.1 renames the quoting engine to the router, at the lead's request (R143); v0.4.2 applies the owner's decision-form answers of 2026-11-18 (items recheck-amendments, spec-ac17-not-known, holding-balance-evidence, false-judgement-stuck-bearer, cat5-timing-residual, stuck-same-actor-reaches); v0.5.0-draft changes this document only through amendments in amendments/, records v0.4.2's edits as AMD-001 to AMD-009, applies AMD-010 to AMD-017, and holds AMD-018 to AMD-023 for the owner and lead's review of 2026-12-16. 0.5.0-draft is a draft, not accepted: 0.4.2 stays the accepted version until the owner and lead accept this one
+status: accepted by the lead on 2026-11-05 (R142); v0.4.1 renames the quoting engine to the router, at the lead's request (R143); v0.4.2 applies the owner's decision-form answers of 2026-11-18 (items recheck-amendments, spec-ac17-not-known, holding-balance-evidence, false-judgement-stuck-bearer, cat5-timing-residual, stuck-same-actor-reaches); v0.5.0-draft changes this document only through amendments in amendments/, records v0.4.2's edits as AMD-001 to AMD-009, applies AMD-010 to AMD-017, and holds AMD-018 to AMD-023 for the owner and lead to rule on. 0.5.0-draft is a draft, not accepted: 0.4.2 stays the accepted version until the owner and lead accept this one
 profile: oss-ledger (project-local stand-in, profile.oss-ledger.md)
 level: STEP-1
 input: PRODUCT.md
@@ -25,12 +25,12 @@ amendments:
   - AMD-015 (REQ-ORD-33: a reserve paying out in batches ends no route): applied
   - AMD-016 (REQ-MDL-8, REQ-MDL-11: the outbound answer and state writes recorded and bounded): applied
   - AMD-017 (REQ-OPS-3: orders a restored state lacks are held for the operator): applied
-  - AMD-018 (accepted limit of THR-79, THR-79's ending: the shared credential proxy in v0): for Wednesday
-  - AMD-019 (REQ-CAT-23, REQ-AUD-15, REQ-ORD-40, INV-1, AC-39: holding accounts a reserve owns at a public node): for Wednesday
-  - AMD-020 (REQ-CAT-7: a stuck resolution closes the part's owed reversals, unpaid): for Wednesday
-  - AMD-021 (REQ-AUD-1: a revoked login's repeated refusals counted, not recorded): for Wednesday
-  - AMD-022 (REQ-ORD-23: a reserve that states one credit twice bears the loss): for Wednesday
-  - AMD-023 (accepted limit of THR-129: the checker is the operator's own staff in v0): for Wednesday
+  - AMD-018 (accepted limit of THR-79, THR-79's ending: the shared credential proxy in v0): held
+  - AMD-019 (REQ-CAT-23, REQ-AUD-15, REQ-ORD-40, INV-1, AC-39: holding accounts a reserve owns at a public node): held
+  - AMD-020 (REQ-CAT-7: a stuck resolution closes the part's owed reversals, unpaid): held
+  - AMD-021 (REQ-AUD-1: a revoked login's repeated refusals counted, not recorded): held
+  - AMD-022 (REQ-ORD-23: a reserve that states one credit twice bears the loss): held
+  - AMD-023 (accepted limit of THR-129: the checker is the operator's own staff in v0): held
 ---
 
 # rutent: specification

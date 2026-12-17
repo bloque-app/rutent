@@ -5,7 +5,7 @@
 | id | `AMD-022` |
 | date | 2026-12-14 |
 | changes | `REQ-ORD-23` (after `AMD-014`) |
-| status | for Wednesday |
+| status | held |
 | source | `T-020-18`'s review, item 4; `contracts/provider-role/README.md:374-377`; `contracts/src/provider_role/arrival.rs:15-18` |
 
 ## What the contract says
