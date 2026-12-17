@@ -54,6 +54,7 @@
             "reader_not_started",
             "reader_started",
             "ambiguous_movement",
+            "unlisted_network",
             "reserve_holding"
           ]
         }
@@ -237,6 +238,21 @@
           },
           "then": {
             "$ref": "#/$defs/difference_ambiguous_movement"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "unlisted_network"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/difference_unlisted_network"
           }
         },
         {
@@ -594,6 +610,32 @@
         "candidates": {
           "description": "The candidates, as the reader named them.",
           "$ref": "urn:rutent:reader:answer#/$defs/ambiguous"
+        }
+      }
+    },
+    "difference_unlisted_network": {
+      "description": "A segment whose evidence waits on a network no listing names (REQ-CAT-22): never listed, or taken off by a decided delisting. Core has no reader of it to ask, so the segment settles nothing and waits. Advisory: it moves nothing, takes no input, changes no state and never fails the segment (ADR-0009). Raised once per segment, including across a restart; it cites the segment's result. network is exactly the name grading read (a public inner node's is the node's own id).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "order",
+        "segment",
+        "network"
+      ],
+      "properties": {
+        "kind": {
+          "const": "unlisted_network"
+        },
+        "order": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "segment": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "network": {
+          "description": "The network grading read.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
         }
       }
     },
