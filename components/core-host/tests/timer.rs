@@ -554,7 +554,7 @@ fn grading_outcomes_are_written_as_greppable_lines_once_per_reason() {
             .map(|g| g.line())
             .collect::<Vec<_>>(),
         [
-            "rutent-core-host: grading order=ord-1 segment=p1-s2 network=- asset=- by=status outcome=waits reason=reader_unreadable"
+            "rutent-core-host: grading order=ord-1 segment=p1-s2 network=evm-a asset=- by=status outcome=waits reason=reader_unreadable why=not_started"
         ]
     );
     // Each other outcome's tokens.
