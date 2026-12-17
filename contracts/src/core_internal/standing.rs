@@ -385,7 +385,7 @@ pub const REFUSED_UNMOVED_WAIT_SECONDS: i128 = 15 * 60;
 /// 2. the wait is over: the first such refusal is older, by the log's time, than the validity of the quote shown,
 ///    where the log records one (a shown quote's `awaiting.valid_until` less the time it was shown), else
 ///    [`REFUSED_UNMOVED_WAIT_SECONDS`];
-/// 3. the log holds no entry that places value with the order, answered or not ([`places_value`]). A withdrawal logged
+/// 3. the log holds no entry that places value with the order, answered or not (`places_value`, below). A withdrawal logged
 ///    and not answered may have sent value, and value held is `REQ-ORD-43`'s, the customer's choice, never an end here.
 ///
 /// It reads the log's own time and nothing in memory, so a restart, or a refusal the host repeats, changes nothing. The

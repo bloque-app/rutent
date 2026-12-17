@@ -856,7 +856,26 @@ impl Intake {
                 _ => None,
             });
             let logged = acceptance.is_some();
+            // An order Core ended for want of a route stays told it can't proceed: the log holds the guard's refusal and
+            // Core's own end of the order, and a Core that reopened has no in-memory mark of the guard's refusal to
+            // tell it by (`Kept::guarded`), so the log is what it is told by (`REQ-ORD-18`).
+            let ended_for_want_of_a_route = history.iter().any(|(_, entry)| {
+                matches!(entry, Entry::Verified(v)
+                    if v.who.role == rutent_contracts::core_internal::Role::Core
+                        && matches!(&v.what, What::Input { input }
+                            if input.subject.order.as_str() == order.as_str()
+                                && matches!(input.observed, Observed::EndRequested {})))
+            }) && verified().any(|(_, w)| {
+                matches!(w, What::OrderRefusal {
+                    order: Some(o),
+                    class: OrderRefusalClass::NoRouteRightNow,
+                    ..
+                } if o == order)
+            });
             let status = match (&acceptance, &started, refused) {
+                (Some(_), Some(_), _) if ended_for_want_of_a_route => Status::CantProceed {
+                    class: OrderRefusalClass::NoRouteRightNow,
+                },
                 (Some(acceptance), Some(_), _) => Status::Accepted {
                     acceptance: acceptance.clone(),
                 },
