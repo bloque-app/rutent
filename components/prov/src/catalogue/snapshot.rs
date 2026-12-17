@@ -267,6 +267,8 @@ impl Catalogue {
             }
         }
         // A deposit that nothing could close is no route (`REQ-ORD-33`): it never reaches the router, so no ranking can pick it.
+        // Only an inner origin to an outer destination is a deposit. An outer origin to an outer destination isn't a route
+        // at all (`REQ-ORD-16`): no tuple admits it, so nothing of that shape reaches here to be judged.
         if matches!(
             (&tuple.origin, &tuple.destination),
             (Endpoint::Inner(_), Endpoint::Outer(_))

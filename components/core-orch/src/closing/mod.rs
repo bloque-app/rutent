@@ -716,7 +716,7 @@ impl Grading for Evidenced<'_> {
     }
 
     fn can_close(&self, deposit: &Operation) -> bool {
-        closes(self.catalogue, Some(&self.records), deposit)
+        closes(self.catalogue, &self.records, deposit)
     }
 
     fn recorded(&mut self, settled: &ToGrade<'_>, receipts: &[Receipt]) {
@@ -849,16 +849,14 @@ struct Contradicted {
     stated: Option<rutent_contracts::core_internal::PublicFigures>,
 }
 
-/// Whether a part ending in `deposit` could close at all (`REQ-ORD-33`): the one rule the router's offer and the route guard
-/// both ask, so what is quoted is never what the guard refuses. A deposit into a private rail closes on the public
-/// movement into it, which only a deposit from a public node makes; a deposit to a network closes on that network's public
-/// record, which Core reads only where its reader is listed and readable. `records` is the readers' state where the caller
-/// holds it (the guard, which runs against Core's pass over its readers): where it doesn't (an offer), a network's reader
-/// is not asked, since a reader not readable now is the guard's "right now", and only what no reader could change is judged:
-/// the shape of the route. An inner node is no destination.
-pub fn closes(
+/// Whether a part ending in `deposit` could close at all (`REQ-ORD-33`): the one rule the router's snapshot keeps its
+/// deposits by ([`Catalogue::deposit_could_close`]) and the route guard refuses by, so what is quoted is never what the guard
+/// refuses. A deposit into a private rail closes on the public movement into it, which only a deposit from a public node
+/// makes; a deposit to a network closes on that network's public record, which Core reads only where its reader is listed
+/// and readable (`records`, the readers' state the guard runs against). An inner node is no destination.
+pub(crate) fn closes(
     catalogue: &Catalogue,
-    records: Option<&dyn PublicRecords>,
+    records: &dyn PublicRecords,
     deposit: &Operation,
 ) -> bool {
     let (from, to) = (
@@ -870,28 +868,22 @@ pub fn closes(
     }
     match &deposit.to.node {
         NodeRef::Outer(outer) if !is_private(catalogue, &deposit.to.node) => {
-            records.is_none_or(|records| matches!(records.rules(&outer.network), Ok(Some(_))))
+            matches!(records.rules(&outer.network), Ok(Some(_)))
         }
         NodeRef::Outer(_) => true,
         NodeRef::Inner(_) => false,
     }
 }
 
-/// Whether `node` is declared private by its publisher: an inner node, or a rail with no public record of its own
-/// (`REQ-ORD-33`, `REQ-CAT-22`).
+/// Whether `node` is declared private by its publisher (`REQ-ORD-33`, `REQ-CAT-22`): the catalogue's own test, the one
+/// [`Catalogue::deposit_could_close`] is built on.
 fn is_private(catalogue: &Catalogue, node: &NodeRef) -> bool {
-    catalogue
-        .publishers()
-        .publisher_of_node(node_name(node))
-        .is_some()
+    catalogue.is_private_node(node_name(node))
 }
 
-/// Whether `node` is public: an outer node no publisher declares private, or an inner node on the operator's public list.
+/// Whether `node` is public (the catalogue's own test, [`Catalogue::is_public_end`]).
 fn is_public(catalogue: &Catalogue, node: &NodeRef) -> bool {
-    match node {
-        NodeRef::Outer(outer) => !is_private(catalogue, node) && !outer.network.is_empty(),
-        NodeRef::Inner(id) => catalogue.nodes().is_public(id),
-    }
+    catalogue.is_public_end(&rutent_prov::catalogue::Endpoint::from(node))
 }
 
 impl Evidenced<'_> {

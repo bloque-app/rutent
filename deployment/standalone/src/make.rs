@@ -23,6 +23,9 @@ pub const PROVIDER_KEYS: &str = "rutent/providers/keys";
 pub const PROVIDER_SECRETS: &str = "rutent/providers/secrets";
 /// The process role the simulated providers' modules run in at the proxy.
 pub const PROVIDER_ROLE: &str = "providers";
+/// The simulated providers whose ledger is their publisher's own private node; every other one's is the operator's public
+/// wallet node ([`register_sim_providers`]).
+pub const SIM_PRIVATE_LEDGER_PROVIDERS: [&str; 1] = ["sim-join-exchange"];
 /// The simulated providers a run made with `--sim-guests` lets join: the provider, its publisher and its ledger node, as
 /// `core-host`'s rig names them (`components/core-host/tests/rig`). A reserve's ledger is the operator's public wallet node
 /// and its bank side the declared-private rail its orders close into; the exchange's node is its publisher's private one.
@@ -821,7 +824,7 @@ pub fn register_sim_providers(run: &Run) -> Result<(), Failed> {
     settings["registers"]["holding_accounts"] = json!(
         SIM_PROVIDERS
             .iter()
-            .filter(|(provider, ..)| *provider != "sim-join-exchange")
+            .filter(|(provider, ..)| !SIM_PRIVATE_LEDGER_PROVIDERS.contains(provider))
             .enumerate()
             .map(|(i, (_, _, node))| json!({
                 "node": node,
@@ -835,7 +838,7 @@ pub fn register_sim_providers(run: &Run) -> Result<(), Failed> {
     settings["registers"]["publisher_accounts"] = json!(
         SIM_PROVIDERS
             .iter()
-            .filter(|(provider, ..)| *provider == "sim-join-exchange")
+            .filter(|(provider, ..)| SIM_PRIVATE_LEDGER_PROVIDERS.contains(provider))
             .map(|(provider, publisher, node)| json!({
                 "node": node, "publisher": publisher, "module": provider, "asset": "COP", "decimals": 2,
             }))

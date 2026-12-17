@@ -349,6 +349,36 @@ fn private_rail_order_on_a_closable_route_is_not_refused_by_the_guard_before_or_
     );
 }
 
+/// The reserve's ledger is the operator's public wallet node, so what the withdrawal lands there goes through the operator's
+/// wallet module: published by the operator, admitted on its own release and accepted, running on the platform
+/// (`REQ-CAT-23`, `T-016-04`). Without it `Holdings::register` and a landing are refused, and the order could never go past
+/// the withdrawal.
+// verifies: REQ-CAT-23
+#[test]
+fn the_operators_wallet_for_the_ledger_is_published_admitted_and_running_once_the_reserve_has_joined()
+ {
+    let (deployment, mut host) = started("joined-wallet");
+    rig::joined_and_admitted(&deployment, &mut host);
+    assert!(
+        host.catalogue()
+            .publishers()
+            .operator_modules()
+            .contains(&rig::OPERATOR_WALLET),
+        "the operator publishes the wallet"
+    );
+    assert_eq!(
+        host.module_runs(rig::OPERATOR_WALLET).as_deref(),
+        Some("1.0.0"),
+        "the wallet runs"
+    );
+    let host = restarted(&deployment, host);
+    assert_eq!(
+        host.module_runs(rig::OPERATOR_WALLET).as_deref(),
+        Some("1.0.0"),
+        "and runs again after a restart"
+    );
+}
+
 /// The exchange joins beside the reserve, its release admitted and accepted as the reserve's is. Its conversion needs
 /// neither a session nor an input, so the core host's own refresh asks it, under a transaction of its own and about no
 /// order; the module's signed answer is appended about that transaction alone, admitted by the core host's real log
