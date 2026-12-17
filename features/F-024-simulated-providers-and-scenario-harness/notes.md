@@ -728,7 +728,7 @@ real file says `off` or `on` when `T-024-10` flips it.
 | the scan skips `experiments/` and other workspaces | `only the tests the root workspace runs are scanned` |
 | inspection and partly met only for the ids the plan names | `inspection and partly met are allowed only for the ids the plan names` |
 | a move into inspect or partly met is a reclassification | `m3 row moved to inspected or partly met is reported unless a changed row places it` |
-| a ruling id the decisions file lacks | `a ruling id the decisions file lacks is reported`; the binary's test of the decisions file |
+| a ruling id the decisions file lacks | `a form item the decisions file lacks is reported`; the binary's test of the decisions file |
 | a review's notes must not be empty | the same binary test |
 | unit tests joined by binary and exact module path | `a unit test of a crate that never compiled is vouched for by no test elsewhere`; `inline modules are part of a unit tests path` |
 | the allowed sets only narrow | `a plan edit that widens the allowed sets is reported and excuses its own move` |
