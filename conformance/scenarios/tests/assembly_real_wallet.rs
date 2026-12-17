@@ -3717,6 +3717,9 @@ fn moves_for(core: &Core, order: &Id) -> usize {
 fn a_linked_orders_last_segment_is_held_when_its_destinations_owner_changed() {
     use rutent_contracts::core_internal::DestinationOutcome;
     let mut stuck = stuck_before_the_second_ramp();
+    // The key kept for commitments to an owner has been asked for by now for the stuck order's own customer acceptance,
+    // which legitimately commits: everything after this is the linked order's, and none of it may read the key.
+    let macs_before = stuck.core.owner_macs_made();
     let wallet = stuck.wallet.clone();
     let asked = linked_on_the_second_ramp(&stuck);
     let linked = stuck
@@ -3761,5 +3764,31 @@ fn a_linked_orders_last_segment_is_held_when_its_destinations_owner_changed() {
     assert!(
         moves_for(&stuck.core, &linked.order) > held,
         "the owner back, the last segment goes on"
+    );
+    // A linked order's owner is read from the log, not committed to: no check of it carries a commitment, and the key kept
+    // for commitments was not read for it (`REQ-ORD-24`, `REQ-ORD-43`).
+    let checks: Vec<_> = stuck
+        .core
+        .verified_whats()
+        .into_iter()
+        .filter_map(|w| match w {
+            What::DestinationCheck {
+                order,
+                accepted_owner,
+                segment,
+                ..
+            } if order == linked.order => Some((accepted_owner, segment)),
+            _ => None,
+        })
+        .collect();
+    assert!(checks.iter().any(|(_, segment)| segment.is_some()));
+    assert!(
+        checks.iter().all(|(committed, _)| committed.is_none()),
+        "no commitment on any check of a linked order: {checks:?}"
+    );
+    assert_eq!(
+        stuck.core.owner_macs_made(),
+        macs_before,
+        "the key was not read for the linked order"
     );
 }

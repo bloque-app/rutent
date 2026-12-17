@@ -886,7 +886,7 @@ pub struct Segments {
     /// The orders whose part stopped before its last segment for want of a confirmation, and the ones whose confirmation
     /// wasn't the owner accepted, with what it was: read once by the caller ([`Segments::asked_to_confirm`],
     /// [`Segments::not_confirmed`]).
-    to_confirm: BTreeSet<String>,
+    to_confirm: BTreeMap<String, Id>,
     not_confirmed: BTreeMap<String, Confirmation>,
     /// A carry-on's result the log couldn't take now, by order and segment: its effect's receipt, its outcome, its time
     /// and the answer the segment takes of what came back, written before anything else is tried for the segment, so a
@@ -1054,9 +1054,9 @@ impl Segments {
             .insert(order.as_str().to_owned(), confirmation);
     }
 
-    /// Whether the last run of `order` stopped before its last segment for want of a confirmation of its destination,
+    /// The last segment of `order`, where its last run stopped before it for want of a confirmation of its destination,
     /// read once.
-    pub fn asked_to_confirm(&mut self, order: &Id) -> bool {
+    pub fn asked_to_confirm(&mut self, order: &Id) -> Option<Id> {
         self.to_confirm.remove(order.as_str())
     }
 
@@ -2686,7 +2686,10 @@ impl Segments {
                                 return Ok(Ran::Segments(Vec::new()));
                             }
                             None => {
-                                self.to_confirm.insert(live.order.as_str().to_owned());
+                                self.to_confirm.insert(
+                                    live.order.as_str().to_owned(),
+                                    live.segments[place].clone(),
+                                );
                                 return Ok(Ran::Segments(Vec::new()));
                             }
                         }

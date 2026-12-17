@@ -110,6 +110,15 @@ owner chooses to have a key-change entry at all (`m4-key-rotation`, open for the
 
 ## Not covered here
 
+**The key of the commitments to a destination's owner (`destination-owner-mac`)** is held beside those, 32 random bytes the
+core host reads once as it starts. **Rotating it in place leaves every customer order accepted under the old value told, after
+the next restart, that its owner changed**: the version recorded is a constant, so a new value gives a different mac, which
+reads as another owner. A real rotation raises `DESTINATION_OWNER_KEY_VERSION` in code together with the new value (an order
+accepted under the old version then waits, not yet, rather than being told its owner changed), and is made **only with no
+customer order in flight**, until the store names its versions. A key absent or unreadable at start makes the host write an
+`ALERT the key destination-owner-mac ...` line and keep running: customer orders wait before their last segment until the
+host restarts with the key.
+
 The operator's, the receipts', the checkpoints' and the notices' keys, and a provider's or a reader's statement keys:
 this repository holds no procedure that rotates them, and the operator's key is part of the deployment's identity (the
 name every statement made for it carries), so a change of it is the owner's to decide (`m4-key-rotation`), not a step of this runbook. The

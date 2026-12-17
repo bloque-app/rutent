@@ -1496,6 +1496,39 @@
             "refused",
             "owner_changed"
           ]
+        },
+        "accepted_owner": {
+          "description": "A keyed commitment to the owner the destination resolved to, on the check taken when the route is accepted and on the one taken right before the last segment moves value, for an order a customer requested (REQ-ORD-24, REQ-AUD-6): the HMAC-SHA-256, under a key kept for this alone, of the order and the owner. Absent on any other check, and on a filed or linked order's.",
+          "$ref": "#/$defs/owner_commitment"
+        },
+        "segment": {
+          "description": "The segment whose last-moment confirmation this is: the check taken right before a part's last segment moves value names it. Absent on any other check.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "owner_commitment": {
+      "description": "A keyed commitment to an owner (REQ-ORD-24, REQ-AUD-6).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key_id",
+        "version",
+        "mac"
+      ],
+      "properties": {
+        "key_id": {
+          "description": "The key the mac was made under, by its name in the key store.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "version": {
+          "description": "The key's version as the host holds it (the key store answers only a key's current value): a mac recorded under another key or version can't be recomputed, and the order waits until the host restarts with that key.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/count"
+        },
+        "mac": {
+          "description": "The HMAC-SHA-256 of the domain rutent/destination-owner/v1, the order and the owner, each length-prefixed (a 4-byte big-endian length, then the bytes), as 64 lowercase hexadecimal digits.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
         }
       }
     },
