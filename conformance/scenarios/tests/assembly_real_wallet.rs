@@ -3684,3 +3684,111 @@ fn accept_linked_call_policy_refuses_records_nothing_and_an_authorised_retry_lin
     assert_eq!(linked_acceptances(&stuck.core), vec![linked.order.clone()]);
     assert_eq!(linked_routes_held(&mut stuck.core), 1);
 }
+
+/// The authorisation `order` moves under, from the log.
+fn authorisation_of(core: &Core, order: &Id) -> rutent_contracts::core_internal::Authorisation {
+    core.verified_whats()
+        .into_iter()
+        .find_map(|w| match w {
+            What::Authorise { authorisation, .. } if &authorisation.order == order => {
+                Some(authorisation)
+            }
+            _ => None,
+        })
+        .expect("the order's authorisation")
+}
+
+/// How many `move_value` effects the log holds for `order`.
+fn moves_for(core: &Core, order: &Id) -> usize {
+    core.verified_whats()
+        .iter()
+        .filter(|w| {
+            matches!(w, What::Effect { action: rutent_contracts::core_internal::Action::MoveValue { order: o, .. }, .. } if o == order)
+        })
+        .count()
+}
+
+/// A linked order, whose value was handed on from a stuck order, is confirmed against the destination its authorisation
+/// names (the handed-on order's own: a linked order delivers to the same destination) before its last segment moves
+/// value (`REQ-ORD-24`, `REQ-ORD-43`): the owner of that account changed while the order was stuck, so its last segment is
+/// held; the owner back again, it goes on.
+// verifies: REQ-ORD-24, REQ-ORD-43
+#[test]
+fn a_linked_orders_last_segment_is_held_when_its_destinations_owner_changed() {
+    use rutent_contracts::core_internal::DestinationOutcome;
+    let mut stuck = stuck_before_the_second_ramp();
+    // The key kept for commitments to an owner has been asked for by now for the stuck order's own customer acceptance,
+    // which legitimately commits: everything after this is the linked order's, and none of it may read the key.
+    let macs_before = stuck.core.owner_macs_made();
+    let wallet = stuck.wallet.clone();
+    let asked = linked_on_the_second_ramp(&stuck);
+    let linked = stuck
+        .core
+        .accept_linked(&asked)
+        .expect("the linked order is accepted");
+    let (bob, decision) = operator_decides(&mut stuck, &linked, &wallet.provider);
+    let decision = decision.expect("asked");
+    let carries_out = Decided {
+        request: decision.request.clone(),
+        decision: decision.decision.clone(),
+    };
+    handed_on_once(&mut stuck, &linked, &bob, &carries_out);
+    // The linked order's authorisation names the handed-on order's destination.
+    assert_eq!(
+        authorisation_of(&stuck.core, &linked.order).destination,
+        authorisation_of(&stuck.core, &stuck.order).destination,
+        "a linked order delivers to the destination of the order it was handed on from"
+    );
+    let owner = kit::customer().party.as_str().to_owned();
+    stuck
+        .core
+        .registers()
+        .accounts
+        .insert(ADDRESS.to_owned(), "someone-else".to_owned());
+    for _ in 0..4 {
+        stuck.core.tick();
+    }
+    let held = moves_for(&stuck.core, &linked.order);
+    assert!(
+        stuck.core.verified_whats().iter().any(|w| matches!(w, What::DestinationCheck { order, outcome: DestinationOutcome::OwnerChanged, .. } if order == &linked.order)),
+        "the owner that changed was found for the linked order"
+    );
+    stuck
+        .core
+        .registers()
+        .accounts
+        .insert(ADDRESS.to_owned(), owner);
+    for _ in 0..4 {
+        stuck.core.tick();
+    }
+    assert!(
+        moves_for(&stuck.core, &linked.order) > held,
+        "the owner back, the last segment goes on"
+    );
+    // A linked order's owner is read from the log, not committed to: no check of it carries a commitment, and the key kept
+    // for commitments was not read for it (`REQ-ORD-24`, `REQ-ORD-43`).
+    let checks: Vec<_> = stuck
+        .core
+        .verified_whats()
+        .into_iter()
+        .filter_map(|w| match w {
+            What::DestinationCheck {
+                order,
+                accepted_owner,
+                segment,
+                ..
+            } if order == linked.order => Some((accepted_owner, segment)),
+            _ => None,
+        })
+        .collect();
+    assert!(checks.iter().any(|(_, segment)| segment.is_some()));
+    assert!(
+        checks.iter().all(|(committed, _)| committed.is_none()),
+        "no commitment on any check of a linked order: {checks:?}"
+    );
+    assert_eq!(
+        stuck.core.owner_macs_made(),
+        macs_before,
+        "the key was not read for the linked order"
+    );
+}

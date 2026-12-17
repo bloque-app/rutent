@@ -1,6 +1,6 @@
 ---
 name: rutent product specification
-status: draft. Owner's words only; every gap is a form item, never filled in by the agent
+status: draft. Owner's words only; every gap is a ruling id, never filled in by the agent
 contract: Narthex SPEC v0.3.0 §4.3
 sources: notes/2026-11-02-brief.md (the brief, verbatim); notes/2026-11-02-rulings.md (R1 to R8); notes/2026-11-03-rulings.md (R9 to R128); notes/2026-11-05-rulings.md (R129 to R141); bloque-app/bloque-app.github.io (src/data/projects.ts)
 date: 2026-11-05
@@ -189,4 +189,4 @@ ruling says otherwise. Square brackets mark an edited word.
 
 ## Open questions
 
-Each is a form item: whatever `SPEC.md` raises next.
+Each is a ruling id: whatever `SPEC.md` raises next.

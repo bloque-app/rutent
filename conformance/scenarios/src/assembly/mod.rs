@@ -223,6 +223,11 @@ pub struct Signer {
     /// The ids of `records`, in the order they were signed: what a scenario that takes the first or the last record
     /// means, since the ids are drawn and order by chance of what else Core drew.
     signed: Vec<String>,
+    /// Whether the key kept for the commitments to a destination's owner can be read: a scenario turns it off to show
+    /// what Core does where it can't (`REQ-ORD-24`).
+    owner_key_readable: bool,
+    /// How many times the key kept for the commitments to a destination's owner was asked for a mac.
+    owner_macs_made: usize,
 }
 
 impl Signer {
@@ -241,6 +246,11 @@ impl Signer {
         named
     }
 
+    /// Makes the key kept for the commitments to a destination's owner readable or not.
+    fn set_owner_key_readable(&mut self, readable: bool) {
+        self.owner_key_readable = readable;
+    }
+
     /// The first record signed, to change.
     fn first_mut(&mut self) -> Option<&mut Vec<u8>> {
         let first = self.in_order().first().map(|(id, _)| (*id).clone())?;
@@ -249,6 +259,27 @@ impl Signer {
 }
 
 impl OperatorKey for Signer {
+    /// The scenarios' stand-in for the host's HMAC key: a fixed digest over a fixed secret and the input, keyed by
+    /// nothing a scenario can read, read or not as the scenario says.
+    fn owner_mac(&mut self, input: &[u8]) -> Option<rutent_core_orch::rounds::OwnerMac> {
+        if !self.owner_key_readable {
+            return None;
+        }
+        self.owner_macs_made += 1;
+        let mut keyed = b"scenarios-destination-owner-key".to_vec();
+        keyed.extend_from_slice(input);
+        let hex = rutent_prov::module::wire::sha256(&keyed);
+        let mut mac = [0_u8; 32];
+        for (i, byte) in mac.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+        }
+        Some(rutent_core_orch::rounds::OwnerMac {
+            key_id: "destination-owner-mac".to_owned(),
+            version: 1,
+            mac,
+        })
+    }
+
     fn key(&self) -> rutent_contracts::provider_role::PublicKey {
         self.key.key()
     }
@@ -719,7 +750,15 @@ impl Destinations for Owners {
         &mut self,
         destination: &rutent_contracts::core_internal::Destination,
     ) -> Resolution {
-        match self.0.borrow().accounts.get(destination.account.as_str()) {
+        let mut registers = self.0.borrow_mut();
+        *registers
+            .resolutions
+            .entry(destination.account.as_str().to_owned())
+            .or_default() += 1;
+        if registers.unresolved.contains(destination.account.as_str()) {
+            return Resolution::NotYet;
+        }
+        match registers.accounts.get(destination.account.as_str()) {
             Some(owner) => Resolution::Owner(kit::id(owner)),
             None => Resolution::Refused,
         }
@@ -751,6 +790,9 @@ struct Carried {
     /// The deployment's register of holding accounts, its own configuration, which goes on as the deployment keeps it
     /// (`T-020-55`): policy reads a node's holder from it, never from the host's holdings above.
     holding_accounts: BTreeMap<String, String>,
+    /// The register of accounts and the parties that hold them, the deployment's own configuration, which goes on as it
+    /// stands: the destination register answers from it (`REQ-ORD-24`).
+    accounts: BTreeMap<String, String>,
     /// The decimals the register gives each public node's asset, which go on with it (`T-020-63`).
     holding_decimals: BTreeMap<String, u8>,
     /// The same register's private nodes' accounts, which go on with it (`T-020-48`, the review's S1).
@@ -984,6 +1026,7 @@ impl Core {
             // The host's holdings are shared within Core (`Rc`), so they are taken out of the share, not moved.
             holdings: std::mem::take(&mut *self.holdings.borrow_mut()),
             holding_accounts: self.deployed.registers.borrow().holding_accounts.clone(),
+            accounts: self.deployed.registers.borrow().accounts.clone(),
             holding_decimals: self.deployed.registers.borrow().holding_decimals.clone(),
             publisher_accounts: self.deployed.registers.borrow().publisher_accounts.clone(),
             holding_assets: self.deployed.registers.borrow().holding_assets.clone(),
@@ -1065,6 +1108,7 @@ impl Core {
             // platform's record and the log as Core opens (`Core::reopen_holdings`), never carried.
             holdings: rutent_prov::holding::wallet::Holdings::default(),
             holding_accounts: self.deployed.registers.borrow().holding_accounts.clone(),
+            accounts: self.deployed.registers.borrow().accounts.clone(),
             publisher_accounts: self.deployed.registers.borrow().publisher_accounts.clone(),
             holding_assets: self.deployed.registers.borrow().holding_assets.clone(),
             holding_decimals: self.deployed.registers.borrow().holding_decimals.clone(),
@@ -1126,6 +1170,10 @@ impl Core {
         let holding_accounts = carried
             .as_mut()
             .map(|c| std::mem::take(&mut c.holding_accounts))
+            .unwrap_or_default();
+        let accounts = carried
+            .as_mut()
+            .map(|c| std::mem::take(&mut c.accounts))
             .unwrap_or_default();
         let holding_decimals = carried
             .as_mut()
@@ -1303,6 +1351,7 @@ impl Core {
                 kit::customer().party.as_str().to_owned(),
             );
             // The register of holding accounts the deployment kept, on a reopen (`T-020-55`).
+            r.accounts.extend(accounts);
             r.holding_accounts = holding_accounts;
             r.holding_decimals = holding_decimals;
             r.publisher_accounts = publisher_accounts;
@@ -1382,7 +1431,11 @@ impl Core {
             catalogue,
             intake: Intake::new(),
             arrivals: rutent_core_orch::arrival::Arrivals::new(),
-            segments: Segments::new(),
+            segments: {
+                let mut segments = Segments::new();
+                segments.confirm_destinations();
+                segments
+            },
             stuck: Stuck::new(),
             mover: Mover::new(),
             holdings,
@@ -1411,6 +1464,8 @@ impl Core {
                 key: RealKey::assembly(),
                 records: BTreeMap::new(),
                 signed: Vec::new(),
+                owner_key_readable: true,
+                owner_macs_made: 0,
             },
             fresh: carried_fresh.unwrap_or_else(|| Seeded::new(config.seed)),
             bounds: kit::bounds(&context),
@@ -2140,6 +2195,34 @@ impl Core {
         rutent_core_audit::measures::hand_trail(&mut policy, &asked, || {
             log.borrow().entries().to_vec()
         })
+    }
+
+    /// How many macs the key kept for the commitments to a destination's owner has made since this Core started: what a
+    /// scenario reads to show Core compared an owner against the log, not only recorded one.
+    pub fn owner_macs_made(&self) -> usize {
+        self.signer.owner_macs_made
+    }
+
+    /// `by` accepts the quote of `order` shown with `digest`, confirming `owner` as the new owner of its destination, after
+    /// the order waited on its owner having changed (`REQ-ORD-24`).
+    pub fn accept_confirming_owner(
+        &mut self,
+        by: &Actor,
+        order: &Id,
+        digest: &rutent_contracts::module_interface::Digest,
+        owner: &Id,
+    ) -> Result<Told, StepError> {
+        let told = self.with_desk(|intake, desk| {
+            intake.accept_holding(desk, order, by, digest, Some(owner), None)
+        })?;
+        rutent_core_orch::schedule::resume(&mut schedule::Due(self));
+        self.feed()?;
+        Ok(told)
+    }
+
+    /// Makes the key kept for the commitments to a destination's owner readable or not, from now on (`REQ-ORD-24`).
+    pub fn set_owner_key_readable(&mut self, readable: bool) {
+        self.signer.set_owner_key_readable(readable);
     }
 
     /// The deployment's registers.

@@ -37,7 +37,7 @@ so one TLS setup serves both.
    reaches an entry point and can't grow the log.
 4. **Revocation.** A revocation list is read on every call; a list that can't be read refuses every call
    (`calls.rs:456`). The first refused call per login is recorded in the log, and later ones are counted.
-5. **The CA.** An offline root the owner holds, and intermediates whose keys are in the key store, which issue leaf
+5. **The CA.** An offline root the operator holds, and intermediates whose keys are in the key store, which issue leaf
    certificates online (`m4-operator-ca`). The core host's settings name the root and the accepted intermediates by
    the SHA-256 digest of each certificate (`components/core-host/src/settings.rs:594-605`). A chain through an
    intermediate not on the list fails, even one the root signed, and so does a leaf the root signed directly.

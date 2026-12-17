@@ -196,7 +196,7 @@ Readings taken where `SPEC.md` or `PLAN.md` is silent or ambiguous, recorded per
   restates nothing.
 - **What `keep` takes.** Any bytes but none (`NOTHING_TO_KEEP`). It doesn't refuse bytes that aren't an envelope,
   since orchestration keeps a refused statement's bytes as received (`T-020-05`'s `record_refused`), which may be
-  malformed. A `holding_balance` result's bytes are kept here, and only here, as the form's default for
+  malformed. A `holding_balance` result's bytes are kept here, and only here, as the ruling's default for
   `holding-balance-evidence` has it.
 - **`fetch` asks policy first**, before anything is looked up, every time, so a refused reader can't tell kept,
   erased and never kept apart; its refusal is `Fetched::Refused`. After an allowed read: an erased statement answers
@@ -298,8 +298,8 @@ Readings taken where `SPEC.md` or `PLAN.md` is silent or ambiguous, recorded per
   item for `F-020`.
 - **Residuals for `T-025-05`.**
   - A receipt names the log's size when it was issued, so a party asking for receipts at two times learns how much
-    the log grew between them: activity, which `REQ-AUD-14` keeps out of checkpoints. This is `THR-130`, on the
-    form as accepted for v0.
+    the log grew between them: activity, which `REQ-AUD-14` keeps out of checkpoints. This is `THR-130`,
+    accepted for v0.
   - A receipt's inclusion proof holds its neighbours' leaf hashes, SHA-256 of `0x00` and an entry's unsalted
     canonical JSON, so a party can confirm a guess of an adjacent entry, one about someone else's order among them.
     No entry holds a balance, so this is linkage, not `REQ-AUD-6`'s balance.
@@ -1526,7 +1526,7 @@ On `m4` at `97c9e584` with the row's change, the pinned toolchain, and the priva
 ### Defaults taken (reversible)
 
 - **The checkpoint test worlds weren't rewritten.** The row asks for it, after F-025's note that holding every
-  statement's time to the clock (the form's option (c)) failed six `checkpoints.rs` tests, whose worlds append
+  statement's time to the clock (the ruling's option (c)) failed six `checkpoints.rs` tests, whose worlds append
   entries dated days before their clock. Stamping (option (b)) ignores the writer's time instead of refusing it, so
   those worlds pass unchanged. They still name a `received_at`, since the field is the writer's claim and stays in the
   shape. A row item left undone is the engineer's to drop: raised in `ALERTS.md` (2026-12-02, the review's L2).

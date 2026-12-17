@@ -4,7 +4,7 @@ Owned by F-033 (`T-033-08`). For the operator, and for the owner of the SDK laye
 service to rutent, and when it moves back (`m4-progressive-migration`). There is no cutover of orders: rutent and the swaps
 service run side by side, and each path is on one or the other, a share at a time.
 
-**The layer that routes is not rutent's.** It lives in Bloque's SDK, built by the Swaps session (`m4-sdk-owner`). To
+**The layer that routes is not rutent's.** It lives in Bloque's SDK, outside rutent (`m4-sdk-owner`). To
 rutent, an order that comes through it is an ordinary order, sent over the same transport as any integrator's
 (`Intake`, `Arrivals`). This runbook names that layer's switch by role, **the path switch**, and gives only the steps on
 rutent's side. How the switch is flipped is the SDK owner's to write.

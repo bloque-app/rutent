@@ -270,6 +270,8 @@ pub struct CoreHost {
     pub(crate) reported: Prices,
     pub(crate) releases: Releases,
     pub(crate) signer: keys::Operator,
+    /// The lines the host wrote as it started, besides its journal's: what an operator was told then.
+    pub(crate) start_alerts: Vec<String>,
     pub(crate) fresh: OsFresh,
     pub(crate) bounds: PolicyBounds,
     pub(crate) base_bounds: PolicyBounds,
@@ -343,6 +345,13 @@ pub struct CoreHost {
     /// The reserve-owned register entries the catalogue refused as their owner's advertisement was listed, each by its
     /// node with why: left out, so its node isn't routable, and told to the operator (L1).
     pub(crate) reserve_refused: Rc<RefCell<Vec<(String, String)>>>,
+}
+
+/// Writes `line` to the host's journal (its standard error) and keeps it in `alerts`, the lines the host wrote as it started
+/// ([`CoreHost::start_alerts`]): the one place a start line is written, so what an operator reads and what a test reads are one.
+fn announce(alerts: &mut Vec<String>, line: String) {
+    eprintln!("{line}");
+    alerts.push(line);
 }
 
 impl CoreHost {
@@ -431,7 +440,14 @@ impl CoreHost {
             receipts: receipts_key,
             checkpoints: checkpoints_key,
             notices: notice_key,
+            destination_owner,
         } = resolved;
+        // No silent start without the key of the commitments to a destination's owner: the host runs, and says so
+        // (`REQ-ORD-24`, readiness row A12).
+        let mut start_alerts = Vec::new();
+        if let Some(line) = keys::destination_owner_alert(&destination_owner) {
+            announce(&mut start_alerts, line);
+        }
         let deployment = Deployment {
             name: settings.deployment.name.clone(),
             operator_key: publics[0].clone(),
@@ -603,7 +619,11 @@ impl CoreHost {
             intake: Intake::new(),
             state,
             arrivals: Arrivals::new(),
-            segments: Segments::new(),
+            segments: {
+                let mut segments = Segments::new();
+                segments.confirm_destinations();
+                segments
+            },
             stuck: Stuck::new(),
             mover: Mover::new(),
             holdings: Rc::new(RefCell::new(holdings)),
@@ -621,7 +641,8 @@ impl CoreHost {
             exposures: Exposures::new(),
             reported: Prices::new(),
             releases: Releases::new(),
-            signer: keys::Operator::new(operator_key),
+            signer: keys::Operator::new(operator_key).with_owner_key(destination_owner.held()),
+            start_alerts,
             fresh: OsFresh::new(),
             bounds: base_bounds.clone(),
             base_bounds,
@@ -993,6 +1014,7 @@ impl CoreHost {
         self.intake = reopened.intake;
         self.arrivals = reopened.arrivals;
         self.segments = reopened.segments;
+        self.segments.confirm_destinations();
         self.exposures = reopened.exposures;
         self.hand_on = reopened.hand_on;
         self.stuck = reopened.stuck;
@@ -1117,6 +1139,12 @@ impl CoreHost {
                 self.feed_stalled = Some(why);
             }
         }
+    }
+
+    /// The lines the host wrote as it started, besides its journal's: what an operator was told then (the key of the
+    /// commitments to a destination's owner absent, unreadable or malformed, `REQ-ORD-24`).
+    pub fn start_alerts(&self) -> &[String] {
+        &self.start_alerts
     }
 
     /// Why the state machine's feed is stalled, if it is: the input the host refused, and its answer.

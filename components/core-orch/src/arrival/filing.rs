@@ -437,6 +437,8 @@ impl Arrivals {
             order: order.clone(),
             destination: well.destination.clone(),
             outcome: DestinationOutcome::Resolved,
+            accepted_owner: None,
+            segment: None,
         };
         let check = match journal::build(desk.parts.clock, desk.core, check) {
             Ok(check) => check,

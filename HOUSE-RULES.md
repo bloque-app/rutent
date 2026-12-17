@@ -26,7 +26,7 @@ Everything else below is Narthex's default, carried unchanged.
 
 ## The owner's ruling of 2026-11-06 (`construction-autonomy`)
 
-The owner gave this ruling in chat on 2026-11-06 and it is recorded on the decision form as `construction-autonomy`:
+The owner gave this ruling on 2026-11-06 (ruling `construction-autonomy`):
 
 - Construction produces **one pull request per milestone** (`m1`, `m2`, …), opened for an external reviewer.
 - The **orchestrating session integrates** each task into the milestone branch and **pushes** it. Task agents commit
@@ -46,17 +46,17 @@ This ruling put the click on the milestone pull request; `branch-model` later mo
 
 ## The owner's ruling of 2026-11-08 (`branch-model`)
 
-The owner gave this ruling in chat on 2026-11-08 and it is recorded on the decision form as `branch-model`. It
+The owner gave this ruling on 2026-11-08 (ruling `branch-model`). It
 replaces the "no agent merges" part of the ruling above:
 
 - Work is developed against **`develop`**. Each milestone pull request targets `develop`, not `main`. `main` stays the
-  repository's default branch (form item `default-branch`, 2026-11-09), so open every pull request with its base set:
+  repository's default branch (ruling `default-branch`, 2026-11-09), so open every pull request with its base set:
   `gh pr create --base develop`.
 - Review follows [REVIEW-WORKFLOW.md](REVIEW-WORKFLOW.md). An agent may answer a review even when the review was
   posted from the same GitHub account as the pull request.
 - Once the reviewer approves and every check passes, the orchestrating session merges the milestone pull request into
-  `develop`. **A merge into `develop` needs no human**, whatever paths it touches (the owner, in chat, later on
-  2026-11-08).
+  `develop`. **A merge into `develop` needs no human**, whatever paths it touches (the owner's later ruling of
+  2026-11-08, `branch-model`).
 - **`main` is for releases.** A `develop` → `main` pull request is merged by the owner, never by an agent. The owner's
   `DEC-20` click is given there.
 
@@ -80,7 +80,7 @@ replaces the "no agent merges" part of the ruling above:
 - Do not push, open pull requests or issues, or comment on a repository unless the brief says so. A task brief names
   the task's branch and says whether to open its pull request.
 - Never edit `SPEC.md` or `PLAN.md` unless the task says so. On a gap in either, raise an item and record your reading
-  in the feature notes; do not ask in chat.
+  in the feature notes; do not stop to ask.
 - No claude.ai links, home-directory paths or private names in tracked files.
 
 ## Paths that wait for the owner's click (`DEC-20`)

@@ -1,7 +1,7 @@
 ---
 name: rutent specification
 version: 0.5.0-draft
-status: accepted by the lead on 2026-11-05 (R142); v0.4.1 renames the quoting engine to the router, at the lead's request (R143); v0.4.2 applies the owner's decision-form answers of 2026-11-18 (items recheck-amendments, spec-ac17-not-known, holding-balance-evidence, false-judgement-stuck-bearer, cat5-timing-residual, stuck-same-actor-reaches); v0.5.0-draft changes this document only through amendments in amendments/, records v0.4.2's edits as AMD-001 to AMD-009, applies AMD-010 to AMD-017, and holds AMD-018 to AMD-023 for the owner and lead to rule on. 0.5.0-draft is a draft, not accepted: 0.4.2 stays the accepted version until the owner and lead accept this one
+status: accepted by the lead on 2026-11-05 (R142); v0.4.1 renames the quoting engine to the router, at the lead's request (R143); v0.4.2 applies the owner's rulings of 2026-11-18 (items recheck-amendments, spec-ac17-not-known, holding-balance-evidence, false-judgement-stuck-bearer, cat5-timing-residual, stuck-same-actor-reaches); v0.5.0-draft changes this document only through amendments in amendments/, records v0.4.2's edits as AMD-001 to AMD-009, applies AMD-010 to AMD-017, and holds AMD-018 to AMD-023 for the owner and lead to rule on. 0.5.0-draft is a draft, not accepted: 0.4.2 stays the accepted version until the owner and lead accept this one
 profile: oss-ledger (project-local stand-in, profile.oss-ledger.md)
 level: STEP-1
 input: PRODUCT.md
@@ -303,7 +303,7 @@ Normative. Each has a statement, what it derives from, and how it is verified. `
 | `REQ-CPL-9` | Where a reserve demands a person's presence, the reserve decides what an agent may do, and rutent MUST only report the outcome. | `PS-103` | Test: presence demanded of an agent. |
 | `REQ-CPL-10` | Each provider MUST know a person under a different subject reference. Only the operator MUST be able to join them. A subject reference MUST be usable only by parties entitled to it. | `PS-30`, `PS-145`, `THR-48` | Test: two providers can't match a person's references; an unentitled party can't resolve one. |
 | `REQ-CPL-11` | Personal details of a payer who isn't a customer MUST stay with the provider that received them, and rutent's records MUST hold a reference at most. | `THR-113` | Test: scan the records after a third-party payment. |
-| `REQ-CPL-12` | The loss from a false judgement by a verifier or reserve MUST fall on the provider that relied on it. Records MUST show whose judgement it was and who relied on it, so that provider can recover under contract, which is outside this document. Where the false judgement leaves an order stuck, `REQ-ORD-28` governs: the operator bears the loss, then recovers it under contract (`OBL-2`), the records naming the judgement's maker and the provider that relied on it. From whom it recovers is open (form item `false-judgement-recovery`). | `PS-156`, `THR-91` | Inspection: no path charges that loss to a customer, nor to the operator except on a stuck order (`REQ-ORD-28`); test: the record names the judgement's maker and the provider relying on it. |
+| `REQ-CPL-12` | The loss from a false judgement by a verifier or reserve MUST fall on the provider that relied on it. Records MUST show whose judgement it was and who relied on it, so that provider can recover under contract, which is outside this document. Where the false judgement leaves an order stuck, `REQ-ORD-28` governs: the operator bears the loss, then recovers it under contract (`OBL-2`), the records naming the judgement's maker and the provider that relied on it. From whom it recovers is open (ruling `false-judgement-recovery`). | `PS-156`, `THR-91` | Inspection: no path charges that loss to a customer, nor to the operator except on a stuck order (`REQ-ORD-28`); test: the record names the judgement's maker and the provider relying on it. |
 
 ### `REQ-AUZ-*`: authorisation and policy
 
@@ -490,7 +490,7 @@ Required by `REQ-CHN-7`: abuse cases, data classification, and threats by STRIDE
 | Mitigated (bounds) | The attack still works, but its reach or size is limited. |
 | Mitigated (detects only) | The attack succeeds. Someone can see it afterwards, and the row says who. |
 | Accepted, Rn | The owner has ruled, with this risk named. |
-| Open | Waits on the named form item. |
+| Open | Waits on the named ruling id. |
 
 `[modules]`, `[routing]`, `[compliance]`, `[durable]` and `[verifier]` name reports in `research/`: the idea came from there, and that isn't proof. No legal claim here is stated as fact (`PS-65`).
 
@@ -725,7 +725,7 @@ Accepted by the owner under R72. rutent states these and doesn't solve them.
 
 ### Accepted under earlier rulings
 
-Each was ruled on its own item, and the lead confirmed them together under R119. The last row was accepted by the owner on the decision form on 2026-11-18.
+Each was ruled on its own item, and the lead confirmed them together under R119. The last row was accepted by the owner on 2026-11-18.
 
 | Threat | Ruling | What is accepted |
 |---|---|---|

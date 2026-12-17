@@ -140,7 +140,7 @@ use crate::snapshot::{
 
 pub use ask::Unsigned;
 pub use journal::Unappended;
-pub use ports::{Fresh, OperatorKey, Providers};
+pub use ports::{Fresh, OperatorKey, OwnerMac, Providers};
 
 /// Signs `body` as the operator's statement of shape `shape`, made by `maker` at `made_at`, under `bounds`' deployment
 /// and protocol version: the envelope the rounds sign their questions in, for Core's other statements (an order's
