@@ -134,6 +134,9 @@ pub struct Registers {
     pub permissions: Vec<(String, Permission)>,
     /// Each account, by reference, and the party that holds it.
     pub accounts: BTreeMap<String, String>,
+    /// The deposits the host has written a line for, because their filing waits on a destination not registered yet:
+    /// the reserve, and the arrival's place in the log. Kept for the run of the host, so each is told once.
+    pub money_waiting_told: std::collections::BTreeSet<(String, String)>,
     /// The register of holding accounts at public nodes: node, then the provider whose wallet holds it, its asset and
     /// the asset's decimals (`REQ-CAT-23`, `T-020-63`, `T-024-21`).
     pub holding_accounts: BTreeMap<String, settings::HoldingAccount>,

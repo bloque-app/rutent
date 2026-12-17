@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 
 use rutent_contracts::router_api::Id;
 use rutent_core_orch::schedule::{Cadences, Job, Round};
+use rutent_core_orch::segments::Ran;
 
 use crate::CoreHost;
 use crate::settings::Tick;
@@ -229,6 +230,51 @@ impl Closure {
     }
 }
 
+/// The prefix of the line the core host writes for a hand-on the mover refused because the linked order's ends differ
+/// ([`HandOnRefused::line`]).
+pub const HAND_ON_REFUSED_PREFIX: &str =
+    "rutent-core-host: hand-on refused, the linked order's ends differ ";
+
+/// A hand-on of a stuck part the mover refused before the holding account was asked anything: the linked order does not
+/// keep the stuck order's ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandOnRefused {
+    /// The stuck order.
+    pub order: String,
+    /// Its part.
+    pub part: String,
+    /// The linked order.
+    pub linked: String,
+    /// How its ends differ: [`rutent_core_orch::hand_on::EndsDiffer::token`].
+    pub reason: String,
+}
+
+impl HandOnRefused {
+    /// The line the host writes for it: [`HAND_ON_REFUSED_PREFIX`] and
+    /// `order=<id> part=<id> linked=<id> reason=<token>`.
+    pub fn line(&self) -> String {
+        format!(
+            "{HAND_ON_REFUSED_PREFIX}order={} part={} linked={} reason={}",
+            self.order, self.part, self.linked, self.reason
+        )
+    }
+}
+
+/// Every hand-on `round` names as refused for its ends.
+pub fn hand_on_refusals(round: &Round) -> Vec<HandOnRefused> {
+    round
+        .runs
+        .hand_on_refused
+        .iter()
+        .map(|refusal| HandOnRefused {
+            order: refusal.order.as_str().to_owned(),
+            part: refusal.part.as_str().to_owned(),
+            linked: refusal.linked.as_str().to_owned(),
+            reason: refusal.reason.token().to_owned(),
+        })
+        .collect()
+}
+
 /// Every reversal of `round` closed by its part's resolution, as the schedule's read of the tick names it
 /// ([`rutent_core_orch::schedule::ReversalRan::closed_by_resolution`]).
 pub fn closures(round: &Round) -> Vec<Closure> {
@@ -245,6 +291,55 @@ pub fn closures(round: &Round) -> Vec<Closure> {
         }
     }
     found
+}
+
+/// The prefix of the line the core host writes when the route guard refused a part before a segment was handed over
+/// ([`Refusal::line`]).
+pub const ROUTE_REFUSED_PREFIX: &str =
+    "rutent-core-host: ALERT route guard refused a part, nothing handed over ";
+
+/// A part the route guard refused before one of its segments was handed over: Core recorded its refusal as no route
+/// right now and hands nothing over, each tick, until the guard passes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// The order.
+    pub order: String,
+    /// The part.
+    pub part: String,
+    /// The place of the segment the guard refused, where the reason names one.
+    pub place: Option<usize>,
+    /// The typed reason's name, and nothing else of it.
+    pub reason: &'static str,
+}
+
+impl Refusal {
+    /// The line the host writes for it: [`ROUTE_REFUSED_PREFIX`] and `order=<id> part=<id> place=<n> reason=<name>`.
+    pub fn line(&self) -> String {
+        let place = self.place.map_or_else(|| "-".to_owned(), |p| p.to_string());
+        format!(
+            "{ROUTE_REFUSED_PREFIX}order={} part={} place={place} reason={}",
+            self.order, self.part, self.reason
+        )
+    }
+}
+
+/// Every part of `round` the route guard refused, as the schedule's read of the tick names it
+/// ([`rutent_core_orch::schedule::PartRan::ran`]): the reason's name and place, and nothing else of it.
+pub fn refusals(round: &Round) -> Vec<Refusal> {
+    round
+        .runs
+        .parts
+        .iter()
+        .filter_map(|part| match &part.ran {
+            Some(Ok(Ran::Refused { refused, .. })) => Some(Refusal {
+                order: part.order.as_str().to_owned(),
+                part: part.part.as_str().to_owned(),
+                place: refused.reason.place(),
+                reason: refused.reason.name(),
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Every grading outcome of `round`, per segment, where the operator reads it (the engineer's ruling on the status
@@ -370,6 +465,11 @@ pub struct Ticked {
     /// The reversals closed by their resolution it wrote a line for ([`closures`]): each once, never again while its
     /// order is open.
     pub closures: Vec<Closure>,
+    /// The parts the route guard refused it wrote a line for ([`refusals`]): each once per reason, never again while
+    /// the reason stands.
+    pub refusals: Vec<Refusal>,
+    /// The hand-ons the mover refused for their ends that it wrote a line for ([`hand_on_refusals`]), one line each.
+    pub hand_on_refusals: Vec<HandOnRefused>,
 }
 
 /// The timer's signals (`T-033-02` exports them).
@@ -399,6 +499,11 @@ pub struct Timer {
     told: BTreeMap<(String, String, GradedBy), String>,
     /// The reversals a closure line was written for, by order and segment, while the order is open: written once.
     closed: std::collections::BTreeSet<(String, String)>,
+    /// The parts the route guard refused that the host wrote a line for: the order, the part and the reason's name.
+    route_refused: std::collections::BTreeSet<(String, String, &'static str)>,
+    /// The hand-on refusals a line was written for, by order and reason, while the order is open: written once per run
+    /// of the host, so the guard inside the hand-on, which refuses again each tick, is not told each time.
+    refused: std::collections::BTreeSet<(String, String)>,
 }
 
 /// The tick running now, if one is, read from any thread: what tells a tick that hangs (`T-033-02`'s exporter and the
@@ -498,6 +603,8 @@ impl Timer {
             signals: Signals::default(),
             told: BTreeMap::new(),
             closed: std::collections::BTreeSet::new(),
+            route_refused: std::collections::BTreeSet::new(),
+            refused: std::collections::BTreeSet::new(),
         }
     }
 
@@ -559,8 +666,46 @@ impl Timer {
                 closed.push(closure);
             }
         }
+        // A part the route guard refused is written once per reason. One that goes through the guard again, or whose
+        // order is done, is forgotten, so a later refusal is a new episode and is written. The set is the host's for
+        // its run, so a restart writes the lines again.
+        let seen = refusals(&round);
+        self.route_refused.retain(|(order, part, _)| {
+            seen.iter().any(|r| (&r.order, &r.part) == (order, part))
+                || !round
+                    .runs
+                    .parts
+                    .iter()
+                    .any(|p| p.order.as_str() == order && p.part.as_str() == part)
+        });
+        let mut route_lines = Vec::new();
+        for refusal in seen {
+            if self.route_refused.insert((
+                refusal.order.clone(),
+                refusal.part.clone(),
+                refusal.reason,
+            )) {
+                eprintln!("{}", refusal.line());
+                route_lines.push(refusal);
+            }
+        }
+        // A hand-on the mover refused for its ends is written once for each refusal it names.
+        let mut refused = Vec::new();
+        for refusal in hand_on_refusals(&round) {
+            if self
+                .refused
+                .insert((refusal.order.clone(), refusal.reason.clone()))
+            {
+                eprintln!("{}", refusal.line());
+                refused.push(refusal);
+            }
+        }
         let (orders, stuck, moved_on) = done_with(&round);
+        self.route_refused
+            .retain(|(order, _, _)| !orders.iter().any(|o| o.as_str() == order));
         self.closed
+            .retain(|(order, _)| !orders.iter().any(|o| o.as_str() == order));
+        self.refused
             .retain(|(order, _)| !orders.iter().any(|o| o.as_str() == order));
         self.told.retain(|(order, segment, by), _| {
             !orders.iter().any(|o| o.as_str() == order)
@@ -605,6 +750,8 @@ impl Timer {
             errors,
             gradings: told,
             closures: closed,
+            refusals: route_lines,
+            hand_on_refusals: refused,
         })
     }
 

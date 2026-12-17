@@ -1,5 +1,5 @@
 ---
-status: Accepted (Pablo, 2026-11-06, decision-form item `evidence-grading-checker`); amended by the owner's finding 7 on the M3 demo (Pablo, in chat, 2026-11-25) and his form answers of 2026-11-26 (items `reader-registration-path` and `reader-answer-trust`): each public network's reader is a reader service, a separate process of the operator's own, listed by a decided catalogue change and reached over mTLS
+status: Accepted (Pablo, 2026-11-06, ruling `evidence-grading-checker`); amended after finding 7 on the M3 demo (Pablo, 2026-11-25) and on the rulings of 2026-11-26 (`reader-registration-path` and `reader-answer-trust`): each public network's reader is a reader service, a separate process of the operator's own, listed by a decided catalogue change and reached over mTLS
 decision_item: evidence-grading-checker, reader-registration-path, reader-answer-trust
 supersedes: adopts suggestions/ADR-013-transition-evidence.md; introduces `CMP-EVIDENCE`
 ---
@@ -67,7 +67,7 @@ extension, outside Core. One point of the design stands: a public network is one
 reader is the operator's own.
 
 This amendment was first written on 2026-11-25 with the reader as a Wasm module in the platform's sandbox (commit
-`08a9db85`). No row built on it. It is rewritten here on the owner's form answers of 2026-11-26
+`08a9db85`). No row built on it. It is rewritten here on the rulings of 2026-11-26
 (`reader-registration-path`, `reader-answer-trust`) and on what VOS offers today, below.
 
 ### Context

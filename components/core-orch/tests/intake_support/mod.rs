@@ -311,6 +311,8 @@ impl Decisions for Deciding {
 pub struct Register {
     pub answers: BTreeMap<String, Resolution>,
     pub asked: usize,
+    /// The deposits whose filing told it money waits: the reserve, and the arrival's receipt.
+    pub money_waiting: Vec<(String, rutent_contracts::core_internal::Receipt)>,
 }
 
 impl Destinations for Register {
@@ -320,6 +322,11 @@ impl Destinations for Register {
             .get(destination.account.as_str())
             .cloned()
             .unwrap_or_else(|| Resolution::Owner(id(OWNER)))
+    }
+
+    fn money_waiting(&mut self, reserve: &Id, arrival: &rutent_contracts::core_internal::Receipt) {
+        self.money_waiting
+            .push((reserve.as_str().to_owned(), arrival.clone()));
     }
 }
 
