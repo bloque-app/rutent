@@ -1,6 +1,6 @@
 # The operator's CA: issuing and revoking leaves, rotating the intermediate, and a compromised one
 
-Owned by F-033 (`T-033-01`). For the operator, and for the operator who holds the root (`m4-operator-ca`: **an offline root
+Owned by F-033 (`T-033-01`). For the operator, who holds the root (`m4-operator-ca`: **an offline root
 the operator holds, and an intermediate whose key is in the operator's Vault, which issues leaf certificates online**).
 Where Vault paths, accounts and the ceremony's place are, is the operator's private repository's; none is named here.
 
@@ -50,7 +50,7 @@ withdrawing its intermediate (case 3).
 The root's key is brought out **by the operator alone and never onto a host, a pipeline or Vault.** The ceremony:
 
 1. **Make the new intermediate's key in Vault**, never exported, and a certificate request for it.
-2. **The ceremony:** the owner signs the request with the root's key, offline, and hands back the new intermediate's
+2. **The ceremony:** the operator signs the request with the root's key, offline, and hands back the new intermediate's
    certificate (public). What is recorded, in the operator's private repository: the date, who attended by role, the
    new certificate's SHA-256 digest (DER, lower-case hexadecimal), the root's certificate fingerprint (unchanged), and
    that the root's key went back where it was kept. No private key is recorded or sent anywhere.
