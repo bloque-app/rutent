@@ -4411,6 +4411,80 @@ fn a_wait_on_an_unlisted_network_is_raised_once_citing_the_segments_result() {
     assert_eq!(channel.raised.len(), 1, "not started raises nothing here");
 }
 
+/// A network listed whose reader is waiting to start, and then delisted by a decided change, raises once from the delisting
+/// on: the wait while it was listed raises nothing here (its own `ReaderNotStarted` is raised), the first wait after the
+/// listing drops raises `UnlistedNetwork` once, and a later pass or a restart raises nothing more (`REQ-CAT-22`).
+// verifies: REQ-ORD-39, REQ-CAT-22
+#[test]
+fn a_network_delisted_while_the_segment_waits_raises_once_from_the_delisting_on() {
+    let (route, catalogue) = through_a_public_node();
+    let mut nets = Networks::default();
+    nets.unreadable.insert("polygon".to_owned());
+    nets.moved("co-ach", "tx-w", "ach-77", "ledger-in-holding", "COP", W.0);
+    let books = Kept::default();
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("base", "acct-9", ("USDC", 6), "1000"),
+        &log,
+    );
+    let bytes = naming_its_public_transaction(
+        "reserve-bank-co",
+        &result(
+            "withdrawal",
+            "reserve-bank-co",
+            "tx-0",
+            ("1000", "1000"),
+            ("USDC", "0"),
+            json!([piece(3, "book", "reserve-bank-co")]),
+        ),
+        HASH,
+    );
+    let (mut channel, mut ids) = (
+        Channel {
+            raised: Vec::new(),
+            reaches: true,
+        },
+        Counter(0),
+    );
+    let mut closing = Closing::new();
+    // Listed, its reader not started: waits, raises nothing here.
+    {
+        let mut ev = grading(&catalogue, &nets, &books, &mut closing);
+        let (graded, _) = part.try_grade(&mut ev, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
+        assert!(matches!(graded, Graded::Waits(_)), "{graded:?}");
+        raise_now(&mut ev, &log, &mut channel, &mut ids, 0).unwrap();
+    }
+    assert!(channel.raised.is_empty(), "nothing raised while listed");
+    // The listing drops: the next waits raise once.
+    nets.unreadable.clear();
+    nets.unlisted.insert("polygon".to_owned());
+    for _ in 0..3 {
+        let mut ev = grading(&catalogue, &nets, &books, &mut closing);
+        let (graded, _) = part.try_grade(&mut ev, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
+        assert!(
+            matches!(
+                graded,
+                Graded::Waits(Short::ReaderUnreadable {
+                    why: Unreadable::NotListed,
+                    ..
+                })
+            ),
+            "{graded:?}"
+        );
+        raise_now(&mut ev, &log, &mut channel, &mut ids, 0).unwrap();
+    }
+    assert_eq!(channel.raised.len(), 1, "one raise, recorded, never again");
+    assert_eq!(raises_in(&log).len(), 1);
+    // A restart: still no second one.
+    let mut rebuilt = Closing::recorded(&log.entries());
+    let mut ev = grading(&catalogue, &nets, &books, &mut rebuilt);
+    let _ = part.try_grade(&mut ev, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
+    raise_now(&mut ev, &log, &mut channel, &mut ids, 0).unwrap();
+    assert_eq!(channel.raised.len(), 1);
+}
+
 /// The fixture's route, as [`route`] reads it.
 fn route_fixture() -> Vec<Operation> {
     route(None)
