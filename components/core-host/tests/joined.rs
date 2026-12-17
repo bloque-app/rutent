@@ -308,22 +308,32 @@ fn private_rail_order_on_a_closable_route_is_not_refused_by_the_guard_before_or_
     assert!(quoted.digest().is_some(), "quoted: {}", quoted.quoted.1);
     let accepted = rig::accept_order(&deployment, &mut host, &quoted);
     assert_eq!(accepted.1["status"]["status"], "accepted", "{}", accepted.1);
-    let reasons = |host: &mut CoreHost| -> Vec<String> {
-        (0..2)
-            .flat_map(|_| {
-                rutent_core_host::timer::refusals(&host.tick())
+    // Each tick: the guard's refusals, and whether the order's part moved (a segment accounted), which a guard pass is.
+    let ticks = |host: &mut CoreHost| -> (Vec<String>, bool) {
+        let mut refused = Vec::new();
+        let mut moved = false;
+        for _ in 0..2 {
+            let round = host.tick();
+            refused.extend(
+                rutent_core_host::timer::refusals(&round)
                     .iter()
-                    .map(|r| format!("{} {:?}", r.reason, r.place))
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+                    .map(|r| format!("{} {:?}", r.reason, r.place)),
+            );
+            moved |= round
+                .runs
+                .parts
+                .iter()
+                .any(|part| format!("{:?}", part.ran).contains("Accounted"));
+        }
+        (refused, moved)
     };
-    assert!(
-        reasons(&mut host).is_empty(),
-        "no refusal on any tick before a restart"
-    );
+    let (refused, moved) = ticks(&mut host);
+    assert!(refused.is_empty(), "no refusal on any tick: {refused:?}");
+    assert!(moved, "the guard passed and the part's segment moved");
     let mut host = restarted(&deployment, host);
-    assert!(reasons(&mut host).is_empty(), "and none after it");
+    let (refused, moved) = ticks(&mut host);
+    assert!(refused.is_empty(), "and none after a restart: {refused:?}");
+    assert!(moved, "and the part is run again after it");
     let told = {
         let settings = deployment.settings();
         let (root, customer) = (

@@ -639,7 +639,146 @@ impl Joiner {
         assert!(admitted["done"].is_object(), "the admission: {admitted}");
         let accepted = self.accept(host, "1.0.0");
         assert!(accepted["done"].is_string(), "the acceptance: {accepted}");
+        // A reserve whose ledger is the operator's public wallet node lands its withdrawals in the operator's wallet.
+        if self.role == "reserve" && !self.ledger_private {
+            wallet_admitted(deployment, host);
+        }
     }
+}
+
+/// The operator's party, the maker of its own releases.
+pub const OPERATOR_PARTY: &str = "rutent-operator";
+/// What the plain wallet handles.
+const WALLET_HANDLES: [&str; 4] = [
+    "deposit",
+    "withdrawal",
+    "balance_verification",
+    "holding_balance",
+];
+
+/// The operator wallet's statement key, which the platform signs its module's results with.
+pub fn wallet_statement_key() -> SigningKey {
+    SigningKey::from_bytes(&[45; 32])
+}
+
+/// The plain wallet's two components (`components/prov/guests/plain-wallet/build.sh`): `RUTENT_PLAIN_WALLET` if set, else
+/// built here into a directory under the build directory named by a hash of its sources, one build at a time, with the
+/// module guests' tool the simulated providers' build left, where it did.
+fn wallet_binaries() -> (Vec<u8>, Vec<u8>) {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    let dir = DIR.get_or_init(|| {
+        if let Some(dir) = std::env::var_os("RUTENT_PLAIN_WALLET") {
+            return PathBuf::from(dir);
+        }
+        let (target, _) = build_directories();
+        let root = root();
+        let wallet = root.join("components/prov/guests/plain-wallet");
+        let key = key_of(&[
+            wallet.clone(),
+            root.join("components/prov/src/module/wit"),
+            root.join("contracts/src"),
+            root.join("contracts/Cargo.toml"),
+            root.join("rust-toolchain.toml"),
+        ]);
+        let builds = target.join("rutent-plain-wallets");
+        let out = builds.join(&key);
+        std::fs::create_dir_all(&builds).expect("a directory for the plain wallet");
+        let _lock = BuildLock::take(target.join("rutent-plain-wallets.lock"));
+        if !out.join("built").exists() {
+            let unfinished = builds.join(format!("{key}.tmp-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&unfinished);
+            let mut build = Command::new(wallet.join("build.sh"));
+            build
+                .arg(&unfinished)
+                .env("CARGO_TARGET_DIR", target.join("plain-wallet-build"));
+            let tool = target.join("sim-guests-build/debug/rutent-wasm-guests");
+            if tool.exists() {
+                build.env("RUTENT_GUEST_TOOL", tool);
+            }
+            let status = build.status().expect("guests/plain-wallet/build.sh runs");
+            assert!(
+                status.success(),
+                "the plain wallet's build failed: {status}"
+            );
+            let _ = std::fs::remove_dir_all(&out);
+            std::fs::rename(&unfinished, &out).expect("the build is moved into place");
+        }
+        out
+    });
+    (
+        std::fs::read(dir.join("plain-wallet-sandboxed.wasm")).expect("the sandboxed part"),
+        std::fs::read(dir.join("plain-wallet-outside.wasm")).expect("the outside part"),
+    )
+}
+
+/// The body of `admit_release` for the operator wallet's release at `version`: the operator's own release, signed with the
+/// operator's key and not a provider's, the plain wallet's components, no outside operation (`T-016-04`).
+pub fn wallet_admission(deployment: &Deployment, version: &str) -> Value {
+    let (sandboxed, outside) = wallet_binaries();
+    let part = |bytes: &[u8]| {
+        json!({ "format": "wasm-component",
+                "digest": { "algorithm": "sha-256", "value": rutent_prov::module::wire::sha256(bytes) } })
+    };
+    let declaration = json!({
+        "provider": OPERATOR_WALLET,
+        "version": version,
+        "interface": rutent_contracts::module_interface::VERSION,
+        "sandboxed": { "handles": WALLET_HANDLES },
+        "outside": {
+            "operations": [], "destinations": [], "secrets": [], "calls": [],
+            "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
+            "statement_key": public(&wallet_statement_key()),
+        },
+    });
+    let mut assertion = json!({
+        "deployment": { "name": deployment.name, "operator_key": deployment.public("operator") },
+        "protocol_version": rutent_contracts::provider_role::VERSION,
+        "shape": rutent_contracts::module_interface::RELEASE_ASSERTION_SHAPE,
+        "maker": OPERATOR_PARTY,
+        "made_at": now_and(4),
+        "signature": {},
+        "statement": {
+            "declaration": declaration,
+            "parts": { "sandboxed": part(&sandboxed), "outside": part(&outside) },
+        },
+    });
+    let seed = rutent_core_audit::log::kept::from_base64url(&deployment.seeds["operator"])
+        .expect("the operator's seed");
+    let seed: [u8; 32] = seed.try_into().expect("a 32-byte seed");
+    sign(&mut assertion, &SigningKey::from_bytes(&seed));
+    json!({
+        "role": "operator",
+        "assertion": b64(&serde_json::to_vec(&assertion).expect("JSON")),
+        "sandboxed": b64(&sandboxed),
+        "outside": b64(&outside),
+    })
+}
+
+/// The operator's wallet for the reserve's ledger published, admitted on the operator's own release and accepted, as a
+/// first release waits for its acceptance: it runs (`REQ-CAT-23`, `T-016-04`).
+pub fn wallet_admitted(deployment: &Deployment, host: &mut CoreHost) {
+    let admitted = call(
+        host,
+        "operator-login",
+        "admit_release",
+        &wallet_admission(deployment, "1.0.0"),
+    );
+    assert!(
+        admitted["done"].is_object(),
+        "the wallet's admission: {admitted}"
+    );
+    let accepted = call(
+        host,
+        "operator-login",
+        "change_release",
+        &json!({ "role": "operator", "provider": OPERATOR_WALLET, "change": {
+            "accept": { "version": "1.0.0", "statement_key": public(&wallet_statement_key()) },
+        } }),
+    );
+    assert!(
+        accepted["done"].is_string(),
+        "the wallet's acceptance: {accepted}"
+    );
 }
 
 /// The reserve's two keys: its advertising key, which signs its advertisements and releases, and its statement key,
@@ -709,11 +848,18 @@ pub fn deployment(name: &str) -> Deployment {
                 "secrets": ROLE_SECRETS,
                 "keys": ROLE_KEYS,
             } },
-            "providers": { PROVIDER: ROLE, EXCHANGE: ROLE },
+            "providers": { PROVIDER: ROLE, EXCHANGE: ROLE, OPERATOR_WALLET: ROLE },
         })
         .to_string(),
     )
     .expect("the proxy's settings");
+    deployment.keys.values.lock().expect("the values").insert(
+        format!(
+            "/v1/{MOUNT}/data/{ROLE_KEYS}/{OPERATOR_WALLET}/{}",
+            public(&wallet_statement_key())
+        ),
+        b64url(wallet_statement_key().as_bytes()),
+    );
     for joiner in [RESERVE_JOINER, EXCHANGE_JOINER] {
         deployment.keys.values.lock().expect("the values").insert(
             format!(
