@@ -241,7 +241,7 @@ Tests: `production_assembly_depends_on_no_test_only_crate_or_feature` (the fixtu
   deployment and records its run id here, and this row stays open (partial) until then. Its tests pass in CI against
   the core host. Ran against the deployment in `T-030-02`'s first part: `deployment.yml` run 47201799661 (`T-030-02`'s
   section below).
-- **The publication point hosted in the production account, the copies kept off the core host's host, and every
+- **The publication point hosted by the operator, the copies kept off the core host's host, and every
   volume encrypted at rest:** `T-030-12`'s (`m4-deploy-account`).
 - **The copies' lag as a signal:** `T-033-02`.
 - **A record whose sync failed.** Its append was never answered, but its write may have reached the file. The
