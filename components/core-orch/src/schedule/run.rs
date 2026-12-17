@@ -655,8 +655,6 @@ impl Jobs<'_> {
     /// wait that goes on writes no entry a tick). Where intake holds no owner (a Core that reopened), the first
     /// confirmation is the baseline, as acceptance takes it; where the register can't be asked, the order waits.
     fn confirm_destination(&mut self, order: &Id) -> DestinationConfirmation {
-        use crate::intake::Resolution;
-        use rutent_contracts::core_internal::DestinationOutcome;
         let mut held = None;
         self.ports_mut()
             .with_intake(&mut |intake| held = intake.accepted_destination(order));
@@ -1525,12 +1523,17 @@ fn confirmed_as(
 ) {
     use crate::intake::Resolution;
     use rutent_contracts::core_internal::DestinationOutcome;
-    let _ = from_intake;
     match resolution {
         Resolution::Owner(now) => match accepted {
             Some(owner) if owner != &now => (
                 DestinationConfirmation::OwnerChanged,
                 DestinationOutcome::OwnerChanged,
+                None,
+            ),
+            // None accepted: an order intake holds takes this as its baseline; any other has no owner to compare with.
+            None if !from_intake => (
+                DestinationConfirmation::NotYet,
+                DestinationOutcome::NotYet,
                 None,
             ),
             _ => (

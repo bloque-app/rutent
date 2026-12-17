@@ -346,7 +346,7 @@ pub fn refusals(round: &Round) -> Vec<Refusal> {
 /// longer resolves ([`DestinationRefusal::line`]).
 pub const DESTINATION_REFUSED_PREFIX: &str = "rutent-core-host: ALERT destination refused before the last segment, nothing handed over, the order holds ";
 
-/// An order held for want of a destination that resolves: nothing was handed over, and the value stays where it rests
+/// An order held for want of a destination that resolves (written once per order, whichever of its parts stopped): nothing was handed over, and the value stays where it rests
 /// until the customer or the operator acts (`REQ-ORD-24`, `REQ-ORD-43`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DestinationRefusal {
@@ -368,16 +368,18 @@ impl DestinationRefusal {
 
 /// Every part of `round` held back because its order's destination didn't resolve.
 pub fn destination_refusals(round: &Round) -> Vec<DestinationRefusal> {
-    round
-        .runs
-        .parts
-        .iter()
-        .filter(|part| part.held_back == Some(rutent_core_orch::segments::Confirmation::Refused))
-        .map(|part| DestinationRefusal {
-            order: part.order.as_str().to_owned(),
-            part: part.part.as_str().to_owned(),
-        })
-        .collect()
+    let mut found: Vec<DestinationRefusal> = Vec::new();
+    for part in &round.runs.parts {
+        if part.held_back == Some(rutent_core_orch::segments::Confirmation::Refused)
+            && !found.iter().any(|f| f.order == part.order.as_str())
+        {
+            found.push(DestinationRefusal {
+                order: part.order.as_str().to_owned(),
+                part: part.part.as_str().to_owned(),
+            });
+        }
+    }
+    found
 }
 
 /// Every grading outcome of `round`, per segment, where the operator reads it (the engineer's ruling on the status
@@ -543,7 +545,7 @@ pub struct Timer {
     /// The parts the route guard refused that the host wrote a line for: the order, the part and the reason's name.
     route_refused: std::collections::BTreeSet<(String, String, &'static str)>,
     /// The orders held for a refused destination a line was written for, by order and part, while they hold.
-    destination_refused: std::collections::BTreeSet<(String, String)>,
+    destination_refused: std::collections::BTreeSet<String>,
     /// The hand-on refusals a line was written for, by order and reason, while the order is open: written once per run
     /// of the host, so the guard inside the hand-on, which refuses again each tick, is not told each time.
     refused: std::collections::BTreeSet<(String, String)>,
@@ -737,13 +739,10 @@ impl Timer {
         // holds is forgotten, so a later refusal is written again.
         let held = destination_refusals(&round);
         self.destination_refused
-            .retain(|(order, part)| held.iter().any(|h| (&h.order, &h.part) == (order, part)));
+            .retain(|order| held.iter().any(|h| &h.order == order));
         let mut destination_lines = Vec::new();
         for refusal in held {
-            if self
-                .destination_refused
-                .insert((refusal.order.clone(), refusal.part.clone()))
-            {
+            if self.destination_refused.insert(refusal.order.clone()) {
                 eprintln!("{}", refusal.line());
                 destination_lines.push(refusal);
             }
