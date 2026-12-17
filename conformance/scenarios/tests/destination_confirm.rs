@@ -185,7 +185,13 @@ fn a_refused_destination_hands_nothing_over_records_no_input_and_waits_for_the_c
     let (mut core, _) = scenario().core(1, &mut Reference);
     let order = accepted(&mut core, "req-refused");
     core.registers().accounts.remove(DESTINATION_ACCOUNT);
-    core.tick();
+    let round = core.tick();
+    // The part's run on the real tick names the refusal: what the operator's line is written from.
+    assert!(
+        round.runs.parts.iter().any(|p| p.order == order
+            && p.held_back == Some(rutent_core_orch::segments::Confirmation::Refused)),
+        "the held-back part is reported as refused"
+    );
     let inputs = inputs_of(&core, &order);
     core.tick();
     assert_eq!(
