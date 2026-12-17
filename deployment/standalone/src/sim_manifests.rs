@@ -31,7 +31,7 @@ const KINDS: [&str; 12] = [
     "hand_on_start",
 ];
 /// The module interface's version a declaration names.
-const INTERFACE_VERSION: &str = "7.0.0";
+pub(crate) const INTERFACE_VERSION: &str = "7.0.0";
 /// The release every simulated provider joins with.
 pub const VERSION: &str = "1.0.0";
 /// The launch stub's one outside operation and that operation's one destination (`D-M1`), as `module-guests/launch-stub`

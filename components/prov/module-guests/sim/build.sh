@@ -5,7 +5,7 @@
 #   CARGO_TARGET_DIR=<a build directory for the guests only> ./build.sh <output directory>
 #
 # It needs: cargo and rustc with the wasm32-unknown-unknown target (rustup). It writes `sim-{role}-sandboxed.wasm`
-# for each role, `sim-outside.wasm` and the launch stub's two parts to the output directory, and `built` there when it is done. The core modules
+# for each role, `sim-outside.wasm`, the launch stub's two parts and the operator's plain wallet's two to the output directory, and `built` there when it is done. The core modules
 # are wrapped into components by the module guests' tool: $RUTENT_GUEST_TOOL names a built one, else it is built
 # here. It downloads nothing beyond the crates `../Cargo.lock` pins.
 set -euo pipefail
@@ -56,5 +56,10 @@ say "building the outside part"
 cargo build --quiet --release --locked --manifest-path "$manifest" -p rutent-sim-provider \
     --target wasm32-unknown-unknown --features outside
 "$tool" componentize "$target/wasm32-unknown-unknown/release/rutent_sim_provider.wasm" "$out/sim-outside.wasm"
+
+# The operator's plain wallet (`T-016-02`), which holds a public node's account where the simulated reserves' ledgers are the
+# operator's own (`plain-wallet-sandboxed.wasm`, `plain-wallet-outside.wasm`): built by its own script, with the tool above.
+say "building the operator's plain wallet"
+CARGO_TARGET_DIR="$target/plain-wallet" RUTENT_GUEST_TOOL="$tool" "$here/../../guests/plain-wallet/build.sh" "$out"
 
 touch "$out/built"

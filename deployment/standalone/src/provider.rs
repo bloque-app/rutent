@@ -260,6 +260,20 @@ impl AdvertisingKey {
             .map_err(|_| format!("{}: not an Ed25519 seed", path.display()))
     }
 
+    /// The key whose seed is `seed`, 32 bytes in unpadded base64url, such as a run's seeds file holds.
+    ///
+    /// # Errors
+    ///
+    /// Where it is not such a seed. The error never says the seed.
+    pub fn from_seed(seed: &str) -> Result<AdvertisingKey, Failed> {
+        let seed = from_base64url(seed.trim())
+            .filter(|seed| seed.len() == 32)
+            .ok_or("not a 32-byte seed in base64url")?;
+        Ed25519KeyPair::from_seed_unchecked(&seed)
+            .map(AdvertisingKey)
+            .map_err(|_| "not an Ed25519 seed".to_owned())
+    }
+
     /// Its public half, unpadded base64url, as the contracts write a key.
     pub fn public_key(&self) -> String {
         base64url(self.0.public_key().as_ref())
@@ -430,6 +444,70 @@ pub fn body(
     })
 }
 
+/// An operator's own wallet module (`T-016-04`, `REQ-CAT-23`): the plain wallet that holds a public node's account, with no
+/// advertisement behind it, released by the operator itself.
+pub struct Wallet<'a> {
+    /// The wallet's provider name, as the register's `holding_accounts` names it.
+    pub provider: &'a str,
+    /// The release's version.
+    pub version: &'a str,
+    /// The public half of the statement key the platform signs its module's results with.
+    pub statement_key: &'a str,
+}
+
+/// The body of `admit_release` for the operator's wallet `wallet`: its release assertion signed with the operator's own
+/// key, `operator`, and its two binaries. The plain wallet handles a deposit, a withdrawal and the two balance questions,
+/// and has no outside interaction.
+///
+/// # Errors
+///
+/// Where the statement has no canonical form.
+pub fn wallet_admission(
+    wallet: &Wallet,
+    context: &Context,
+    operator: &AdvertisingKey,
+    binaries: &(Vec<u8>, Vec<u8>),
+) -> Result<Value, Failed> {
+    let part = |bytes: &[u8]| json!({ "format": "wasm-component", "digest": { "algorithm": "sha-256", "value": sha256(bytes) } });
+    let envelope = operator.sign(json!({
+        "deployment": context.deployment,
+        "protocol_version": context.protocol_version,
+        "shape": RELEASE_ASSERTION_SHAPE,
+        "maker": OPERATOR,
+        "made_at": made_at(Body::AdmitRelease.ahead())?,
+        "statement": {
+            "declaration": {
+                "provider": wallet.provider,
+                "version": wallet.version,
+                "interface": crate::sim_manifests::INTERFACE_VERSION,
+                "sandboxed": { "handles": ["deposit", "withdrawal", "balance_verification", "holding_balance"] },
+                "outside": {
+                    "operations": [], "destinations": [], "secrets": [], "calls": [],
+                    "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
+                    "statement_key": wallet.statement_key,
+                },
+            },
+            "parts": { "sandboxed": part(&binaries.0), "outside": part(&binaries.1) },
+        },
+    }))?;
+    let assertion = serde_json::to_vec(&envelope).map_err(|e| failed("JSON", e))?;
+    Ok(json!({
+        "role": OPERATOR,
+        "assertion": base64(&assertion),
+        "sandboxed": base64(&binaries.0),
+        "outside": base64(&binaries.1),
+    }))
+}
+
+/// The body of `change_release` accepting the operator's wallet's release under its statement key.
+pub fn wallet_acceptance(wallet: &Wallet) -> Value {
+    json!({
+        "role": OPERATOR,
+        "provider": wallet.provider,
+        "change": { "accept": { "version": wallet.version, "statement_key": wallet.statement_key } },
+    })
+}
+
 /// The body of `change_release` accepting `manifest`'s release under its statement key: no statement, so no key.
 pub fn acceptance(manifest: &Manifest) -> Value {
     json!({
@@ -583,7 +661,77 @@ fn from_base64url(text: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{base64, from_base64url};
+    use serde_json::{Value, json};
+
+    use super::{
+        AdvertisingKey, Context, Wallet, base64, from_base64url, wallet_acceptance,
+        wallet_admission,
+    };
+    use crate::util::base64url;
+
+    // verifies: REQ-CAT-23
+    #[test]
+    fn the_operators_wallet_release_is_signed_with_the_operators_key_and_names_no_outside_operation()
+     {
+        let operator = AdvertisingKey::from_seed(&base64url(&[7u8; 32])).expect("a seed");
+        let context = Context {
+            deployment: json!({ "name": "d", "operator_key": operator.public_key() }),
+            protocol_version: json!("1.0.0"),
+        };
+        let wallet = Wallet {
+            provider: "sim-operator-wallet",
+            version: "1.0.0",
+            statement_key: "statement-public-key",
+        };
+        let body =
+            wallet_admission(&wallet, &context, &operator, &(vec![1], vec![2])).expect("a body");
+        assert_eq!(body["role"], "operator");
+        let assertion: Value = {
+            let text = body["assertion"].as_str().expect("an assertion");
+            // Standard base64 of the envelope's JSON.
+            let mut bytes = Vec::new();
+            let table = |c: u8| match c {
+                b'A'..=b'Z' => c - b'A',
+                b'a'..=b'z' => c - b'a' + 26,
+                b'0'..=b'9' => c - b'0' + 52,
+                b'+' => 62,
+                _ => 63,
+            };
+            for chunk in text.as_bytes().chunks(4) {
+                let n = chunk
+                    .iter()
+                    .take_while(|c| **c != b'=')
+                    .fold((0u32, 0), |(n, k), c| {
+                        (n << 6 | u32::from(table(*c)), k + 1)
+                    });
+                let (n, k) = n;
+                let n = n << (6 * (4 - k));
+                for i in 0..k - 1 {
+                    bytes.push((n >> (16 - 8 * i)) as u8);
+                }
+            }
+            serde_json::from_slice(&bytes).expect("JSON")
+        };
+        assert_eq!(
+            assertion["signature"]["key"],
+            operator.public_key().as_str()
+        );
+        assert_eq!(
+            assertion["deployment"]["operator_key"],
+            operator.public_key().as_str()
+        );
+        let declaration = &assertion["statement"]["declaration"];
+        assert_eq!(declaration["provider"], "sim-operator-wallet");
+        assert_eq!(declaration["outside"]["operations"], json!([]));
+        assert_eq!(
+            declaration["outside"]["statement_key"],
+            "statement-public-key"
+        );
+        assert_eq!(
+            wallet_acceptance(&wallet)["change"]["accept"]["statement_key"],
+            "statement-public-key"
+        );
+    }
 
     // verifies: REQ-MDL-8
     #[test]

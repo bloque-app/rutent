@@ -334,7 +334,9 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             } }),
             SIM_PROVIDERS
                 .iter()
-                .map(|(provider, _, _)| ((*provider).to_owned(), json!(PROVIDER_ROLE)))
+                .map(|(provider, _, _)| *provider)
+                .chain([SIM_OPERATOR_WALLET])
+                .map(|provider| (provider.to_owned(), json!(PROVIDER_ROLE)))
                 .collect::<serde_json::Map<_, _>>(),
         )
     } else {
@@ -354,7 +356,12 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     // module's results with), and the role's token.
     let mut sim_seeds = serde_json::Map::new();
     if plan.sim_guests.is_some() {
-        for (provider, _, _) in SIM_PROVIDERS {
+        // The operator's wallet is a module of the run's own, whose statement key the key store holds beside the providers'.
+        for provider in SIM_PROVIDERS
+            .iter()
+            .map(|(provider, _, _)| *provider)
+            .chain([SIM_OPERATOR_WALLET])
+        {
             sim_seeds.insert(
                 provider.to_owned(),
                 json!({

@@ -172,6 +172,13 @@ impl Sim<'_> {
     /// here: a refusal of a real confirmation shows only as a later "not quoted".
     pub fn ready(&self) {
         self.confirm(&["1.0.0"]);
+        // The operator's wallet at the ledger is held the same way until it is confirmed.
+        self.operator(
+            "change_release",
+            &json!({ "role": "operator", "provider": "sim-operator-wallet", "change": {
+                "confirm": { "versions": ["1.0.0"] },
+            } }),
+        );
     }
 
     /// The customer's order under `key` in `session`, opened and quoted: the key it was quoted under (`key`, or the key of

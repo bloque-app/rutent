@@ -291,6 +291,7 @@ fn built_guests() -> PathBuf {
     let module_guests = root.join("components/prov/module-guests");
     let key = key_of(&[
         module_guests.clone(),
+        root.join("components/prov/guests/plain-wallet"),
         root.join("components/prov/src/module/wit"),
         root.join("conformance/src"),
         root.join("conformance/Cargo.toml"),
@@ -661,53 +662,13 @@ pub fn wallet_statement_key() -> SigningKey {
     SigningKey::from_bytes(&[45; 32])
 }
 
-/// The plain wallet's two components (`components/prov/guests/plain-wallet/build.sh`): `RUTENT_PLAIN_WALLET` if set, else
-/// built here into a directory under the build directory named by a hash of its sources, one build at a time, with the
-/// module guests' tool the simulated providers' build left, where it did.
+/// The plain wallet's two components, which `sim/build.sh` builds beside the simulated providers (`guests/plain-wallet`).
 fn wallet_binaries() -> (Vec<u8>, Vec<u8>) {
-    static DIR: OnceLock<PathBuf> = OnceLock::new();
-    let dir = DIR.get_or_init(|| {
-        if let Some(dir) = std::env::var_os("RUTENT_PLAIN_WALLET") {
-            return PathBuf::from(dir);
-        }
-        let (target, _) = build_directories();
-        let root = root();
-        let wallet = root.join("components/prov/guests/plain-wallet");
-        let key = key_of(&[
-            wallet.clone(),
-            root.join("components/prov/src/module/wit"),
-            root.join("contracts/src"),
-            root.join("contracts/Cargo.toml"),
-            root.join("rust-toolchain.toml"),
-        ]);
-        let builds = target.join("rutent-plain-wallets");
-        let out = builds.join(&key);
-        std::fs::create_dir_all(&builds).expect("a directory for the plain wallet");
-        let _lock = BuildLock::take(target.join("rutent-plain-wallets.lock"));
-        if !out.join("built").exists() {
-            let unfinished = builds.join(format!("{key}.tmp-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&unfinished);
-            let mut build = Command::new(wallet.join("build.sh"));
-            build
-                .arg(&unfinished)
-                .env("CARGO_TARGET_DIR", target.join("plain-wallet-build"));
-            let tool = target.join("sim-guests-build/debug/rutent-wasm-guests");
-            if tool.exists() {
-                build.env("RUTENT_GUEST_TOOL", tool);
-            }
-            let status = build.status().expect("guests/plain-wallet/build.sh runs");
-            assert!(
-                status.success(),
-                "the plain wallet's build failed: {status}"
-            );
-            let _ = std::fs::remove_dir_all(&out);
-            std::fs::rename(&unfinished, &out).expect("the build is moved into place");
-        }
-        out
-    });
+    let guests = guests();
     (
-        std::fs::read(dir.join("plain-wallet-sandboxed.wasm")).expect("the sandboxed part"),
-        std::fs::read(dir.join("plain-wallet-outside.wasm")).expect("the outside part"),
+        std::fs::read(guests.join("plain-wallet-sandboxed.wasm"))
+            .expect("the wallet's sandboxed part"),
+        std::fs::read(guests.join("plain-wallet-outside.wasm")).expect("the wallet's outside part"),
     )
 }
 

@@ -198,6 +198,12 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
     assert_eq!(proxy["roles"]["providers"]["keys"], "rutent/providers/keys");
     assert_eq!(proxy["providers"]["sim-reserve"], "providers");
     assert_eq!(proxy["providers"]["sim-join-exchange"], "providers");
+    // The operator's own wallet module runs at the key store's role as well, with a statement key of its own seeded there.
+    assert_eq!(proxy["providers"]["sim-operator-wallet"], "providers");
+    assert!(
+        json(&joined, "secrets/sim-providers.json")["sim-operator-wallet"]["statement"].is_string(),
+        "the operator wallet's statement seed"
+    );
     let settings = json(&joined, "settings.json");
     assert!(settings["platform"]["tokens"]["providers"].is_string());
     let permissions = settings["registers"]["permissions"].to_string();

@@ -34,6 +34,7 @@
 //! rutent-standalone reader-host-cert RUN first|next|other-ca
 //! rutent-standalone reader-link-handshake RUN none|stranger|operator|core
 //! rutent-standalone register-sim-providers RUN
+//! rutent-standalone install-operator-wallet RUN
 //! rutent-standalone join-provider RUN MANIFEST [--from grant|advertise|floors|admit|accept]
 //! rutent-standalone add-network RUN READER-ENTRY
 //! ```
@@ -147,6 +148,11 @@ fn main() -> ExitCode {
             .and_then(|other| rutent_standalone::take_identity(&run, &other, what)),
         ("own-identity", []) => rutent_standalone::own_identity(&run),
         ("register-sim-providers", []) => rutent_standalone::make::register_sim_providers(&run),
+        ("install-operator-wallet", []) => {
+            rutent_standalone::install_operator_wallet(&run, |step, answer| {
+                println!("{}", serde_json::json!({ (step): answer }));
+            })
+        }
         ("add-network", [entry]) => {
             rutent_standalone::network_add::add_network(&run, std::path::Path::new(entry))
                 .map(|told| println!("{told}"))
