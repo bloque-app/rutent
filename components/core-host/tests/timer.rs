@@ -1092,6 +1092,28 @@ fn an_order_held_for_a_refused_destination_is_written_once() {
         .turn(|| round("ord-3", Some(Confirmation::Refused)))
         .clone();
     assert!(lines(&again).is_empty(), "{:?}", lines(&again));
+    // Another part of the same order, held for the same destination, is the same order: no second line.
+    let two_parts = timer
+        .turn(|| {
+            let mut both = round("ord-3", Some(Confirmation::Refused));
+            let mut second = both.runs.parts[0].clone();
+            second.part = id("p2");
+            both.runs.parts.push(second);
+            both
+        })
+        .clone();
+    assert!(lines(&two_parts).is_empty(), "{:?}", lines(&two_parts));
+    // A first sight of two parts of one order held is one line, not two.
+    let fresh = timer
+        .turn(|| {
+            let mut both = round("ord-5", Some(Confirmation::Refused));
+            let mut second = both.runs.parts[0].clone();
+            second.part = id("p2");
+            both.runs.parts.push(second);
+            both
+        })
+        .clone();
+    assert_eq!(lines(&fresh).len(), 1, "{:?}", lines(&fresh));
     // Another order's is its own.
     let elsewhere = timer
         .turn(|| round("ord-4", Some(Confirmation::Refused)))

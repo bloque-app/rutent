@@ -663,6 +663,7 @@ impl Jobs<'_> {
         // An order intake holds no request of (one opened on an automatic deposit, `REQ-ORD-13`, or a linked order,
         // `REQ-ORD-43`) is confirmed against the destination its authorisation names and the beneficiary of its
         // acceptance; there is no order that isn't confirmed (`REQ-ORD-24`).
+        let from_intake = held.is_some();
         let history = self.ports().history();
         let (authorised, beneficiary) = if held.is_some() {
             (None, None)
@@ -706,32 +707,14 @@ impl Jobs<'_> {
         }
         let mut found = None;
         self.ports_mut().with_arrivals(&mut |_, desk| {
-            let (confirmation, outcome, owner) = match desk.destinations.resolve(&destination) {
-                Resolution::Owner(now) => match &accepted {
-                    Some(owner) if owner != &now => (
-                        DestinationConfirmation::OwnerChanged,
-                        DestinationOutcome::OwnerChanged,
-                        None,
-                    ),
-                    _ => (
-                        DestinationConfirmation::Same,
-                        DestinationOutcome::Resolved,
-                        Some(now),
-                    ),
-                },
-                Resolution::NotYet => (
-                    DestinationConfirmation::NotYet,
-                    DestinationOutcome::NotYet,
-                    None,
-                ),
-                Resolution::Refused => (
-                    DestinationConfirmation::Refused,
-                    DestinationOutcome::Refused,
-                    None,
-                ),
-            };
-            let recorded = if confirmation == DestinationConfirmation::Same || last != Some(outcome)
-            {
+            let (confirmation, outcome, owner) = confirmed_as(
+                desk.destinations.resolve(&destination),
+                accepted.as_ref(),
+                from_intake,
+            );
+            // Written when the outcome differs from the last the log holds, so a wait that goes on writes nothing a tick,
+            // and a confirmation of the owner already recorded is the log's own repeat, which it doesn't take twice.
+            let recorded = if last != Some(outcome) {
                 crate::intake::check_destination(desk, order, &destination, outcome).is_ok()
             } else {
                 true
@@ -1526,6 +1509,49 @@ fn held_destination(
     inputs
 }
 
+/// What a resolution of the destination comes to, against the owner accepted (`REQ-ORD-24`): the confirmation, how the check
+/// records it, and the owner to take as the one accepted where none was held. An owner other than the one accepted is
+/// another owner. Where none was accepted, an order intake holds (a customer's, after a restart) takes the first
+/// confirmation as its baseline, until the owner accepted is committed to in the log; any other order has no baseline, so
+/// it waits: a filed or linked order whose acceptance gives no beneficiary is never taken for confirmed.
+fn confirmed_as(
+    resolution: crate::intake::Resolution,
+    accepted: Option<&Id>,
+    from_intake: bool,
+) -> (
+    DestinationConfirmation,
+    rutent_contracts::core_internal::DestinationOutcome,
+    Option<Id>,
+) {
+    use crate::intake::Resolution;
+    use rutent_contracts::core_internal::DestinationOutcome;
+    let _ = from_intake;
+    match resolution {
+        Resolution::Owner(now) => match accepted {
+            Some(owner) if owner != &now => (
+                DestinationConfirmation::OwnerChanged,
+                DestinationOutcome::OwnerChanged,
+                None,
+            ),
+            _ => (
+                DestinationConfirmation::Same,
+                DestinationOutcome::Resolved,
+                Some(now),
+            ),
+        },
+        Resolution::NotYet => (
+            DestinationConfirmation::NotYet,
+            DestinationOutcome::NotYet,
+            None,
+        ),
+        Resolution::Refused => (
+            DestinationConfirmation::Refused,
+            DestinationOutcome::Refused,
+            None,
+        ),
+    }
+}
+
 /// What an order's destination is confirmed against right before its last segment moves value (`REQ-ORD-24`): the
 /// destination and the owner accepted. Intake holds both for an order it opened. An order it holds none of (one opened on
 /// an automatic deposit, `REQ-ORD-13`, or a linked order, `REQ-ORD-43`) is confirmed against the destination its
@@ -1558,6 +1584,34 @@ mod held_destination_view {
             Some(EndsDiffer::Parts)
         );
         assert_eq!(ends_that_differ(&HandOnError::NotTheOperator), None);
+    }
+
+    /// A resolution is confirmed against the owner accepted: the same goes on, another is another owner. Where none was
+    /// accepted, an order intake holds takes the first confirmation as its baseline, and any other order waits: a filed or
+    /// linked order whose acceptance gives no beneficiary is never taken for confirmed.
+    // verifies: REQ-ORD-24
+    #[test]
+    fn a_resolution_is_confirmed_against_the_owner_accepted_and_none_accepted_is_a_baseline_only_for_intake()
+     {
+        use crate::intake::Resolution;
+        use rutent_contracts::core_internal::DestinationOutcome;
+        let (ann, bob) = (Id::new("ann").unwrap(), Id::new("bob").unwrap());
+        let owner = |o: &Id| Resolution::Owner(o.clone());
+        let same = confirmed_as(owner(&ann), Some(&ann), false);
+        assert_eq!(same.0, DestinationConfirmation::Same);
+        assert_eq!(same.2, Some(ann.clone()));
+        let other = confirmed_as(owner(&bob), Some(&ann), false);
+        assert_eq!(other.0, DestinationConfirmation::OwnerChanged);
+        assert_eq!(other.1, DestinationOutcome::OwnerChanged);
+        let baseline = confirmed_as(owner(&ann), None, true);
+        assert_eq!(baseline.0, DestinationConfirmation::Same);
+        assert_eq!(baseline.2, Some(ann.clone()));
+        for who in [&ann, &bob] {
+            let none = confirmed_as(owner(who), None, false);
+            assert_eq!(none.0, DestinationConfirmation::NotYet, "{who:?}");
+            assert_eq!(none.1, DestinationOutcome::NotYet);
+            assert_eq!(none.2, None);
+        }
     }
 
     /// An order intake holds a request of is confirmed against what intake holds; one it holds none of, against its
