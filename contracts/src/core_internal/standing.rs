@@ -577,4 +577,108 @@ mod refused_unmoved {
         assert!(!past(&held, 60), "a validity of an hour is the wait");
         assert!(past(&held, 61));
     }
+
+    /// A fixture entry of the contract's own, with the order ids it names renamed, so the order under test is `ord-1`.
+    fn fixture(text: &str, renames: &[(&str, &str)]) -> Entry {
+        let mut text = alloc::string::String::from(text);
+        for (from, to) in renames {
+            text = text.replace(&format!("\"{from}\""), &format!("\"{to}\""));
+        }
+        serde_json::from_str(&text).expect("an entry")
+    }
+
+    /// A refusal of the order of a class other than the route guard's: what a refusal at intake, at an automatic deposit's
+    /// filing, at a hand-on or at a destination whose owner changed is, none of them the guard's.
+    fn refusal_of(
+        order: &str,
+        class: crate::core_internal::OrderRefusalClass,
+        minutes: i64,
+    ) -> Entry {
+        entry(
+            What::OrderRefusal {
+                request: id("req-1"),
+                order: Some(id(order)),
+                class,
+            },
+            minutes,
+        )
+    }
+
+    /// An order a deposit opened holds the value that arrived, whether or not Core ever moved it: Core never ends it,
+    /// though its guard refused it past the wait (`REQ-ORD-43`: value held is the customer's choice).
+    // verifies: REQ-ORD-43, REQ-ORD-12
+    #[test]
+    fn an_order_a_deposit_opened_is_never_ended() {
+        let arrival = fixture(
+            include_str!(
+                "../../core-internal/fixtures/valid/verified-entry-of-an-arrival-naming-its-holder.json"
+            ),
+            &[("ord-24", "ord-1")],
+        );
+        assert!(!past(&log(vec![arrival.clone(), refusal("ord-1", 0)]), 600));
+        // The control: without the arrival the same log is the end's.
+        assert!(past(&log(vec![refusal("ord-1", 0)]), 600));
+        // An arrival naming another order doesn't forbid it.
+        let elsewhere = fixture(
+            include_str!(
+                "../../core-internal/fixtures/valid/verified-entry-of-an-arrival-naming-its-holder.json"
+            ),
+            &[("ord-24", "ord-2")],
+        );
+        assert!(past(&log(vec![elsewhere, refusal("ord-1", 0)]), 600));
+    }
+
+    /// A linked order holds the value the first order handed it: a reserve start, a holding's withdrawal, or the first
+    /// order's input handing on to it each place value with it, and Core never ends it.
+    // verifies: REQ-ORD-43, REQ-ORD-12
+    #[test]
+    fn a_linked_order_value_was_handed_is_never_ended() {
+        let swap = [("ord-2", "ord-X"), ("ord-1", "ord-Y"), ("ord-X", "ord-1")];
+        let by_reserve = fixture(
+            include_str!(
+                "../../core-internal/fixtures/valid/verified-entry-of-a-reserve-start.json"
+            ),
+            &swap,
+        );
+        let by_holding = fixture(
+            include_str!(
+                "../../core-internal/fixtures/valid/verified-entry-of-a-holding-withdrawal.json"
+            ),
+            &swap,
+        );
+        let by_input = fixture(
+            include_str!(
+                "../../core-internal/fixtures/valid/verified-entry-of-a-recorded-input-handed-on.json"
+            ),
+            &swap,
+        );
+        for (what, held) in [
+            ("reserve start", by_reserve),
+            ("holding withdrawal", by_holding),
+            ("handed-on input", by_input),
+        ] {
+            assert!(!past(&log(vec![held, refusal("ord-1", 0)]), 600), "{what}");
+        }
+        assert!(past(&log(vec![refusal("ord-1", 0)]), 600));
+    }
+
+    /// The wait starts at the route guard's own refusal, no route right now, and at no other refusal of the order: an
+    /// older refusal of another class starts none, and a fresh guard refusal after it waits its own time.
+    // verifies: REQ-ORD-12
+    #[test]
+    fn the_wait_starts_at_the_route_guards_own_refusal() {
+        use crate::core_internal::OrderRefusalClass::DestinationOwnerChanged;
+        let held = log(vec![
+            refusal_of("ord-1", DestinationOwnerChanged, 0),
+            refusal("ord-1", 30),
+        ]);
+        // Fifteen minutes after the other class's refusal, but not after the guard's.
+        assert!(!past(&held, 44));
+        assert!(past(&held, 45));
+        // Another class's refusal alone is no wait begun.
+        assert!(!past(
+            &log(vec![refusal_of("ord-1", DestinationOwnerChanged, 0)]),
+            600
+        ));
+    }
 }
