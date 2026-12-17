@@ -13,6 +13,7 @@ use execution_support::*;
 use rutent_contracts::state_machine::OrderState;
 use rutent_core_orch::segments::{Ran, SegmentOutcome};
 use rutent_scenarios::kit::{self, AMOUNT};
+use rutent_scenarios::on_tick::OnTick;
 
 const CHAIN_IN: &str = "sim-chain-in";
 const RAMP_B: &str = "sim-chain-ramp-b";
