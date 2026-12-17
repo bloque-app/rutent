@@ -382,7 +382,7 @@ pub const REFUSED_UNMOVED_WAIT_SECONDS: i128 = 15 * 60;
 /// 1. the route guard's own refusal of the order is logged (an `order_refusal` of the class `no_route_right_now`: a
 ///    refusal of another class, at intake, at an automatic deposit's filing, at a hand-on or at a destination whose
 ///    owner changed, starts no wait);
-/// 2. the wait is over: the first such refusal is older, by the log's time, than the validity of the quote shown,
+/// 2. the wait is over: the first such refusal after the order's latest acceptance (or route chosen) is older, by the log's time, than the validity of the quote shown,
 ///    where the log records one (a shown quote's `awaiting.valid_until` less the time it was shown), else
 ///    [`REFUSED_UNMOVED_WAIT_SECONDS`];
 /// 3. the log holds no entry that places value with the order, answered or not (`places_value`, below). A withdrawal logged
@@ -404,6 +404,22 @@ pub fn refused_and_unmoved_past_its_wait(
             return false;
         }
         match &v.what {
+            // The order's acceptance, or the route chosen for it, starts it over: a refusal from before (at intake, before the
+            // customer accepted) is history, and the wait counts from the first guard refusal after the latest of them.
+            What::Acceptance {
+                order: accepted, ..
+            } if ours(accepted.as_str()) => {
+                first_refused = None;
+            }
+            What::Input { input }
+                if ours(input.subject.order.as_str())
+                    && matches!(
+                        input.observed,
+                        crate::state_machine::Observed::RouteChosen { .. }
+                    ) =>
+            {
+                first_refused = None;
+            }
             What::OrderRefusal {
                 order: Some(refused),
                 class: OrderRefusalClass::NoRouteRightNow,

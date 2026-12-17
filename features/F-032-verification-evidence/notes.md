@@ -70,7 +70,7 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `execution_routes.rs` | 1 | internal | the one named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `failure.rs` | 9 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `gross_charged.rs` | 8 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `guard_refusal.rs` | 8 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `guard_refusal.rs` | 9 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `hand_on.rs` | 29 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `hand_on.rs` | 1 | internal | the one named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `hand_on_record.rs` | 7 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
