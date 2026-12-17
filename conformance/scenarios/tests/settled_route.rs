@@ -68,3 +68,78 @@ fn an_order_through_a_public_node_the_real_wallet_holds_is_delivered_on_the_publ
         "a segment settled on the public record at the node: {evidenced:?}"
     );
 }
+
+/// The reserve whose bank rail its publisher declares private and whose ledger is the operator's public node: the shape
+/// the standalone test deployment's reserve has.
+const PRIVATE_BANK: &str = "sim-join-out-private";
+const PRIVATE_BANK_NODE: &str = "sim-join-chain";
+
+/// The same, on the shape the standalone test deployment's reserve has: withdrawn from a private bank rail into a public
+/// ledger the real wallet holds, and deposited back out of it. Both movements are on the ledger's network. A route not
+/// quoted says why: the snapshot's left-out reasons and each reader's standing are printed.
+// verifies: REQ-ORD-33, REQ-CAT-22, REQ-CAT-23
+#[test]
+fn an_order_from_a_private_bank_through_its_public_ledger_is_delivered_on_the_ledgers_network() {
+    let (mut core, session) = core_with("AC-27", &[PRIVATE_BANK]);
+    core.install_wallet(PRIVATE_BANK_NODE, "USD")
+        .expect("the wallet is installed");
+    let bank = outer(&format!("{PRIVATE_BANK}-bank"), "USD");
+    let asked = request(
+        "req-private-bank",
+        &session,
+        AMOUNT,
+        PRIVATE_BANK,
+        bank.clone(),
+        bank,
+        PRIVATE_BANK,
+        "dest-acct",
+        "lowest_total_cost",
+    );
+    let told = core.request(asked).expect("the request opens an order");
+    let order = rutent_scenarios::assembly::Core::order_of(&told).expect("an order");
+    let quote = core.quote(&kit::customer(), &order);
+    let snapshot = core
+        .catalogue()
+        .snapshot(
+            "why-not-quoted",
+            rutent_prov::catalogue::Instant(rutent_scenarios::kit::START),
+        )
+        .map(|built| built.left_out)
+        .map(|left| format!("{left:#?}"));
+    let quoted = matches!(
+        &quote,
+        Ok(rutent_core_orch::intake::Told::Exists {
+            status: rutent_core_orch::intake::Status::Quoted { .. },
+            ..
+        })
+    );
+    assert!(
+        quoted,
+        "not quoted: {quote:?}\nleft out of the snapshot: {snapshot:?}\nreaders: {}",
+        reader_standings(&core)
+    );
+    let (order, ran) = {
+        let digest = match quote {
+            Ok(rutent_core_orch::intake::Told::Exists {
+                status: rutent_core_orch::intake::Status::Quoted { digest, .. },
+                ..
+            }) => digest,
+            other => panic!("{other:?}"),
+        };
+        core.accept(&kit::customer(), &order, &digest)
+            .expect("accepted");
+        let ran = core.ran_on_tick(&order).expect("the order ran");
+        (order, ran)
+    };
+    assert!(all_settled(&ran), "{ran:?}");
+    assert_eq!(state(&mut core, &order), OrderState::Complete);
+    let evidenced = evidence_of(&core, &order);
+    assert!(
+        !evidenced.is_empty()
+            && evidenced.iter().all(|e| e
+                .movement
+                .as_ref()
+                .is_some_and(|m| m.network.as_str() == PRIVATE_BANK_NODE)),
+        "every segment settled on the ledger's network: {evidenced:?}"
+    );
+}
