@@ -365,11 +365,14 @@ struct Permitting {
     log: Entries,
     /// Refuses every request while set.
     refusing: bool,
+    /// Every request decided, in order.
+    requests: Vec<DecisionRequest>,
 }
 
 impl Decisions for Permitting {
     fn decide(&mut self, request: &DecisionRequest) -> Result<Decision, AppendFailure> {
         self.decided += 1;
+        self.requests.push(request.clone());
         let decision = id(&format!("dec-{}", self.decided));
         let entry: Entry = serde_json::from_value(json!({
             "kind": "verified",
@@ -1195,6 +1198,7 @@ impl World {
                 decided: 0,
                 log: shared,
                 refusing: false,
+                requests: Vec::new(),
             },
             key: TestKey(snapshot_support::operator_key()),
             ids: Ids::default(),
@@ -1791,6 +1795,228 @@ fn owed_id() -> String {
 /// the failed provider's own word. A confirmation by a reserve sharing the exchange's publisher, and the origin
 /// reserve's confirmation of a short credit, complete nothing either. Through it all the reversal stays owed, the
 /// segment's value held and its part unrecalculable, and the log admits every entry.
+/// The transaction an `ask_reversal` decision request names, which its permit is for.
+fn named_by(request: &DecisionRequest) -> Id {
+    let Action::AskReversal {
+        transaction: Some(transaction),
+        amount: Some(_),
+        ..
+    } = &request.action
+    else {
+        panic!("not a request to ask a reversal naming its operation: {request:?}");
+    };
+    transaction.clone()
+}
+
+/// The `ask_reversal` requests policy decided, in order: the setup's own moves went through the same policy.
+fn reversal_requests(world: &World) -> Vec<DecisionRequest> {
+    world
+        .policy
+        .requests
+        .iter()
+        .filter(|r| matches!(r.action, Action::AskReversal { .. }))
+        .cloned()
+        .collect()
+}
+
+/// The transaction a reversal's signed operation went under.
+fn went_under(asked: &Asked) -> String {
+    let Operation::Reversal(reversal) = &asked.operation.statement else {
+        panic!("not a reversal: {:?}", asked.operation);
+    };
+    reversal.transaction.clone()
+}
+
+/// A refused `ask_reversal` decision records nothing (no effect, no statement, nothing sent), and keeps the transaction
+/// its request named for the segment: a policy that keeps refusing draws one identifier, not one a try, and the next
+/// permitted ask goes under that same one. The permit names the reversal's transaction, so it is drawn before the
+/// decision (`INV-7`, `REQ-AUZ-1`).
+// verifies: INV-7, REQ-AUZ-1, REQ-ORD-3
+#[test]
+fn a_refused_reversal_decision_records_nothing_and_keeps_its_transaction_for_the_next_try() {
+    let mut world = exchange_failed();
+    world.policy.refusing = true;
+    let mark = world.log.len();
+    for _ in 0..4 {
+        assert!(matches!(
+            world.ask("p1-s2"),
+            Err(ReversalError::NotPermitted(_))
+        ));
+    }
+    // Nothing but the decisions was recorded: no effect, no stated question.
+    assert_eq!(world.log.len() - mark, 4, "one decision a try, and no more");
+    assert!(
+        world
+            .whats_from(mark)
+            .iter()
+            .all(|w| matches!(w, What::Decide { .. })),
+        "{:?}",
+        world.whats_from(mark)
+    );
+    // Four requests, one transaction: repeated refusals don't grow what Core keeps.
+    let named: Vec<Id> = reversal_requests(&world).iter().map(named_by).collect();
+    assert_eq!(named.len(), 4);
+    assert!(named.iter().all(|t| t == &named[0]), "{named:?}");
+    // The next try, permitted, goes under that same transaction, and now the effect names it.
+    world.policy.refusing = false;
+    let asked = world.ask("p1-s2").expect("asked");
+    assert_eq!(went_under(&asked), named[0].as_str());
+    assert_eq!(
+        named_by(reversal_requests(&world).last().unwrap()),
+        named[0]
+    );
+}
+
+/// Records, in the world's log, an effect of `ask_reversal` naming `transaction` for `p1-s2`: what a permitted ask would
+/// have recorded before it was sent. It is not sent.
+fn record_effect_naming(world: &World, transaction: &Id, amount: &str) {
+    let entry: Entry = serde_json::from_value(json!({
+        "kind": "verified",
+        "who": { "party": "operator", "acts": "rutent-core", "role": "core", "kind": "component" },
+        "what": {
+            "call": "effect",
+            "action": {
+                "kind": "ask_reversal",
+                "order": ORDER,
+                "segment": "p1-s2",
+                "provider": EXCHANGE,
+                "transaction": transaction,
+                "amount": amount,
+            },
+            "decision": {
+                "request": "req-recorded",
+                "decision": "dec-recorded",
+                "answer": "permit",
+                "receipt": {
+                    "log": "log-1",
+                    "index": 0,
+                    "entry": { "algorithm": "sha-256", "value": "cd".repeat(32) },
+                },
+            },
+        },
+        "when": { "at": "2026-11-09T04:53:20Z", "source": "core_clock" },
+        "outcome": { "status": "to_take_effect" },
+    }))
+    .expect("an effect entry");
+    push(&world.log.entries, entry);
+}
+
+fn history_of(world: &World) -> Vec<(Receipt, Entry)> {
+    world
+        .log
+        .entries()
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (receipt_of(i, e), e.clone()))
+        .collect()
+}
+
+/// A refusal keeps a transaction; an effect then recorded for it (not sent) retires it, so the next ask, after a
+/// restart that rebuilds Core from the log or without one that only follows the log, draws another. Under a restart
+/// nothing is kept in memory; here the log holds the effect.
+// verifies: INV-7, REQ-ORD-3
+#[test]
+fn an_effect_recorded_for_the_kept_transaction_retires_it_with_or_without_a_restart() {
+    for restart in [true, false] {
+        let mut world = exchange_failed();
+        world.policy.refusing = true;
+        assert!(matches!(
+            world.ask("p1-s2"),
+            Err(ReversalError::NotPermitted(_))
+        ));
+        let kept = named_by(&reversal_requests(&world)[0]);
+        let amount = match &reversal_requests(&world)[0].action {
+            Action::AskReversal {
+                amount: Some(a), ..
+            } => a.amount().as_str().to_owned(),
+            other => panic!("{other:?}"),
+        };
+        record_effect_naming(&world, &kept, &amount);
+        let history = history_of(&world);
+        if restart {
+            world.reversals = Reversals::reopened(&history, &mut |_| None);
+        } else {
+            world.reversals.follow(&id(ORDER), &history);
+        }
+        world.policy.refusing = false;
+        let before = reversal_requests(&world).len();
+        let asked = world.ask("p1-s2").expect("asked");
+        let new: Vec<Id> = reversal_requests(&world)[before..]
+            .iter()
+            .map(named_by)
+            .collect();
+        assert_ne!(went_under(&asked), kept.as_str(), "restart {restart}");
+        assert!(new.iter().all(|t| t != &kept), "restart {restart}: {new:?}");
+    }
+}
+
+/// The kept transaction is in memory only: a Core that restarts draws a fresh one, and never the one a refused decision
+/// named before.
+// verifies: INV-7, REQ-ORD-3
+#[test]
+fn a_restart_draws_a_fresh_reversal_transaction_after_a_refusal() {
+    let mut world = exchange_failed();
+    world.policy.refusing = true;
+    assert!(matches!(
+        world.ask("p1-s2"),
+        Err(ReversalError::NotPermitted(_))
+    ));
+    let before = named_by(&reversal_requests(&world)[0]);
+    let history = history_of(&world);
+    world.reversals = Reversals::reopened(&history, &mut |_| None);
+    world.policy.refusing = false;
+    let asked = world.ask("p1-s2").expect("asked");
+    assert_ne!(went_under(&asked), before.as_str());
+}
+
+/// What Core claims transactions from is one pool for a move and a reversal, end to end through `ask`: the transaction a
+/// refused reversal decision kept is never claimed by a move on the same segments, and one a move claimed is never drawn
+/// by the reversal's next ask, whichever the source of identifiers offers first. (If `ask` drew its own identifier, the
+/// kept one would be free for the move, and the move's for the reversal.)
+// verifies: INV-7
+#[test]
+fn a_kept_reversal_transaction_is_not_a_moves_and_a_moves_is_not_the_next_reversals() {
+    /// A source that offers these, in order.
+    struct Offers(Vec<Id>);
+    impl Fresh for Offers {
+        fn id(&mut self) -> Id {
+            self.0.remove(0)
+        }
+    }
+    let mut world = exchange_failed();
+    world.policy.refusing = true;
+    assert!(matches!(
+        world.ask("p1-s2"),
+        Err(ReversalError::NotPermitted(_))
+    ));
+    let kept = named_by(&reversal_requests(&world)[0]);
+    // A move's claim on the same segments, the source offering the kept one first: it names another.
+    let moved = world
+        .segments
+        .claim_transaction(
+            &mut Offers(vec![kept.clone(), id("id-0500")]),
+            &world.issued,
+        )
+        .expect("a claim");
+    assert_eq!(moved, id("id-0500"));
+    assert_ne!(moved, kept);
+    // The kept one is retired by an effect recorded for it; the source of identifiers then offers the move's first to
+    // the reversal's next draw, which passes it by.
+    let amount = match &reversal_requests(&world)[0].action {
+        Action::AskReversal {
+            amount: Some(a), ..
+        } => a.amount().as_str().to_owned(),
+        other => panic!("{other:?}"),
+    };
+    record_effect_naming(&world, &kept, &amount);
+    world.reversals.follow(&id(ORDER), &history_of(&world));
+    world.ids = Ids(499);
+    world.policy.refusing = false;
+    let asked = world.ask("p1-s2").expect("asked");
+    assert_ne!(went_under(&asked), moved.as_str(), "the move's was drawn");
+    assert_ne!(went_under(&asked), kept.as_str(), "the kept one was drawn");
+}
+
 // verifies: REQ-ORD-3
 #[test]
 fn failed_providers_own_statement_does_not_complete_its_reversal() {
@@ -3319,6 +3545,8 @@ fn customers_acceptance_is_policys_permitted_decision_and_the_carrier_cites_it()
         order: id(ORDER),
         segment: id("p1-s2"),
         provider: id(EXCHANGE),
+        transaction: None,
+        amount: None,
     };
     world.policy.decide(&another).unwrap();
     assert_eq!(

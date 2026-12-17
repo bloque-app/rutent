@@ -1,5 +1,5 @@
 ---
-status: Accepted (Pablo, 2026-11-06, decision-form items `route-search-algorithm` and `v0-before-v1`, the latter answered in chat)
+status: Accepted (Pablo, 2026-11-06, rulings `route-search-algorithm` and `v0-before-v1`)
 decision_item: v0-before-v1 (supersedes route-search-algorithm)
 supersedes: adopts suggestions/ADR-005-route-search-quoting.md
 ---

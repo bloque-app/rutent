@@ -1,5 +1,5 @@
 ---
-status: Accepted (Pablo, 2026-11-06, decision-form item `staged-rollout-rebuild`)
+status: Accepted (Pablo, 2026-11-06, ruling `staged-rollout-rebuild`)
 decision_item: staged-rollout-rebuild
 supersedes: adopts suggestions/ADR-012-staged-rollout-rebuild.md
 ---

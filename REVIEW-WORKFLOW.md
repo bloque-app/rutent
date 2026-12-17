@@ -8,7 +8,8 @@ review, not how a language does. What is specific to rutent is marked **Here**.
 
 ## Branches
 
-- Work is developed against **`develop`**. A milestone pull request (`m1`, `m2`, …) targets `develop`.
+- Work is developed against **`develop`**. A milestone pull request (`m1`, `m2`, …) targets `develop`. Each task of
+  the milestone has its own pull request into the milestone branch (HOUSE-RULES.md); this workflow applies to both.
 - **`main` is for releases.** A `develop` → `main` pull request is opened when a release is cut, and the owner merges it.
 - **Here:** a merge into `develop` needs no human. A change touching a `DEC-20` path (HOUSE-RULES.md) waits for the
   owner's click on the release into `main`, where `main`'s code-owner rule enforces it.
@@ -85,6 +86,10 @@ the configuration, and say whether you used evidence or assumption.
 **GitHub is the record.** Inline comments for anything anchored to a changed line; the review body for the rest. The
 body also says what was checked and found clean: a review listing only problems misleads.
 
+**The verdict line.** Whatever else a review says, it starts with `PASS at <sha8>` or `CHANGES at <sha8>`,
+optionally prefixed `Clean review: ` (HOUSE-RULES.md, "Recording a review"): the head it covers, and whether anything
+is left open. `PASS` and `CHANGES` are the only verdicts; `FAIL` is not one.
+
 **The channel is coordination**: an append-only file outside the repository, in the agents' project directory,
 `pr<N>-review-chat.md`. Keep a status table at the top, one row per finding.
 
@@ -135,11 +140,12 @@ produced.
 
 ## 10. Merge
 
-- A milestone pull request merges into `develop` with a merge commit, never a squash, and its branches are kept
-  (HOUSE-RULES.md).
+- A task pull request merges into its milestone branch, and a milestone pull request into `develop`, each with a
+  merge commit, never a squash, and its branches are kept (HOUSE-RULES.md). The merge is at the head the `PASS`
+  names; a later commit voids it.
 - **Here:** the orchestrating session merges into `develop` once the reviewer approves and every check passes. Because
-  a review posted from the author's own account can't approve on GitHub, the reviewer approves in the review's text,
-  and says nothing is left open.
+  a review posted from the author's own account can't approve on GitHub, the reviewer approves in the review's text:
+  the `PASS at <sha8>` line, saying nothing is left open.
 - A release pull request lists the `DEC-20` paths it carries, for the owner's click.
 - A `develop` → `main` pull request is always the owner's.
 

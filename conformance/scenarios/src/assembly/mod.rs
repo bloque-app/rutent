@@ -724,6 +724,15 @@ impl Destinations for Owners {
             None => Resolution::Refused,
         }
     }
+
+    /// The simulated assembly keeps no operator's journal, so a waiting deposit's line has nowhere to go; the
+    /// deposit's wait is read from the log in the scenarios.
+    fn money_waiting(
+        &mut self,
+        _reserve: &Id,
+        _arrival: &rutent_contracts::core_internal::Receipt,
+    ) {
+    }
 }
 
 /// What goes on across a restart of Core: what is outside it, and the source of its fresh identifiers.

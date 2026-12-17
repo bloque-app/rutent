@@ -534,6 +534,14 @@
         "route": {
           "description": "What the route it belongs to ends at, as it stands now.",
           "$ref": "#/$defs/route_end"
+        },
+        "transaction": {
+          "description": "The transaction the operation goes under at the provider: the operation the permit names. Absent in an action recorded before it was named, which permits no operation to be carried out.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "amount": {
+          "description": "The amount the operation moves, in the origin unit: the other half of the operation the permit names. Absent as transaction is.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/positive_amount"
         }
       }
     },
@@ -828,6 +836,14 @@
         "provider": {
           "description": "The provider that failed it, asked to reverse.",
           "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "transaction": {
+          "description": "The transaction the reversal goes under at the provider: the operation the permit names. Absent in an action recorded before it was named, which permits no operation to be carried out.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "amount": {
+          "description": "The amount the reversal gives back, in the origin unit. Absent as transaction is.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/positive_amount"
         }
       }
     },
