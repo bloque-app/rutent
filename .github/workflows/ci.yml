@@ -652,10 +652,22 @@ jobs:
         # dev-mode root tokens for these throwaway containers, not secrets. RUTENT_LIVE_REQUIRED makes the test
         # fail, not skip, if a server isn't configured.
         run: |
-          docker run -d --name openbao -p 127.0.0.1:8210:8200 -e BAO_DEV_ROOT_TOKEN_ID=ci-dev-token \
-            openbao/openbao:2.4.1@sha256:597f62847dd382382056a1d6704d50465908c2040038c4611832a23269a67112
-          docker run -d --name vault -p 127.0.0.1:8200:8200 -e VAULT_DEV_ROOT_TOKEN_ID=ci-dev-token \
-            hashicorp/vault:2.0.3@sha256:a296a888b118615dc01d5f1a6846e6d4a7277946caaed5b447008fff5fe06b54
+          # Docker Hub's anonymous pull limit answers 429 at auth.docker.io/token on shared runners, so each image is
+          # pulled by the same digest from a registry with no such limit (the digests are those of the Docker Hub tags
+          # openbao/openbao:2.4.1 and hashicorp/vault:2.0.3), with a bounded retry for a transient registry error.
+          pull() {
+            for attempt in 1 2 3; do
+              docker pull "$1" && return 0
+              [ "$attempt" -lt 3 ] && sleep $((attempt * 10))
+            done
+            return 1
+          }
+          openbao=ghcr.io/openbao/openbao@sha256:597f62847dd382382056a1d6704d50465908c2040038c4611832a23269a67112
+          vault=public.ecr.aws/hashicorp/vault@sha256:a296a888b118615dc01d5f1a6846e6d4a7277946caaed5b447008fff5fe06b54
+          pull "$openbao"
+          pull "$vault"
+          docker run -d --name openbao -p 127.0.0.1:8210:8200 -e BAO_DEV_ROOT_TOKEN_ID=ci-dev-token "$openbao"
+          docker run -d --name vault -p 127.0.0.1:8200:8200 -e VAULT_DEV_ROOT_TOKEN_ID=ci-dev-token "$vault"
           for port in 8210 8200; do
             for _ in $(seq 1 30); do
               curl -sf "http://127.0.0.1:$port/v1/sys/health" >/dev/null && break

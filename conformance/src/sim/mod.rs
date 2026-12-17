@@ -15,8 +15,8 @@
 //!   book entry ([`Entry`]) the operation made, if it made one.
 //!
 //! **Where the books live.** A provider's process dies at its deadline, and again when it crashes, and a module that
-//! kept its books in its own memory would lose them there. The WIT world has no state write (`F-013`'s notes), so a
-//! simulated provider's books are a journal of [`Entry`] the platform's world keeps under [`BOOK_KEY`], one per
+//! kept its books in its own memory would lose them there. The WIT world's `state` interface has a conditional
+//! write (`binding.wit`), which this simulation does not use, so a simulated provider's books are a journal of [`Entry`] the platform's world keeps under [`BOOK_KEY`], one per
 //! operation that changed them. The module's outside part writes each entry by calling the provider's own backend,
 //! the rail it declares, which is an outbound call the platform records (`REQ-MDL-8`), and reads the journal back
 //! through the platform's state read. A module that finds the journal longer than what it has applied replays it

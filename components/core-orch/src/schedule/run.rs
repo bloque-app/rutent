@@ -1,5 +1,5 @@
 //! Core's order run (`T-020-61`, #143's first agreed blocker: no v0 behaviour may have the scenario assembly as its only
-//! caller): the first job of every tick, [`Job::Run`](super::Job::Run), Core's own body over the same [`Ports`] as every
+//! caller): the last job of every tick, [`Job::Run`](super::Job::Run), Core's own body over the same [`Ports`] as every
 //! other job.
 //!
 //! Each tick, in this order:

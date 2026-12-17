@@ -274,6 +274,19 @@ pub struct Owing {
     pub amount: String,
 }
 
+/// A transaction drawn for a reversal whose decision was refused, with the reversal it was drawn for: the provider that
+/// owes it and the transaction it reverses. It is reused only for the same reversal, never across segments, orders or
+/// another reversal under the same segment ([`Reversals::kept_for`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Kept {
+    /// The transaction drawn.
+    transaction: Id,
+    /// The provider that owed the reversal it was drawn for.
+    provider: Id,
+    /// The transaction the reversed segment ran under.
+    reverses: Id,
+}
+
 /// A reversal completed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Completed {
@@ -416,6 +429,8 @@ pub enum ReversalError {
     Unrecordable,
     /// No question could be written or signed.
     Unsigned,
+    /// The amount the failed provider owes back isn't a positive amount, so no permit can name it.
+    NotAPositiveAmount,
     /// The source of fresh identifiers repeats ones Core used.
     Fresh,
     /// The catalogue's list refused.
@@ -639,6 +654,13 @@ pub struct Reversals {
     /// The parts closed by their resolution, each with the receipt of the part's `stuck_resolved` entry: derived from
     /// the log alone, the same way live ([`Reversals::follow`]) and on reopening ([`Reversals::reopened`]).
     closed: BTreeMap<(String, String), Receipt>,
+    /// The transaction a refused `ask_reversal` decision was drawn for, by segment and with the reversal it was drawn
+    /// for ([`Kept`]), until an effect names it: the
+    /// permit names the reversal's transaction, so it is drawn before the decision, and a policy that keeps refusing
+    /// must not draw (and keep) a new one each try. One per segment is the bound: it is reused while the log holds no
+    /// effect naming it, and retired by the effect that does ([`Reversals::ask`], [`Reversals::follow`]), even one
+    /// never sent. It is in memory only: a restarted Core draws a fresh one, at most one more per segment.
+    pending: BTreeMap<(String, String), Kept>,
 }
 
 impl Reversals {
@@ -822,6 +844,29 @@ impl Reversals {
                     .insert((order.as_str().to_owned(), segment.as_str().to_owned()));
             }
         }
+        // A transaction a refused decision kept is retired by any effect the log holds that names it, even one never
+        // sent: the next ask draws another.
+        for (_, entry) in history {
+            if let Some(v) = verified(entry)
+                && let What::Effect {
+                    action:
+                        Action::AskReversal {
+                            order: o,
+                            segment,
+                            transaction: Some(named),
+                            ..
+                        },
+                    ..
+                } = &v.what
+                && o == order
+                && self
+                    .pending
+                    .get(&key(o, segment))
+                    .is_some_and(|kept| &kept.transaction == named)
+            {
+                self.pending.remove(&key(o, segment));
+            }
+        }
         for (receipt, entry) in history {
             let Some(v) = verified(entry) else { continue };
             match &v.what {
@@ -918,6 +963,16 @@ impl Reversals {
         }
     }
 
+    /// The transaction a refused decision kept for this segment, where it was drawn for this very reversal: the same
+    /// owing provider and the same reversed transaction. One drawn for another reversal under the segment is not
+    /// reused: the next is drawn afresh, and this one stays claimed, never to be drawn again.
+    fn kept_for(&self, at_key: &(String, String), owing: &Owing) -> Option<Id> {
+        self.pending
+            .get(at_key)
+            .filter(|kept| kept.provider == owing.provider && kept.reverses == owing.transaction)
+            .map(|kept| kept.transaction.clone())
+    }
+
     /// Asks the failed provider of `at` to reverse it (`ask_reversal`, `REQ-ORD-3`, `REQ-ORD-11`): policy decides
     /// the action, and only its permit goes on; the reversal's operation, under a fresh transaction, names the
     /// segment's transaction, the node it took the value from, the asset and what it took in, signed and appended
@@ -952,10 +1007,36 @@ impl Reversals {
             // `reversal-is-asked-again-only-after-a-refusal`).
             let now = asks::seconds(&journal::now(parts.clock)?);
             self.ask_allowed(at.order, at.segment, now)?;
+            // The amount first, so an amount no permit can name draws no identifier.
+            let amount = rutent_contracts::router_api::PositiveAmount::new(&owing.amount)
+                .ok_or(ReversalError::NotAPositiveAmount)?;
+            // The reversal's own transaction and amount are what the permit names, so the transaction is drawn before
+            // the decision. A refused decision keeps it for the next try (`pending`), so a policy that keeps refusing
+            // draws one identifier for the segment, not one a try.
+            let transaction = match self.kept_for(&at_key, &owing) {
+                Some(kept) => kept,
+                None => {
+                    let drawn = parts
+                        .segments
+                        .claim_transaction(parts.fresh, parts.issued)
+                        .map_err(|_| ReversalError::Fresh)?;
+                    self.pending.insert(
+                        at_key.clone(),
+                        Kept {
+                            transaction: drawn.clone(),
+                            provider: owing.provider.clone(),
+                            reverses: owing.transaction.clone(),
+                        },
+                    );
+                    drawn
+                }
+            };
             let action = Action::AskReversal {
                 order: at.order.clone(),
                 segment: at.segment.clone(),
                 provider: owing.provider.clone(),
+                transaction: Some(transaction.clone()),
+                amount: Some(amount),
             };
             let request = DecisionRequest {
                 request: parts.fresh.id(),
@@ -967,10 +1048,6 @@ impl Reversals {
             let Some(permit) = decision.permit() else {
                 return Err(ReversalError::NotPermitted(decision.outcome));
             };
-            let transaction = parts
-                .segments
-                .claim_transaction(parts.fresh, parts.issued)
-                .map_err(|_| ReversalError::Fresh)?;
             // A private node's publisher books the reversal Core carries out there: its record may list it.
             parts.segments.note_reversal_ran(at.order, &transaction);
             let operation = ProviderOperation::Reversal(ReversalOperation {
@@ -1007,6 +1084,8 @@ impl Reversals {
                 },
                 Outcome::ToTakeEffect {},
             )?);
+            // The effect is built on the permit: the transaction is its from here, and no later try reuses it.
+            self.pending.remove(&at_key);
             self.reversal(at, &owing.provider).asking = Some(AskState {
                 permit,
                 action,
@@ -3522,5 +3601,162 @@ mod tests {
             !starts_where_withdrawn(&first, &later),
             "only from a withdrawal"
         );
+    }
+
+    /// The transaction a refused `ask_reversal` decision kept for a segment is retired by any effect the log holds that
+    /// names it, even one never sent, and by no effect that names another: the next ask draws another only then.
+    // verifies: INV-7, REQ-AUZ-1
+    #[test]
+    fn a_kept_transaction_is_retired_by_an_effect_in_the_log_that_names_it() {
+        use super::{Kept, Reversals, key};
+        use rutent_contracts::core_internal::{Entry, Receipt};
+        let id = |text: &str| Id::new(text).unwrap();
+        let effect = |transaction: &str| -> (Receipt, Entry) {
+            let entry: Entry = serde_json::from_value(json!({
+                "kind": "verified",
+                "who": { "party": "operator", "acts": "rutent-core", "role": "core", "kind": "component" },
+                "what": {
+                    "call": "effect",
+                    "action": {
+                        "kind": "ask_reversal",
+                        "order": "ord-1",
+                        "segment": "p1-s2",
+                        "provider": "exchange-a",
+                        "transaction": transaction,
+                        "amount": "100",
+                    },
+                    "decision": {
+                        "request": "req-1",
+                        "decision": "dec-1",
+                        "answer": "permit",
+                        "receipt": {
+                            "log": "log-1",
+                            "index": 0,
+                            "entry": { "algorithm": "sha-256", "value": "cd".repeat(32) },
+                        },
+                    },
+                },
+                "when": { "at": "2026-12-16T00:00:00Z", "source": "core_clock" },
+                "outcome": { "status": "to_take_effect" },
+            }))
+            .expect("an effect entry");
+            let receipt: Receipt = serde_json::from_value(json!({
+                "log": "log-1",
+                "index": 1,
+                "entry": { "algorithm": "sha-256", "value": "ab".repeat(32) },
+            }))
+            .expect("a receipt");
+            (receipt, entry)
+        };
+        let (order, segment) = (id("ord-1"), id("p1-s2"));
+        let mut reversals = Reversals::new();
+        reversals.pending.insert(
+            key(&order, &segment),
+            Kept {
+                transaction: id("tx-kept"),
+                provider: id("exchange-a"),
+                reverses: id("tx-reversed"),
+            },
+        );
+        // An effect naming another transaction retires nothing.
+        reversals.follow(&order, &[effect("tx-other")]);
+        assert_eq!(
+            reversals
+                .pending
+                .get(&key(&order, &segment))
+                .map(|kept| kept.transaction.clone()),
+            Some(id("tx-kept"))
+        );
+        // One naming it does, whether or not anything was sent under it.
+        reversals.follow(&order, &[effect("tx-kept")]);
+        assert_eq!(reversals.pending.get(&key(&order, &segment)), None);
+    }
+
+    /// A kept transaction is reused only for the reversal it was drawn for, under the segment it was drawn for: the same
+    /// owing provider and the same reversed transaction, in the same order and segment. Another reversal under the
+    /// segment, another segment and another order each get none.
+    // verifies: INV-7, REQ-AUZ-1
+    #[test]
+    fn a_kept_transaction_is_reused_only_for_the_reversal_it_was_drawn_for() {
+        use super::{Kept, Owing, Reversals, key};
+        let id = |text: &str| Id::new(text).unwrap();
+        let owing = |provider: &str, reversed: &str| Owing {
+            id: "owed-1".into(),
+            provider: id(provider),
+            transaction: id(reversed),
+            asset: "COP".into(),
+            amount: "100".into(),
+        };
+        let mut reversals = Reversals::new();
+        let (order, segment) = (id("ord-1"), id("p1-s2"));
+        reversals.pending.insert(
+            key(&order, &segment),
+            Kept {
+                transaction: id("tx-kept"),
+                provider: id("exchange-a"),
+                reverses: id("tx-reversed"),
+            },
+        );
+        let here = key(&order, &segment);
+        assert_eq!(
+            reversals.kept_for(&here, &owing("exchange-a", "tx-reversed")),
+            Some(id("tx-kept"))
+        );
+        // Another reversal under the same order and segment: another owing provider, or another reversed transaction.
+        assert_eq!(
+            reversals.kept_for(&here, &owing("exchange-b", "tx-reversed")),
+            None
+        );
+        assert_eq!(
+            reversals.kept_for(&here, &owing("exchange-a", "tx-another")),
+            None
+        );
+        // Another segment of the order, and another order: nothing is kept for them.
+        assert_eq!(
+            reversals.kept_for(
+                &key(&order, &id("p1-s3")),
+                &owing("exchange-a", "tx-reversed")
+            ),
+            None
+        );
+        assert_eq!(
+            reversals.kept_for(
+                &key(&id("ord-2"), &segment),
+                &owing("exchange-a", "tx-reversed")
+            ),
+            None
+        );
+    }
+
+    /// One pool of transactions serves a move and a reversal: what a refused reversal's decision kept is claimed, so a
+    /// claim for a move never draws it, and a move's never goes to a reversal, whichever draws first and even where the
+    /// source of identifiers offers one again.
+    // verifies: INV-7
+    #[test]
+    fn a_kept_reversal_transaction_is_never_drawn_for_a_move_nor_a_moves_for_a_reversal() {
+        use crate::rounds::{Fresh, Issued};
+        use crate::segments::Segments;
+        struct Offers(Vec<Id>);
+        impl Fresh for Offers {
+            fn id(&mut self) -> Id {
+                self.0.remove(0)
+            }
+        }
+        let id = |text: &str| Id::new(text).unwrap();
+        let (mut segments, issued) = (Segments::new(), Issued::new());
+        // A reversal's draw, kept by its refused decision.
+        let kept = segments
+            .claim_transaction(&mut Offers(vec![id("tx-kept")]), &issued)
+            .expect("a claim");
+        // A move's claim is offered the kept one again first, and passes it by.
+        let moved = segments
+            .claim_transaction(&mut Offers(vec![kept.clone(), id("tx-move")]), &issued)
+            .expect("a claim");
+        assert_eq!(moved, id("tx-move"));
+        // A reversal's next draw is offered the move's, and passes it by.
+        let next = segments
+            .claim_transaction(&mut Offers(vec![moved, id("tx-next")]), &issued)
+            .expect("a claim");
+        assert_eq!(next, id("tx-next"));
     }
 }
