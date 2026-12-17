@@ -516,6 +516,82 @@ fn the_rule_across_two_orders_holds_after_the_value_was_handed_on() {
     );
 }
 
+// Through a whole order: the guard that comes first is that a part handed on has ended, and so has its order, and an
+// ended part takes no input. `after_handed_on` is the second line, and has a test of its own just below
+// (`a_part_already_handed_on_takes_no_second_hand_on_from_after_handed_on`, below).
+// verifies: REQ-ORD-43
+#[test]
+fn a_part_handed_on_is_handed_on_to_one_order_at_most() {
+    let mut run = waiting("ord-first");
+    let hand = |linked: &str, acceptance: &str| Observed::HandedOn {
+        linked_order: id(linked),
+        acceptance: id(acceptance),
+    };
+    assert_eq!(
+        run.about_part("p1", hand("ord-second", "acc-1")),
+        Outcome::Applied {}
+    );
+    // A second hand-on of the same part, to another order, to the same order accepted anew, and to another order under
+    // the first's acceptance: nothing applies, and the part stays handed on to the first.
+    let after_first = run.order().parts.clone();
+    for (linked, acceptance) in [
+        ("ord-other", "acc-2"),
+        ("ord-second", "acc-2"),
+        ("ord-other", "acc-1"),
+    ] {
+        assert_ne!(
+            run.about_part("p1", hand(linked, acceptance)),
+            Outcome::Applied {},
+            "{linked} {acceptance}"
+        );
+        assert_eq!(run.order().parts, after_first, "{linked} {acceptance}");
+    }
+}
+
+/// A part handed on is not handed on again: the rule itself, with nothing before it. (Through a whole order the
+/// guard that ends the part and its order answers first, so this asks `after_handed_on` directly.)
+// verifies: REQ-ORD-43
+#[test]
+fn a_part_already_handed_on_takes_no_second_hand_on_from_after_handed_on() {
+    use rutent_contracts::state_machine::rules::{after_hand_on_taken_back, after_handed_on};
+    let order = id("ord-first");
+    let waiting = waiting("ord-first").order().parts[0].clone();
+    // The control: the same part before its hand-on is handed on.
+    let mut before = waiting.clone();
+    assert_eq!(
+        after_handed_on(&mut before, &order, &id("ord-second")),
+        Outcome::Applied {}
+    );
+    assert_eq!(before.state, OrderState::HandedOn);
+    assert_eq!(before.linked_order, Some(id("ord-second")));
+    // Handed on to ord-second, it takes no hand-on to another order and none to the same order again: each answers
+    // other than applied and leaves the state and the linked order as they were.
+    let handed = before;
+    for linked in ["ord-other", "ord-second"] {
+        let mut part = handed.clone();
+        assert_ne!(
+            after_handed_on(&mut part, &order, &id(linked)),
+            Outcome::Applied {},
+            "{linked}"
+        );
+        assert_eq!(part.state, OrderState::HandedOn, "{linked}");
+        assert_eq!(part.linked_order, Some(id("ord-second")), "{linked}");
+    }
+    // The bound is one live hand-on at a time: once the first is taken back, a new one applies.
+    let mut part = handed;
+    assert_eq!(
+        after_hand_on_taken_back(&mut part, &id("ord-second")),
+        Outcome::Applied {}
+    );
+    assert_eq!(part.state, OrderState::WaitingForCustomer);
+    assert_eq!(part.linked_order, None);
+    assert_eq!(
+        after_handed_on(&mut part, &order, &id("ord-third")),
+        Outcome::Applied {}
+    );
+    assert_eq!(part.linked_order, Some(id("ord-third")));
+}
+
 // verifies: REQ-ORD-42, REQ-STM-1
 #[test]
 fn an_order_of_two_parts_closes_only_when_both_have_ended() {
