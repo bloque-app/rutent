@@ -168,4 +168,28 @@ fn a_filed_order_is_confirmed_before_its_last_segment_moves_value() {
         moves_of(&core, &order) > held,
         "the owner back, the last segment goes on"
     );
+    // A filed order's owner is its beneficiary's, which the log holds: no commitment to an owner is made for it, and no key
+    // is read for it (`REQ-ORD-24`'s commitment is for the orders a customer requested).
+    let checks: Vec<_> = core
+        .verified_whats()
+        .into_iter()
+        .filter_map(|w| match w {
+            What::DestinationCheck {
+                order: o,
+                accepted_owner,
+                segment,
+                ..
+            } if o == order => Some((accepted_owner, segment)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        checks.iter().any(|(_, segment)| segment.is_some()),
+        "the check before the last segment was written"
+    );
+    assert!(
+        checks.iter().all(|(committed, _)| committed.is_none()),
+        "no commitment on any check of a filed order: {checks:?}"
+    );
+    assert_eq!(core.owner_macs_made(), 0, "the key was not read for it");
 }

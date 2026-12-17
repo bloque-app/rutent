@@ -26,6 +26,22 @@ fn scenario() -> Scenario {
     )
 }
 
+/// An order requested and quoted, and the digest of the quote shown.
+fn quoted(core: &mut Core, name: &str) -> (Id, rutent_contracts::module_interface::Digest) {
+    let customer = kit::customer();
+    let session = core.open_session(&customer).expect("a session");
+    let order = Core::order_of(&core.request(base_request(name, AMOUNT, &session)).unwrap())
+        .expect("an order");
+    let Told::Exists {
+        status: Status::Quoted { digest, .. },
+        ..
+    } = core.quote(&customer, &order).expect("quoted")
+    else {
+        panic!("quoted")
+    };
+    (order, digest)
+}
+
 /// An order requested, quoted and accepted, and nothing else.
 fn accepted(core: &mut Core, name: &str) -> Id {
     let customer = kit::customer();
@@ -451,4 +467,64 @@ fn an_unreadable_key_waits_and_nothing_moves_until_it_reads_again() {
         ALL,
         "the key read again, it goes on"
     );
+}
+
+/// An order that waited on its destination's owner having changed, whose new owner the customer confirmed, is then a
+/// restart's order like any other: the commitment of the acceptance that confirmed it is the one the new owner is compared
+/// with, so the new owner passes and nothing is held.
+// verifies: REQ-ORD-24, REQ-AUD-6
+#[test]
+fn a_new_owner_the_customer_confirmed_passes_after_a_restart() {
+    let scenario = scenario();
+    let (mut core, _) = scenario.core(1, &mut Reference);
+    let (order, digest) = quoted(&mut core, "req-confirmed-owner");
+    let customer = kit::customer();
+    // The account changed hands after the quote was shown: accepting it waits for the customer's word on the new owner.
+    core.registers()
+        .accounts
+        .insert(DESTINATION_ACCOUNT.to_owned(), "new-owner".to_owned());
+    let Told::Exists { status, .. } = core.accept(&customer, &order, &digest).expect("told") else {
+        panic!("the order exists")
+    };
+    assert_eq!(
+        status,
+        Status::Waiting {
+            wait: Wait::OwnerChanged
+        }
+    );
+    core.accept_confirming_owner(&customer, &order, &digest, &kit::id("new-owner"))
+        .expect("accepted, the new owner confirmed");
+    let mut core = scenario.restart(core, 1, &mut Reference);
+    core.tick();
+    core.tick();
+    assert_eq!(
+        moves_of(&core, &order),
+        ALL,
+        "the new owner the customer confirmed passes after the restart"
+    );
+}
+
+/// After a restart the owner is compared against the log, not merely recorded: the key is asked for the owner a fresh
+/// resolution names and again for the check that is written, twice for the one attempt, where a baseline taken in memory
+/// would ask once.
+// verifies: REQ-ORD-24
+#[test]
+fn a_restarted_core_compares_the_owner_with_the_acceptance_in_the_log() {
+    let scenario = scenario();
+    let (mut core, _) = scenario.core(1, &mut Reference);
+    let order = accepted(&mut core, "req-compared");
+    let mut core = scenario.restart(core, 1, &mut Reference);
+    core.tick();
+    assert_eq!(moves_of(&core, &order), ALL);
+    assert_eq!(core.owner_macs_made(), 2, "compared, then recorded");
+    let checks = checks_with(&core, &order);
+    let accepted_check = checks
+        .iter()
+        .find(|(_, _, segment)| segment.is_none())
+        .expect("the acceptance's check");
+    let before_last = checks
+        .iter()
+        .find(|(_, _, segment)| segment.is_some())
+        .expect("the check right before the last segment");
+    assert_eq!(before_last.1, accepted_check.1, "the same commitment");
 }

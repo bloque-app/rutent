@@ -29,6 +29,7 @@ rutent-stm = { path = "../stm", features = ["purpose-built-store"] }
 # The mac of the commitments to a destination's owner (`REQ-ORD-24`, `REQ-AUD-6`): the one SHA-256 already locked, under the
 # standard HMAC construction.
 sha2 = "0.10"
+hmac = "0.12"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # Fresh identifiers, 128 bits each, from the operating system's generator (`REQ-CAT-5`, `T-025-05`'s L1), as the

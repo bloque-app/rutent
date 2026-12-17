@@ -3762,4 +3762,25 @@ fn a_linked_orders_last_segment_is_held_when_its_destinations_owner_changed() {
         moves_for(&stuck.core, &linked.order) > held,
         "the owner back, the last segment goes on"
     );
+    // A linked order's owner is read from the log, not committed to: no check of it carries a commitment, and the key kept
+    // for commitments was not read for it (`REQ-ORD-24`, `REQ-ORD-43`).
+    let checks: Vec<_> = stuck
+        .core
+        .verified_whats()
+        .into_iter()
+        .filter_map(|w| match w {
+            What::DestinationCheck {
+                order,
+                accepted_owner,
+                segment,
+                ..
+            } if order == linked.order => Some((accepted_owner, segment)),
+            _ => None,
+        })
+        .collect();
+    assert!(checks.iter().any(|(_, segment)| segment.is_some()));
+    assert!(
+        checks.iter().all(|(committed, _)| committed.is_none()),
+        "no commitment on any check of a linked order: {checks:?}"
+    );
 }

@@ -226,6 +226,8 @@ pub struct Signer {
     /// Whether the key kept for the commitments to a destination's owner can be read: a scenario turns it off to show
     /// what Core does where it can't (`REQ-ORD-24`).
     owner_key_readable: bool,
+    /// How many times the key kept for the commitments to a destination's owner was asked for a mac.
+    owner_macs_made: usize,
 }
 
 impl Signer {
@@ -263,6 +265,7 @@ impl OperatorKey for Signer {
         if !self.owner_key_readable {
             return None;
         }
+        self.owner_macs_made += 1;
         let mut keyed = b"scenarios-destination-owner-key".to_vec();
         keyed.extend_from_slice(input);
         let hex = rutent_prov::module::wire::sha256(&keyed);
@@ -1462,6 +1465,7 @@ impl Core {
                 records: BTreeMap::new(),
                 signed: Vec::new(),
                 owner_key_readable: true,
+                owner_macs_made: 0,
             },
             fresh: carried_fresh.unwrap_or_else(|| Seeded::new(config.seed)),
             bounds: kit::bounds(&context),
@@ -2191,6 +2195,29 @@ impl Core {
         rutent_core_audit::measures::hand_trail(&mut policy, &asked, || {
             log.borrow().entries().to_vec()
         })
+    }
+
+    /// How many macs the key kept for the commitments to a destination's owner has made since this Core started: what a
+    /// scenario reads to show Core compared an owner against the log, not only recorded one.
+    pub fn owner_macs_made(&self) -> usize {
+        self.signer.owner_macs_made
+    }
+
+    /// `by` accepts the quote of `order` shown with `digest`, confirming `owner` as the new owner of its destination, after
+    /// the order waited on its owner having changed (`REQ-ORD-24`).
+    pub fn accept_confirming_owner(
+        &mut self,
+        by: &Actor,
+        order: &Id,
+        digest: &rutent_contracts::module_interface::Digest,
+        owner: &Id,
+    ) -> Result<Told, StepError> {
+        let told = self.with_desk(|intake, desk| {
+            intake.accept_holding(desk, order, by, digest, Some(owner), None)
+        })?;
+        rutent_core_orch::schedule::resume(&mut schedule::Due(self));
+        self.feed()?;
+        Ok(told)
     }
 
     /// Makes the key kept for the commitments to a destination's owner readable or not, from now on (`REQ-ORD-24`).
