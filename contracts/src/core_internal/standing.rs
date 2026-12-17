@@ -847,4 +847,50 @@ mod refused_unmoved {
         ]);
         assert!(past(&elsewhere, 600));
     }
+
+    /// A refusal from before the order was accepted starts no wait: the wait counts from the first refusal after the latest
+    /// acceptance of the order, or the latest route chosen for it, and an acceptance after a refusal clears it. Refused (at
+    /// intake, before the customer accepted) at 0, accepted, refused again at 20: not ended at 34, ended at 35, fifteen
+    /// minutes after the refusal that follows its acceptance, not at once.
+    // verifies: REQ-ORD-12
+    #[test]
+    fn the_wait_starts_at_the_first_refusal_after_the_latest_acceptance() {
+        let accepted = fixture(
+            include_str!(
+                "../../core-internal/fixtures/valid/verified-entry-of-an-acceptance-given-on-a-deposit.json"
+            ),
+            &[("ord-23", "ord-1")],
+        );
+        let held = log(vec![
+            refusal("ord-1", 0),
+            accepted.clone(),
+            refusal("ord-1", 20),
+        ]);
+        assert!(!past(&held, 34));
+        assert!(past(&held, 35));
+        // An acceptance after the only refusal clears it: no wait is begun until the guard refuses it again.
+        let cleared = log(vec![refusal("ord-1", 0), accepted.clone()]);
+        assert!(!past(&cleared, 600));
+        // Another order's acceptance clears nothing of this one's.
+        let elsewhere = fixture(
+            include_str!(
+                "../../core-internal/fixtures/valid/verified-entry-of-an-acceptance-given-on-a-deposit.json"
+            ),
+            &[("ord-23", "ord-2")],
+        );
+        assert!(past(&log(vec![refusal("ord-1", 0), elsewhere]), 15));
+    }
+
+    /// The route chosen for the order starts it over like its acceptance does.
+    // verifies: REQ-ORD-12
+    #[test]
+    fn a_route_chosen_after_a_refusal_clears_it() {
+        let chosen = fixture(
+            include_str!(
+                "../../core-internal/fixtures/valid/verified-entry-of-a-recorded-input-route-chosen-three-parts.json"
+            ),
+            &[],
+        );
+        assert!(!past(&log(vec![refusal("ord-1", 0), chosen]), 600));
+    }
 }
