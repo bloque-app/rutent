@@ -1342,6 +1342,16 @@ impl Run<'_, '_> {
             return Offer::NotOffered(NotOffered::NoRoute);
         };
         let order = self.routing.order;
+        // A route whose part can't close is no route: the guard refuses a part whose final deposit nothing could close
+        // (`REQ-ORD-33`), tick after tick, so it is never quoted: the router and the guard ask the one rule
+        // ([`crate::closing::closes`]), the router's side without the readers' state, which is the guard's "right now".
+        if chosen.parts.iter().any(|part| {
+            let last = part.operations.last();
+            last.kind == OperationKind::Deposit
+                && !crate::closing::closes(&*self.parts.catalogue, None, last)
+        }) {
+            return Offer::NotOffered(NotOffered::NoRoute);
+        }
         let mut reserve_yes = Vec::new();
         for part in chosen.parts.iter() {
             let first = part.operations.first();
