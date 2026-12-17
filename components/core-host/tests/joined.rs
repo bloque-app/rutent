@@ -217,14 +217,90 @@ fn private_rail_order_is_quoted_and_accepted_through_intake_on_the_core_host() {
     assert_eq!(told.1["status"]["status"], "accepted", "{}", told.1);
 }
 
-/// The private rail's order, accepted, is refused by the route guard at its closing deposit on every tick, before a restart
-/// and after it: the deposit goes into the private rail from the rail's own ledger, which is no public movement, so the
-/// grading can't close it (`closing/mod.rs`, `can_close`; the guard's reason is `no_public_record` at place 1). The customer
-/// is told it can't proceed right now, as the part is refused (`REQ-ORD-18`), until the rail can close. It was refused on
-/// the base too, once and silently, and then never tried again.
+/// The router never quotes a route the guard can't close, and the guard never passes it (`REQ-ORD-33`): the shape that was
+/// the simulated reserve's own, a private rail (the bank side) reached by a deposit from a private ledger that is no public
+/// node, is left out of the snapshot before any ranking (`NotClosable`) and so never quoted; the one rule both ask
+/// ([`Catalogue::deposit_could_close`], which the guard's `closing::closes` calls) says no for it, and yes once the ledger is
+/// the operator's public wallet node, which is the reserve's shape now.
 // verifies: REQ-ORD-33, REQ-ORD-18
 #[test]
-fn private_rail_order_whose_deposit_cannot_close_is_refused_each_tick_and_told_so() {
+fn a_deposit_into_a_private_rail_from_a_node_that_is_not_public_is_neither_quoted_nor_passed() {
+    use rutent_prov::catalogue::Endpoint;
+    let deposit = (
+        Endpoint::Inner(rig::LEDGER.to_owned()),
+        Endpoint::Outer(rig::BANK.to_owned()),
+    );
+    let snapshot = |host: &CoreHost| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a time")
+            .as_secs();
+        host.catalogue()
+            .snapshot("closable-check", rutent_prov::catalogue::Instant(now))
+            .expect("a snapshot")
+    };
+    // The private ledger: the router's half, and the guard's.
+    let deployment = rig::deployment_with_private_ledger("joined-unclosable");
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    rig::joined_and_admitted_with_private_ledger(&deployment, &mut host);
+    assert!(
+        snapshot(&host).left_out.iter().any(|left| matches!(
+            &left.reason,
+            rutent_prov::catalogue::LeftOutReason::NotClosable { from, into }
+                if from == rig::LEDGER && into == rig::BANK
+        )),
+        "the unclosable deposit is left out of the snapshot"
+    );
+    assert!(
+        !host.catalogue().deposit_could_close(&deposit.0, &deposit.1),
+        "the rule the guard asks says no"
+    );
+    let quoted = rig::quote_order(
+        &deployment,
+        &mut host,
+        "client-order-3",
+        "session-3",
+        AMOUNT,
+    );
+    assert!(
+        quoted.digest().is_none(),
+        "an unclosable route is no route, never a quote: {}",
+        quoted.quoted.1
+    );
+    assert_eq!(quoted.quoted.1["status"]["status"], "cant_proceed");
+    assert_eq!(
+        quoted.quoted.1["status"]["class"], "no_route_right_now",
+        "{}",
+        quoted.quoted.1
+    );
+    // The reserve's shape now: the ledger the operator's public wallet node, and the same deposit closes.
+    let (deployment, mut host) = started("joined-closable");
+    rig::joined_and_admitted(&deployment, &mut host);
+    assert!(
+        host.catalogue().deposit_could_close(&deposit.0, &deposit.1),
+        "from a public node, into the private rail, it can close"
+    );
+    assert!(
+        snapshot(&host).left_out.iter().all(|left| !matches!(
+            left.reason,
+            rutent_prov::catalogue::LeftOutReason::NotClosable { .. }
+        )),
+        "nothing is left out as unclosable"
+    );
+}
+
+/// A closable shape, as a fixture of registers alone (the ledger on the operator's `holding_accounts`; no wallet module, no
+/// reader): the rule says yes, the snapshot keeps the deposit and the part moves on a guard pass. It proves quoting and the
+/// guard, NOT settlement (the withdrawal into the ledger waits on a reader no rig has).
+///
+/// The private rail's order, accepted, is not refused by the route guard, on any tick, before a restart or after it: its
+/// closing deposit leaves the operator's public wallet node into the private rail, which can close (`REQ-ORD-33`). This is the
+/// known defect ROUTER-QUOTES-UNCLOSABLE fixed: the same order, on a private ledger the deposit leaves, was quoted and then
+/// refused tick after tick as `no_public_record` at place 1 (and told it can't proceed), and is now never quoted
+/// ([`a_deposit_into_a_private_rail_from_a_node_that_is_not_public_is_neither_quoted_nor_passed`]).
+// verifies: REQ-ORD-33, REQ-ORD-18
+#[test]
+fn private_rail_order_on_a_closable_route_is_not_refused_by_the_guard_before_or_after_a_restart() {
     let (deployment, mut host) = started("joined-order-refused");
     rig::joined_and_admitted(&deployment, &mut host);
     let quoted = rig::quote_order(
@@ -237,27 +313,32 @@ fn private_rail_order_whose_deposit_cannot_close_is_refused_each_tick_and_told_s
     assert!(quoted.digest().is_some(), "quoted: {}", quoted.quoted.1);
     let accepted = rig::accept_order(&deployment, &mut host, &quoted);
     assert_eq!(accepted.1["status"]["status"], "accepted", "{}", accepted.1);
-    let reasons = |host: &mut CoreHost| -> Vec<String> {
-        (0..2)
-            .flat_map(|_| {
-                rutent_core_host::timer::refusals(&host.tick())
+    // Each tick: the guard's refusals, and whether the order's part moved (a segment accounted), which a guard pass is.
+    let ticks = |host: &mut CoreHost| -> (Vec<String>, bool) {
+        let mut refused = Vec::new();
+        let mut moved = false;
+        for _ in 0..2 {
+            let round = host.tick();
+            refused.extend(
+                rutent_core_host::timer::refusals(&round)
                     .iter()
-                    .map(|r| format!("{} {:?}", r.reason, r.place))
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+                    .map(|r| format!("{} {:?}", r.reason, r.place)),
+            );
+            moved |= round
+                .runs
+                .parts
+                .iter()
+                .any(|part| format!("{:?}", part.ran).contains("Accounted"));
+        }
+        (refused, moved)
     };
-    assert_eq!(
-        reasons(&mut host),
-        ["no_public_record Some(1)", "no_public_record Some(1)"],
-        "refused each tick before a restart"
-    );
+    let (refused, moved) = ticks(&mut host);
+    assert!(refused.is_empty(), "no refusal on any tick: {refused:?}");
+    assert!(moved, "the guard passed and the part's segment moved");
     let mut host = restarted(&deployment, host);
-    assert_eq!(
-        reasons(&mut host),
-        ["no_public_record Some(1)", "no_public_record Some(1)"],
-        "and after it"
-    );
+    let (refused, moved) = ticks(&mut host);
+    assert!(refused.is_empty(), "and none after a restart: {refused:?}");
+    assert!(moved, "and the part is run again after it");
     let told = {
         let settings = deployment.settings();
         let (root, customer) = (
@@ -276,12 +357,9 @@ fn private_rail_order_whose_deposit_cannot_close_is_refused_each_tick_and_told_s
         .expect("answered")
     };
     assert_eq!(
-        (
-            told.1["status"]["status"].as_str(),
-            told.1["status"]["class"].as_str()
-        ),
-        (Some("cant_proceed"), Some("no_route_right_now")),
-        "{}",
+        told.1["status"]["status"].as_str(),
+        Some("accepted"),
+        "told accepted, as it is: {}",
         told.1
     );
 }

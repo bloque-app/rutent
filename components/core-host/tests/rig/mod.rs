@@ -10,8 +10,13 @@
 //! release assertion are made and signed here, with the test's own keys, from the contracts' types alone.
 //!
 //! The reserve is the simulated reserve `sim-reserve`, between its bank rail `sim-reserve-bank` and its ledger
-//! `sim-reserve-ledger`, in COP. Its publisher declares both private, so its tuples need no public network and no reader
-//! host: the ledger's holding account is the publisher's, which the register names. Both its tuples need what only an
+//! `sim-reserve-ledger`, in COP. The ledger is the operator's public wallet node (the register's `holding_accounts`, held
+//! by the operator's own wallet provider), and only the bank side is a rail its publisher declares private, so a closing
+//! deposit leaves a public node into a private rail, as a real route's does (`REQ-ORD-33`); its tuples need no public
+//! network and no reader host. That is a FIXTURE made of registers alone: no wallet module of the operator's is published,
+//! admitted or run, and no reader is listed for the ledger, so it proves what is quoted and what the guard passes, and NOT
+//! that an order settles (the withdrawal into the ledger waits on a reader no rig has). [`RESERVE_JOINER_PRIVATE_LEDGER`] is the older shape, a private ledger, which no deposit
+//! can close from. Both its tuples need what only an
 //! order gives (the holder's session, an order's inputs), so they are priced at an order's quote alone.
 //!
 //! The exchange is the simulated exchange `sim-join-exchange`, from COP to USD at the private node `sim-join-ledger`,
@@ -36,6 +41,10 @@ use crate::support::{Deployment, TOKEN, Under, https, serve_calls};
 pub const PROVIDER: &str = "sim-reserve";
 pub const PUBLISHER: &str = "sim-reserve-publisher";
 pub const LEDGER: &str = "sim-reserve-ledger";
+/// The operator's own wallet provider, which holds the account at the ledger (an operator's module, never a publisher's).
+pub const OPERATOR_WALLET: &str = "sim-operator-wallet";
+/// The operator's holding account at the ledger: its address on the node.
+pub const LEDGER_ADDRESS: &str = "0x00000000000000000000000000000000000000c1";
 pub const BANK: &str = "sim-reserve-bank";
 
 /// The simulated exchange, its publisher and the private node it converts at, as the simulated providers shape it by
@@ -61,6 +70,9 @@ pub struct Joiner {
     pub publisher: &'static str,
     role: &'static str,
     seeds: (u8, u8),
+    /// Whether its publisher declares the ledger a private node, with no public account of the operator's at it: the shape
+    /// of a closing deposit nothing could close (`REQ-ORD-33`), which the router never quotes and the guard never passes.
+    ledger_private: bool,
 }
 
 /// The reserve and the exchange.
@@ -69,6 +81,14 @@ pub const RESERVE_JOINER: Joiner = Joiner {
     publisher: PUBLISHER,
     role: "reserve",
     seeds: (41, 42),
+    ledger_private: false,
+};
+
+/// The reserve as it was before its ledger was the operator's public wallet node: a private ledger the closing deposit
+/// leaves, which is no public node. A deposit into the private rail from it can't close.
+pub const RESERVE_JOINER_PRIVATE_LEDGER: Joiner = Joiner {
+    ledger_private: true,
+    ..RESERVE_JOINER
 };
 
 pub const EXCHANGE_JOINER: Joiner = Joiner {
@@ -76,6 +96,7 @@ pub const EXCHANGE_JOINER: Joiner = Joiner {
     publisher: EXCHANGE_PUBLISHER,
     role: "exchange",
     seeds: (43, 44),
+    ledger_private: false,
 };
 
 /// The process role the reserve's module runs in, and where its bucket keeps statement keys and secrets.
@@ -362,7 +383,13 @@ impl Joiner {
                 "evidence": { "grade": 3, "availability": { "seconds": 2_592_000 } },
                 "safe_retry": true,
             }),
-            json!([LEDGER, BANK]),
+            if self.ledger_private {
+                json!([LEDGER, BANK])
+            } else {
+                // The ledger is the operator's public wallet node, and only the bank side is a private rail: the
+                // closing deposit leaves a public node into a declared-private rail, as a real route's does.
+                json!([BANK])
+            },
         )
     }
 
@@ -646,6 +673,22 @@ pub fn sign(statement: &mut Value, key: &SigningKey) {
 /// operator's login holding the permissions a release's admission and acceptance, a grant and an evidence floor need,
 /// the register's accounts of the reserve's ledger and the exchange's node, their publishers', and a customer of the
 /// reserve whose orders the rig opens.
+/// [`deployment`] with the ledger as it was before: no public account of the operator's at it, its publisher's private
+/// account instead (the shape of [`RESERVE_JOINER_PRIVATE_LEDGER`]).
+pub fn deployment_with_private_ledger(name: &str) -> Deployment {
+    let mut deployment = deployment(name);
+    let registers = &mut deployment.settings["registers"];
+    registers["holding_accounts"] = json!([]);
+    registers["publisher_accounts"]
+        .as_array_mut()
+        .expect("the publisher accounts")
+        .insert(
+            0,
+            json!({ "node": LEDGER, "publisher": PUBLISHER, "module": PROVIDER, "asset": "COP", "decimals": 2 }),
+        );
+    deployment
+}
+
 pub fn deployment(name: &str) -> Deployment {
     let mut deployment = Deployment::new(name);
     let at = |p: &str| deployment.dir.join(p).to_string_lossy().into_owned();
@@ -702,8 +745,10 @@ pub fn deployment(name: &str) -> Deployment {
     ] {
         permissions.push(json!({ "acts": "operator-login", "permission": permission }));
     }
+    registers["holding_accounts"] = json!([
+        { "node": LEDGER, "provider": OPERATOR_WALLET, "address": LEDGER_ADDRESS, "asset": "COP", "decimals": 2 },
+    ]);
     registers["publisher_accounts"] = json!([
-        { "node": LEDGER, "publisher": PUBLISHER, "module": PROVIDER, "asset": "COP", "decimals": 2 },
         { "node": EXCHANGE_NODE, "publisher": EXCHANGE_PUBLISHER, "module": EXCHANGE, "asset": "COP",
           "decimals": 2 },
     ]);
@@ -826,6 +871,11 @@ pub fn join(deployment: &Deployment, host: &mut CoreHost) -> (Value, Value) {
 /// The reserve joined, its first release at 1.0.0 admitted, and accepted, as a first release waits for its acceptance.
 pub fn joined_and_admitted(deployment: &Deployment, host: &mut CoreHost) {
     RESERVE_JOINER.joined_and_admitted(deployment, host);
+}
+
+/// [`joined_and_admitted`] for the reserve with the private ledger ([`RESERVE_JOINER_PRIVATE_LEDGER`]).
+pub fn joined_and_admitted_with_private_ledger(deployment: &Deployment, host: &mut CoreHost) {
+    RESERVE_JOINER_PRIVATE_LEDGER.joined_and_admitted(deployment, host);
 }
 
 /// The customer's order under `key`, in `session`, on the reserve's private rail: `amount` COP units from its bank's

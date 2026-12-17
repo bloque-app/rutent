@@ -840,3 +840,111 @@ fn private_claim_of_a_node_is_joined_only_once_the_operator_unlisted_it() {
     );
     assert!(!catalogue.remove_public_node("acme-ledger"), "off already");
 }
+
+/// A reserve between its private rail `bank` and its ledger `ledger`, of `provider` and `publisher`, made from the contract's
+/// valid reserve advertisement: the same tuples under its own names, declaring `private` of its nodes private.
+fn reserve_between(
+    provider: &str,
+    publisher: &str,
+    bank: &str,
+    ledger: &str,
+    private: &[&str],
+) -> rutent_contracts::provider_role::Advertisement {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../contracts/provider-role/fixtures/valid/advertisement-provider-under-several-categories.json");
+    let text = std::fs::read_to_string(path)
+        .expect("the fixture")
+        .replace("co-bank-transfer", bank)
+        .replace("acme-ledger", ledger);
+    let mut statement: Value = serde_json::from_str(&text).expect("JSON");
+    let ad = &mut statement["statement"];
+    ad["provider"] = provider.into();
+    ad["publisher"] = publisher.into();
+    ad["private_nodes"] = serde_json::json!(private);
+    let offers = ad["offers"].as_object_mut().expect("offers");
+    offers.retain(|kind, _| kind == "reserve");
+    offers["reserve"]["declaration"]["maker"] = provider.into();
+    serde_json::from_value(statement["statement"].clone()).expect("an advertisement")
+}
+
+// verifies: REQ-ORD-33
+#[test]
+fn of_two_reserves_to_one_rail_family_only_the_one_whose_deposit_can_close_is_a_candidate() {
+    // `unclosable`: a private ledger the deposit leaves, which is no public node. `closable`: its ledger the operator's
+    // public node, held by a wallet module; each deposits into a rail its publisher declares private.
+    let unclosable = reserve_between(
+        "res-a",
+        "pub-a",
+        "rail-a",
+        "ledger-a",
+        &["ledger-a", "rail-a"],
+    );
+    let closable = reserve_between("res-b", "pub-b", "rail-b", "ledger-b", &["rail-b"]);
+    let mut catalogue = Catalogue::new();
+    catalogue.publish_operator_module("wallet-module").unwrap();
+    catalogue.add_public_node("ledger-b").unwrap();
+    catalogue
+        .register_public_holding("ledger-b", "wallet-module", "ledger-b-holding")
+        .unwrap();
+    for ad in [&unclosable, &closable] {
+        let keys = tuples_of(ad);
+        catalogue
+            .grant(grant(
+                &format!("g-{}", ad.provider),
+                &ad.provider,
+                keys.clone(),
+                100_000,
+            ))
+            .unwrap();
+        join(&mut catalogue, ad, JOINED_AT).unwrap();
+        catalogue.set_module_version(
+            &ad.provider,
+            rutent_contracts::router_api::Version::new("1.0.0").unwrap(),
+        );
+        for key in keys {
+            catalogue.set_evidence_floor(key, EvidenceGrade::Statement);
+        }
+    }
+    catalogue
+        .register_private_holding("ledger-a", "pub-a", "record-interface")
+        .unwrap();
+    let built = catalogue.snapshot("snap-1", NOW).unwrap();
+    let deposits_of = |provider: &str| {
+        built
+            .snapshot
+            .figures
+            .iter()
+            .filter(|f| f.origin.provider().is_some_and(|p| p.as_str() == provider))
+            .filter(|f| {
+                matches!(&f.value, FigureValue::ReserveTuple { tuple }
+                    if matches!(tuple.origin, NodeRef::Inner(_)))
+            })
+            .count()
+    };
+    assert_eq!(
+        deposits_of("res-b"),
+        1,
+        "the closable reserve's deposit is a candidate"
+    );
+    assert_eq!(
+        deposits_of("res-a"),
+        0,
+        "the unclosable one's never is: {:?}",
+        built.left_out
+    );
+    assert!(
+        built.left_out.iter().any(|left| left.provider == "res-a"
+            && matches!(&left.reason, LeftOutReason::NotClosable { from, into }
+                if from == "ledger-a" && into == "rail-a")),
+        "{:?}",
+        built.left_out
+    );
+    // Both reserves' withdrawals stay: only the deposit nothing could close is out.
+    let withdrawals = built
+        .snapshot
+        .figures
+        .iter()
+        .filter(|f| matches!(&f.value, FigureValue::ReserveTuple { tuple } if matches!(tuple.origin, NodeRef::Outer(_))))
+        .count();
+    assert_eq!(withdrawals, 2);
+}

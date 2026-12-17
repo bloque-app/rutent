@@ -2751,6 +2751,21 @@ pub struct PartYes {
     pub reserve_yes: Receipt,
 }
 
+/// A keyed commitment to an owner (`REQ-ORD-24`, `REQ-AUD-6`). Schema:
+/// `urn:rutent:core-internal:verified-entry#/$defs/owner_commitment`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerCommitment {
+    /// The key the mac was made under, by its name in the key store.
+    pub key_id: Id,
+    /// The key's version as the host holds it (the key store answers only a key's current value): a mac recorded under
+    /// another key or version can't be recomputed, and the order waits until the host restarts with that key.
+    pub version: Count,
+    /// The HMAC-SHA-256 of the domain `rutent/destination-owner/v1`, the order and the owner, each length-prefixed (a
+    /// 4-byte big-endian length, then the bytes), as 64 lowercase hexadecimal digits.
+    pub mac: String,
+}
+
 /// How a destination came out when it was resolved or confirmed (`REQ-ORD-24`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -3205,6 +3220,27 @@ pub enum What {
         destination: Destination,
         /// How it came out.
         outcome: DestinationOutcome,
+        /// A keyed commitment to the owner the destination resolved to, on the check taken when the route is accepted
+        /// and on the one taken right before the last segment moves value: the HMAC-SHA-256, under a key kept for this
+        /// alone, of the order and the owner (`REQ-AUD-6`: nothing of the owner is in the log, and no one without the key
+        /// can recompute it or confirm a guess). A Core that reopened recomputes it for the owner a fresh resolution
+        /// names, where the host holds the recorded key and version, and compares it with the acceptance's, to catch an
+        /// owner that changed across the restart (`REQ-ORD-24`). Only for an order a customer requested: a filed or
+        /// linked order's owner is read from the log. Absent on any other check, and on an acceptance recorded before it.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        accepted_owner: Option<OwnerCommitment>,
+        /// The segment whose last-moment confirmation this is: the check taken right before a part's last segment moves
+        /// value names it, so it is a record of its own and written every time (`REQ-ORD-24`). Absent on any other check.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        segment: Option<Id>,
     },
     /// Value arriving at a reserve, against the orders open there, with the reserve's report (`REQ-ORD-14`,
     /// `REQ-ORD-23`).

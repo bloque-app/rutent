@@ -33,6 +33,8 @@ pub struct KeyStore {
     pub port: u16,
     pub values: Arc<Mutex<BTreeMap<String, String>>>,
     pub asked: Arc<Mutex<Vec<String>>>,
+    /// The paths the store answers with a failure of its own, whatever is set for them.
+    pub failing: Arc<Mutex<std::collections::BTreeSet<String>>>,
 }
 
 impl KeyStore {
@@ -41,7 +43,8 @@ impl KeyStore {
         let port = listener.local_addr().expect("its address").port();
         let values: Arc<Mutex<BTreeMap<String, String>>> = Arc::default();
         let asked: Arc<Mutex<Vec<String>>> = Arc::default();
-        let (held, seen) = (values.clone(), asked.clone());
+        let failing: Arc<Mutex<std::collections::BTreeSet<String>>> = Arc::default();
+        let (held, seen, failed) = (values.clone(), asked.clone(), failing.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
@@ -63,7 +66,9 @@ impl KeyStore {
                 }
                 seen.lock().expect("the log of asks").push(target.clone());
                 let value = held.lock().expect("the values").get(&target).cloned();
+                let failing = failed.lock().expect("the failing paths").contains(&target);
                 let (status, body) = match value {
+                    _ if failing => ("500 Internal Server Error", "{}".to_owned()),
                     Some(v) if token == TOKEN => (
                         "200 OK",
                         json!({"data": {"data": {"value": v}}}).to_string(),
@@ -84,6 +89,7 @@ impl KeyStore {
             port,
             values,
             asked,
+            failing,
         }
     }
 
