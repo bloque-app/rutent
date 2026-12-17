@@ -31,6 +31,10 @@ pub struct Resolved {
     pub checkpoints: SigningKey,
     /// The notices'.
     pub notices: SigningKey,
+    /// The key kept for the commitments to a destination's owner alone (`REQ-ORD-24`, `REQ-AUD-6`): 32 random bytes,
+    /// never another purpose's key. `None` where the store holds none or can't be read: Core then makes no commitment,
+    /// and an order that needs one waits.
+    pub destination_owner: Option<Zeroizing<[u8; 32]>>,
 }
 
 impl Resolved {
@@ -81,12 +85,46 @@ pub fn resolve(keys: &settings::Keys, deployment: &str) -> Result<Resolved, KeyR
             .ok_or_else(|| refused("isn't an Ed25519 seed in unpadded base64url".to_owned()))?;
         Ok(SigningKey::from_bytes(&seed))
     };
+    // The key of the commitments to a destination's owner is of its own: a missing or unreadable one is not a reason for the
+    // host not to start (the orders that need it wait, and are retried each tick), so it is `None`, never an error.
+    let destination_owner = Name::new(DESTINATION_OWNER_KEY)
+        .and_then(|named| store.resolve(&owner, &named).ok())
+        .and_then(|value| seed_of(value.as_str()));
     Ok(Resolved {
         operator: one(&keys.operator)?,
         receipts: one(&keys.receipts)?,
         checkpoints: one(&keys.checkpoints)?,
         notices: one(&keys.notices)?,
+        destination_owner,
     })
+}
+
+/// The name of the key kept for the commitments to a destination's owner, in the key store under the deployment's name,
+/// beside the others (`REQ-ORD-24`): its value is 32 random bytes in unpadded base64url, as a seed's.
+pub const DESTINATION_OWNER_KEY: &str = "destination-owner-mac";
+
+/// The version of that key a mac is made at: the store's resolver answers a key's current value, so a rotation is a new
+/// version here.
+pub const DESTINATION_OWNER_KEY_VERSION: u64 = 1;
+
+/// The HMAC-SHA-256 of `message` under `key` (RFC 2104).
+pub fn hmac_sha256(key: &[u8; 32], message: &[u8]) -> [u8; 32] {
+    use sha2::{Digest as _, Sha256};
+    const BLOCK: usize = 64;
+    let mut inner_pad = [0x36_u8; BLOCK];
+    let mut outer_pad = [0x5c_u8; BLOCK];
+    for (i, byte) in key.iter().enumerate() {
+        inner_pad[i] ^= byte;
+        outer_pad[i] ^= byte;
+    }
+    let mut inner = Sha256::new();
+    inner.update(inner_pad);
+    inner.update(message);
+    let inner = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(outer_pad);
+    outer.update(inner);
+    outer.finalize().into()
 }
 
 /// The 32 bytes of `text`, where it is their one unpadded base64url text.
@@ -134,18 +172,35 @@ pub fn public_key(key: &SigningKey) -> PublicKey {
     .expect("an Ed25519 key's 32 bytes in base64url are a public key")
 }
 
-/// The operator's key, as Core's rounds, segments and stuck orders sign with it.
+/// The operator's key, as Core's rounds, segments and stuck orders sign with it, and, beside it and never as it, the key
+/// kept for the commitments to a destination's owner.
 #[derive(Clone)]
-pub struct Operator(SigningKey);
+pub struct Operator(SigningKey, Option<Zeroizing<[u8; 32]>>);
 
 impl Operator {
-    /// The operator's key `key`.
+    /// The operator's key `key`, and no key for the commitments to a destination's owner.
     pub fn new(key: SigningKey) -> Self {
-        Self(key)
+        Self(key, None)
+    }
+
+    /// The same, with `owner_key` kept for the commitments to a destination's owner alone.
+    #[must_use]
+    pub fn with_owner_key(mut self, owner_key: Option<Zeroizing<[u8; 32]>>) -> Self {
+        self.1 = owner_key;
+        self
     }
 }
 
 impl OperatorKey for Operator {
+    fn owner_mac(&mut self, input: &[u8]) -> Option<rutent_core_orch::rounds::OwnerMac> {
+        let key = self.1.as_ref()?;
+        Some(rutent_core_orch::rounds::OwnerMac {
+            key_id: DESTINATION_OWNER_KEY.to_owned(),
+            version: DESTINATION_OWNER_KEY_VERSION,
+            mac: hmac_sha256(key, input),
+        })
+    }
+
     fn key(&self) -> PublicKey {
         public_key(&self.0)
     }
@@ -173,5 +228,48 @@ impl Notices {
 impl NoticeKey for Notices {
     fn sign(&mut self, input: &[u8]) -> Option<[u8; 64]> {
         Some(self.0.sign(input).to_bytes())
+    }
+}
+
+#[cfg(test)]
+mod owner_mac {
+    use super::*;
+
+    /// HMAC-SHA-256 over "Hi There" under 32 bytes of 0x0b, against the value Python's `hmac` gives (an implementation
+    /// that isn't ours): the standard construction, not an approximation of it.
+    // verifies: REQ-ORD-24, REQ-AUD-6
+    #[test]
+    fn the_mac_is_the_standard_hmac_sha_256() {
+        let key = [0x0b_u8; 32];
+        let mac = hmac_sha256(&key, b"Hi There");
+        let hex: String = mac.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex,
+            "198a607eb44bfbc69903a0f1cf2bbdc5ba0aa3f3d9ae3c1c7a3b1696a0b68cf7"
+        );
+    }
+
+    /// The input of a commitment keeps the order and the owner apart, so the macs of ("ab", "c") and ("a", "bc") differ;
+    /// and another key makes another mac.
+    // verifies: REQ-ORD-24, REQ-AUD-6
+    #[test]
+    fn macs_of_inputs_that_differ_only_in_where_the_order_ends_differ() {
+        let key = [7_u8; 32];
+        let input = |order: &str, owner: &str| {
+            let mut bytes = Vec::new();
+            for part in ["rutent/destination-owner/v1", order, owner] {
+                bytes.extend_from_slice(&(part.len() as u32).to_be_bytes());
+                bytes.extend_from_slice(part.as_bytes());
+            }
+            bytes
+        };
+        assert_ne!(
+            hmac_sha256(&key, &input("ab", "c")),
+            hmac_sha256(&key, &input("a", "bc"))
+        );
+        assert_ne!(
+            hmac_sha256(&key, &input("a", "b")),
+            hmac_sha256(&[8_u8; 32], &input("a", "b"))
+        );
     }
 }

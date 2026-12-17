@@ -612,11 +612,11 @@ impl Jobs<'_> {
         // The part stopped right before its last segment, which moves value, for want of a confirmation of its
         // destination (`REQ-ORD-24`): confirmed now, once, and the part run again with the answer; one that isn't the
         // owner accepted hands nothing over.
-        let mut asked = false;
+        let mut asked = None;
         self.ports_mut()
             .with_segments(&mut |segments, _| asked = segments.asked_to_confirm(order));
-        if asked {
-            let confirmation = self.confirm_destination(order);
+        if let Some(segment) = asked {
+            let confirmation = self.confirm_destination(order, &segment);
             self.ports_mut()
                 .with_segments(&mut |segments, _| segments.confirmed(order, confirmation));
             ran = self.run_lent(&live, &judgements);
@@ -654,7 +654,7 @@ impl Jobs<'_> {
     /// (every time it is the owner accepted, as the check before value moves; where it isn't, once for each outcome, so a
     /// wait that goes on writes no entry a tick). Where intake holds no owner (a Core that reopened), the first
     /// confirmation is the baseline, as acceptance takes it; where the register can't be asked, the order waits.
-    fn confirm_destination(&mut self, order: &Id) -> DestinationConfirmation {
+    fn confirm_destination(&mut self, order: &Id, segment: &Id) -> DestinationConfirmation {
         let mut held = None;
         self.ports_mut()
             .with_intake(&mut |intake| held = intake.accepted_destination(order));
@@ -703,16 +703,47 @@ impl Jobs<'_> {
         if last == Some(rutent_contracts::core_internal::DestinationOutcome::Refused) {
             return DestinationConfirmation::Refused;
         }
+        // The commitment to the owner the route was accepted at, as the log holds it (the acceptance's check names no
+        // segment): what a Core that reopened, which holds no owner in memory, compares the fresh owner with.
+        let logged = history.iter().rev().find_map(|(_, entry)| match entry {
+            Entry::Verified(v) => match &v.what {
+                What::DestinationCheck {
+                    order: o,
+                    accepted_owner: Some(committed),
+                    segment: None,
+                    ..
+                } if o.as_str() == order.as_str() => Some(committed.clone()),
+                _ => None,
+            },
+            Entry::Stated(_) => None,
+        });
+        let reopened = from_intake && accepted.is_none();
         let mut found = None;
         self.ports_mut().with_arrivals(&mut |_, desk| {
-            let (confirmation, outcome, owner) = confirmed_as(
-                desk.destinations.resolve(&destination),
-                accepted.as_ref(),
-                from_intake,
-            );
-            // Written when the outcome differs from the last the log holds, so a wait that goes on writes nothing a tick,
-            // and a confirmation of the owner already recorded is the log's own repeat, which it doesn't take twice.
-            let recorded = if last != Some(outcome) {
+            let (confirmation, outcome, owner) = match desk.destinations.resolve(&destination) {
+                crate::intake::Resolution::Owner(now) if reopened => {
+                    let fresh =
+                        crate::intake::owner_commitment(&mut *desk.parts.operator_key, order, &now);
+                    compared_with_commitment(&now, fresh.as_ref(), logged.as_ref())
+                }
+                other => confirmed_as(other, accepted.as_ref(), from_intake),
+            };
+            // The check right before the last segment moves value is a record of its own, written every time it is the
+            // owner accepted: it names the segment and commits to the owner (`REQ-ORD-24`). Any other outcome is written when
+            // it differs from the last the log holds, so a wait that goes on writes nothing a tick.
+            let recorded = if confirmation == DestinationConfirmation::Same {
+                crate::intake::check_destination(
+                    desk,
+                    order,
+                    &destination,
+                    outcome,
+                    crate::intake::Committed {
+                        owner: owner.as_ref(),
+                        segment: Some(segment),
+                    },
+                )
+                .is_ok()
+            } else if last != Some(outcome) {
                 crate::intake::check_destination(
                     desk,
                     order,
@@ -1516,9 +1547,10 @@ fn held_destination(
 
 /// What a resolution of the destination comes to, against the owner accepted (`REQ-ORD-24`): the confirmation, how the check
 /// records it, and the owner to take as the one accepted where none was held. An owner other than the one accepted is
-/// another owner. Where none was accepted, an order intake holds (a customer's, after a restart) takes the first
-/// confirmation as its baseline, until the owner accepted is committed to in the log; any other order has no baseline, so
-/// it waits: a filed or linked order whose acceptance gives no beneficiary is never taken for confirmed.
+/// another owner. Where none was accepted in memory, an order intake holds (a customer's, after a restart) is compared with
+/// the commitment the log holds ([`compared_with_commitment`]) and reaches here only for a resolution that names no owner;
+/// any other order has no baseline, so it waits: a filed or linked order whose acceptance gives no beneficiary is never
+/// taken for confirmed.
 fn confirmed_as(
     resolution: crate::intake::Resolution,
     accepted: Option<&Id>,
@@ -1562,6 +1594,53 @@ fn confirmed_as(
     }
 }
 
+/// What a fresh owner's commitment comes to against the one the acceptance recorded, for a Core that reopened and holds no
+/// owner in memory (`REQ-ORD-24`): the same mac is the owner accepted; another mac, or no commitment in the log, is another
+/// owner, which the customer confirms; a key that can't be read now, or isn't the one the commitment was made under
+/// (its name and version are recorded), can't say, so the order waits as one not resolved yet and is asked again.
+fn compared_with_commitment(
+    now: &Id,
+    fresh: Option<&rutent_contracts::core_internal::OwnerCommitment>,
+    logged: Option<&rutent_contracts::core_internal::OwnerCommitment>,
+) -> (
+    DestinationConfirmation,
+    rutent_contracts::core_internal::DestinationOutcome,
+    Option<Id>,
+) {
+    use rutent_contracts::core_internal::DestinationOutcome;
+    let not_yet = (
+        DestinationConfirmation::NotYet,
+        DestinationOutcome::NotYet,
+        None,
+    );
+    let Some(fresh) = fresh else {
+        return not_yet;
+    };
+    let Some(logged) = logged else {
+        return (
+            DestinationConfirmation::OwnerChanged,
+            DestinationOutcome::OwnerChanged,
+            None,
+        );
+    };
+    if logged.key_id != fresh.key_id || logged.version != fresh.version {
+        return not_yet;
+    }
+    if logged.mac == fresh.mac {
+        (
+            DestinationConfirmation::Same,
+            DestinationOutcome::Resolved,
+            Some(now.clone()),
+        )
+    } else {
+        (
+            DestinationConfirmation::OwnerChanged,
+            DestinationOutcome::OwnerChanged,
+            None,
+        )
+    }
+}
+
 /// What an order's destination is confirmed against right before its last segment moves value (`REQ-ORD-24`): the
 /// destination and the owner accepted. Intake holds both for an order it opened. An order it holds none of (one opened on
 /// an automatic deposit, `REQ-ORD-13`, or a linked order, `REQ-ORD-43`) is confirmed against the destination its
@@ -1594,6 +1673,35 @@ mod held_destination_view {
             Some(EndsDiffer::Parts)
         );
         assert_eq!(ends_that_differ(&HandOnError::NotTheOperator), None);
+    }
+
+    /// A fresh owner's commitment against the acceptance's: the same mac is the owner accepted, another mac or none in the
+    /// log is another owner, and a key that can't be read, or isn't the one the commitment was made under, can't say.
+    // verifies: REQ-ORD-24
+    #[test]
+    fn a_fresh_commitment_is_compared_with_the_acceptances() {
+        use rutent_contracts::core_internal::{Count, DestinationOutcome, OwnerCommitment};
+        let now = Id::new("ann").unwrap();
+        let made = |key: &str, version: u64, mac: &str| OwnerCommitment {
+            key_id: Id::new(key).unwrap(),
+            version: Count::new(version).unwrap(),
+            mac: mac.repeat(64),
+        };
+        let logged = made("k", 1, "a");
+        let same = compared_with_commitment(&now, Some(&made("k", 1, "a")), Some(&logged));
+        assert_eq!(same.0, DestinationConfirmation::Same);
+        assert_eq!(same.2, Some(now.clone()));
+        let other = compared_with_commitment(&now, Some(&made("k", 1, "b")), Some(&logged));
+        assert_eq!(other.0, DestinationConfirmation::OwnerChanged);
+        assert_eq!(other.1, DestinationOutcome::OwnerChanged);
+        let none = compared_with_commitment(&now, Some(&made("k", 1, "a")), None);
+        assert_eq!(none.0, DestinationConfirmation::OwnerChanged);
+        let unreadable = compared_with_commitment(&now, None, Some(&logged));
+        assert_eq!(unreadable.0, DestinationConfirmation::NotYet);
+        for rotated in [made("k", 2, "a"), made("other", 1, "a")] {
+            let cannot = compared_with_commitment(&now, Some(&rotated), Some(&logged));
+            assert_eq!(cannot.0, DestinationConfirmation::NotYet, "{rotated:?}");
+        }
     }
 
     /// A resolution is confirmed against the owner accepted: the same goes on, another is another owner. Where none was

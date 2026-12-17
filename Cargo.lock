@@ -1541,6 +1541,7 @@ dependencies = [
  "rutent-stm",
  "serde",
  "serde_json",
+ "sha2",
  "zeroize",
 ]
 

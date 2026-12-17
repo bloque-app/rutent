@@ -296,11 +296,11 @@ fn a_refused_order_holds_though_its_destination_resolves_again() {
     );
 }
 
-/// A customer-requested order after a restart takes its first confirmation as the baseline, until the owner accepted is
-/// committed to in the log: it is not stalled by the restart, and goes on.
+/// A customer-requested order after a restart holds no owner in memory: the owner a fresh resolution names is compared
+/// with the acceptance's commitment in the log, and the order, its owner unchanged, is not stalled by the restart.
 // verifies: REQ-ORD-24
 #[test]
-fn a_customer_requested_order_after_a_restart_takes_its_first_confirmation_as_the_baseline() {
+fn a_customer_requested_order_after_a_restart_is_confirmed_against_the_log_and_goes_on() {
     let scenario = scenario();
     let (mut core, _) = scenario.core(1, &mut Reference);
     let order = accepted(&mut core, "req-restart-baseline");

@@ -431,6 +431,7 @@ impl CoreHost {
             receipts: receipts_key,
             checkpoints: checkpoints_key,
             notices: notice_key,
+            destination_owner,
         } = resolved;
         let deployment = Deployment {
             name: settings.deployment.name.clone(),
@@ -625,7 +626,7 @@ impl CoreHost {
             exposures: Exposures::new(),
             reported: Prices::new(),
             releases: Releases::new(),
-            signer: keys::Operator::new(operator_key),
+            signer: keys::Operator::new(operator_key).with_owner_key(destination_owner),
             fresh: OsFresh::new(),
             bounds: base_bounds.clone(),
             base_bounds,
