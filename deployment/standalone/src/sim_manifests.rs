@@ -31,7 +31,7 @@ const KINDS: [&str; 12] = [
     "hand_on_start",
 ];
 /// The module interface's version a declaration names.
-pub(crate) const INTERFACE_VERSION: &str = "7.0.0";
+const INTERFACE_VERSION: &str = "7.0.0";
 /// The release every simulated provider joins with.
 pub const VERSION: &str = "1.0.0";
 /// The launch stub's one outside operation and that operation's one destination (`D-M1`), as `module-guests/launch-stub`
@@ -110,10 +110,7 @@ impl Sim<'_> {
                 "evidence": { "grade": 3, "availability": { "seconds": 2_592_000 } },
                 "safe_retry": true,
             }),
-            // The reserve's ledger is the operator's public wallet node (`make::register_sim_providers`), not its publisher's
-            // private one; only its bank side, the rail its orders close INTO, is a declared-private node, so the
-            // private-rail rule (`REQ-ORD-33`: a deposit into it closes only from a public node) is still exercised.
-            json!([self.bank()]),
+            json!([self.node, self.bank()]),
         )
     }
 

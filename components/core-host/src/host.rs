@@ -1449,12 +1449,6 @@ impl CoreHost {
         &self.bounds
     }
 
-    /// The version of `provider`'s module the platform runs, if it runs one: a release waiting for its first acceptance, or
-    /// never admitted, is not running.
-    pub fn module_runs(&self, provider: &str) -> Option<String> {
-        self.platform.active_version(provider)
-    }
-
     /// Core's catalogue, to read: its public nodes among the rest.
     pub fn catalogue(&self) -> &Catalogue {
         &self.catalogue

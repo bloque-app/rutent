@@ -27,7 +27,7 @@ pub mod sim_manifests;
 pub mod util;
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -445,87 +445,6 @@ pub fn join_provider(
         &provider::acceptance(&manifest),
     )?;
     told(JoinStep::Accept, &accepted);
-    Ok(())
-}
-
-/// Installs the operator's own wallet at the simulated reserves' ledger nodes (`T-016-04`, `REQ-CAT-23`): the plain wallet
-/// `make --sim-guests` built, its release signed with the operator's key (no advertisement stands behind an operator's
-/// module), admitted and accepted through Core's transport as the operator. Each step's answer is handed to `told`.
-///
-/// The run's register must already hold the ledger nodes' accounts (`register-sim-providers`) and the core host have
-/// started with them, as the account's way into the catalogue is made at start.
-///
-/// # Errors
-///
-/// Where a file of the run can't be read, or Core didn't carry out a step: the step, and Core's answer.
-pub fn install_operator_wallet(
-    run: &Run,
-    mut told: impl FnMut(&str, &Value),
-) -> Result<(), Failed> {
-    let plan = run.plan()?;
-    let read = |name: &str| -> Result<Value, Failed> {
-        let path = run.path(name);
-        serde_json::from_slice(&std::fs::read(&path).map_err(|e| failed(path.display(), e))?)
-            .map_err(|e| failed(path.display(), e))
-    };
-    let seeds = read("secrets/seeds.json")?;
-    let operator = provider::AdvertisingKey::from_seed(
-        seeds["operator"]
-            .as_str()
-            .ok_or("the run holds no operator seed")?,
-    )?;
-    let sim = read("secrets/sim-providers.json")?;
-    let statement_key =
-        make::public_key(sim[make::SIM_OPERATOR_WALLET]["statement"].as_str().ok_or(
-            "the run holds no statement seed for the operator's wallet: made without --sim-guests",
-        )?)?;
-    let guests = PathBuf::from(
-        read("harness.json")?["sim_providers"]["guests"]
-            .as_str()
-            .ok_or("the run lets no simulated provider join")?,
-    );
-    let binaries = {
-        let part = |name: &str| {
-            let path = guests.join(name);
-            std::fs::read(&path).map_err(|e| failed(path.display(), e))
-        };
-        (
-            part("plain-wallet-sandboxed.wasm")?,
-            part("plain-wallet-outside.wasm")?,
-        )
-    };
-    let context = provider::Context::read(&run.path("harness.json"))?;
-    let wallet = provider::Wallet {
-        provider: make::SIM_OPERATOR_WALLET,
-        version: sim_manifests::VERSION,
-        statement_key: &statement_key,
-    };
-    for (step, call, body) in [
-        (
-            "admit",
-            "admit_release",
-            provider::wallet_admission(&wallet, &context, &operator, &binaries)?,
-        ),
-        (
-            "accept",
-            "change_release",
-            provider::wallet_acceptance(&wallet),
-        ),
-    ] {
-        let (answered, answer, said) = operator_call(run, &plan, call, &body)
-            .map_err(|e| format!("the operator wallet's {step} ({call}): {e}"))?;
-        let carried_out = if step == "accept" {
-            answer["done"].as_str().is_some_and(|d| !d.is_empty())
-        } else {
-            answer["done"].is_object()
-        };
-        if !answered || !carried_out {
-            return Err(format!(
-                "the operator wallet's {step} ({call}): {answer} {said}"
-            ));
-        }
-        told(step, &answer);
-    }
     Ok(())
 }
 

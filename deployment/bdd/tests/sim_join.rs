@@ -43,21 +43,6 @@ fn simulated_reserve_is_granted_admitted_and_accepted_over_the_transport_and_sur
         "the core host didn't start with the accounts"
     );
 
-    // The operator's own wallet at the reserves' ledger nodes, which hold the operator's public account there: its release
-    // signed with the operator's key, admitted and accepted, so that the platform runs it and a withdrawal landing at the
-    // ledger is made through it (`REQ-CAT-23`, `T-016-04`).
-    let wallet = deployment.controlled("install-operator-wallet", &[]);
-    let steps: Vec<serde_json::Value> = wallet
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("a JSON line"))
-        .collect();
-    assert!(
-        steps.len() == 2
-            && steps[0]["admit"]["done"].is_object()
-            && steps[1]["accept"]["done"].is_string(),
-        "the operator's wallet admitted and accepted: {wallet}"
-    );
-
     let before = acceptances(&deployment, "sim-reserve").len();
     let told = reserve.join();
     assert!(told["grant"]["done"].is_object(), "the grant: {told}");

@@ -267,6 +267,7 @@ fn a_deposit_into_a_private_rail_from_a_node_that_is_not_public_is_neither_quote
         "an unclosable route is no route, never a quote: {}",
         quoted.quoted.1
     );
+    assert_eq!(quoted.quoted.1["status"]["status"], "cant_proceed");
     assert_eq!(
         quoted.quoted.1["status"]["class"], "no_route_right_now",
         "{}",
@@ -288,6 +289,10 @@ fn a_deposit_into_a_private_rail_from_a_node_that_is_not_public_is_neither_quote
     );
 }
 
+/// A closable shape, as a fixture of registers alone (the ledger on the operator's `holding_accounts`; no wallet module, no
+/// reader): the rule says yes, the snapshot keeps the deposit and the part moves on a guard pass. It proves quoting and the
+/// guard, NOT settlement (the withdrawal into the ledger waits on a reader no rig has).
+///
 /// The private rail's order, accepted, is not refused by the route guard, on any tick, before a restart or after it: its
 /// closing deposit leaves the operator's public wallet node into the private rail, which can close (`REQ-ORD-33`). This is the
 /// known defect ROUTER-QUOTES-UNCLOSABLE fixed: the same order, on a private ledger the deposit leaves, was quoted and then
@@ -356,36 +361,6 @@ fn private_rail_order_on_a_closable_route_is_not_refused_by_the_guard_before_or_
         Some("accepted"),
         "told accepted, as it is: {}",
         told.1
-    );
-}
-
-/// The reserve's ledger is the operator's public wallet node, so what the withdrawal lands there goes through the operator's
-/// wallet module: published by the operator, admitted on its own release and accepted, running on the platform
-/// (`REQ-CAT-23`, `T-016-04`). Without it `Holdings::register` and a landing are refused, and the order could never go past
-/// the withdrawal.
-// verifies: REQ-CAT-23
-#[test]
-fn the_operators_wallet_for_the_ledger_is_published_admitted_and_running_once_the_reserve_has_joined()
- {
-    let (deployment, mut host) = started("joined-wallet");
-    rig::joined_and_admitted(&deployment, &mut host);
-    assert!(
-        host.catalogue()
-            .publishers()
-            .operator_modules()
-            .contains(&rig::OPERATOR_WALLET),
-        "the operator publishes the wallet"
-    );
-    assert_eq!(
-        host.module_runs(rig::OPERATOR_WALLET).as_deref(),
-        Some("1.0.0"),
-        "the wallet runs"
-    );
-    let host = restarted(&deployment, host);
-    assert_eq!(
-        host.module_runs(rig::OPERATOR_WALLET).as_deref(),
-        Some("1.0.0"),
-        "and runs again after a restart"
     );
 }
 

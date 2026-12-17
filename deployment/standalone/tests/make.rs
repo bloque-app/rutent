@@ -198,12 +198,6 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
     assert_eq!(proxy["roles"]["providers"]["keys"], "rutent/providers/keys");
     assert_eq!(proxy["providers"]["sim-reserve"], "providers");
     assert_eq!(proxy["providers"]["sim-join-exchange"], "providers");
-    // The operator's own wallet module runs at the key store's role as well, with a statement key of its own seeded there.
-    assert_eq!(proxy["providers"]["sim-operator-wallet"], "providers");
-    assert!(
-        json(&joined, "secrets/sim-providers.json")["sim-operator-wallet"]["statement"].is_string(),
-        "the operator wallet's statement seed"
-    );
     let settings = json(&joined, "settings.json");
     assert!(settings["platform"]["tokens"]["providers"].is_string());
     let permissions = settings["registers"]["permissions"].to_string();
@@ -217,34 +211,13 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
         settings["registers"]["publisher_accounts"],
         serde_json::json!([])
     );
-    assert_eq!(
-        settings["registers"]["holding_accounts"],
-        serde_json::json!([])
-    );
     rutent_standalone::make::register_sim_providers(&Run::at(&joined).expect("the run"))
         .expect("registered");
-    // The exchange's node stays its publisher's private one; each reserve's ledger is the operator's public wallet node, with
-    // an account of the operator's at it, and the bank side its orders close into the declared-private rail (`REQ-ORD-33`).
     assert_eq!(
         json(&joined, "settings.json")["registers"]["publisher_accounts"]
             .as_array()
             .map(Vec::len),
-        Some(1)
-    );
-    let holding = json(&joined, "settings.json")["registers"]["holding_accounts"].clone();
-    let held: Vec<&str> = holding
-        .as_array()
-        .expect("the holding accounts")
-        .iter()
-        .map(|account| account["node"].as_str().expect("a node"))
-        .collect();
-    assert_eq!(held, ["sim-reserve-ledger", "launch-stub-ledger"]);
-    assert!(
-        holding
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|account| { account["provider"] == rutent_standalone::make::SIM_OPERATOR_WALLET })
+        Some(3)
     );
     // The customer's and the beneficiary's accounts come with them, and the customer is a caller from the start.
     assert_eq!(
