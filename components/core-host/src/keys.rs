@@ -32,9 +32,10 @@ pub struct Resolved {
     /// The notices'.
     pub notices: SigningKey,
     /// The key kept for the commitments to a destination's owner alone (`REQ-ORD-24`, `REQ-AUD-6`): 32 random bytes,
-    /// never another purpose's key. `None` where the store holds none or can't be read: Core then makes no commitment,
-    /// and an order that needs one waits.
-    pub destination_owner: Option<Zeroizing<[u8; 32]>>,
+    /// never another purpose's key, read once as the host starts (the host holds no store token afterwards). Where the
+    /// store holds none, can't be read or holds something else, Core makes no commitment: a customer's order that needs
+    /// one waits (not yet) until the host restarts with the key ([`destination_owner_alert`] says so at start).
+    pub destination_owner: OwnerKey,
 }
 
 impl Resolved {
@@ -87,9 +88,8 @@ pub fn resolve(keys: &settings::Keys, deployment: &str) -> Result<Resolved, KeyR
     };
     // The key of the commitments to a destination's owner is of its own: a missing or unreadable one is not a reason for the
     // host not to start (the orders that need it wait, and are retried each tick), so it is `None`, never an error.
-    let destination_owner = Name::new(DESTINATION_OWNER_KEY)
-        .and_then(|named| store.resolve(&owner, &named).ok())
-        .and_then(|value| seed_of(value.as_str()));
+    let destination_owner =
+        owner_key_of(Name::new(DESTINATION_OWNER_KEY).map(|named| store.resolve(&owner, &named)));
     Ok(Resolved {
         operator: one(&keys.operator)?,
         receipts: one(&keys.receipts)?,
@@ -97,6 +97,61 @@ pub fn resolve(keys: &settings::Keys, deployment: &str) -> Result<Resolved, KeyR
         notices: one(&keys.notices)?,
         destination_owner,
     })
+}
+
+/// The key kept for the commitments to a destination's owner as the host found it at start: held, or why it isn't. No
+/// variant carries a value from the store.
+#[derive(Clone)]
+pub enum OwnerKey {
+    /// 32 random bytes.
+    Held(Zeroizing<[u8; 32]>),
+    /// The store holds no such key.
+    Absent,
+    /// The store couldn't be asked, or refused.
+    Unreadable,
+    /// The store answered with something that isn't 32 bytes in unpadded base64url.
+    Malformed,
+}
+
+impl OwnerKey {
+    /// The key, where it is held.
+    pub fn held(&self) -> Option<Zeroizing<[u8; 32]>> {
+        match self {
+            OwnerKey::Held(key) => Some(key.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// What the store answered for the key of the commitments to a destination's owner, told apart without its value: no key
+/// in the store, a store that couldn't answer, or a value that isn't a key.
+fn owner_key_of(
+    answered: Option<
+        Result<rutent_contracts::module_interface::SecretValue, rutent_prov::keys::ResolveError>,
+    >,
+) -> OwnerKey {
+    use rutent_prov::keys::ResolveError;
+    match answered {
+        None => OwnerKey::Unreadable,
+        Some(Err(ResolveError::NotFound)) => OwnerKey::Absent,
+        Some(Err(_)) => OwnerKey::Unreadable,
+        Some(Ok(value)) => seed_of(value.as_str()).map_or(OwnerKey::Malformed, OwnerKey::Held),
+    }
+}
+
+/// The line the host writes as it starts where the key of the commitments to a destination's owner isn't held, and none
+/// where it is: the host keeps running, and a customer's order that needs the key waits (not yet) until the host restarts
+/// with it. Never a value of the store (`REQ-ORD-24`, readiness row A12).
+pub fn destination_owner_alert(key: &OwnerKey) -> Option<String> {
+    let why = match key {
+        OwnerKey::Held(_) => return None,
+        OwnerKey::Absent => "is not in the key store",
+        OwnerKey::Unreadable => "could not be read from the key store",
+        OwnerKey::Malformed => "is in the key store but is not 32 bytes in unpadded base64url",
+    };
+    Some(format!(
+        "rutent-core-host: ALERT the key {DESTINATION_OWNER_KEY} {why}: customer orders wait before their last segment until the host restarts with it"
+    ))
 }
 
 /// The name of the key kept for the commitments to a destination's owner, in the key store under the deployment's name,
@@ -107,24 +162,13 @@ pub const DESTINATION_OWNER_KEY: &str = "destination-owner-mac";
 /// version here.
 pub const DESTINATION_OWNER_KEY_VERSION: u64 = 1;
 
-/// The HMAC-SHA-256 of `message` under `key` (RFC 2104).
+/// The HMAC-SHA-256 of `message` under `key` (RFC 2104), by the `hmac` crate.
 pub fn hmac_sha256(key: &[u8; 32], message: &[u8]) -> [u8; 32] {
-    use sha2::{Digest as _, Sha256};
-    const BLOCK: usize = 64;
-    let mut inner_pad = [0x36_u8; BLOCK];
-    let mut outer_pad = [0x5c_u8; BLOCK];
-    for (i, byte) in key.iter().enumerate() {
-        inner_pad[i] ^= byte;
-        outer_pad[i] ^= byte;
-    }
-    let mut inner = Sha256::new();
-    inner.update(inner_pad);
-    inner.update(message);
-    let inner = inner.finalize();
-    let mut outer = Sha256::new();
-    outer.update(outer_pad);
-    outer.update(inner);
-    outer.finalize().into()
+    use hmac::{Hmac, Mac as _};
+    let mut mac = <Hmac<sha2::Sha256> as hmac::Mac>::new_from_slice(key)
+        .expect("HMAC takes a key of any length");
+    mac.update(message);
+    mac.finalize().into_bytes().into()
 }
 
 /// The 32 bytes of `text`, where it is their one unpadded base64url text.
@@ -256,12 +300,10 @@ mod owner_mac {
     fn macs_of_inputs_that_differ_only_in_where_the_order_ends_differ() {
         let key = [7_u8; 32];
         let input = |order: &str, owner: &str| {
-            let mut bytes = Vec::new();
-            for part in ["rutent/destination-owner/v1", order, owner] {
-                bytes.extend_from_slice(&(part.len() as u32).to_be_bytes());
-                bytes.extend_from_slice(part.as_bytes());
-            }
-            bytes
+            rutent_core_orch::intake::owner_mac_input(
+                &rutent_contracts::router_api::Id::new(order).unwrap(),
+                &rutent_contracts::router_api::Id::new(owner).unwrap(),
+            )
         };
         assert_ne!(
             hmac_sha256(&key, &input("ab", "c")),
@@ -271,5 +313,38 @@ mod owner_mac {
             hmac_sha256(&key, &input("a", "b")),
             hmac_sha256(&[8_u8; 32], &input("a", "b"))
         );
+    }
+
+    /// Where the host finds the key of the commitments to a destination's owner is told apart without its value, and
+    /// the start line is written for each way it isn't held and not when it is.
+    // verifies: REQ-ORD-24, REQ-OPS-1
+    #[test]
+    fn the_start_line_is_written_when_the_key_is_absent_unreadable_or_malformed_and_not_when_held()
+    {
+        use rutent_prov::keys::ResolveError;
+        let value = |text: &str| {
+            rutent_contracts::module_interface::SecretValue::new(text.to_owned()).expect("a value")
+        };
+        let seed = rutent_core_audit::log::kept::base64url(&[9_u8; 32]);
+        let found = owner_key_of(Some(Ok(value(&seed))));
+        assert!(matches!(found, OwnerKey::Held(_)));
+        assert_eq!(destination_owner_alert(&found), None);
+        for (answered, expected) in [
+            (Some(Err(ResolveError::NotFound)), "is not in the key store"),
+            (
+                Some(Err(ResolveError::Denied)),
+                "could not be read from the key store",
+            ),
+            (None, "could not be read from the key store"),
+            (
+                Some(Ok(value("not a key"))),
+                "is in the key store but is not 32 bytes",
+            ),
+        ] {
+            let line = destination_owner_alert(&owner_key_of(answered)).expect("a line");
+            assert!(line.contains(expected), "{line}");
+            assert!(line.contains("ALERT") && line.contains(DESTINATION_OWNER_KEY));
+            assert!(!line.contains("not a key"), "no value in the line");
+        }
     }
 }

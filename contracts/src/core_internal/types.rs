@@ -2758,7 +2758,8 @@ pub struct PartYes {
 pub struct OwnerCommitment {
     /// The key the mac was made under, by its name in the key store.
     pub key_id: Id,
-    /// The key's version, so a key rotated since is recomputed at the version recorded.
+    /// The key's version as the host holds it (the key store answers only a key's current value): a mac recorded under
+    /// another key or version can't be recomputed, and the order waits until the host restarts with that key.
     pub version: Count,
     /// The HMAC-SHA-256 of the domain `rutent/destination-owner/v1`, the order and the owner, each length-prefixed (a
     /// 4-byte big-endian length, then the bytes), as 64 lowercase hexadecimal digits.
@@ -3223,8 +3224,9 @@ pub enum What {
         /// and on the one taken right before the last segment moves value: the HMAC-SHA-256, under a key kept for this
         /// alone, of the order and the owner (`REQ-AUD-6`: nothing of the owner is in the log, and no one without the key
         /// can recompute it or confirm a guess). A Core that reopened recomputes it for the owner a fresh resolution
-        /// names, at the recorded key version, and compares it with the acceptance's, to catch an owner that changed
-        /// across the restart (`REQ-ORD-24`). Absent on any other check, and on an acceptance recorded before it.
+        /// names, where the host holds the recorded key and version, and compares it with the acceptance's, to catch an
+        /// owner that changed across the restart (`REQ-ORD-24`). Only for an order a customer requested: a filed or
+        /// linked order's owner is read from the log. Absent on any other check, and on an acceptance recorded before it.
         #[serde(
             default,
             deserialize_with = "some",

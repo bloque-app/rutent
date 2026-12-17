@@ -2452,7 +2452,7 @@ fn quote_validity(
 /// The bytes a commitment to `owner` of `order`'s destination is made over (`REQ-ORD-24`): the domain
 /// `rutent/destination-owner/v1`, then the order, then the owner, each with its length in four bytes, big-endian, in front,
 /// so that no two different (order, owner) pairs make the same bytes ("ab" and "c" is not "a" and "bc").
-pub(crate) fn owner_mac_input(order: &Id, owner: &Id) -> Vec<u8> {
+pub fn owner_mac_input(order: &Id, owner: &Id) -> Vec<u8> {
     let mut input = Vec::new();
     for part in [
         "rutent/destination-owner/v1",

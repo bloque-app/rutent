@@ -433,6 +433,11 @@ impl CoreHost {
             notices: notice_key,
             destination_owner,
         } = resolved;
+        // No silent start without the key of the commitments to a destination's owner: the host runs, and says so
+        // (`REQ-ORD-24`, readiness row A12).
+        if let Some(line) = keys::destination_owner_alert(&destination_owner) {
+            eprintln!("{line}");
+        }
         let deployment = Deployment {
             name: settings.deployment.name.clone(),
             operator_key: publics[0].clone(),
@@ -626,7 +631,7 @@ impl CoreHost {
             exposures: Exposures::new(),
             reported: Prices::new(),
             releases: Releases::new(),
-            signer: keys::Operator::new(operator_key).with_owner_key(destination_owner),
+            signer: keys::Operator::new(operator_key).with_owner_key(destination_owner.held()),
             fresh: OsFresh::new(),
             bounds: base_bounds.clone(),
             base_bounds,

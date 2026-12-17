@@ -1498,7 +1498,7 @@
           ]
         },
         "accepted_owner": {
-          "description": "A keyed commitment to the owner the destination resolved to, on the check taken when the route is accepted and on the one taken right before the last segment moves value (REQ-ORD-24, REQ-AUD-6): the HMAC-SHA-256, under a key kept for this alone, of the order and the owner. Absent on any other check.",
+          "description": "A keyed commitment to the owner the destination resolved to, on the check taken when the route is accepted and on the one taken right before the last segment moves value, for an order a customer requested (REQ-ORD-24, REQ-AUD-6): the HMAC-SHA-256, under a key kept for this alone, of the order and the owner. Absent on any other check, and on a filed or linked order's.",
           "$ref": "#/$defs/owner_commitment"
         },
         "segment": {
@@ -1522,7 +1522,7 @@
           "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
         },
         "version": {
-          "description": "The key's version, so a key rotated since is recomputed at the version recorded.",
+          "description": "The key's version as the host holds it (the key store answers only a key's current value): a mac recorded under another key or version can't be recomputed, and the order waits until the host restarts with that key.",
           "$ref": "urn:rutent:core-internal:common#/$defs/count"
         },
         "mac": {
