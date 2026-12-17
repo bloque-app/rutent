@@ -48,6 +48,8 @@ fn customers_order_on_the_simulated_reserve_is_quoted_and_accepted_over_the_tran
     // deposit closes on a public movement into it, which a deposit from the rail's own ledger isn't, `closing/mod.rs`
     // `can_close`), before the restart as after it (the in-process `joined.rs` shows each tick's reason). Until the rail can
     // close, the customer is told it can't proceed right now (`REQ-ORD-18`), which the order always was and was not told.
+    // This state is the known Core defect ROUTER-QUOTES-UNCLOSABLE (the router quotes a route the guard can't close): the fix
+    // of that defect flips this assertion back to `accepted` and runs the order to settled.
     let told = reserve.customer("told", &serde_json::json!({ "key": key }));
     assert_eq!(told.1["order"], order.as_str(), "{told:?}");
     assert_eq!(
