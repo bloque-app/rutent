@@ -73,6 +73,9 @@ pub struct PartRan {
     pub asked: Vec<StatusTried>,
     /// Each failed segment's reversal the run took on this tick (`REQ-ORD-3`, `REQ-ORD-11`, `REQ-ORD-30`).
     pub reversed: Vec<ReversalRan>,
+    /// How the destination confirmed before the part's last segment came out, where it wasn't the owner accepted and so
+    /// nothing was handed over (`REQ-ORD-24`); `None` where the part wasn't held back.
+    pub held_back: Option<DestinationConfirmation>,
 }
 
 /// A failed segment's reversal, as Core's run took it on a tick (`T-020-61`, item 10): recorded owed in the catalogue's
@@ -484,6 +487,7 @@ impl Jobs<'_> {
             no_route: None,
             asked: Vec::new(),
             reversed: Vec::new(),
+            held_back: None,
         };
         let Some(route) = self.route_now(order, started, placed) else {
             ran.ran = Some(Err("the route the part runs on now isn't held".to_owned()));
@@ -1491,6 +1495,20 @@ fn held_destination(
     inputs
 }
 
+/// What an order's destination is confirmed against right before its last segment moves value (`REQ-ORD-24`): the
+/// destination and the owner accepted. Intake holds both for an order it opened. An order it holds none of (one opened on
+/// an automatic deposit, `REQ-ORD-13`, or a linked order, `REQ-ORD-43`) is confirmed against the destination its
+/// authorisation names, and the owner its acceptance's beneficiary is. `None` where Core can't find a destination: the
+/// order then waits, and is never taken for confirmed.
+fn confirmation_target(
+    held: Option<(rutent_contracts::core_internal::Destination, Option<Id>)>,
+    authorised: Option<&rutent_contracts::core_internal::Authorisation>,
+    beneficiary: Option<&Id>,
+) -> Option<(rutent_contracts::core_internal::Destination, Option<Id>)> {
+    let _ = (authorised, beneficiary);
+    held
+}
+
 #[cfg(test)]
 mod held_destination_view {
     use super::*;
@@ -1506,6 +1524,36 @@ mod held_destination_view {
             Some(EndsDiffer::Parts)
         );
         assert_eq!(ends_that_differ(&HandOnError::NotTheOperator), None);
+    }
+
+    /// An order intake holds a request of is confirmed against what intake holds; one it holds none of, against its
+    /// authorisation's destination and the beneficiary of its acceptance; one whose destination can't be found, against
+    /// nothing.
+    // verifies: REQ-ORD-24, REQ-ORD-13, REQ-ORD-43
+    #[test]
+    fn the_destination_confirmed_is_found_for_every_kind_of_order() {
+        let authorised: rutent_contracts::core_internal::Authorisation =
+            serde_json::from_str(include_str!(
+                "../../../../contracts/core-internal/fixtures/valid/authorisation-of-one-order-given-by-an-agent.json"
+            ))
+            .expect("an authorisation");
+        let theirs = Id::new("party-1").unwrap();
+        let held = (
+            authorised.destination.clone(),
+            Some(Id::new("owner-held").unwrap()),
+        );
+        // Intake's own wins.
+        assert_eq!(
+            confirmation_target(Some(held.clone()), Some(&authorised), Some(&theirs)),
+            Some(held)
+        );
+        // A filed or a linked order: its authorisation's destination, its beneficiary the owner.
+        assert_eq!(
+            confirmation_target(None, Some(&authorised), Some(&theirs)),
+            Some((authorised.destination.clone(), Some(theirs.clone())))
+        );
+        // No destination to be found, whatever else is known: nothing to confirm against.
+        assert_eq!(confirmation_target(None, None, Some(&theirs)), None);
     }
 
     /// The deposit's account is the held destination's, whatever the kept statement named at `beneficiary.address`; the

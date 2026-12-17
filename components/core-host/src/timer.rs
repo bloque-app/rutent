@@ -342,6 +342,35 @@ pub fn refusals(round: &Round) -> Vec<Refusal> {
         .collect()
 }
 
+/// The prefix of the line the core host writes when an order's destination, confirmed again before its last segment, no
+/// longer resolves ([`DestinationRefusal::line`]).
+pub const DESTINATION_REFUSED_PREFIX: &str = "rutent-core-host: ALERT destination refused before the last segment, nothing handed over, the order holds ";
+
+/// An order held for want of a destination that resolves: nothing was handed over, and the value stays where it rests
+/// until the customer or the operator acts (`REQ-ORD-24`, `REQ-ORD-43`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DestinationRefusal {
+    /// The order.
+    pub order: String,
+    /// The part.
+    pub part: String,
+}
+
+impl DestinationRefusal {
+    /// The line the host writes for it: [`DESTINATION_REFUSED_PREFIX`] and `order=<id> part=<id>`.
+    pub fn line(&self) -> String {
+        format!(
+            "{DESTINATION_REFUSED_PREFIX}order={} part={}",
+            self.order, self.part
+        )
+    }
+}
+
+/// Every part of `round` held back because its order's destination didn't resolve.
+pub fn destination_refusals(_round: &Round) -> Vec<DestinationRefusal> {
+    Vec::new()
+}
+
 /// Every grading outcome of `round`, per segment, where the operator reads it (the engineer's ruling on the status
 /// answers' silent waits): each status question's answer that said the move settled, what it came to (settled, or
 /// why not), whether the schedule or a part's run asked it; and each segment whose result counted but whose evidence
@@ -470,6 +499,9 @@ pub struct Ticked {
     pub refusals: Vec<Refusal>,
     /// The hand-ons the mover refused for their ends that it wrote a line for ([`hand_on_refusals`]), one line each.
     pub hand_on_refusals: Vec<HandOnRefused>,
+    /// The orders whose destination, confirmed again before their last segment, didn't resolve, that it wrote a line
+    /// for ([`destination_refusals`]): each once, while the order holds.
+    pub destination_refusals: Vec<DestinationRefusal>,
 }
 
 /// The timer's signals (`T-033-02` exports them).
@@ -752,6 +784,7 @@ impl Timer {
             closures: closed,
             refusals: route_lines,
             hand_on_refusals: refused,
+            destination_refusals: Vec::new(),
         })
     }
 

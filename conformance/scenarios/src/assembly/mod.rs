@@ -719,7 +719,11 @@ impl Destinations for Owners {
         &mut self,
         destination: &rutent_contracts::core_internal::Destination,
     ) -> Resolution {
-        let registers = self.0.borrow();
+        let mut registers = self.0.borrow_mut();
+        *registers
+            .resolutions
+            .entry(destination.account.as_str().to_owned())
+            .or_default() += 1;
         if registers.unresolved.contains(destination.account.as_str()) {
             return Resolution::NotYet;
         }

@@ -215,3 +215,77 @@ fn a_refused_destination_hands_nothing_over_records_no_input_and_waits_for_the_c
         }
     );
 }
+
+/// How many times the destination register was asked about the order's destination account.
+fn asked(core: &Core) -> usize {
+    core.registers()
+        .resolutions
+        .get(DESTINATION_ACCOUNT)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// A confirmation is asked, once for each attempt at the last segment, and asked again for the next: the register is
+/// asked once in the tick that moves the last segment, and once more in each tick an attempt is made and turned back.
+// verifies: REQ-ORD-24
+#[test]
+fn one_confirmation_is_asked_for_each_attempt_at_the_last_segment() {
+    let (mut core, _) = scenario().core(1, &mut Reference);
+    let order = accepted(&mut core, "req-asked");
+    let at_acceptance = asked(&core);
+    core.tick();
+    assert_eq!(moves_of(&core, &order), ALL);
+    assert_eq!(
+        asked(&core),
+        at_acceptance + 1,
+        "one confirmation, for the one attempt"
+    );
+    let (mut core, _) = scenario().core(1, &mut Reference);
+    let _ = accepted(&mut core, "req-asked-again");
+    core.registers()
+        .accounts
+        .insert(DESTINATION_ACCOUNT.to_owned(), "someone-else".to_owned());
+    core.tick();
+    let first = asked(&core);
+    core.tick();
+    assert_eq!(
+        asked(&core),
+        first + 1,
+        "a second attempt asks again, as the first was turned back"
+    );
+}
+
+/// A refused confirmation is final for that confirmation: the order holds, and the destination resolving to the accepted
+/// owner again later is not asked, nor does it hand anything over, until an act of the customer's or the operator's ends
+/// the hold.
+// verifies: REQ-ORD-24, REQ-ORD-43
+#[test]
+fn a_refused_order_holds_though_its_destination_resolves_again() {
+    let (mut core, _) = scenario().core(1, &mut Reference);
+    let order = accepted(&mut core, "req-hold");
+    let owner = owner_of_destination(&core);
+    core.registers().accounts.remove(DESTINATION_ACCOUNT);
+    core.tick();
+    let after_refusal = asked(&core);
+    core.registers()
+        .accounts
+        .insert(DESTINATION_ACCOUNT.to_owned(), owner);
+    core.tick();
+    core.tick();
+    assert_eq!(
+        moves_of(&core, &order),
+        FIRST_ONLY,
+        "nothing handed over after the refusal"
+    );
+    assert_eq!(
+        asked(&core),
+        after_refusal,
+        "the destination isn't asked again"
+    );
+    assert_eq!(
+        told(&mut core, &order),
+        Status::Waiting {
+            wait: Wait::DestinationRefused
+        }
+    );
+}
