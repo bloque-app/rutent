@@ -114,7 +114,11 @@ impl Sim<'_> {
             // for it, so it proves quoting and the guard, not settlement) (`make::register_sim_providers`), not its publisher's
             // private one; only its bank side, the rail its orders close INTO, is a declared-private node, so the
             // private-rail rule (`REQ-ORD-33`: a deposit into it closes only from a public node) is still exercised.
-            json!([self.bank()]),
+            if crate::make::SIM_PRIVATE_LEDGER_PROVIDERS.contains(&self.provider) {
+                json!([self.node, self.bank()])
+            } else {
+                json!([self.bank()])
+            },
         )
     }
 

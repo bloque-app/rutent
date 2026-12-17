@@ -23,9 +23,10 @@ pub const PROVIDER_KEYS: &str = "rutent/providers/keys";
 pub const PROVIDER_SECRETS: &str = "rutent/providers/secrets";
 /// The process role the simulated providers' modules run in at the proxy.
 pub const PROVIDER_ROLE: &str = "providers";
-/// The simulated providers whose ledger is their publisher's own private node; every other one's ledger is a public node
-/// the operator holds an account at ([`register_sim_providers`]).
-pub const SIM_PRIVATE_LEDGER_PROVIDERS: [&str; 1] = ["sim-join-exchange"];
+/// The simulated providers whose ledger is their publisher's own private node (the exchange's, and the launch stub's, whose
+/// balance Core asks its outside part for as its own account's); every other one's ledger is a public node the operator holds
+/// an account at ([`register_sim_providers`]).
+pub const SIM_PRIVATE_LEDGER_PROVIDERS: [&str; 2] = ["sim-join-exchange", LAUNCH_STUB];
 /// The simulated providers a run made with `--sim-guests` lets join: the provider, its publisher and its ledger node, as
 /// `core-host`'s rig names them (`components/core-host/tests/rig`). A reserve's ledger is the operator's public wallet node
 /// and its bank side the declared-private rail its orders close into; the exchange's node is its publisher's private one.

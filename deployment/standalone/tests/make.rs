@@ -217,13 +217,14 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
     );
     rutent_standalone::make::register_sim_providers(&Run::at(&joined).expect("the run"))
         .expect("registered");
-    // The exchange's node stays its publisher's private one; each reserve's ledger is the operator's public wallet node, with
+    // The exchange's and the launch stub's nodes stay their publishers' private ones; the simulated reserve's ledger is the operator's public wallet node, with
     // an account of the operator's at it, and the bank side its orders close into the declared-private rail (`REQ-ORD-33`).
     assert_eq!(
         json(&joined, "settings.json")["registers"]["publisher_accounts"]
             .as_array()
             .map(Vec::len),
-        Some(1)
+        Some(2),
+        "the exchange's and the launch stub's accounts stay their publishers' private ones"
     );
     let holding = json(&joined, "settings.json")["registers"]["holding_accounts"].clone();
     let held: Vec<&str> = holding
@@ -232,7 +233,7 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
         .iter()
         .map(|account| account["node"].as_str().expect("a node"))
         .collect();
-    assert_eq!(held, ["sim-reserve-ledger", "launch-stub-ledger"]);
+    assert_eq!(held, ["sim-reserve-ledger"]);
     assert!(
         holding
             .as_array()

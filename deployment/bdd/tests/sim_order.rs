@@ -5,8 +5,10 @@
 //! The simulated reserve's ledger is the operator's public node, as a FIXTURE of registers alone (no wallet module of the
 //! operator's, no reader listed for the ledger): so the route is one the router quotes and the guard passes
 //! (`REQ-ORD-33`), and the order is accepted and its withdrawal moves. It does NOT settle: closing reads the withdrawal's
-//! evidence at the ledger, where no reader is listed, so the closing records `AwaitsEvidence(ReaderUnreadable(NotListed))`
-//! at `sim-reserve-ledger` on every tick, and the customer is told `accepted` for as long as it does. SIM-SETTLED-ROUTE
+//! evidence at the ledger, where no reader is listed, so on every tick the closing waits by evidence and the core host's log
+//! says `grading order=… segment=… network=- asset=- by=evidence outcome=waits reason=reader_unreadable` (observed in CI's
+//! run 50053936432; that line names no network, and the in-process run of the same shape names the ledger's: the reader
+//! for `sim-reserve-ledger` is not listed). The customer is told `accepted` for as long as it does. SIM-SETTLED-ROUTE
 //! gives the simulation a public network Core can read and flips this test to delivered. The private-ledger shape, which
 //! the router never quotes, is proven in process (`joined.rs`).
 //!
@@ -83,8 +85,8 @@ fn customers_order_on_the_simulated_reserve_is_quoted_and_accepted_over_the_tran
         std::thread::sleep(Duration::from_millis(500));
     }
     // 2. Then accepted, and only accepted, for the whole bound: the withdrawal moved and the closing waits on the ledger's
-    //    evidence (`AwaitsEvidence(ReaderUnreadable(NotListed))` at `sim-reserve-ledger`: no reader is listed for it), which no
-    //    tick changes. Delivered, or anything else, fails at once.
+    //    evidence (`reason=reader_unreadable` in the core host's log: no reader is listed for the ledger), which no tick
+    //    changes. Delivered, or anything else, fails at once.
     let until = Instant::now() + Duration::from_secs(20);
     while Instant::now() < until {
         let (status, told) = told();
