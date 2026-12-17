@@ -32,7 +32,7 @@ rustls = { version = "0.23.37", default-features = false, features = ["ring", "s
 
 [dev-dependencies]
 # This crate's own tests, with the reader test hooks (above).
-rutent-core-orch = { path = ".", features = ["reader-test-hooks"] }
+rutent-core-orch = { path = ".", features = ["reader-test-hooks", "test-support"] }
 ed25519-dalek = "2.2.0"
 jsonschema = { version = "0.60.2", default-features = false }
 proptest = "1.12.0"
