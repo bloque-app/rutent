@@ -1,6 +1,11 @@
 # intake changelog
 
 ## 2.0.0
+- Folded into this unreleased major (Rutent's ruling of 2026-12-17, `REQ-ORD-24`, `REQ-ORD-43`; a new value of an output
+  enum belongs in a major): a new `wait`, `destination_refused`, for an order whose destination, confirmed again right
+  before the last segment would move value, no longer resolves. Nothing moved and the value rests where it is; the order
+  is the customer's to act on. Rust: `Wait::DestinationRefused`. Fixture: 1 valid added.
+  (DEC-4, REQ-ORD-24, REQ-ORD-43)
 - Additive, folded into this unreleased major (#635): the call `accept_linked`, by which the customer hands the value of
   a stuck part of its own order on to a linked order, from the holding account where the value rests, in its open
   session. Its body is `AcceptLinkedRequest` (`accept-linked-request.schema.json`): `from` (the original order),

@@ -49,7 +49,7 @@ use crate::intake::{
 use crate::recalc::{Ask, Recalculation, route_end};
 use crate::reversal::{Asked, At, CarriedReversal, Carrier, Confirmation, Owing, ReversalError};
 use crate::rounds::{self, Presence};
-use crate::segments::{CarriedOn, CarryOn, Live, Ran};
+use crate::segments::{CarriedOn, CarryOn, Confirmation as DestinationConfirmation, Live, Ran};
 use crate::stuck::NoRouteLeft;
 
 /// One part of one order, as Core's run took it on a tick.
@@ -73,6 +73,9 @@ pub struct PartRan {
     pub asked: Vec<StatusTried>,
     /// Each failed segment's reversal the run took on this tick (`REQ-ORD-3`, `REQ-ORD-11`, `REQ-ORD-30`).
     pub reversed: Vec<ReversalRan>,
+    /// How the destination confirmed before the part's last segment came out, where it wasn't the owner accepted and so
+    /// nothing was handed over (`REQ-ORD-24`); `None` where the part wasn't held back.
+    pub held_back: Option<DestinationConfirmation>,
 }
 
 /// A failed segment's reversal, as Core's run took it on a tick (`T-020-61`, item 10): recorded owed in the catalogue's
@@ -484,6 +487,7 @@ impl Jobs<'_> {
             no_route: None,
             asked: Vec::new(),
             reversed: Vec::new(),
+            held_back: None,
         };
         let Some(route) = self.route_now(order, started, placed) else {
             ran.ran = Some(Err("the route the part runs on now isn't held".to_owned()));
@@ -520,6 +524,18 @@ impl Jobs<'_> {
             .work_left(order, &placed.part, &route.segments)
         {
             ran.ran = Some(self.run_route(order, started, &placed.part, &route));
+            // The part stopped before its last segment because its destination didn't confirm as the owner accepted: nothing
+            // was handed over, the customer is told why, and the part's run is its own signal (`PartRan::held_back`),
+            // not a run of segments, so what follows is the guard's alone (`REQ-ORD-24`).
+            let mut held_back = None;
+            self.ports_mut()
+                .with_segments(&mut |segments, _| held_back = segments.not_confirmed(order));
+            if let Some(why) = held_back {
+                self.ports_mut()
+                    .with_intake(&mut |intake| intake.destination_not_confirmed(order, why));
+                ran.held_back = Some(why);
+                ran.ran = None;
+            }
             // What the customer is told follows the guard: it can't proceed while the guard refuses the part, and is
             // accepted again once it passes (`REQ-ORD-18`).
             match &ran.ran {
@@ -592,20 +608,131 @@ impl Jobs<'_> {
                 _ => None,
             })
             .collect();
+        let mut ran = self.run_lent(&live, &judgements);
+        // The part stopped right before its last segment, which moves value, for want of a confirmation of its
+        // destination (`REQ-ORD-24`): confirmed now, once, and the part run again with the answer; one that isn't the
+        // owner accepted hands nothing over.
+        let mut asked = false;
+        self.ports_mut()
+            .with_segments(&mut |segments, _| asked = segments.asked_to_confirm(order));
+        if asked {
+            let confirmation = self.confirm_destination(order);
+            self.ports_mut()
+                .with_segments(&mut |segments, _| segments.confirmed(order, confirmation));
+            ran = self.run_lent(&live, &judgements);
+        }
+        ran
+    }
+
+    /// Lends the segments to run the part `live` once.
+    fn run_lent(
+        &mut self,
+        live: &Live<'_>,
+        judgements: &[(
+            rutent_contracts::provider_role::Statement<rutent_contracts::provider_role::Judgement>,
+            crate::reliance::Judgement,
+        )],
+    ) -> Result<Ran, String> {
         let mut ran = Err("the segments weren't lent".to_owned());
         self.ports_mut().with_segments(&mut |segments, parts| {
-            segments.declare_cited(&live, &mut |statement| {
+            segments.declare_cited(live, &mut |statement| {
                 judgements
                     .iter()
                     .find(|(held, _)| held == statement)
                     .map(|(_, found)| found.clone())
             });
             ran = segments
-                .run_part(parts, &live)
+                .run_part(parts, live)
                 .map_err(|why| format!("{why:?}"));
         });
         self.ports_mut().fed();
         ran
+    }
+
+    /// Confirms the destination of `order` again, right before its last segment moves value (`REQ-ORD-24`): resolved
+    /// through the destination register against the owner the customer accepted, and recorded as a `destination_check`
+    /// (every time it is the owner accepted, as the check before value moves; where it isn't, once for each outcome, so a
+    /// wait that goes on writes no entry a tick). Where intake holds no owner (a Core that reopened), the first
+    /// confirmation is the baseline, as acceptance takes it; where the register can't be asked, the order waits.
+    fn confirm_destination(&mut self, order: &Id) -> DestinationConfirmation {
+        let mut held = None;
+        self.ports_mut()
+            .with_intake(&mut |intake| held = intake.accepted_destination(order));
+        // An order intake holds no request of (one opened on an automatic deposit, `REQ-ORD-13`, or a linked order,
+        // `REQ-ORD-43`) is confirmed against the destination its authorisation names and the beneficiary of its
+        // acceptance; there is no order that isn't confirmed (`REQ-ORD-24`).
+        let from_intake = held.is_some();
+        let history = self.ports().history();
+        let (authorised, beneficiary) = if held.is_some() {
+            (None, None)
+        } else {
+            let authorisation = self
+                .ports()
+                .intake()
+                .started(order)
+                .map(|started| started.authorisation.clone());
+            let authorised = authorisation.and_then(|a| self.ports_mut().in_force(order, &a));
+            let beneficiary = history.iter().rev().find_map(|(_, entry)| match entry {
+                Entry::Verified(v) => match &v.what {
+                    What::Acceptance {
+                        order: o, parties, ..
+                    } if o.as_str() == order.as_str() => Some(parties.beneficiary.clone()),
+                    _ => None,
+                },
+                Entry::Stated(_) => None,
+            });
+            (authorised, beneficiary)
+        };
+        // Where Core can't find the destination to confirm, the order waits: it is never taken for confirmed.
+        let Some((destination, accepted)) =
+            confirmation_target(held, authorised.as_ref(), beneficiary.as_ref())
+        else {
+            return DestinationConfirmation::NotYet;
+        };
+        let last = history.iter().rev().find_map(|(_, entry)| match entry {
+            Entry::Verified(v) => match &v.what {
+                What::DestinationCheck {
+                    order: o, outcome, ..
+                } if o.as_str() == order.as_str() => Some(*outcome),
+                _ => None,
+            },
+            Entry::Stated(_) => None,
+        });
+        // A refusal is final for the confirmation it was: the order holds, the destination isn't resolved again, and only
+        // an act of the customer's or the operator's, which records a check of its own, ends the hold.
+        if last == Some(rutent_contracts::core_internal::DestinationOutcome::Refused) {
+            return DestinationConfirmation::Refused;
+        }
+        let mut found = None;
+        self.ports_mut().with_arrivals(&mut |_, desk| {
+            let (confirmation, outcome, owner) = confirmed_as(
+                desk.destinations.resolve(&destination),
+                accepted.as_ref(),
+                from_intake,
+            );
+            // Written when the outcome differs from the last the log holds, so a wait that goes on writes nothing a tick,
+            // and a confirmation of the owner already recorded is the log's own repeat, which it doesn't take twice.
+            let recorded = if last != Some(outcome) {
+                crate::intake::check_destination(desk, order, &destination, outcome).is_ok()
+            } else {
+                true
+            };
+            // A check the log couldn't take is no confirmation: the part is asked again on the next tick, and the order is
+            // held back as one not resolved yet until the log takes it (the log's failure is the host's to report).
+            found = Some(if recorded {
+                (confirmation, owner)
+            } else {
+                (DestinationConfirmation::NotYet, None)
+            });
+        });
+        let Some((confirmation, owner)) = found else {
+            return DestinationConfirmation::NotYet;
+        };
+        if let Some(owner) = owner {
+            self.ports_mut()
+                .with_intake(&mut |intake| intake.accepted_at(order, owner.clone()));
+        }
+        confirmation
     }
 
     /// Takes a step on the reversal of each segment of `part` that failed owing it (`REQ-ORD-3`, `REQ-ORD-11`,
@@ -1380,6 +1507,71 @@ fn held_destination(
     inputs
 }
 
+/// What a resolution of the destination comes to, against the owner accepted (`REQ-ORD-24`): the confirmation, how the check
+/// records it, and the owner to take as the one accepted where none was held. An owner other than the one accepted is
+/// another owner. Where none was accepted, an order intake holds (a customer's, after a restart) takes the first
+/// confirmation as its baseline, until the owner accepted is committed to in the log; any other order has no baseline, so
+/// it waits: a filed or linked order whose acceptance gives no beneficiary is never taken for confirmed.
+fn confirmed_as(
+    resolution: crate::intake::Resolution,
+    accepted: Option<&Id>,
+    from_intake: bool,
+) -> (
+    DestinationConfirmation,
+    rutent_contracts::core_internal::DestinationOutcome,
+    Option<Id>,
+) {
+    use crate::intake::Resolution;
+    use rutent_contracts::core_internal::DestinationOutcome;
+    match resolution {
+        Resolution::Owner(now) => match accepted {
+            Some(owner) if owner != &now => (
+                DestinationConfirmation::OwnerChanged,
+                DestinationOutcome::OwnerChanged,
+                None,
+            ),
+            // None accepted: an order intake holds takes this as its baseline; any other has no owner to compare with.
+            None if !from_intake => (
+                DestinationConfirmation::NotYet,
+                DestinationOutcome::NotYet,
+                None,
+            ),
+            _ => (
+                DestinationConfirmation::Same,
+                DestinationOutcome::Resolved,
+                Some(now),
+            ),
+        },
+        Resolution::NotYet => (
+            DestinationConfirmation::NotYet,
+            DestinationOutcome::NotYet,
+            None,
+        ),
+        Resolution::Refused => (
+            DestinationConfirmation::Refused,
+            DestinationOutcome::Refused,
+            None,
+        ),
+    }
+}
+
+/// What an order's destination is confirmed against right before its last segment moves value (`REQ-ORD-24`): the
+/// destination and the owner accepted. Intake holds both for an order it opened. An order it holds none of (one opened on
+/// an automatic deposit, `REQ-ORD-13`, or a linked order, `REQ-ORD-43`) is confirmed against the destination its
+/// authorisation names, and the owner its acceptance's beneficiary is. `None` where Core can't find a destination: the
+/// order then waits, and is never taken for confirmed.
+fn confirmation_target(
+    held: Option<(rutent_contracts::core_internal::Destination, Option<Id>)>,
+    authorised: Option<&rutent_contracts::core_internal::Authorisation>,
+    beneficiary: Option<&Id>,
+) -> Option<(rutent_contracts::core_internal::Destination, Option<Id>)> {
+    if held.is_some() {
+        return held;
+    }
+    let destination = authorised?.destination.clone();
+    Some((destination, beneficiary.cloned()))
+}
+
 #[cfg(test)]
 mod held_destination_view {
     use super::*;
@@ -1395,6 +1587,64 @@ mod held_destination_view {
             Some(EndsDiffer::Parts)
         );
         assert_eq!(ends_that_differ(&HandOnError::NotTheOperator), None);
+    }
+
+    /// A resolution is confirmed against the owner accepted: the same goes on, another is another owner. Where none was
+    /// accepted, an order intake holds takes the first confirmation as its baseline, and any other order waits: a filed or
+    /// linked order whose acceptance gives no beneficiary is never taken for confirmed.
+    // verifies: REQ-ORD-24
+    #[test]
+    fn a_resolution_is_confirmed_against_the_owner_accepted_and_none_accepted_is_a_baseline_only_for_intake()
+     {
+        use crate::intake::Resolution;
+        use rutent_contracts::core_internal::DestinationOutcome;
+        let (ann, bob) = (Id::new("ann").unwrap(), Id::new("bob").unwrap());
+        let owner = |o: &Id| Resolution::Owner(o.clone());
+        let same = confirmed_as(owner(&ann), Some(&ann), false);
+        assert_eq!(same.0, DestinationConfirmation::Same);
+        assert_eq!(same.2, Some(ann.clone()));
+        let other = confirmed_as(owner(&bob), Some(&ann), false);
+        assert_eq!(other.0, DestinationConfirmation::OwnerChanged);
+        assert_eq!(other.1, DestinationOutcome::OwnerChanged);
+        let baseline = confirmed_as(owner(&ann), None, true);
+        assert_eq!(baseline.0, DestinationConfirmation::Same);
+        assert_eq!(baseline.2, Some(ann.clone()));
+        for who in [&ann, &bob] {
+            let none = confirmed_as(owner(who), None, false);
+            assert_eq!(none.0, DestinationConfirmation::NotYet, "{who:?}");
+            assert_eq!(none.1, DestinationOutcome::NotYet);
+            assert_eq!(none.2, None);
+        }
+    }
+
+    /// An order intake holds a request of is confirmed against what intake holds; one it holds none of, against its
+    /// authorisation's destination and the beneficiary of its acceptance; one whose destination can't be found, against
+    /// nothing.
+    // verifies: REQ-ORD-24, REQ-ORD-13, REQ-ORD-43
+    #[test]
+    fn the_destination_confirmed_is_found_for_every_kind_of_order() {
+        let authorised: rutent_contracts::core_internal::Authorisation =
+            serde_json::from_str(include_str!(
+                "../../../../contracts/core-internal/fixtures/valid/authorisation-of-one-order-given-by-an-agent.json"
+            ))
+            .expect("an authorisation");
+        let theirs = Id::new("party-1").unwrap();
+        let held = (
+            authorised.destination.clone(),
+            Some(Id::new("owner-held").unwrap()),
+        );
+        // Intake's own wins.
+        assert_eq!(
+            confirmation_target(Some(held.clone()), Some(&authorised), Some(&theirs)),
+            Some(held)
+        );
+        // A filed or a linked order: its authorisation's destination, its beneficiary the owner.
+        assert_eq!(
+            confirmation_target(None, Some(&authorised), Some(&theirs)),
+            Some((authorised.destination.clone(), Some(theirs.clone())))
+        );
+        // No destination to be found, whatever else is known: nothing to confirm against.
+        assert_eq!(confirmation_target(None, None, Some(&theirs)), None);
     }
 
     /// The deposit's account is the held destination's, whatever the kept statement named at `beneficiary.address`; the

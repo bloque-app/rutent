@@ -306,6 +306,10 @@ pub enum Wait {
     /// Its destination's owner changed since it was asked for: the customer confirms the new owner, then accepts anew
     /// (`REQ-ORD-24`).
     OwnerChanged,
+    /// Its destination, confirmed again right before the last segment would move value, didn't resolve: nothing moved,
+    /// and the value rests where it is. The order is the customer's to act on: another destination, or a hand-on
+    /// (`REQ-ORD-24`, `REQ-ORD-43`).
+    DestinationRefused,
     /// Policy couldn't decide its authorisation: nothing moves on it (`REQ-AUZ-5`).
     PolicyNotKnown,
 }

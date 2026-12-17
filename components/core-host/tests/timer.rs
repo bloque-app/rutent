@@ -483,6 +483,7 @@ fn grading_outcomes_are_written_as_greppable_lines_once_per_reason() {
         no_route: None,
         asked: Vec::new(),
         reversed: Vec::new(),
+        held_back: None,
     };
     let round = |statuses, parts| {
         let mut round = Round {
@@ -595,6 +596,7 @@ fn reversal_gradings_are_written_on_the_grading_line_and_finished_segments_are_n
         no_route: None,
         asked: Vec::new(),
         reversed,
+        held_back: None,
     };
     let no_spelling = || NotCounted::NoSpelling {
         network: "kreivo".to_owned(),
@@ -750,6 +752,7 @@ fn a_reversal_closed_by_its_resolution_is_written_once_with_the_entry_that_close
         no_route: None,
         asked: Vec::new(),
         reversed,
+        held_back: None,
     };
     let round = |reversed| {
         let mut round = Round::default();
@@ -913,6 +916,7 @@ fn a_part_the_route_guard_refused_is_written_once_per_reason_with_its_place() {
             no_route: None,
             asked: Vec::new(),
             reversed: Vec::new(),
+            held_back: None,
         }];
         round
     };
@@ -1002,6 +1006,7 @@ fn a_refusal_after_the_order_closed_is_written_again_and_a_malformed_one_carries
             no_route: None,
             asked: Vec::new(),
             reversed: Vec::new(),
+            held_back: None,
         }];
         if closed {
             round.closed = vec![id("ord-5")];
@@ -1030,4 +1035,88 @@ fn a_refusal_after_the_order_closed_is_written_again_and_a_malformed_one_carries
     // The same part and reason after the close: a new line.
     let after = timer.turn(|| round(false, malformed())).clone();
     assert_eq!(lines(&after), lines(&first));
+}
+
+/// An order whose destination, confirmed again before its last segment, no longer resolves is shown to whoever runs the
+/// system: one line, with the order and the part, the first tick it holds and not again while it holds; a destination
+/// that merely changed owner or isn't resolved yet is a wait the customer is told of, and writes none.
+// verifies: REQ-ORD-24, REQ-OPS-1
+#[test]
+fn an_order_held_for_a_refused_destination_is_written_once() {
+    use rutent_core_orch::schedule::PartRan;
+    use rutent_core_orch::segments::Confirmation;
+    let id = |text: &str| rutent_contracts::router_api::Id::new(text).expect("an id");
+    let round = |order: &str, held_back| {
+        let mut round = Round::default();
+        round.runs.parts = vec![PartRan {
+            order: id(order),
+            part: id("p1"),
+            carried_on: Vec::new(),
+            ran: None,
+            recalculated: None,
+            no_route: None,
+            asked: Vec::new(),
+            reversed: Vec::new(),
+            held_back,
+        }];
+        round
+    };
+    let mut timer = Timer::new(&rutent_core_host::settings::Tick {
+        period_ms: 1000,
+        late_after_periods: 10,
+        failures_in_a_row: 3,
+    });
+    let lines = |ticked: &timer::Ticked| {
+        ticked
+            .destination_refusals
+            .iter()
+            .map(|r| r.line())
+            .collect::<Vec<_>>()
+    };
+    // A wait is no refusal: another owner and not resolved yet write nothing.
+    for wait in [Confirmation::OwnerChanged, Confirmation::NotYet] {
+        let ticked = timer.turn(|| round("ord-3", Some(wait))).clone();
+        assert!(lines(&ticked).is_empty(), "{wait:?}");
+    }
+    let first = timer
+        .turn(|| round("ord-3", Some(Confirmation::Refused)))
+        .clone();
+    assert_eq!(
+        lines(&first),
+        [
+            "rutent-core-host: ALERT destination refused before the last segment, nothing handed over, the order holds order=ord-3 part=p1"
+        ]
+    );
+    // It holds on the next tick: nothing more.
+    let again = timer
+        .turn(|| round("ord-3", Some(Confirmation::Refused)))
+        .clone();
+    assert!(lines(&again).is_empty(), "{:?}", lines(&again));
+    // Another part of the same order, held for the same destination, is the same order: no second line.
+    let two_parts = timer
+        .turn(|| {
+            let mut both = round("ord-3", Some(Confirmation::Refused));
+            let mut second = both.runs.parts[0].clone();
+            second.part = id("p2");
+            both.runs.parts.push(second);
+            both
+        })
+        .clone();
+    assert!(lines(&two_parts).is_empty(), "{:?}", lines(&two_parts));
+    // A first sight of two parts of one order held is one line, not two.
+    let fresh = timer
+        .turn(|| {
+            let mut both = round("ord-5", Some(Confirmation::Refused));
+            let mut second = both.runs.parts[0].clone();
+            second.part = id("p2");
+            both.runs.parts.push(second);
+            both
+        })
+        .clone();
+    assert_eq!(lines(&fresh).len(), 1, "{:?}", lines(&fresh));
+    // Another order's is its own.
+    let elsewhere = timer
+        .turn(|| round("ord-4", Some(Confirmation::Refused)))
+        .clone();
+    assert_eq!(lines(&elsewhere).len(), 1);
 }

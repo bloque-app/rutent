@@ -719,7 +719,15 @@ impl Destinations for Owners {
         &mut self,
         destination: &rutent_contracts::core_internal::Destination,
     ) -> Resolution {
-        match self.0.borrow().accounts.get(destination.account.as_str()) {
+        let mut registers = self.0.borrow_mut();
+        *registers
+            .resolutions
+            .entry(destination.account.as_str().to_owned())
+            .or_default() += 1;
+        if registers.unresolved.contains(destination.account.as_str()) {
+            return Resolution::NotYet;
+        }
+        match registers.accounts.get(destination.account.as_str()) {
             Some(owner) => Resolution::Owner(kit::id(owner)),
             None => Resolution::Refused,
         }
@@ -751,6 +759,9 @@ struct Carried {
     /// The deployment's register of holding accounts, its own configuration, which goes on as the deployment keeps it
     /// (`T-020-55`): policy reads a node's holder from it, never from the host's holdings above.
     holding_accounts: BTreeMap<String, String>,
+    /// The register of accounts and the parties that hold them, the deployment's own configuration, which goes on as it
+    /// stands: the destination register answers from it (`REQ-ORD-24`).
+    accounts: BTreeMap<String, String>,
     /// The decimals the register gives each public node's asset, which go on with it (`T-020-63`).
     holding_decimals: BTreeMap<String, u8>,
     /// The same register's private nodes' accounts, which go on with it (`T-020-48`, the review's S1).
@@ -984,6 +995,7 @@ impl Core {
             // The host's holdings are shared within Core (`Rc`), so they are taken out of the share, not moved.
             holdings: std::mem::take(&mut *self.holdings.borrow_mut()),
             holding_accounts: self.deployed.registers.borrow().holding_accounts.clone(),
+            accounts: self.deployed.registers.borrow().accounts.clone(),
             holding_decimals: self.deployed.registers.borrow().holding_decimals.clone(),
             publisher_accounts: self.deployed.registers.borrow().publisher_accounts.clone(),
             holding_assets: self.deployed.registers.borrow().holding_assets.clone(),
@@ -1065,6 +1077,7 @@ impl Core {
             // platform's record and the log as Core opens (`Core::reopen_holdings`), never carried.
             holdings: rutent_prov::holding::wallet::Holdings::default(),
             holding_accounts: self.deployed.registers.borrow().holding_accounts.clone(),
+            accounts: self.deployed.registers.borrow().accounts.clone(),
             publisher_accounts: self.deployed.registers.borrow().publisher_accounts.clone(),
             holding_assets: self.deployed.registers.borrow().holding_assets.clone(),
             holding_decimals: self.deployed.registers.borrow().holding_decimals.clone(),
@@ -1126,6 +1139,10 @@ impl Core {
         let holding_accounts = carried
             .as_mut()
             .map(|c| std::mem::take(&mut c.holding_accounts))
+            .unwrap_or_default();
+        let accounts = carried
+            .as_mut()
+            .map(|c| std::mem::take(&mut c.accounts))
             .unwrap_or_default();
         let holding_decimals = carried
             .as_mut()
@@ -1303,6 +1320,7 @@ impl Core {
                 kit::customer().party.as_str().to_owned(),
             );
             // The register of holding accounts the deployment kept, on a reopen (`T-020-55`).
+            r.accounts.extend(accounts);
             r.holding_accounts = holding_accounts;
             r.holding_decimals = holding_decimals;
             r.publisher_accounts = publisher_accounts;
@@ -1382,7 +1400,11 @@ impl Core {
             catalogue,
             intake: Intake::new(),
             arrivals: rutent_core_orch::arrival::Arrivals::new(),
-            segments: Segments::new(),
+            segments: {
+                let mut segments = Segments::new();
+                segments.confirm_destinations();
+                segments
+            },
             stuck: Stuck::new(),
             mover: Mover::new(),
             holdings,
