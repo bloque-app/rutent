@@ -537,6 +537,71 @@ fn deposit_waiting_for_its_public_record_closes_once_it_is_recorded() {
         .expect("the log admits every entry");
 }
 
+/// A deposit waiting for its public record while its network is listed raises nothing; once no listing names the
+/// network, through Core's own readers (the spelling is the first thing they refuse), the operator is told once that the
+/// segment waits on an unlisted network, and never again, nor after a restart that rebuilds the record from the log
+/// (`REQ-CAT-22`, `UnlistedNetwork`).
+// verifies: REQ-CAT-22, REQ-ORD-39
+#[test]
+fn deposit_waiting_on_a_network_delisted_meanwhile_is_raised_once_through_the_real_readers() {
+    let raises = |core: &Core| {
+        core.log.borrow().count(|w| {
+            matches!(
+                w,
+                What::Raise { raise } if matches!(
+                    raise.difference,
+                    rutent_contracts::core_internal::Difference::UnlistedNetwork { .. }
+                )
+            )
+        })
+    };
+    let mut world = World::of(&[RESERVE]);
+    let mut core = Core::over(&mut world);
+    let mut closing = Closing::new();
+    world.fleet.platform.world.script_for(
+        RESERVE,
+        "deposit",
+        Behaviour {
+            unrecorded: true,
+            ..Behaviour::default()
+        },
+    );
+    let catalogue = world.catalogue.clone();
+    // Listed: the deposit waits for a record that isn't there, and nothing is raised about a listing.
+    let ran = run(&mut core, &mut world, &catalogue, &mut closing);
+    assert!(
+        matches!(
+            segments(&ran)[1].outcome,
+            SegmentOutcome::AwaitsEvidence(Short::NoPublicRecord(_))
+        ),
+        "{:?}",
+        segments(&ran)[1]
+    );
+    assert_eq!(raises(&core), 0, "listed: nothing raised");
+    // The listing drops (Core's adapter lists no network): the wait is now on an unlisted network, raised once.
+    for _ in 0..3 {
+        let ran = run_reading(&mut core, &mut world, &catalogue, &mut closing, false);
+        assert!(
+            matches!(
+                segments(&ran)[1].outcome,
+                SegmentOutcome::AwaitsEvidence(Short::ReaderUnreadable {
+                    why: rutent_core_orch::closing::Unreadable::NotListed,
+                    ..
+                })
+            ),
+            "{:?}",
+            segments(&ran)[1]
+        );
+    }
+    assert_eq!(raises(&core), 1, "raised once, never again");
+    // A restart: Core's record rebuilt from the log raises nothing more.
+    let history =
+        rutent_core_orch::segments::lifecycle::Journal::history(&General(core.log.clone()));
+    let mut restarted = Closing::recorded(&history);
+    let _ = run_reading(&mut core, &mut world, &catalogue, &mut restarted, false);
+    assert_eq!(raises(&core), 1, "none after a restart");
+}
+
 /// The route was chosen when the reserve's tuples took its evidence; the operator then raises the floor. The tuple a
 /// segment runs through is held to the floor as it stands before the segment is handed over: the withdrawal's floor
 /// raised, nothing is handed over; the deposit's raised once the withdrawal settled, the deposit isn't.

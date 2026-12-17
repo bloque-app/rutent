@@ -61,7 +61,7 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `bulk_measures.rs` | 2 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `charge_check.rs` | 14 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `charge_check.rs` | 4 | internal | the 4 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
-| `closing.rs` | 9 | internal | drives `Closing` and the catalogue directly, as components, not through Core: no transport equivalent; covered in-process |
+| `closing.rs` | 10 | internal | drives `Closing` and the catalogue directly, as components, not through Core: no transport equivalent; covered in-process |
 | `deposit_destination.rs` | 5 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `deposit_waits.rs` | 4 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `destination_confirm.rs` | 14 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
@@ -110,6 +110,7 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `report_pairs.rs` | 4 | internal | the 4 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `reversing.rs` | 5 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `reversing.rs` | 2 | internal | the 2 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
+| `settled_route.rs` | 2 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `routing.rs` | 4 | order | an order quoted and run end to end (`T-030-16`'s later parts, then `T-030-02`'s end-to-end order) |
 | `secrets_scan.rs` | 17 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `segments.rs` | 33 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |

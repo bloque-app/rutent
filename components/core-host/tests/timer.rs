@@ -535,7 +535,10 @@ fn grading_outcomes_are_written_as_greppable_lines_once_per_reason() {
         .clone();
     assert!(again.gradings.is_empty(), "{:?}", again.gradings);
     // Its reason changed: written again.
-    let unreadable = AnswerUnsettled::Waits(Short::ReaderUnreadable(Unreadable::NotStarted));
+    let unreadable = AnswerUnsettled::Waits(Short::ReaderUnreadable {
+        network: "evm-a".to_owned(),
+        why: Unreadable::NotStarted,
+    });
     let changed = timer
         .turn(|| {
             round(
@@ -551,7 +554,7 @@ fn grading_outcomes_are_written_as_greppable_lines_once_per_reason() {
             .map(|g| g.line())
             .collect::<Vec<_>>(),
         [
-            "rutent-core-host: grading order=ord-1 segment=p1-s2 network=- asset=- by=status outcome=waits reason=reader_unreadable"
+            "rutent-core-host: grading order=ord-1 segment=p1-s2 network=evm-a asset=- by=status outcome=waits reason=reader_unreadable why=not_started"
         ]
     );
     // Each other outcome's tokens.

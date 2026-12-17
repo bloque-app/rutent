@@ -479,7 +479,8 @@ impl Raise {
             | Difference::ReaderNotStarted { .. }
             | Difference::ReaderStarted { .. }
             | Difference::ReserveHolding { .. }
-            | Difference::AmbiguousMovement { .. } => false,
+            | Difference::AmbiguousMovement { .. }
+            | Difference::UnlistedNetwork { .. } => false,
             Difference::PublicEnd {
                 found,
                 moved,

@@ -124,6 +124,27 @@ pub enum Unreadable {
     NotCanonical,
 }
 
+impl Unreadable {
+    /// Why, as one stable token the operator greps in the grading line (`why=`).
+    pub fn token(&self) -> &'static str {
+        match self {
+            Unreadable::NotListed => "not_listed",
+            Unreadable::NotStarted => "not_started",
+            Unreadable::NoHost => "no_host",
+            Unreadable::OtherCa => "other_ca",
+            Unreadable::Unreachable => "unreachable",
+            Unreadable::NoAnswer => "no_answer",
+            Unreadable::Malformed => "malformed",
+            Unreadable::NotSigned => "not_signed",
+            Unreadable::Refused(_) => "refused",
+            Unreadable::Reader(_) => "reader_cant_stand_behind",
+            Unreadable::Unstated => "unstated",
+            Unreadable::Ambiguous(_) => "ambiguous",
+            Unreadable::NotCanonical => "not_canonical",
+        }
+    }
+}
+
 /// Why a listed network did not start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotStarted {

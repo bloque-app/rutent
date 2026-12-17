@@ -1,6 +1,7 @@
 # core-internal changelog
 
 ## 4.0.0
+- Within the unreleased 4.0.0 (Rutent's ruling of 2026-12-17, `REQ-CAT-22`): `Difference::UnlistedNetwork {order, segment, network}` (`unlisted_network`), the raise Core makes once per segment when its evidence waits on a network no listing names (never listed, or taken off by a decided delisting). Advisory only: no input, no state change, the segment keeps waiting and is never failed. It cites the segment's result, `network` is exactly the name grading read (a public inner node's is the node's own id). Additive: one schema branch, one valid fixture (`raise-of-an-unlisted-network`) and one invalid (`…-without-its-network`), and no relation changes. Ignorable: yes. (DEC-4, REQ-CAT-22, REQ-ORD-39)
 - Within the unreleased 4.0.0 (Rutent's ruling of 2026-12-17, `REQ-ORD-24`, `REQ-AUD-6`, THR-111): `destination_check` gains two
   optional fields. `accepted_owner` is `{key_id, version, mac}`, a keyed commitment to the owner the destination resolved to, on the check taken
   when the route is accepted and on the one taken right before the last segment moves value, for an order a customer

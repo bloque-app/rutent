@@ -64,6 +64,59 @@ fn node_neither_public_nor_declared_private_cannot_be_on_a_route() {
     assert_eq!(built.left_out.len(), 2);
 }
 
+/// A public INNER end is held to the reader lists like an outer one (`REQ-CAT-22`, one rule): the evidence of a segment
+/// at a public node is read from the network of the node's own name, so a tuple at a public node whose network no
+/// listing names, or whose reader didn't start, is left out and quoted by no route that would wait on a reader that
+/// isn't there.
+// verifies: REQ-CAT-22
+#[test]
+fn a_public_inner_end_is_held_to_the_reader_lists_like_an_outer_one() {
+    let mut catalogue = Catalogue::new();
+    catalogue.add_public_node("polygon").unwrap();
+    catalogue.publish_operator_module("wallet-module").unwrap();
+    catalogue
+        .register_public_holding("polygon", "wallet-module", "polygon-holding")
+        .unwrap();
+    let ad = exchange_advertisement();
+    let keys = tuples_of(&ad);
+    catalogue
+        .grant(grant("g-1", &ad.provider, keys.clone(), 100_000))
+        .unwrap();
+    join(&mut catalogue, &ad, JOINED_AT).unwrap();
+    catalogue.set_module_version(
+        &ad.provider,
+        rutent_contracts::router_api::Version::new("1").unwrap(),
+    );
+    for key in &keys {
+        catalogue.set_evidence_floor(key.clone(), EvidenceGrade::Statement);
+    }
+    let routed = |c: &Catalogue| c.snapshot("snap-1", NOW).unwrap().snapshot.figures.len();
+
+    // Public, with a holding account, but no listing names a network of its name: no reader, so no route.
+    assert_eq!(routed(&catalogue), 0);
+    assert_eq!(
+        left_out_reasons(&catalogue),
+        vec![LeftOutReason::NetworkNotListed("polygon".into()); keys.len()]
+    );
+
+    // Listed, its reader not started: withheld.
+    catalogue
+        .list_public_network("polygon", true, false)
+        .unwrap();
+    assert_eq!(routed(&catalogue), 0);
+    assert_eq!(
+        left_out_reasons(&catalogue),
+        vec![LeftOutReason::NetworkNotStarted("polygon".into()); keys.len()]
+    );
+
+    // Listed and started: routed.
+    catalogue
+        .list_public_network("polygon", true, true)
+        .unwrap();
+    assert!(left_out_reasons(&catalogue).is_empty());
+    assert_eq!(routed(&catalogue), keys.len());
+}
+
 // verifies: REQ-CAT-22
 #[test]
 fn private_node_a_provider_declares_is_listed_without_the_operators_public_list() {
@@ -177,6 +230,10 @@ fn provider_below_the_tuples_evidence_floor_is_left_out_of_the_snapshot() {
 fn tuple_with_no_evidence_floor_is_left_out_of_the_snapshot() {
     let mut catalogue = Catalogue::new();
     catalogue.add_public_node("polygon").unwrap();
+    // A public inner node is read at the network of its own name: listed and started (`REQ-CAT-22`).
+    catalogue
+        .list_public_network("polygon", true, true)
+        .unwrap();
     catalogue.publish_operator_module("wallet").unwrap();
     catalogue
         .register_public_holding("polygon", "wallet", "polygon-holding")
@@ -289,6 +346,10 @@ fn acme_catalogue_ads() -> rutent_contracts::provider_role::Advertisement {
 fn node_without_a_holding_account_cannot_be_on_a_route() {
     let mut catalogue = Catalogue::new();
     catalogue.add_public_node("polygon").unwrap();
+    // A public inner node is read at the network of its own name: listed and started (`REQ-CAT-22`).
+    catalogue
+        .list_public_network("polygon", true, true)
+        .unwrap();
     let ad = ramp_advertisement();
     let keys = tuples_of(&ad);
     catalogue
@@ -824,6 +885,10 @@ fn of_two_reserves_to_one_rail_family_only_the_one_whose_deposit_can_close_is_a_
     catalogue.add_public_node("ledger-b").unwrap();
     catalogue
         .register_public_holding("ledger-b", "wallet-module", "ledger-b-holding")
+        .unwrap();
+    // A public inner node is read at the network of its own name: listed and started (`REQ-CAT-22`).
+    catalogue
+        .list_public_network("ledger-b", true, true)
         .unwrap();
     for ad in [&unclosable, &closable] {
         let keys = tuples_of(ad);

@@ -1195,10 +1195,10 @@ which name `make.rs` for each settings section the row adds: this is a setting i
 - `components/core-host/tests/joined.rs`:
   - `accepted_release_puts_its_providers_tuples_in_the_snapshot` (C, D: admitted, out for want of a module; accepted,
     both tuples in under 1.0.0; the refresh asks neither);
-  - `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module` (B, E, F: nothing refused;
+  - `listed_advertisement_reaches_the_platforms_world_and_the_tuples_wait_only_for_a_reader` (B, E, F: nothing refused;
     an order's quote asks the module's dry runs, which come back answered and quote the order, and again after a
     restart);
-  - `private_rail_order_is_quoted_and_accepted_through_intake_on_the_core_host` (11a, and H);
+  - `private_rail_order_over_a_public_ledger_with_no_reader_is_not_quoted` (11a, and H);
   - `refresh_prices_a_tuple_from_an_admitted_release_on_the_core_hosts_log` (item 13's option 2: the exchange's
     conversion refreshed, its answer about no order admitted by the log and pricing the tuple, the log reopened on it);
   - part 1's deferred tests, each by its name: `restarted_core_host_admits_again_every_accepted_release_in_the_order_accepted`,
@@ -1223,13 +1223,13 @@ and H were run again against the reshaped tests and 11a, each over all of `joine
 
 | Rule switched off | Tests that went red |
 |---|---|
-| B: a listed advertisement handed to the platform's world, live | `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module`, `private_rail_order_is_quoted_and_accepted_through_intake_on_the_core_host`, `refresh_prices_a_tuple_from_an_admitted_release_on_the_core_hosts_log` |
-| B: the same, on the reopening | `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module` (its order after the restart) |
+| B: a listed advertisement handed to the platform's world, live | `listed_advertisement_reaches_the_platforms_world_and_the_tuples_wait_only_for_a_reader`, `private_rail_order_over_a_public_ledger_with_no_reader_is_not_quoted`, `refresh_prices_a_tuple_from_an_admitted_release_on_the_core_hosts_log` |
+| B: the same, on the reopening | `listed_advertisement_reaches_the_platforms_world_and_the_tuples_wait_only_for_a_reader` (its order after the restart) |
 | C: the catalogue naming the platform's module version in force (`module_in_force` sets nothing) | every test in `joined.rs` but `stored_release_whose_bytes_changed_is_held_at_start`, which asserts no version in force: `accepted_release_puts_its_providers_tuples_in_the_snapshot` among them |
 | D: a private node's account registered as its advertisement is listed | the same eleven: no tuple of the reserve's or the exchange's enters a snapshot |
-| E: the accepted advertisements handed to the rebuild as installed | `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module`, `restarted_core_host_admits_again_every_accepted_release_in_the_order_accepted`, `older_accepted_version_re_admitted_at_start_is_not_in_force`, `a_withdrawn_release_is_not_readmitted_after_a_restart`, `release_declared_exploited_is_not_admitted_again_at_start` |
-| F: the platform's output limit set | `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module`, `private_rail_order_is_quoted_and_accepted_through_intake_on_the_core_host`, `refresh_prices_a_tuple_from_an_admitted_release_on_the_core_hosts_log` |
-| H: a session opened over the transport handed to the catalogue | `listed_advertisement_reaches_the_platforms_world_and_an_operation_reaches_the_module`, `private_rail_order_is_quoted_and_accepted_through_intake_on_the_core_host` (the withdrawal never asked: no route) |
+| E: the accepted advertisements handed to the rebuild as installed | `listed_advertisement_reaches_the_platforms_world_and_the_tuples_wait_only_for_a_reader`, `restarted_core_host_admits_again_every_accepted_release_in_the_order_accepted`, `older_accepted_version_re_admitted_at_start_is_not_in_force`, `a_withdrawn_release_is_not_readmitted_after_a_restart`, `release_declared_exploited_is_not_admitted_again_at_start` |
+| F: the platform's output limit set | `listed_advertisement_reaches_the_platforms_world_and_the_tuples_wait_only_for_a_reader`, `private_rail_order_over_a_public_ledger_with_no_reader_is_not_quoted`, `refresh_prices_a_tuple_from_an_admitted_release_on_the_core_hosts_log` |
+| H: a session opened over the transport handed to the catalogue | `listed_advertisement_reaches_the_platforms_world_and_the_tuples_wait_only_for_a_reader`, `private_rail_order_over_a_public_ledger_with_no_reader_is_not_quoted` (the withdrawal never asked: no route) |
 | G: an ended release skipped by the rebuild | `a_withdrawn_release_is_not_readmitted_after_a_restart`, `release_declared_exploited_is_not_admitted_again_at_start` (the host doesn't start) |
 | A: the guest's deployment from the operation's envelope | `nested_statement_for_another_deployment_than_the_platforms_is_refused_where_the_world_names_none` (the judgement is made in the platform's deployment and signed) |
 | item 11: the withdrawal's session taken where the world names none | `reserve_takes_a_withdrawals_session_for_that_operation_alone_where_the_world_names_none` |

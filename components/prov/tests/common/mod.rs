@@ -154,6 +154,17 @@ pub fn acme_catalogue_made_at(ads: &[Advertisement], made_at: Instant) -> Catalo
             catalogue.set_evidence_floor(key, EvidenceGrade::Statement);
         }
     }
+    // A public inner node is read at the network of its own name, so its network is listed and started as well
+    // (`REQ-CAT-22`).
+    let public: Vec<String> = catalogue
+        .nodes()
+        .public()
+        .iter()
+        .map(|n| (*n).to_owned())
+        .collect();
+    for node in public {
+        catalogue.list_public_network(&node, true, true).unwrap();
+    }
     for node in ["acme-ledger", "acme-card-book"] {
         if catalogue.publishers().publisher_of_node(node).is_some() {
             catalogue

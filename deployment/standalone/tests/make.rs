@@ -739,7 +739,7 @@ fn a_sim_reader_run_is_a_test_profile_run_and_a_plain_run_maps_nothing() {
     )
     .unwrap();
     assert_eq!(entry["name"], "sim-reader");
-    assert_eq!(entry["network"], "sim-reserve-a-bank");
+    assert_eq!(entry["network"], "sim-reserve-ledger");
     assert_eq!(
         entry["args"],
         serde_json::json!(["light-client", "--peer", "203.0.113.7:p2p:30333"])
@@ -768,7 +768,7 @@ fn a_sim_reader_run_is_a_test_profile_run_and_a_plain_run_maps_nothing() {
         rutent_standalone::network_add::prepare(&run, &test.join("sim-reader.json"))
             .expect("prepared");
     assert_eq!(name, "sim-reader");
-    assert_eq!(listing["network"], "sim-reserve-a-bank");
+    assert_eq!(listing["network"], "sim-reserve-ledger");
     assert_eq!(listing["listing"]["identity"]["kind"], "genesis_hash");
     assert_eq!(
         listing["listing"]["trust"],

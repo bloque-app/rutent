@@ -174,8 +174,10 @@ impl Grading {
     /// The line the host writes for it, one stable prefix ([`GRADING_PREFIX`]) and `key=value` fields, in this order:
     ///
     /// `rutent-core-host: grading order=<id> segment=<id> network=<id|-> asset=<route asset id|->
-    /// by=<status|evidence|reversal> outcome=<settled|waits|below_floor|not_settled|unrecorded> reason=<token>`
+    /// by=<status|evidence|reversal> outcome=<settled|waits|below_floor|not_settled|unrecorded> reason=<token>[ why=<token>]`
     ///
+    /// `reader_unreadable` names the network whose reader was asked, and ends the line with `why=`, as
+    /// [`rutent_core_orch::closing::Unreadable::token`] spells it (`not_listed`, `not_started`, `unreachable`, …).
     /// `network` and `asset` are `-` where the reason names neither. The reasons: `settled`; for `waits`,
     /// `no_spelling` (the network's listing spells no such asset, `network` and `asset` filled in), and for a status
     /// answer or evidence `reader_unreadable`, `no_public_record`, `movement_shared`, `result_unreadable` or
@@ -193,14 +195,18 @@ impl Grading {
     fn fields(&self) -> String {
         let dash = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".to_owned());
         format!(
-            "order={} segment={} network={} asset={} by={} outcome={} reason={}",
+            "order={} segment={} network={} asset={} by={} outcome={} reason={}{}",
             self.order,
             self.segment,
             dash(&self.outcome.network),
             dash(&self.outcome.asset),
             self.by.token(),
             self.outcome.outcome,
-            self.outcome.reason
+            self.outcome.reason,
+            self.outcome
+                .why
+                .map(|why| format!(" why={why}"))
+                .unwrap_or_default()
         )
     }
 }

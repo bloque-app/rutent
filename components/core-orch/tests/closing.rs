@@ -178,6 +178,8 @@ struct Networks {
     unreadable: std::collections::BTreeSet<String>,
     /// Each `movement_of` Core asked, with its network, in the order asked (`T-031-09`).
     asked: std::cell::RefCell<Vec<(String, Matching)>>,
+    /// The networks no listing in force names now (`REQ-CAT-22`): a delisted one, or one never listed.
+    unlisted: std::collections::BTreeSet<String>,
     /// The networks whose reader answers every `movement_of` ambiguous, with these candidates (`T-031-09`).
     ambiguous: BTreeMap<String, rutent_contracts::reader::Ambiguous>,
     /// Each network's listing's spellings, by route asset, where a test lists them: a network with none listed here
@@ -244,7 +246,9 @@ fn read_by(network: &str) -> rutent_contracts::core_internal::MovementReader {
 
 impl Networks {
     fn readable(&self, network: &str) -> Result<(), Unreadable> {
-        if self.unreadable.contains(network) {
+        if self.unlisted.contains(network) {
+            Err(Unreadable::NotListed)
+        } else if self.unreadable.contains(network) {
             Err(Unreadable::NotStarted)
         } else {
             Ok(())
@@ -281,6 +285,8 @@ impl PublicRecords for Networks {
     }
 
     fn spelling(&self, network: &str, asset: &str) -> Result<Option<Id>, Unreadable> {
+        // As the real readers: a network no listing names has no spelling either (`REQ-CAT-22`).
+        self.readable(network)?;
         self.spellings_asked
             .borrow_mut()
             .push((network.to_owned(), asset.to_owned()));
@@ -1210,6 +1216,7 @@ fn a_segment_before_the_final_deposit_on_a_listing_without_its_spelling_waits_an
             reason: "no_spelling",
             network: Some("co-ach".to_owned()),
             asset: Some("COP".to_owned()),
+            why: None,
         }
     );
 }
@@ -2522,7 +2529,10 @@ fn unreadable_network_waits_settles_nothing_and_closes_no_part() {
             &w,
             W.1,
         ),
-        Graded::Waits(Short::ReaderUnreadable(Unreadable::NotStarted))
+        Graded::Waits(Short::ReaderUnreadable {
+            network: "co-ach".to_owned(),
+            why: Unreadable::NotStarted,
+        })
     );
     assert!(
         closing.evidences("co-ach", "ach-77").is_none(),
@@ -4235,7 +4245,7 @@ fn ambiguous_match_leaves_only_its_own_segment_waiting_and_raised() {
         assert!(
             matches!(
                 graded,
-                Graded::Waits(Short::ReaderUnreadable(Unreadable::Ambiguous(ref named))) if *named == candidates
+                Graded::Waits(Short::ReaderUnreadable { why: Unreadable::Ambiguous(ref named), .. }) if *named == candidates
             ),
             "{graded:?}"
         );
@@ -4293,6 +4303,187 @@ fn ambiguous_match_leaves_only_its_own_segment_waiting_and_raised() {
         &w,
         W.1,
     ));
+}
+
+/// A segment whose evidence waits on a network no listing names (`REQ-CAT-22`, `UnlistedNetwork`) is raised to the operator
+/// once: advisory, moving nothing, the segment going on waiting, citing the segment's result, naming exactly the network
+/// grading read, however often the segment is graded again, and not again after a restart that lost Core's record. A
+/// network listed but not started raises nothing here (its own `ReaderNotStarted` is raised).
+// verifies: REQ-ORD-39, REQ-CAT-22
+#[test]
+fn a_wait_on_an_unlisted_network_is_raised_once_citing_the_segments_result() {
+    let (route, catalogue) = through_a_public_node();
+    let mut nets = Networks::default();
+    nets.unlisted.insert("polygon".to_owned());
+    nets.moved("co-ach", "tx-w", "ach-77", "ledger-in-holding", "COP", W.0);
+    let books = Kept::default();
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("base", "acct-9", ("USDC", 6), "1000"),
+        &log,
+    );
+    let mut closing = Closing::new();
+    let mut ev = grading(&catalogue, &nets, &books, &mut closing);
+    let bytes = naming_its_public_transaction(
+        "reserve-bank-co",
+        &result(
+            "withdrawal",
+            "reserve-bank-co",
+            "tx-0",
+            ("1000", "1000"),
+            ("USDC", "0"),
+            json!([piece(3, "book", "reserve-bank-co")]),
+        ),
+        HASH,
+    );
+    let (mut channel, mut ids) = (
+        Channel {
+            raised: Vec::new(),
+            reaches: true,
+        },
+        Counter(0),
+    );
+    for _ in 0..2 {
+        let (graded, _) = part.try_grade(&mut ev, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
+        assert!(
+            matches!(
+                graded,
+                Graded::Waits(Short::ReaderUnreadable { why: Unreadable::NotListed, ref network }) if network == "polygon"
+            ),
+            "{graded:?}"
+        );
+        raise_now(&mut ev, &log, &mut channel, &mut ids, 0).unwrap();
+    }
+    assert_eq!(channel.raised.len(), 1, "raised once");
+    let raise = &channel.raised[0];
+    assert_eq!(
+        raise.difference,
+        Difference::UnlistedNetwork {
+            order: id("ord-1"),
+            segment: id("p1-s1"),
+            network: id("polygon"),
+        }
+    );
+    assert_eq!(
+        raise.cites,
+        [result_of(&log, "p1-s1")],
+        "it cites the segment's result"
+    );
+    assert_eq!(raises_in(&log), [(raise.clone(), Outcome::Done {})]);
+    assert!(
+        !part.settled.borrow().contains(&0),
+        "the segment still waits"
+    );
+
+    // A restart that lost Core's record: the log holds the raise, so grading again raises nothing more.
+    let mut rebuilt = Closing::recorded(&log.entries());
+    let mut again = grading(&catalogue, &nets, &books, &mut rebuilt);
+    let _ = part.try_grade(&mut again, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
+    raise_now(&mut again, &log, &mut channel, &mut ids, 0).unwrap();
+    assert_eq!(channel.raised.len(), 1, "no second raise after a restart");
+
+    // Listed but not started: the wait raises nothing here.
+    let mut started = Networks::default();
+    started.unreadable.insert("polygon".to_owned());
+    started.moved("co-ach", "tx-w", "ach-77", "ledger-in-holding", "COP", W.0);
+    let other_log = Log::default();
+    let other = Part::new(
+        "ord-2",
+        &route,
+        end("base", "acct-9", ("USDC", 6), "1000"),
+        &other_log,
+    );
+    let mut fresh = Closing::new();
+    let mut ev = grading(&catalogue, &started, &books, &mut fresh);
+    let (graded, _) = other.try_grade(&mut ev, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
+    assert!(
+        matches!(
+            graded,
+            Graded::Waits(Short::ReaderUnreadable {
+                why: Unreadable::NotStarted,
+                ..
+            })
+        ),
+        "{graded:?}"
+    );
+    raise_now(&mut ev, &other_log, &mut channel, &mut ids, 0).unwrap();
+    assert_eq!(channel.raised.len(), 1, "not started raises nothing here");
+}
+
+/// A network listed whose reader is waiting to start, and then delisted by a decided change, raises once from the delisting
+/// on: the wait while it was listed raises nothing here (its own `ReaderNotStarted` is raised), the first wait after the
+/// listing drops raises `UnlistedNetwork` once, and a later pass or a restart raises nothing more (`REQ-CAT-22`).
+// verifies: REQ-ORD-39, REQ-CAT-22
+#[test]
+fn a_network_delisted_while_the_segment_waits_raises_once_from_the_delisting_on() {
+    let (route, catalogue) = through_a_public_node();
+    let mut nets = Networks::default();
+    nets.unreadable.insert("polygon".to_owned());
+    nets.moved("co-ach", "tx-w", "ach-77", "ledger-in-holding", "COP", W.0);
+    let books = Kept::default();
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("base", "acct-9", ("USDC", 6), "1000"),
+        &log,
+    );
+    let bytes = naming_its_public_transaction(
+        "reserve-bank-co",
+        &result(
+            "withdrawal",
+            "reserve-bank-co",
+            "tx-0",
+            ("1000", "1000"),
+            ("USDC", "0"),
+            json!([piece(3, "book", "reserve-bank-co")]),
+        ),
+        HASH,
+    );
+    let (mut channel, mut ids) = (
+        Channel {
+            raised: Vec::new(),
+            reaches: true,
+        },
+        Counter(0),
+    );
+    let mut closing = Closing::new();
+    // Listed, its reader not started: waits, raises nothing here.
+    {
+        let mut ev = grading(&catalogue, &nets, &books, &mut closing);
+        let (graded, _) = part.try_grade(&mut ev, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
+        assert!(matches!(graded, Graded::Waits(_)), "{graded:?}");
+        raise_now(&mut ev, &log, &mut channel, &mut ids, 0).unwrap();
+    }
+    assert!(channel.raised.is_empty(), "nothing raised while listed");
+    // The listing drops: the next waits raise once.
+    nets.unreadable.clear();
+    nets.unlisted.insert("polygon".to_owned());
+    for _ in 0..3 {
+        let mut ev = grading(&catalogue, &nets, &books, &mut closing);
+        let (graded, _) = part.try_grade(&mut ev, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
+        assert!(
+            matches!(
+                graded,
+                Graded::Waits(Short::ReaderUnreadable {
+                    why: Unreadable::NotListed,
+                    ..
+                })
+            ),
+            "{graded:?}"
+        );
+        raise_now(&mut ev, &log, &mut channel, &mut ids, 0).unwrap();
+    }
+    assert_eq!(channel.raised.len(), 1, "one raise, recorded, never again");
+    assert_eq!(raises_in(&log).len(), 1);
+    // A restart: still no second one.
+    let mut rebuilt = Closing::recorded(&log.entries());
+    let mut ev = grading(&catalogue, &nets, &books, &mut rebuilt);
+    let _ = part.try_grade(&mut ev, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
+    raise_now(&mut ev, &log, &mut channel, &mut ids, 0).unwrap();
+    assert_eq!(channel.raised.len(), 1);
 }
 
 /// The fixture's route, as [`route`] reads it.
