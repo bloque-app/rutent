@@ -82,6 +82,12 @@ const PRIVATE_BANK_NODE: &str = "sim-join-chain";
 #[test]
 fn an_order_from_a_private_bank_through_its_public_ledger_is_delivered_on_the_ledgers_network() {
     let (mut core, session) = core_with("AC-27", &[PRIVATE_BANK]);
+    // The destination account is the requester's own, as the register holds it: the route's destination is refused
+    // for an account no party holds.
+    core.registers().accounts.insert(
+        "dest-acct".to_owned(),
+        kit::customer().party.as_str().to_owned(),
+    );
     core.install_wallet(PRIVATE_BANK_NODE, "USD")
         .expect("the wallet is installed");
     let bank = outer(&format!("{PRIVATE_BANK}-bank"), "USD");
@@ -116,7 +122,7 @@ fn an_order_from_a_private_bank_through_its_public_ledger_is_delivered_on_the_le
     );
     assert!(
         quoted,
-        "not quoted: {quote:?}\nleft out of the snapshot: {snapshot:?}\nreaders: {}",
+        "not quoted: {quote:?}\nthe request was told: {told:?}\nleft out of the snapshot: {snapshot:?}\nreaders: {}",
         reader_standings(&core)
     );
     let (order, ran) = {
@@ -134,13 +140,17 @@ fn an_order_from_a_private_bank_through_its_public_ledger_is_delivered_on_the_le
     };
     assert!(all_settled(&ran), "{ran:?}");
     assert_eq!(state(&mut core, &order), OrderState::Complete);
+    // The withdrawal's movement and the deposit's, each on the ledger's network (the deposit's also names the private rail
+    // it closed into); the deposit's own word is the provider's alongside.
     let evidenced = evidence_of(&core, &order);
-    assert!(
-        !evidenced.is_empty()
-            && evidenced.iter().all(|e| e
-                .movement
-                .as_ref()
-                .is_some_and(|m| m.network.as_str() == PRIVATE_BANK_NODE)),
-        "every segment settled on the ledger's network: {evidenced:?}"
+    let networks: Vec<&str> = evidenced
+        .iter()
+        .filter_map(|e| e.movement.as_ref())
+        .map(|m| m.network.as_str())
+        .collect();
+    assert_eq!(
+        networks,
+        [PRIVATE_BANK_NODE, PRIVATE_BANK_NODE],
+        "the withdrawal and the deposit settled on the ledger's network: {evidenced:?}"
     );
 }
