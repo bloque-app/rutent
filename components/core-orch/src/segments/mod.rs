@@ -332,6 +332,25 @@ pub enum Ran {
     },
     /// Its segments, in order, up to the one it stopped at.
     Segments(Vec<Accounted>),
+    /// The part is about to hand over its last segment, and no confirmation of its destination was given for this
+    /// attempt: nothing was handed over. The caller confirms the destination ([`Segments::confirmed`]) and runs the
+    /// part again (`REQ-ORD-24`).
+    ConfirmDestination,
+    /// The destination confirmed before the part's last segment was not the one accepted: nothing was handed over.
+    NotConfirmed(Confirmation),
+}
+
+/// What confirming the destination again, right before the last segment moves value, found (`REQ-ORD-24`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confirmation {
+    /// It resolves to the owner accepted: the segment goes on.
+    Same,
+    /// It resolves to another owner: nothing moves, and the order waits for the customer.
+    OwnerChanged,
+    /// It isn't resolved yet: nothing moves, and the order waits.
+    NotYet,
+    /// It doesn't resolve: nothing moves, and the value stays where it rests.
+    Refused,
 }
 
 /// A settled segment's actual settlement time, as its `settlement` entry recorded it (`REQ-QTE-3`, `T-020-11`).
@@ -862,6 +881,13 @@ pub(crate) struct UnwrittenCarryOn {
 /// acted on are every effect the log holds, so no second `move_value` follows a restart.
 #[derive(Debug, Clone, Default)]
 pub struct Segments {
+    /// Whether the last segment of a part is held to a confirmation of its destination before it is first handed over
+    /// ([`Segments::confirm_destinations`]); a deployment switches it on, and a run driven by hand without it goes on
+    /// as it always did.
+    confirming: bool,
+    /// The confirmation the caller gave for an order's next attempt at its last segment, by order: consumed by it, so
+    /// each attempt is confirmed afresh.
+    confirmed: BTreeMap<String, Confirmation>,
     /// A carry-on's result the log couldn't take now, by order and segment: its effect's receipt, its outcome, its time
     /// and the answer the segment takes of what came back, written before anything else is tried for the segment, so a
     /// carry-on effect is never followed by a second one without its result (`T-020-60` item (8), from the check of
@@ -1011,6 +1037,20 @@ impl Segments {
     /// Nothing handed over yet.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Holds the last segment of every part to a confirmation of its destination before it is first handed over
+    /// (`REQ-ORD-24`): [`Segments::run_part`] answers [`Ran::ConfirmDestination`] until the caller has given
+    /// [`Segments::confirmed`] for the order, and hands nothing over where the confirmation isn't the same owner.
+    pub fn confirm_destinations(&mut self) {
+        self.confirming = true;
+    }
+
+    /// The caller's confirmation of `order`'s destination, for its next attempt at the last segment of a part: used by
+    /// that attempt once.
+    pub fn confirmed(&mut self, order: &Id, confirmation: Confirmation) {
+        self.confirmed
+            .insert(order.as_str().to_owned(), confirmation);
     }
 
     /// Declares that the order's input `input` rests on `judgement`, a reserve's or a verifier's, the stated entry of
@@ -2621,6 +2661,16 @@ impl Segments {
                         live.order.as_str().to_owned(),
                         live.record.record_id().as_str().to_owned(),
                     ));
+                    // The last segment, before it is first handed over: the destination is confirmed again, by the
+                    // caller, right before value moves, and the segment is handed over only if it is the owner accepted
+                    // (`REQ-ORD-24`). A confirmation is used by one attempt.
+                    if self.confirming && place == ending && !self.flights.contains_key(&key) {
+                        match self.confirmed.remove(live.order.as_str()) {
+                            Some(Confirmation::Same) => {}
+                            Some(other) => return Ok(Ran::NotConfirmed(other)),
+                            None => return Ok(Ran::ConfirmDestination),
+                        }
+                    }
                     self.hand_over(parts, live, place, &amount)?
                 }
             };
