@@ -1993,7 +1993,7 @@ fn a_kept_reversal_transaction_is_not_a_moves_and_a_moves_is_not_the_next_revers
     // A move's claim on the same segments, the source offering the kept one first: it names another.
     let moved = world
         .segments
-        .claim_transaction(
+        .claim_transaction_for_test(
             &mut Offers(vec![kept.clone(), id("id-0500")]),
             &world.issued,
         )

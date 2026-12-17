@@ -87,6 +87,7 @@ mod charges;
 mod drain;
 pub(crate) mod journal;
 mod judge;
+mod kept;
 mod landing;
 pub mod lifecycle;
 mod measured;
@@ -876,6 +877,11 @@ pub(crate) struct UnwrittenCarryOn {
 /// acted on are every effect the log holds, so no second `move_value` follows a restart.
 #[derive(Debug, Clone, Default)]
 pub struct Segments {
+    /// The transaction a move's refused or failed attempt claimed, by order and segment, with the provider it was claimed for,
+    /// until the move's effect is built: the next try of that segment goes under it, so a policy that keeps refusing claims
+    /// one transaction, not one a try. Never another segment's, never another provider's; in memory only, so a restart draws
+    /// a fresh one.
+    kept_moves: kept::KeptMoves,
     /// Whether the last segment of a part is held to a confirmation of its destination before it is first handed over
     /// ([`Segments::confirm_destinations`]); a deployment switches it on, and a run driven by hand without it goes on
     /// as it always did.
@@ -2818,7 +2824,23 @@ impl Segments {
         let cited = sign::cited(live.record, operation).ok_or(SegmentsError::Plan(
             "the record's snapshot names no tuple for the operation",
         ))?;
-        let transaction = self.fresh_transaction(parts)?;
+        let transaction =
+            match self
+                .kept_moves
+                .of(live.order.as_str(), segment.as_str(), &operation.provider)
+            {
+                Some(kept) => kept,
+                None => {
+                    let drawn = self.fresh_transaction(parts)?;
+                    self.kept_moves.keep(
+                        live.order.as_str(),
+                        segment.as_str(),
+                        &operation.provider,
+                        &drawn,
+                    );
+                    drawn
+                }
+            };
         let inputs: BTreeMap<String, String> = cited
             .terms
             .required_inputs
@@ -2929,6 +2951,8 @@ impl Segments {
             }),
             started,
         );
+        // The effect is built: the transaction is the flight's now, and a try after this one finds it there.
+        self.kept_moves.built(live.order.as_str(), segment.as_str());
         self.flights.insert(
             at.clone(),
             InFlight {
@@ -4336,7 +4360,7 @@ impl Segments {
     /// A fresh transaction, claimed: never one the rounds asked under, nor one a segment or a stuck resolution ran
     /// under, so a stuck resolution's is its own (`stuck-resolution-transaction-is-its-own`, `T-020-11`). One pool serves
     /// a move, a reversal and every other question: a transaction claimed for one is never drawn for another.
-    pub fn claim_transaction(
+    pub(crate) fn claim_transaction(
         &mut self,
         fresh: &mut dyn Fresh,
         issued: &Issued,
@@ -4351,6 +4375,26 @@ impl Segments {
             }
         }
         Err(SegmentsError::NoFreshTransaction)
+    }
+
+    /// How many segments hold a transaction kept for their move's next try: what a test reads to show the keeping ends
+    /// with the effect. Never part of a build of the assembly.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn kept_move_transactions(&self) -> usize {
+        self.kept_moves.len()
+    }
+
+    /// [`Segments::claim_transaction`], for the tests of this crate that draw one by hand to show one pool serves a move and
+    /// a reversal. Never part of a build of the assembly (`test-support` is enabled by tests alone).
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn claim_transaction_for_test(
+        &mut self,
+        fresh: &mut dyn Fresh,
+        issued: &Issued,
+    ) -> Result<Id, SegmentsError> {
+        self.claim_transaction(fresh, issued)
     }
 
     /// Keeps one drain whole, to append; an empty one is nothing to keep.
