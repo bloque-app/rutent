@@ -13,7 +13,9 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 
 use super::relations::History;
-use super::types::{Action, Entry, Outcome as EntryOutcome, VerifiedEntry, What};
+use super::types::{
+    Action, Entry, OrderRefusalClass, Outcome as EntryOutcome, VerifiedEntry, What,
+};
 use crate::state_machine::rules::open;
 use crate::state_machine::{
     Observed, OperationKind, Order, OrderState, Outcome, Part, RecordedInput, SegmentState,
@@ -377,13 +379,14 @@ pub const REFUSED_UNMOVED_WAIT_SECONDS: i128 = 15 * 60;
 /// Whether `order` is one Core may end for want of a route its guard lets through, by what `history` holds, at `at`
 /// (`REQ-ORD-12`, `REQ-ORD-4`; `REQ-ORD-2` and `INV-4` forbid a route from where no value is evidenced): all three of
 ///
-/// 1. an `order_refusal` of the order is logged;
+/// 1. the route guard's own refusal of the order is logged (an `order_refusal` of the class `no_route_right_now`: a
+///    refusal of another class, at intake, at an automatic deposit's filing, at a hand-on or at a destination whose
+///    owner changed, starts no wait);
 /// 2. the wait is over: the first such refusal is older, by the log's time, than the validity of the quote shown,
 ///    where the log records one (a shown quote's `awaiting.valid_until` less the time it was shown), else
 ///    [`REFUSED_UNMOVED_WAIT_SECONDS`];
-/// 3. no `move_value` effect of the order was ever logged. A withdrawal logged and not answered may have sent value, so
-///    this is not the part's `not_past_first_segment`: such an order is never ended here, and `REQ-ORD-1`'s unknown path
-///    applies.
+/// 3. the log holds no entry that places value with the order, answered or not ([`places_value`]). A withdrawal logged
+///    and not answered may have sent value, and value held is `REQ-ORD-43`'s, the customer's choice, never an end here.
 ///
 /// It reads the log's own time and nothing in memory, so a restart, or a refusal the host repeats, changes nothing. The
 /// one place the wait is counted: Core asks it before asking policy, and policy's own source answers by it.
@@ -392,27 +395,27 @@ pub fn refused_and_unmoved_past_its_wait(
     at: &crate::router_api::Timestamp,
     history: &History,
 ) -> bool {
-    let ours = |name: &crate::router_api::Id| name.as_str() == order.as_str();
+    let ours = |name: &str| name == order.as_str();
     let mut first_refused = None;
     let mut shown: Option<(i128, Option<i128>)> = None;
     for (_, entry) in history {
         let Entry::Verified(v) = entry else { continue };
+        if places_value(&v.what, &ours) {
+            return false;
+        }
         match &v.what {
-            What::Effect {
-                action: Action::MoveValue { order: moved, .. },
-                ..
-            } if ours(moved) => return false,
             What::OrderRefusal {
                 order: Some(refused),
+                class: OrderRefusalClass::NoRouteRightNow,
                 ..
-            } if ours(refused) && first_refused.is_none() => {
+            } if ours(refused.as_str()) && first_refused.is_none() => {
                 first_refused = Some(v.when.at.unix_nanos());
             }
             What::Shown {
                 order: shown_of,
                 awaiting: Some(awaiting),
                 ..
-            } if ours(shown_of) => {
+            } if ours(shown_of.as_str()) => {
                 shown = Some((
                     v.when.at.unix_nanos(),
                     awaiting.valid_until.as_ref().map(|t| t.unix_nanos()),
@@ -429,6 +432,123 @@ pub fn refused_and_unmoved_past_its_wait(
         _ => REFUSED_UNMOVED_WAIT_SECONDS * 1_000_000_000,
     };
     at.unix_nanos() - first >= wait
+}
+
+/// Whether `what` places value with an order `ours` names, or may have: the one list every entry kind that names an
+/// order is settled on, so that none is forgotten (each match below has no wildcard: a new kind must be decided here).
+///
+/// **Places value** (the order is never ended by Core): an effect that moves value, asks a reversal, refiles an arrival,
+/// repeats a call, releases a held order or resolves a stuck part; an `arrival` naming the order (a deposit opened it, or
+/// filed value to it); a `refiling`; a `holding_withdrawal` or `reserve_start` (a hand-on placed the first order's value
+/// with this one); a `holding_check` listing it; a stuck decision or move; a `settlement`, `evidence`, `fee`, `replay`,
+/// `stuck_call`, `reversal_carrier`, `public_mismatch`, `part_evidence`, `measure` or `report_pair` of it (a segment ran);
+/// `afterwards` (value returned, or approved late); an operator `command` about it; `order_held`; and an `input` of
+/// it that is a recalculation, a settled, failed, unknown or reversed segment, a withdrawal cancelled, a wait at the
+/// floor, a stuck declaration or resolution, a route chosen as handed on from another order, or either side of a
+/// hand-on (the first order's input naming this one as its `linked_order` too).
+///
+/// **Places none**, and so does not forbid: a `decide` or `authorise` (a decision is no movement, the effect after it is
+/// the one that is); a `result` (it names the effect's receipt, an entry listed above if it is this order's); a read, a
+/// post of a route, an end, a dispute or an acceptance of fault, a status question (no value moves with them); an
+/// `open_session`, `ask_about_person`, `check_read`, grant or revoke of a permission, `raise`, `notice_summary`,
+/// `erasure`, `revocations`, `revoked_call`, `hand_over`, `input_not_taken`, `report_outcome`, `confirm_outcome` and
+/// `decline_outcome` (none names an order, or names it only as what a question is about; a hand-over's value moved under
+/// the effect logged before it); a `charge` (a fee for work counted against a party, not a movement); an `acceptance`,
+/// `order_opened`, `destination_check`, `decision_record`, `shown`, `reliance`, `wait_ended` and `order_refusal` (all
+/// before value, about the order's terms, or its end).
+pub fn places_value(what: &What, ours: &dyn Fn(&str) -> bool) -> bool {
+    use crate::state_machine::Observed;
+    match what {
+        What::Effect { action, .. } => match action {
+            Action::MoveValue { order, .. }
+            | Action::AskReversal { order, .. }
+            | Action::RefileArrival { order, .. }
+            | Action::RepeatOperation { order, .. }
+            | Action::ReleaseHeld { order, .. }
+            | Action::ResolveStuck { order, .. } => ours(order.as_str()),
+            Action::PostRoute { .. }
+            | Action::ChangeCatalogue { .. }
+            | Action::AskStatus { .. }
+            | Action::ReadNodeRecord { .. }
+            | Action::ReadHoldingBalance { .. }
+            | Action::ReadRecordedAnswer { .. }
+            | Action::EndOrder { .. }
+            | Action::DisputeFault { .. }
+            | Action::AcceptFault { .. }
+            | Action::Takeover { .. }
+            | Action::EraseStatement { .. } => false,
+        },
+        What::Arrival { order, .. } => order.as_ref().is_some_and(|o| ours(o.as_str())),
+        What::Refiling { order, .. }
+        | What::HoldingWithdrawal { order, .. }
+        | What::ReserveStart { order, .. }
+        | What::Settlement { order, .. }
+        | What::Evidence { order, .. }
+        | What::Fee { order, .. }
+        | What::Replay { order, .. }
+        | What::StuckCall { order, .. }
+        | What::Afterwards { order, .. }
+        | What::ReversalCarrier { order, .. }
+        | What::PublicMismatch { order, .. }
+        | What::PartEvidence { order, .. }
+        | What::OrderHeld { order, .. } => ours(order.as_str()),
+        What::HoldingCheck { orders, .. } => orders.iter().any(|o| ours(o.as_str())),
+        What::StuckDecide { request, .. } => ours(request.order.as_str()),
+        What::StuckMove { request, .. } => ours(request.order.as_str()),
+        What::Measure { record } => ours(record.order.as_str()),
+        What::ReportPair { pair } => ours(pair.order.as_str()),
+        What::Command { order, .. } => order.as_ref().is_some_and(|o| ours(o.as_str())),
+        What::Input { input } => {
+            let named = ours(input.subject.order.as_str());
+            match &input.observed {
+                Observed::RouteChosen { handed_on_from, .. } => named && handed_on_from.is_some(),
+                Observed::RouteRecalculated { .. }
+                | Observed::DestinationChanged { .. }
+                | Observed::SegmentSettled { .. }
+                | Observed::SegmentFailed {}
+                | Observed::SegmentOutcomeUnknown {}
+                | Observed::ReversalCompleted { .. }
+                | Observed::WithdrawalCancelled {}
+                | Observed::WaitingAtFloor {}
+                | Observed::StuckDeclared { .. }
+                | Observed::StuckResolved { .. } => named,
+                Observed::HandedOn { linked_order, .. }
+                | Observed::HandOnTakenBack { linked_order } => {
+                    named || ours(linked_order.as_str())
+                }
+                Observed::NoRoute { .. }
+                | Observed::ProviderBound {}
+                | Observed::EndRequested {} => false,
+            }
+        }
+        What::Decide { .. }
+        | What::Authorise { .. }
+        | What::Result { .. }
+        | What::OpenSession { .. }
+        | What::Charge { .. }
+        | What::AskAboutPerson { .. }
+        | What::CheckRead { .. }
+        | What::GrantPermission { .. }
+        | What::RevokePermission { .. }
+        | What::HandOver { .. }
+        | What::Raise { .. }
+        | What::Acceptance { .. }
+        | What::OrderRefusal { .. }
+        | What::DestinationCheck { .. }
+        | What::DecisionRecord { .. }
+        | What::Shown { .. }
+        | What::Reliance { .. }
+        | What::Erasure { .. }
+        | What::InputNotTaken { .. }
+        | What::ReportOutcome { .. }
+        | What::ConfirmOutcome { .. }
+        | What::DeclineOutcome { .. }
+        | What::NoticeSummary { .. }
+        | What::WaitEnded { .. }
+        | What::OrderOpened { .. }
+        | What::Revocations { .. }
+        | What::RevokedCall { .. } => false,
+    }
 }
 
 #[cfg(test)]
