@@ -45,7 +45,7 @@ satisfy a reuse requirement.
   against these three names, rather than a single "Core" bucket.
 - Every later ADR that touches audit, policy, or order orchestration names which of the three it modifies,
   keeping each ADR's blast radius visible.
-- This decomposition is itself provisional until Pablo rules on it; nothing downstream depends on the sub-component
+- This decomposition is accepted with the plan (ruling `accept-plan`, 2026-11-06); nothing downstream depends on the sub-component
   *names* surviving unchanged, only on the allocation being real and complete.
 
 ## Amendment: the dependency rule that is enforced (2026-12-15)
