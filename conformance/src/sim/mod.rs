@@ -1200,9 +1200,14 @@ impl Simulated {
         if movements.is_empty()
             && !behaviour.unrecorded
             && changed
-            && shape_of(&self.spec.provider).rail_private
             && let rutent_contracts::provider_role::Operation::Deposit(deposit) =
                 &operation.statement
+            && (shape_of(&self.spec.provider).rail_private
+                || the_rail_is_private_and_the_ledger_is_public(
+                    Some(&self.provider.advertisement().into_statement().statement),
+                    &deposit.destination.network,
+                    &deposit.origin,
+                ))
         {
             let mut into = deposit.clone();
             into.destination.network.clone_from(&deposit.origin);
@@ -1825,6 +1830,22 @@ pub fn movements_made(
     let operation_json = serde_json::to_value(operation).expect("an operation serialises");
     let text = |name: &str| operation_json[name].as_str().unwrap_or_default().to_owned();
     let (network, destination, asset) = match operation {
+        // A withdrawal from a rail its publisher declares private into a ledger that is a public node enters the
+        // network of the node's own name (the network its movement is read on, `REQ-CAT-22`), at the node's holding
+        // account; one from a public rail is on that rail.
+        Operation::Withdrawal(w)
+            if the_rail_is_private_and_the_ledger_is_public(
+                advertisement,
+                &w.origin.network,
+                &w.destination,
+            ) =>
+        {
+            (
+                w.destination.clone(),
+                holding_address(&w.destination),
+                w.asset.clone(),
+            )
+        }
         Operation::Withdrawal(w) => (
             w.origin.network.clone(),
             format!("{}-ledger", text("provider")),
@@ -1876,6 +1897,19 @@ pub fn movements_made(
             .to_string(),
         })
         .collect()
+}
+
+/// Whether `advertisement` declares `rail` a private node and `ledger` none: a reserve whose bank rail has no public record
+/// and whose ledger is the operator's public node, so the movement into or out of the ledger is the one network the
+/// ledger names records.
+fn the_rail_is_private_and_the_ledger_is_public(
+    advertisement: Option<&rutent_contracts::provider_role::Advertisement>,
+    rail: &str,
+    ledger: &str,
+) -> bool {
+    advertisement.is_some_and(|ad| {
+        ad.private_nodes.iter().any(|n| n == rail) && !ad.private_nodes.iter().any(|n| n == ledger)
+    })
 }
 
 /// One segment a provider on a private node served inside it, as its publisher records it (`REQ-ORD-41`, `DEC-24`):
