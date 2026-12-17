@@ -524,6 +524,18 @@ impl Jobs<'_> {
             .work_left(order, &placed.part, &route.segments)
         {
             ran.ran = Some(self.run_route(order, started, &placed.part, &route));
+            // The part stopped before its last segment because its destination didn't confirm as the owner accepted: nothing
+            // was handed over, the customer is told why, and the part's run is its own signal (`PartRan::held_back`),
+            // not a run of segments, so what follows is the guard's alone (`REQ-ORD-24`).
+            let mut held_back = None;
+            self.ports_mut()
+                .with_segments(&mut |segments, _| held_back = segments.not_confirmed(order));
+            if let Some(why) = held_back {
+                self.ports_mut()
+                    .with_intake(&mut |intake| intake.destination_not_confirmed(order, why));
+                ran.held_back = Some(why);
+                ran.ran = None;
+            }
             // What the customer is told follows the guard: it can't proceed while the guard refuses the part, and is
             // accepted again once it passes (`REQ-ORD-18`).
             match &ran.ran {
@@ -536,20 +548,8 @@ impl Jobs<'_> {
                     }
                 }
                 Some(Ok(Ran::Segments(_))) => {
-                    // The last segment's destination didn't confirm as the owner accepted: nothing was handed over, and the
-                    // customer is told why; otherwise the guard passed (`REQ-ORD-24`, `REQ-ORD-18`).
-                    let mut held_back = None;
-                    self.ports_mut().with_segments(&mut |segments, _| {
-                        held_back = segments.not_confirmed(order)
-                    });
-                    match held_back {
-                        Some(why) => self.ports_mut().with_intake(&mut |intake| {
-                            intake.destination_not_confirmed(order, why)
-                        }),
-                        None => self
-                            .ports_mut()
-                            .with_intake(&mut |intake| intake.route_passes(order)),
-                    }
+                    self.ports_mut()
+                        .with_intake(&mut |intake| intake.route_passes(order));
                 }
                 _ => {}
             }
@@ -660,11 +660,36 @@ impl Jobs<'_> {
         let mut held = None;
         self.ports_mut()
             .with_intake(&mut |intake| held = intake.accepted_destination(order));
-        // An order intake holds no destination of (a linked order) has none to confirm.
-        let Some((destination, accepted)) = held else {
-            return DestinationConfirmation::Same;
-        };
+        // An order intake holds no request of (one opened on an automatic deposit, `REQ-ORD-13`, or a linked order,
+        // `REQ-ORD-43`) is confirmed against the destination its authorisation names and the beneficiary of its
+        // acceptance; there is no order that isn't confirmed (`REQ-ORD-24`).
         let history = self.ports().history();
+        let (authorised, beneficiary) = if held.is_some() {
+            (None, None)
+        } else {
+            let authorisation = self
+                .ports()
+                .intake()
+                .started(order)
+                .map(|started| started.authorisation.clone());
+            let authorised = authorisation.and_then(|a| self.ports_mut().in_force(order, &a));
+            let beneficiary = history.iter().rev().find_map(|(_, entry)| match entry {
+                Entry::Verified(v) => match &v.what {
+                    What::Acceptance {
+                        order: o, parties, ..
+                    } if o.as_str() == order.as_str() => Some(parties.beneficiary.clone()),
+                    _ => None,
+                },
+                Entry::Stated(_) => None,
+            });
+            (authorised, beneficiary)
+        };
+        // Where Core can't find the destination to confirm, the order waits: it is never taken for confirmed.
+        let Some((destination, accepted)) =
+            confirmation_target(held, authorised.as_ref(), beneficiary.as_ref())
+        else {
+            return DestinationConfirmation::NotYet;
+        };
         let last = history.iter().rev().find_map(|(_, entry)| match entry {
             Entry::Verified(v) => match &v.what {
                 What::DestinationCheck {
@@ -674,6 +699,11 @@ impl Jobs<'_> {
             },
             Entry::Stated(_) => None,
         });
+        // A refusal is final for the confirmation it was: the order holds, the destination isn't resolved again, and only
+        // an act of the customer's or the operator's, which records a check of its own, ends the hold.
+        if last == Some(rutent_contracts::core_internal::DestinationOutcome::Refused) {
+            return DestinationConfirmation::Refused;
+        }
         let mut found = None;
         self.ports_mut().with_arrivals(&mut |_, desk| {
             let (confirmation, outcome, owner) = match desk.destinations.resolve(&destination) {
@@ -706,7 +736,8 @@ impl Jobs<'_> {
             } else {
                 true
             };
-            // A check the log couldn't take is no confirmation: the part is asked again on the next tick.
+            // A check the log couldn't take is no confirmation: the part is asked again on the next tick, and the order is
+            // held back as one not resolved yet until the log takes it (the log's failure is the host's to report).
             found = Some(if recorded {
                 (confirmation, owner)
             } else {
@@ -1505,8 +1536,11 @@ fn confirmation_target(
     authorised: Option<&rutent_contracts::core_internal::Authorisation>,
     beneficiary: Option<&Id>,
 ) -> Option<(rutent_contracts::core_internal::Destination, Option<Id>)> {
-    let _ = (authorised, beneficiary);
-    held
+    if held.is_some() {
+        return held;
+    }
+    let destination = authorised?.destination.clone();
+    Some((destination, beneficiary.cloned()))
 }
 
 #[cfg(test)]

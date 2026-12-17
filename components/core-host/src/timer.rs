@@ -367,8 +367,17 @@ impl DestinationRefusal {
 }
 
 /// Every part of `round` held back because its order's destination didn't resolve.
-pub fn destination_refusals(_round: &Round) -> Vec<DestinationRefusal> {
-    Vec::new()
+pub fn destination_refusals(round: &Round) -> Vec<DestinationRefusal> {
+    round
+        .runs
+        .parts
+        .iter()
+        .filter(|part| part.held_back == Some(rutent_core_orch::segments::Confirmation::Refused))
+        .map(|part| DestinationRefusal {
+            order: part.order.as_str().to_owned(),
+            part: part.part.as_str().to_owned(),
+        })
+        .collect()
 }
 
 /// Every grading outcome of `round`, per segment, where the operator reads it (the engineer's ruling on the status
@@ -533,6 +542,8 @@ pub struct Timer {
     closed: std::collections::BTreeSet<(String, String)>,
     /// The parts the route guard refused that the host wrote a line for: the order, the part and the reason's name.
     route_refused: std::collections::BTreeSet<(String, String, &'static str)>,
+    /// The orders held for a refused destination a line was written for, by order and part, while they hold.
+    destination_refused: std::collections::BTreeSet<(String, String)>,
     /// The hand-on refusals a line was written for, by order and reason, while the order is open: written once per run
     /// of the host, so the guard inside the hand-on, which refuses again each tick, is not told each time.
     refused: std::collections::BTreeSet<(String, String)>,
@@ -636,6 +647,7 @@ impl Timer {
             told: BTreeMap::new(),
             closed: std::collections::BTreeSet::new(),
             route_refused: std::collections::BTreeSet::new(),
+            destination_refused: std::collections::BTreeSet::new(),
             refused: std::collections::BTreeSet::new(),
         }
     }
@@ -721,6 +733,21 @@ impl Timer {
                 route_lines.push(refusal);
             }
         }
+        // An order held for a destination that no longer resolves is written once while it holds; one that no longer
+        // holds is forgotten, so a later refusal is written again.
+        let held = destination_refusals(&round);
+        self.destination_refused
+            .retain(|(order, part)| held.iter().any(|h| (&h.order, &h.part) == (order, part)));
+        let mut destination_lines = Vec::new();
+        for refusal in held {
+            if self
+                .destination_refused
+                .insert((refusal.order.clone(), refusal.part.clone()))
+            {
+                eprintln!("{}", refusal.line());
+                destination_lines.push(refusal);
+            }
+        }
         // A hand-on the mover refused for its ends is written once for each refusal it names.
         let mut refused = Vec::new();
         for refusal in hand_on_refusals(&round) {
@@ -784,7 +811,7 @@ impl Timer {
             closures: closed,
             refusals: route_lines,
             hand_on_refusals: refused,
-            destination_refusals: Vec::new(),
+            destination_refusals: destination_lines,
         })
     }
 
