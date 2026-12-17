@@ -149,8 +149,9 @@ pub use judge::{Began, Counted, NotCounted, Quoted, Units, begun, judge};
 pub use landing::{Landed, Landings};
 pub use pairs::{Unbuilt, UnbuiltPair};
 pub use ports::{
-    Answered, Difference, Graded, Grading, Kept, Modules, NoProxy, NotPermitted, ProvidersWord,
-    RaiseDesk, RecordWanted, Short, ToGrade, ToKeep, Uses, not_permitted,
+    Answered, Asks, Difference, Graded, Grading, Kept, Modules, NoProxy, NotTheOneItPermits,
+    ProvidersWord, RaiseDesk, RecordWanted, Short, ToGrade, ToKeep, Uses, not_permitted,
+    not_permitted_asking,
 };
 pub use records::{MAX_RECORD_TRIES, MAX_TICK_TRIES, Read, RecordRead};
 pub use reopen::Reopening;
@@ -2773,6 +2774,9 @@ impl Segments {
             origin_reserve: live.origin_reserve.clone(),
             authorisation: live.authorisation.clone(),
             route: live.route.clone(),
+            // The operation the permit names: the one built above, so nothing else is carried out under it.
+            transaction: Some(transaction.clone()),
+            amount: Some(amount.clone()),
         };
         let request = DecisionRequest {
             request: parts.fresh.id(),
@@ -4258,8 +4262,9 @@ impl Segments {
     }
 
     /// A fresh transaction, claimed: never one the rounds asked under, nor one a segment or a stuck resolution ran
-    /// under, so a stuck resolution's is its own (`stuck-resolution-transaction-is-its-own`, `T-020-11`).
-    pub(crate) fn claim_transaction(
+    /// under, so a stuck resolution's is its own (`stuck-resolution-transaction-is-its-own`, `T-020-11`). One pool serves
+    /// a move, a reversal and every other question: a transaction claimed for one is never drawn for another.
+    pub fn claim_transaction(
         &mut self,
         fresh: &mut dyn Fresh,
         issued: &Issued,

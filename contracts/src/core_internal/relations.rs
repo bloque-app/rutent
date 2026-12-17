@@ -2750,6 +2750,7 @@ pub static RELATIONS: [Relation; 132] = [
                     order,
                     segment,
                     provider,
+                    ..
                 },
                 _,
             )) if !(segment_provider(order, segment, h) == Some(provider)

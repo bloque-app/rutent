@@ -816,6 +816,23 @@ pub enum Action {
         authorisation: Id,
         /// What the route it belongs to ends at, as it stands now.
         route: RouteEnd,
+        /// The transaction the operation goes under at the provider: the operation the permit names, so carrying out
+        /// another transaction under it is refused. Absent in an action recorded before it was named, which
+        /// names no operation and permits none to be carried out.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        transaction: Option<Id>,
+        /// The amount the operation moves, in the origin unit: the other half of the operation the permit names.
+        /// Absent as `transaction` is.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        amount: Option<PositiveAmount>,
     },
     /// Posting a route, which only the operator may do (`REQ-AUZ-2`).
     PostRoute {
@@ -907,6 +924,21 @@ pub enum Action {
         segment: Id,
         /// The provider that failed it, asked to reverse.
         provider: Id,
+        /// The transaction the reversal goes under at the provider: the operation the permit names. Absent in an
+        /// action recorded before it was named, which names no operation and permits none to be carried out.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        transaction: Option<Id>,
+        /// The amount the reversal gives back, in the origin unit. Absent as `transaction` is.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        amount: Option<PositiveAmount>,
     },
     /// Filing an arrival anew against the order it differed from (`REQ-ORD-23`), a decided action like any other
     /// (`T-020-52`): the deployment's operator, or the reserve the arrival came to, files it, and policy decides that

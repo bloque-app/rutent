@@ -341,6 +341,34 @@ impl Core {
             .collect()
     }
 
+    /// The production platform, as the segments reach it ([`rutent_core_orch::segments::Modules`]), for a test of what
+    /// it refuses before it moves anything.
+    pub fn modules(&mut self) -> &mut dyn rutent_core_orch::segments::Modules {
+        self.fleet.platform.world.set_clock(self.clock.instant());
+        &mut self.fleet.platform
+    }
+
+    /// The question of `provider`'s record of `node` under `transaction`, signed as the operator would sign it, for a
+    /// test to hand the production platform.
+    pub fn record_question(
+        &mut self,
+        provider: &str,
+        node: &str,
+        transaction: &str,
+        about: &[String],
+    ) -> Option<
+        rutent_contracts::provider_role::Statement<rutent_contracts::provider_role::Operation>,
+    > {
+        let made_at = self.clock.now().timestamp()?;
+        let mut key = RealKey::assembly();
+        let bounds = self.bounds.clone();
+        let signs = OperatorSigns::new(&mut key, &bounds, kit::operator().acts, made_at);
+        Some(rutent_prov::holding::wallet::Operator::statement(
+            &signs,
+            rutent_core_orch::closing::publishers::question(provider, node, transaction, about),
+        ))
+    }
+
     /// Puts the question of `provider`'s record of `node` to the production platform, as the permitted `effect` lets,
     /// through [`rutent_core_orch::segments::Modules::ask_for_record`]: the path closing takes for a platform of its own
     /// (`T-020-58`). For a test that shows the production platform answers it; Core's own asking is closing's.
