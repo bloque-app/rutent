@@ -110,7 +110,11 @@ impl Sim<'_> {
                 "evidence": { "grade": 3, "availability": { "seconds": 2_592_000 } },
                 "safe_retry": true,
             }),
-            json!([self.node, self.bank()]),
+            // The reserve's ledger is the operator's public wallet node (a fixture of registers alone: no wallet module, no reader
+            // for it, so it proves quoting and the guard, not settlement) (`make::register_sim_providers`), not its publisher's
+            // private one; only its bank side, the rail its orders close INTO, is a declared-private node, so the
+            // private-rail rule (`REQ-ORD-33`: a deposit into it closes only from a public node) is still exercised.
+            json!([self.bank()]),
         )
     }
 

@@ -23,8 +23,17 @@ pub const PROVIDER_KEYS: &str = "rutent/providers/keys";
 pub const PROVIDER_SECRETS: &str = "rutent/providers/secrets";
 /// The process role the simulated providers' modules run in at the proxy.
 pub const PROVIDER_ROLE: &str = "providers";
-/// The simulated providers a run made with `--sim-guests` lets join: the provider, its publisher and its private ledger
-/// node, as `core-host`'s rig names them (`components/core-host/tests/rig`).
+/// The simulated providers whose ledger is their publisher's own private node; every other one's ledger is a public node
+/// the operator holds an account at ([`register_sim_providers`]).
+pub const SIM_PRIVATE_LEDGER_PROVIDERS: [&str; 1] = ["sim-join-exchange"];
+/// The simulated providers a run made with `--sim-guests` lets join: the provider, its publisher and its ledger node, as
+/// `core-host`'s rig names them (`components/core-host/tests/rig`). A reserve's ledger is the operator's public wallet node
+/// and its bank side the declared-private rail its orders close into; the exchange's node is its publisher's private one.
+///
+/// That shape is a FIXTURE of registers alone, written only by a run made with `--sim-guests` (the test profile): the ledger
+/// is on the register's `holding_accounts`, but no wallet module of the operator's is published or run, and no reader is
+/// listed for the ledger. It proves quoting, the route guard and the transport's flows, NOT settlement: the withdrawal into
+/// the ledger waits on a public record nothing here serves.
 ///
 /// The third is the launch stub (`D-M1`): a reserve whose holding balance comes from its outside part, built on the
 /// outside-part runner, which calls [`LAUNCH_ORIGIN_HOST`] once per question.
@@ -36,6 +45,9 @@ pub const SIM_PROVIDERS: [(&str, &str, &str); 3] = [
 /// The launch stub's provider (`D-M1`), whose binaries are `launch-stub-{sandboxed,outside}.wasm` in the guests'
 /// directory.
 pub const LAUNCH_STUB: &str = "launch-stub";
+/// The operator's own wallet provider that holds the account at each simulated reserve's ledger (an operator's module, never a
+/// publisher's).
+pub const SIM_OPERATOR_WALLET: &str = "sim-operator-wallet";
 /// The one destination the launch stub's outside part calls: a name under `.example`, which a run made with
 /// `--sim-guests` maps, under the core host's test profile, to the harness's own server on loopback
 /// ([`crate::run::Ports::launch_origin`]), whose leaf the run's intermediate issues for this name.
@@ -805,15 +817,39 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
 ///
 /// # Errors
 ///
-/// Where the run holds no such settings, or can't write them.
+/// Where the run was made without `--sim-guests`, holds no such settings, or can't write them.
 pub fn register_sim_providers(run: &Run) -> Result<(), Failed> {
+    // The fixture belongs to the test profile alone: a run made without `--sim-guests` holds no such account.
+    if run.plan()?.sim_guests.is_none() {
+        return Err(
+            "the run was made without --sim-guests: it lets no simulated provider join".to_owned(),
+        );
+    }
     let path = run.path("settings.json");
     let mut settings: Value =
         serde_json::from_slice(&std::fs::read(&path).map_err(|e| failed(path.display(), e))?)
             .map_err(|e| failed(path.display(), e))?;
+    // A reserve's ledger is the operator's public wallet node, as a real route's is where a closing deposit leaves it into a
+    // private rail (`REQ-ORD-33`): the operator holds an account at it. Only the exchange's node stays its publisher's private
+    // one. The rail the reserves' orders close INTO, their bank side, stays a declared-private outer node.
+    settings["registers"]["holding_accounts"] = json!(
+        SIM_PROVIDERS
+            .iter()
+            .filter(|(provider, ..)| !SIM_PRIVATE_LEDGER_PROVIDERS.contains(provider))
+            .enumerate()
+            .map(|(i, (_, _, node))| json!({
+                "node": node,
+                "provider": SIM_OPERATOR_WALLET,
+                "address": format!("0x{:040x}", 0xc1 + i),
+                "asset": "COP",
+                "decimals": 2,
+            }))
+            .collect::<Vec<_>>()
+    );
     settings["registers"]["publisher_accounts"] = json!(
         SIM_PROVIDERS
             .iter()
+            .filter(|(provider, ..)| SIM_PRIVATE_LEDGER_PROVIDERS.contains(provider))
             .map(|(provider, publisher, node)| json!({
                 "node": node, "publisher": publisher, "module": provider, "asset": "COP", "decimals": 2,
             }))

@@ -1,28 +1,50 @@
 //! An order on the simulated reserve's private rail through the deployment's transport (`T-030-02`, step 3): the
-//! customer opens a session and an order and asks for a quote, after the core host restarts, as the core host's own
-//! `joined.rs` does in process. The simulated reserve's ledger is its publisher's private node, so the closing deposit
-//! into its private bank rail leaves a node that is no public node and could never close (`REQ-ORD-33`): the router
-//! never quotes that route, and the customer is told it can't proceed right now (`REQ-ORD-18`).
+//! customer opens a session and an order, is quoted, accepts, and is told the order accepted after the core host
+//! restarts, as the core host's own `joined.rs` does in process.
 //!
-//! This is the true state of the simulation today, not the end of it: a settled simulated order needs a route the guard
-//! can close and a public network whose record Core can read, which the simulation doesn't have yet. SIM-SETTLED-ROUTE
-//! adds both, and flips this test to quoted, accepted and delivered.
+//! The simulated reserve's ledger is the operator's public node, as a FIXTURE of registers alone (no wallet module of the
+//! operator's, no reader listed for the ledger): so the route is one the router quotes and the guard passes
+//! (`REQ-ORD-33`), and the order is accepted and its withdrawal moves. It does NOT settle: closing reads the withdrawal's
+//! evidence at the ledger, where no reader is listed, so the closing records `AwaitsEvidence(ReaderUnreadable(NotListed))`
+//! at `sim-reserve-ledger` on every tick, and the customer is told `accepted` for as long as it does. SIM-SETTLED-ROUTE
+//! gives the simulation a public network Core can read and flips this test to delivered. The private-ledger shape, which
+//! the router never quotes, is proven in process (`joined.rs`).
 //!
 //! It runs after `sim_join` (`sim_order` sorts after it), which leaves the reserve granted, admitted and accepted on
 //! the run, and before `stores_scan`. It confirms the reserve's release first, as the platform holds it after any
-//! kill of the core host. Fails without a run made with `--sim-guests` and that file's test run first.
+//! kill of the core host, so it holds whether or not a restart came before it. Fails without a run made with
+//! `--sim-guests` and that file's test run first.
+
+use std::time::{Duration, Instant};
 
 use rutent_deployment_bdd::Deployment;
 
 const AMOUNT: &str = "100000";
 
-// verifies: REQ-OPS-4, REQ-ORD-33
+// verifies: REQ-OPS-4, NFR-6, REQ-ORD-33
 #[test]
-fn customers_order_on_the_simulated_reserve_is_not_quoted_and_told_no_route_right_now_over_the_transport()
+fn customers_order_on_the_simulated_reserve_is_quoted_and_accepted_over_the_transport_and_stays_accepted_after_a_restart()
  {
     let deployment = Deployment::from_env();
     deployment.up();
     let reserve = deployment.sim("sim-reserve");
+    reserve.ready();
+    let (key, order, digest) = reserve.quoted("client-order-1", "session-1", AMOUNT);
+
+    let accepted = reserve.accept_order(&order, &digest);
+    assert_eq!(accepted.0, 200, "{accepted:?}");
+    assert_eq!(
+        (
+            accepted.1["told"].as_str(),
+            accepted.1["status"]["status"].as_str()
+        ),
+        (Some("exists"), Some("accepted")),
+        "{accepted:?}"
+    );
+    assert!(
+        accepted.1["status"]["acceptance"].is_string(),
+        "{accepted:?}"
+    );
 
     deployment.controlled("kill", &["core-host", "--signal", "KILL"]);
     assert!(!deployment.transport_listens(), "the core host is down");
@@ -33,32 +55,44 @@ fn customers_order_on_the_simulated_reserve_is_not_quoted_and_told_no_route_righ
     );
     reserve.ready();
 
-    let opened = reserve.customer("open_session", &reserve.session("session-1"));
-    assert_eq!(
-        (opened.0, opened.1["answer"].as_str()),
-        (200, Some("opened")),
-        "{opened:?}"
-    );
-    let opened = reserve.customer(
-        "open",
-        &reserve.order("client-order-1", "session-1", AMOUNT),
-    );
-    assert_eq!(
-        (opened.0, opened.1["told"].as_str()),
-        (200, Some("exists")),
-        "{opened:?}"
-    );
-    let order = opened.1["order"].as_str().expect("an order");
-    // The route's closing deposit can't close, so the router quotes nothing: the customer is told it can't proceed right
-    // now. Nothing else is an answer: not a quote, and no other status.
-    let quoted = reserve.customer("quote", &serde_json::json!({ "order": order }));
-    assert_eq!(quoted.0, 200, "{quoted:?}");
-    assert_eq!(
-        (
-            quoted.1["status"]["status"].as_str(),
-            quoted.1["status"]["class"].as_str()
-        ),
-        (Some("cant_proceed"), Some("no_route_right_now")),
-        "{quoted:?}"
-    );
+    // What the order is told, by the key its customer gave it (the first order's, never another), step by step, each step
+    // bounded, and any other answer fails at once.
+    let told = || {
+        let told = reserve.customer("told", &serde_json::json!({ "key": key }));
+        assert_eq!(told.1["order"], order.as_str(), "{told:?}");
+        let status = (
+            told.1["status"]["status"].as_str().map(str::to_owned),
+            told.1["status"]["class"].as_str().map(str::to_owned),
+        );
+        (status, told)
+    };
+    // 1. The release's confirmation: after the kill the platform holds the reserve's release until it is confirmed, so until
+    //    the core host's ticks have taken it the order can't proceed right now (`REQ-ORD-18`). Only this, for a few seconds.
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (status, told) = told();
+        match (status.0.as_deref(), status.1.as_deref()) {
+            (Some("accepted"), _) => break,
+            (Some("cant_proceed"), Some("no_route_right_now")) => {}
+            other => panic!("the release's confirmation: told {other:?}: {told:?}"),
+        }
+        assert!(
+            Instant::now() < until,
+            "the release's confirmation: not done in 10 s: {told:?}"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    // 2. Then accepted, and only accepted, for the whole bound: the withdrawal moved and the closing waits on the ledger's
+    //    evidence (`AwaitsEvidence(ReaderUnreadable(NotListed))` at `sim-reserve-ledger`: no reader is listed for it), which no
+    //    tick changes. Delivered, or anything else, fails at once.
+    let until = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < until {
+        let (status, told) = told();
+        assert_eq!(
+            (status.0.as_deref(), status.1.as_deref()),
+            (Some("accepted"), None),
+            "an accepted order waiting on the ledger's evidence: {told:?}"
+        );
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
