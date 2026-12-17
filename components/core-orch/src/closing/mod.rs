@@ -719,7 +719,24 @@ impl Grading for Evidenced<'_> {
     fn grade(&mut self, settled: &ToGrade<'_>) -> Graded {
         match self.graded(settled) {
             Ok(graded) => graded,
-            Err(short) => Graded::Waits(short),
+            Err(short) => {
+                // The one place a wait on a network no listing names is seen, whichever read of the segment's evidence
+                // met it (the spelling, the movement, the network's rules and status, the exit's): the operator is told
+                // once, advisory, and the segment goes on waiting (`REQ-CAT-22`, `UnlistedNetwork`).
+                if let Short::ReaderUnreadable {
+                    network,
+                    why: Unreadable::NotListed,
+                } = &short
+                    && let Ok(network) = id(network)
+                {
+                    self.closing.unraised.unlisted(
+                        (settled.order.clone(), settled.segment.clone()),
+                        network,
+                        settled.result.clone(),
+                    );
+                }
+                Graded::Waits(short)
+            }
         }
     }
 
@@ -1066,15 +1083,6 @@ impl Evidenced<'_> {
                     });
                 }
                 Err(why) => {
-                    // A network no listing names has no reader to wait for: the operator is told once, advisory, and the
-                    // segment goes on waiting (`REQ-CAT-22`, `UnlistedNetwork`).
-                    if why == Unreadable::NotListed {
-                        self.closing.unraised.unlisted(
-                            (settled.order.clone(), settled.segment.clone()),
-                            id(&network)?,
-                            settled.result.clone(),
-                        );
-                    }
                     return Err(Short::ReaderUnreadable {
                         network: network.clone(),
                         why,
