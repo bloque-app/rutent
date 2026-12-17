@@ -61,7 +61,7 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `bulk_measures.rs` | 2 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `charge_check.rs` | 14 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `charge_check.rs` | 4 | internal | the 4 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
-| `closing.rs` | 9 | internal | drives `Closing` and the catalogue directly, as components, not through Core: no transport equivalent; covered in-process |
+| `closing.rs` | 10 | internal | drives `Closing` and the catalogue directly, as components, not through Core: no transport equivalent; covered in-process |
 | `deposit_destination.rs` | 5 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `deposit_waits.rs` | 4 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `destination_confirm.rs` | 14 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |

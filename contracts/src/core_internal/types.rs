@@ -2480,8 +2480,7 @@ pub enum Difference {
         /// The candidates, as the reader named them: at most the reader contract's number, and whether there were more.
         candidates: crate::reader::Ambiguous,
     },
-    /// A segment whose evidence waits on a network no listing names (`REQ-CAT-22`, the engineer's and the security
-    /// reviewer's ruling of 2026-12-17): it was never listed, or a decided delisting took it off, so Core has no reader of
+    /// A segment whose evidence waits on a network no listing names (`REQ-CAT-22`, `DEC-4`): it was never listed, or a decided delisting took it off, so Core has no reader of
     /// the network to ask and the segment settles nothing, on its provider's word or otherwise, and waits. It is advisory
     /// and moves nothing (ADR-0009): no input, no state change, the segment keeps waiting and never fails. Raised once per
     /// segment, including across a restart; it cites the segment's result. `network` is exactly the name grading read (a

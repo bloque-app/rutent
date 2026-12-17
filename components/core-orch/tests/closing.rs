@@ -4308,8 +4308,7 @@ fn ambiguous_match_leaves_only_its_own_segment_waiting_and_raised() {
 /// A segment whose evidence waits on a network no listing names (`REQ-CAT-22`, `UnlistedNetwork`) is raised to the operator
 /// once: advisory, moving nothing, the segment going on waiting, citing the segment's result, naming exactly the network
 /// grading read, however often the segment is graded again, and not again after a restart that lost Core's record. A
-/// network listed but not started raises nothing here (its own `ReaderNotStarted` is raised), and a segment with no result
-/// receipt to cite raises nothing though grading still waits.
+/// network listed but not started raises nothing here (its own `ReaderNotStarted` is raised).
 // verifies: REQ-ORD-39, REQ-CAT-22
 #[test]
 fn a_wait_on_an_unlisted_network_is_raised_once_citing_the_segments_result() {
