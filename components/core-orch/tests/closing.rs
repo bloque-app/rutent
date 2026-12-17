@@ -1210,6 +1210,7 @@ fn a_segment_before_the_final_deposit_on_a_listing_without_its_spelling_waits_an
             reason: "no_spelling",
             network: Some("co-ach".to_owned()),
             asset: Some("COP".to_owned()),
+            why: None,
         }
     );
 }
