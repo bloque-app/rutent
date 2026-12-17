@@ -46,6 +46,8 @@ Readings taken where `SPEC.md` or `PLAN.md` is silent or ambiguous, recorded per
   `sha256:597f62847dd382382056a1d6704d50465908c2040038c4611832a23269a67112`. The fixtures are bodies only, with no
   headers, and hold no token. Each answer has the same shape on both servers. Vault adds a `mount_type` field and
   OpenBao doesn't, and the parser reads neither.
+  CI now pulls both images by the same digests from registries without Docker Hub's anonymous pull limit
+  (`ghcr.io/openbao/openbao`, `public.ecr.aws/hashicorp/vault`): the registry changed and the digests did not.
 - **Against both servers in CI.** The ordinary tests need no server: they run both resolvers on recorded
   responses through a fake transport. `live_servers_resolve_and_rotate_a_secret_when_configured` runs against real
   servers when `RUTENT_LIVE_OPENBAO_ADDR`/`_TOKEN` and `RUTENT_LIVE_VAULT_ADDR`/`_TOKEN` are set, and skips
