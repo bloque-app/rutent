@@ -677,7 +677,7 @@ These are defaults taken where the row left a choice open. Each is reversible by
   record cites the entries it rests on, so a provider's word stays in its stated entry.
 - **The evidence store holds statements as received**, a holding account's balance among them where a
   `holding_balance` result is one; the log holds only a salted commitment. Whether those bytes may be kept at all is
-  on the owner's form; until he rules, they are kept only in the evidence store, never the log.
+  for the owner's ruling; until he rules, they are kept only in the evidence store, never the log.
 - **The time sources** are `core_clock` and `platform_clock` for verified entries and `party_stated` for stated
   ones. A network's block time reaches the log inside a party's statement, as that party's word.
 - **A stuck order's move** names the decision it carries out, not the decider: policy holds the decision and compares
@@ -732,7 +732,7 @@ These are defaults taken where the row left a choice open. Each is reversible by
   names.
 - **Who moves the origin account.** A part's origin account is set by its first permitted authorisation, and after
   that only the order's payer moves it (`only-the-payer-moves-the-origin-account`), so a requester can't redirect
-  a payer's refund (the owner's form default). That the account is the payer's own is policy's to check: the log
+  a payer's refund (the recommended default). That the account is the payer's own is policy's to check: the log
   records no register of who holds which account, so `T-021-04`'s authorisation and `T-021-06`'s stuck decisions
   hold the origin account to the payer's accounts before they permit.
 - **Windows over `counted_at`** (`T-021-05`, `T-022-01`). A bound's window must read either the log's own append
@@ -924,7 +924,7 @@ These are defaults taken where the row left a choice open. Each is reversible by
     through `reserve`; the change only admits one more case: the provider that delivered to a later inner node fails
     out of it and vouches for itself as that node's reserve, which `REQ-ORD-3`'s second sentence allows and which a
     split order's later part needs. No admitted history is refused. Whether a node's own reserve may confirm its own
-    failure out of the node is ADR-0008's open question, on the owner's form; the reading is reversible. Who that
+    failure out of the node is ADR-0008's open question, for the owner's ruling; the reading is reversible. Who that
     reserve is at a node held by several stays ADR-0008's open point.
   - *An earlier arrival is optional.* `arrival.earlier` is absent on a deposit's first arrival, and a writer may
     leave it out; the log never requires it. A checker links the arrivals of one deposit by the signed transaction
@@ -959,7 +959,7 @@ These are defaults taken where the row left a choice open. Each is reversible by
     result, the first receipt, in the log and in Core, until `T-020-32` reads the records for it.
   - *A deliver's report rests on its provider's word.* As a hand-on's on the holding account's: its confirmation and
     decline need another maker's party (`outcome-confirmation-rests-on-its-report`), which needn't be a party to the
-    order (the form's default, 2026-11-17). A `move_value`'s report is held to its segment's own transaction, not by
+    order (the ruling's default, 2026-11-17). A `move_value`'s report is held to its segment's own transaction, not by
     maker: a later round's, if one is needed.
   - *A verifier's grant is of a class.* `class` stands in a `grant`'s or `revoke_grant`'s tuple's place; the keys a
     grant of classes alone trusts attribute only judgements of those classes, as a verifier, and anything else the
@@ -1005,7 +1005,7 @@ These are defaults taken where the row left a choice open. Each is reversible by
     it), not the move's `origin_reserve`; the
     record's node is the one the first segment moves from; and the first move is run by the provider the linked
     route's own plan names. The log holds no register of a node's holding accounts, so "that node's holding account"
-    is the one the hand-on named and its record places at the node (`T-020-33`, the owner's form
+    is the one the hand-on named and its record places at the node (`T-020-33`, the owner's rulings
     `hand-on-wallet-holder`'s default). The provider's answer stays about the segment's own
     transaction, which is how the log verifies it.
 - **The round of `T-020-38`** (folded into 1.0.0, unreleased; the changelog's last entry). Its readings, each

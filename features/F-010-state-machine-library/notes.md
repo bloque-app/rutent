@@ -645,7 +645,7 @@ Damage with frames behind it is refused (shown). Choose:
 3. Other (in notes).
 
 Reversible default: option 1 (the recommendation), asked upstream while `M2` goes on with option 2's residual in
-force. The item waits on the form; nothing else of F-010 waits on it.
+force. The item waits on the owner's ruling; nothing else of F-010 waits on it.
 
 
 ## T-010-07: journal growth bounded (`G-33`)

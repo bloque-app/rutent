@@ -62,7 +62,7 @@ own module is never the thing marking its segment's work.
 ## Amendment: where each public network's reader runs (2026-11-25, revised 2026-11-26)
 
 The owner reviewed `M3`'s demo on 2026-11-25 and called this a design flaw to fix before `M3` goes out (finding 7 of
-the demo's notes, given in chat). Each public network's reader runs in Core's process today. It should run as a host
+the demo's notes). Each public network's reader runs in Core's process today. It should run as a host
 extension, outside Core. One point of the design stands: a public network is one the operator checks itself, so its
 reader is the operator's own.
 
@@ -89,7 +89,7 @@ This amendment was first written on 2026-11-25 with the reader as a Wasm module 
   durable `Local` roots reach them, never a Raft or CRDT space. `CMP-STM`'s three-replica space is Raft. So a reader
   can't be a VOS host extension today. Aledgent builds its own extension in place of the default one: its services,
   `aledgent-settle` among them, run apart from the core and reach it through a link of their own (in aledgent the writes are
-  authenticated commands to ingress, which signs each one into the core's log). rutent follows the same pattern. In the owner's words (in chat, 2026-11-26), it mimics host extensions with "a queue over the storage
+  authenticated commands to ingress, which signs each one into the core's log). rutent follows the same pattern. In the owner's words (ruling of 2026-11-26), it mimics host extensions with "a queue over the storage
   that can be read client-side, and … a way for 'extensions' to signed writing ops to the core". For a reader, Core's
   request is the queue item, and the reader's signed answer is the write. That answer reaches the state machine only
   as the `evidence` entry Core records.
@@ -235,7 +235,7 @@ machine decide.
   `T-024-10` and `T-025-05` wait on all four.
 - **`M4`'s real readers** are `F-031`'s per-network tasks. Kreivo's reader follows `aledgent-settle`'s light client as
   a design reference only, in a crate of its own outside the root lock and outside the core, since `smoldot-light` is
-  copyleft (`T-031-02`). The owner ruled on it in chat on 2026-11-26 (`smoldot-licence`): "as long as our core code
+  copyleft (`T-031-02`). The owner ruled on it on 2026-11-26 (ruling `smoldot-licence`): "as long as our core code
   —as in business logic— keeps permissive, we don't mind that the deployment model on top (VOS included) is
   copyleft." So the Kreivo reader may link `smoldot-light`, in its own crate, with `T-031-02`'s obligations. TLS for the reader host and Core's client is `rustls` on `ring`, already
   permitted. The EVM reader's two-of-a-pool rule has no precedent and is new work (`T-031-03`).

@@ -88,7 +88,7 @@ body also says what was checked and found clean: a review listing only problems 
 
 **The verdict line.** Whatever else a review says, it starts with `PASS at <sha8>` or `CHANGES at <sha8>`,
 optionally prefixed `Clean review: ` (HOUSE-RULES.md, "Recording a review"): the head it covers, and whether anything
-is left open. `PASS` and `CHANGES` are the only verdicts; `FAIL` is not one.
+is left open. `PASS` and `CHANGES` are the only verdicts; `FAIL` is not one. Older review comments that say `FAIL` are counted the same as `CHANGES`.
 
 **The channel is coordination**: an append-only file outside the repository, in the agents' project directory,
 `pr<N>-review-chat.md`. Keep a status table at the top, one row per finding.
@@ -102,7 +102,7 @@ is left open. `PASS` and `CHANGES` are the only verdicts; `FAIL` is not one.
 | `BLOCKED` | needs the owner's decision | say which decision, and why it cannot be defaulted |
 | `FYI` | context | nothing |
 
-**Here:** a `BLOCKED` decision goes on the decision form as an item, not only in the channel.
+**Here:** a `BLOCKED` decision is raised to the owner as its own ruling id, not only in the channel.
 
 ## 7. Dispute is a first-class outcome
 

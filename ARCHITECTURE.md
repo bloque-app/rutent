@@ -308,7 +308,7 @@ statement; `INV-7` covers it. A hand-on's own moves do not pass through `carry_o
 
 #### The operator's CA
 
-- **Ruling** `m4-operator-ca` (`PLAN.md:98`): an offline root that the owner holds, and an intermediate whose key is
+- **Ruling** `m4-operator-ca` (`PLAN.md:98`): an offline root the operator holds, and an intermediate whose key is
   in the key store, which issues leaf certificates online.
 - **Built.** The core host's settings name the root's certificate and the accepted intermediates, each by the SHA-256
   digest of its certificate (`components/core-host/src/settings.rs:594-605`). A chain through any other intermediate
@@ -560,8 +560,7 @@ though nothing here currently builds any of them another way.
   (multiple languages, multiple sandbox technologies under evaluation) is exactly this case, and `AC-19/20/21`
   already describe the test shape such a suite should take.
 
-**v0 and v1.** `SPEC.md` defines v1. v0 is a first build ahead of it (Pablo, 2026-11-06, `v0-before-v1`, answered
-in chat). What this design already fixes about v0, for the plan to carry:
+**v0 and v1.** `SPEC.md` defines v1. v0 is a first build ahead of it (Pablo, 2026-11-06, ruling `v0-before-v1`). What this design already fixes about v0, for the plan to carry:
 
 - No order splitting in v0; it ships in v1 (`R127`, `REQ-QTE-16`). The router's contract and decision record carry
   splits from v0 on, so v1 adds the rule without reshaping the router (ADR-0006).

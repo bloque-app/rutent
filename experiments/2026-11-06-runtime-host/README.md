@@ -10,7 +10,7 @@ opened by: T-007-01
 
 An experiment under Narthex's experiment mechanism (Narthex `REQ-EXP-1` to `REQ-EXP-7`), as `PLAN.md` `M1` and
 `DEC-6` require. It tries each runtime behind the frozen host contract and scores it, without loading the owner with
-every question it raises. Only its definitive shape reaches the owner's form, as one adoption item (Narthex
+every question it raises. Only its definitive shape reaches the owner, as one adoption item (Narthex
 `REQ-EXP-7`).
 
 This page holds the record's fields in the order Narthex `REQ-EXP-1` names them: id, start date, question, scope,
@@ -104,10 +104,8 @@ in [`decisions.json`](decisions.json).
 
 ## Decision log
 
-[`decisions.json`](decisions.json): the questions and defaults raised inside this experiment, in the decision
-form's item format (Narthex `REQ-EXP-2`, Narthex `REQ-DEC-1`). It is committed with the experiment (Narthex `ASM-48`) and
-never goes to the owner's inbox. A reserved item, such as VOS's licence decision, is not filed here: it needs the
-owner's explicit answer, and it reaches the owner's form with the adoption item at `T-007-04`.
+[`decisions.json`](decisions.json): the questions and defaults raised inside this experiment, as items (Narthex `REQ-EXP-2`, Narthex `REQ-DEC-1`). It is committed with the experiment (Narthex `ASM-48`). A reserved item, such as VOS's licence decision, is not filed here: it needs the
+owner's explicit answer, and it reaches the owner with the adoption item at `T-007-04`.
 
 ## Draft changes
 
@@ -116,12 +114,12 @@ owner's explicit answer, and it reaches the owner's form with the adoption item 
 - [`drafts/adr-0002-amendment.md`](drafts/adr-0002-amendment.md): the amendment to ADR-0002, `Status: experimental` until promoted on 2026-11-08;
 - [`drafts/plan-decision.md`](drafts/plan-decision.md): the plan decision it brings, `proposed` until accepted on 2026-11-08;
 - [`drafts/adoption-item.json`](drafts/adoption-item.json): the adoption item `exp1-adopt-runtime`, in the decision
-  form's item format, for the owner's form (Narthex `REQ-EXP-7`);
+  form's item format, for the owner's ruling (Narthex `REQ-EXP-7`);
 - [`drafts/licence-item.json`](drafts/licence-item.json): the licence item `licence-vos-agpl`, to publish only if
   the owner leans to VOS on the adoption item.
 
 `T-007-04` drafted all four from the first outcome, and redrafted the adoption item, the ADR-0002 amendment and the
-plan decision from the revised one after the re-score. The drafts sit here, not in `adr/`, `PLAN.md` or the owner's form, so
+plan decision from the revised one after the re-score. The drafts sit here, not in `adr/`, `PLAN.md` or the owner's ruling, so
 nothing reads them as accepted.
 
 ## Outcome
@@ -166,10 +164,10 @@ The history before the answer:
 `T-007-04` wrote the outcome on 2026-11-07, recommending that VOS be dropped for v0 and the purpose-built store
 adapted. After the re-score of the same day, it revised the outcome to recommend VOS, adapted as the whole runtime,
 and redrafted the adoption item `exp1-adopt-runtime` in [`drafts/adoption-item.json`](drafts/adoption-item.json),
-with [`outcome.md`](outcome.md) as its ref. It is on the owner's form once published there. When the owner answers,
+with [`outcome.md`](outcome.md) as its ref. It goes to the owner once published. When the owner answers,
 this section records one of:
 
-- **adopted or adapted:** the adoption item on the owner's form, with [`outcome.md`](outcome.md) as its ref (Narthex
+- **adopted or adapted:** the adoption question for the owner's ruling, with [`outcome.md`](outcome.md) as its ref (Narthex
   `REQ-EXP-7`); once the owner answers, the one amendment, the one plan decision and the questions that still need the
   owner, at most three, that promotion consolidates from this record (Narthex `REQ-EXP-5`), with where each landed;
 - **dropped:** that nothing is promoted, and that this record and its outcome stay as they are (Narthex `REQ-EXP-6`),

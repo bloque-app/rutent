@@ -6,7 +6,7 @@
 | date | 2026-12-14 |
 | changes | `REQ-OPS-3` |
 | status | applied |
-| source | `T-030-06` (3), decided on 2026-12-04: orders a restore lost are held, not dropped or run on a guess; owner's form answer `m4-backup-window` (`PLAN.md:99`); `contracts/core-internal/CHANGELOG.md:147-154`; `components/core-orch/src/restored.rs:1-11`, `:86` |
+| source | `T-030-06` (3), decided on 2026-12-04: orders a restore lost are held, not dropped or run on a guess; the owner's rulings `m4-backup-window` (`PLAN.md:99`); `contracts/core-internal/CHANGELOG.md:147-154`; `components/core-orch/src/restored.rs:1-11`, `:86` |
 
 ## Before
 
