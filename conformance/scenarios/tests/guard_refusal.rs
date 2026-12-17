@@ -145,6 +145,34 @@ fn the_customer_is_told_the_order_cant_proceed_while_the_guard_refuses_and_in_pr
     );
 }
 
+/// An accepted order is told accepted after a restart, as it was; and a part the guard refuses after the restart (the
+/// reserve's release not confirmed yet, a floor raised) is told it can't proceed until the guard passes, then accepted again.
+/// A reopened Core has no memory of the refusal before, so the status is repaired on the first tick that refuses.
+// verifies: REQ-ORD-18, REQ-ORD-19, NFR-6
+#[test]
+fn a_restart_keeps_an_accepted_order_accepted_until_the_guard_refuses_it_again() {
+    let scenario = scenario();
+    let (mut core, _) = scenario.core(1, &mut Reference);
+    let order = accepted(&mut core, "req-restart-told");
+    let mut core = scenario.restart(core, 1, &mut Reference);
+    assert!(
+        matches!(told(&mut core, &order), Status::Accepted { .. }),
+        "told as it was"
+    );
+    floor(&mut core, EvidenceGrade::PublicRecord);
+    core.tick();
+    assert_eq!(
+        told(&mut core, &order),
+        Status::CantProceed {
+            class: OrderRefusalClass::NoRouteRightNow
+        },
+        "the refusal after the restart is told"
+    );
+    floor(&mut core, EvidenceGrade::Statement);
+    core.tick();
+    assert!(matches!(told(&mut core, &order), Status::Accepted { .. }));
+}
+
 /// With nothing moved the part is never recalculated: no value is evidenced to route from (`REQ-ORD-2`, `INV-4`), so the
 /// schedule's try answers that nothing was withdrawn, tick after tick, and no route is recorded (the probe of ADD 8).
 // verifies: REQ-ORD-2, REQ-ORD-22

@@ -5236,6 +5236,30 @@ mod core_end {
         );
     }
 
+    /// The wait counts from the first guard refusal after the order's latest acceptance: refused long ago (before the
+    /// customer accepted), accepted, and refused again just now, the order is still inside its wait, and Core is refused the
+    /// end.
+    // verifies: REQ-ORD-12
+    #[test]
+    fn core_is_refused_the_end_of_an_order_refused_again_just_after_its_acceptance() {
+        let accepted = named_17(
+            "verified-entry-of-an-acceptance-given-on-a-deposit",
+            &[("ord-23", "ord-17")],
+        );
+        assert_eq!(
+            ending(
+                &core(),
+                vec![guard_refusal(OLD), accepted.clone(), guard_refusal(FRESH)]
+            ),
+            NOT_PERMITTED
+        );
+        // The control: the same refusal, after the wait, is the end's.
+        assert_eq!(
+            ending(&core(), vec![accepted, guard_refusal(OLD)]),
+            Answer::Permit {}
+        );
+    }
+
     /// A person claiming Core's role, the log showing all three conditions: refused. The kind a login states is the
     /// register's to bind, and the arm doesn't rely on it: Core's own actor is a component.
     // verifies: REQ-AUZ-1, REQ-ORD-12
