@@ -832,7 +832,7 @@ fn at_its_floor(order: &str) -> Run {
     run
 }
 
-// verifies: REQ-ORD-27, AC-12, AC-42
+// verifies: REQ-ORD-27, AC-12
 #[test]
 fn a_part_past_its_floor_waits_for_the_customer_with_its_age_and_no_provider_starts() {
     let mut run = at_its_floor("ord-floor");
