@@ -1846,3 +1846,90 @@ fn the_raise_for_a_segment_settled_into_a_reserve_node_is_made_at_its_settlement
     );
     assert_eq!(reserve_raises(&log), vec![ReserveHolding::HeldNotKept]);
 }
+
+/// Policy that refuses the first moves it is asked and permits the rest, recording the segment and transaction each move
+/// it was asked about names.
+struct RefusesMoves {
+    refuse: usize,
+    permits: Permitting,
+    asked: std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>,
+}
+
+impl Decisions for RefusesMoves {
+    fn decide(&mut self, request: &DecisionRequest) -> Result<Decision, AppendFailure> {
+        if let rutent_contracts::core_internal::Action::MoveValue {
+            segment,
+            transaction: Some(transaction),
+            ..
+        } = &request.action
+        {
+            self.asked
+                .borrow_mut()
+                .push((segment.as_str().to_owned(), transaction.as_str().to_owned()));
+            if self.refuse > 0 {
+                self.refuse -= 1;
+                return Ok(Decision {
+                    request: request.request.clone(),
+                    decision: id(&format!("refused-move-{}", self.refuse)),
+                    outcome: Answer::Refuse {
+                        class: rutent_contracts::core_internal::RefusalClass::NotPermitted,
+                    },
+                    receipt: receipt(30_000 + self.refuse),
+                });
+            }
+        }
+        self.permits.decide(request)
+    }
+}
+
+/// A move policy refuses is asked again on a later run, and every try names the one transaction: a segment whose move is
+/// refused over and over claims one transaction, not one a try; the permitted move goes under it; and the next segment's
+/// is another.
+// verifies: INV-7, REQ-AUZ-1
+#[test]
+fn a_refused_move_keeps_its_transaction_for_the_next_try_and_the_next_segment_draws_its_own() {
+    let mut modules = fake();
+    modules.settles_the_withdrawal = true;
+    modules.step_between_runs = 3600;
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut policy = RefusesMoves {
+        refuse: 3,
+        permits: Permitting(0),
+        asked: std::rc::Rc::clone(&asked),
+    };
+    run_over_each_with(
+        &mut modules,
+        vec![
+            admitting(),
+            admitting(),
+            admitting(),
+            admitting(),
+            admitting(),
+        ],
+        &mut ProvidersWord,
+        &mut policy,
+    );
+    let asked = asked.borrow();
+    let first: Vec<&str> = asked
+        .iter()
+        .filter(|(segment, _)| segment == "p1-s1")
+        .map(|(_, transaction)| transaction.as_str())
+        .collect();
+    assert!(
+        first.len() >= 2,
+        "the refused move was asked again: {asked:?}"
+    );
+    assert!(
+        first.iter().all(|t| t == &first[0]),
+        "every try of one segment's move names one transaction: {first:?}"
+    );
+    let others: Vec<&str> = asked
+        .iter()
+        .filter(|(segment, _)| segment != "p1-s1")
+        .map(|(_, transaction)| transaction.as_str())
+        .collect();
+    assert!(
+        others.iter().all(|t| *t != first[0]),
+        "another segment's move never names it: {asked:?}"
+    );
+}
