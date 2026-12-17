@@ -1124,6 +1124,11 @@ const SCHEMA_RULES: [SchemaRule; 191] = [
         "missing field `segment`",
     ),
     (
+        "raise-of-an-unlisted-network-without-its-network",
+        &[("/difference", "required")],
+        "missing field `network`",
+    ),
+    (
         "raise-of-an-ambiguous-movement-with-one-candidate",
         &[("/difference/candidates/candidates", "minItems")],
         "an ambiguous movement names its candidates as a reader's ambiguous answer does",

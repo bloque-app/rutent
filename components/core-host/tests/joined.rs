@@ -91,7 +91,7 @@ fn listed_advertisement_reaches_the_platforms_world_and_the_tuples_wait_only_for
         host.advertisements_refused()
     );
     assert_eq!(rig::in_force(&host).as_deref(), Some("1.0.0"));
-    let mut host = restarted(&deployment, host);
+    let host = restarted(&deployment, host);
     assert!(host.advertisements_refused().is_empty());
     assert_eq!(rig::in_force(&host).as_deref(), Some("1.0.0"));
 }

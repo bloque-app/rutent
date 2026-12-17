@@ -119,8 +119,7 @@ fn accept_linked_naming_an_amount_or_a_caller_or_no_floor_is_refused_before_core
 /// names, since the order never ran. Nothing is recorded for any of them.
 // verifies: REQ-ORD-43, REQ-AUZ-1, REQ-ORD-32
 #[test]
-fn accept_linked_of_an_accepted_order_is_refused_for_another_customer_a_closed_session_or_no_stuck_part()
- {
+fn accept_linked_of_an_order_the_caller_holds_no_acceptance_of_is_refused_as_not_the_requester() {
     let mut deployment = rig::deployment("accept-linked-refusals");
     let registers = &mut deployment.settings["registers"];
     registers["actors"]
@@ -201,20 +200,19 @@ fn accept_linked_of_an_accepted_order_is_refused_for_another_customer_a_closed_s
             json!({ "linked": "refused", "why": "not_the_requester" })
         )
     );
-    assert_eq!(
-        closed,
-        (
-            200,
-            json!({ "linked": "refused", "why": "session_not_open" })
-        )
-    );
-    assert_eq!(
-        not_stuck,
-        (
-            200,
-            json!({ "linked": "refused", "why": "not_stuck_there" })
-        )
-    );
+    // An order the caller holds no acceptance of is no order it requested, whichever session it names or holder it
+    // asks about: the requester is checked first. The refusals of the requester's own accepted order (`session_not_open`,
+    // `not_stuck_there`) need an accepted order, which a core host with no reader never has; they are the assembled
+    // Core's (`conformance/scenarios/tests/assembly_real_wallet.rs`, `customers_accept_linked_call_*`).
+    for answer in [closed, not_stuck] {
+        assert_eq!(
+            answer,
+            (
+                200,
+                json!({ "linked": "refused", "why": "not_the_requester" })
+            )
+        );
+    }
     assert_eq!(
         host.log().entries().len(),
         before,
