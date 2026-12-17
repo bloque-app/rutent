@@ -270,6 +270,8 @@ pub struct CoreHost {
     pub(crate) reported: Prices,
     pub(crate) releases: Releases,
     pub(crate) signer: keys::Operator,
+    /// The lines the host wrote as it started, besides its journal's: what an operator was told then.
+    pub(crate) start_alerts: Vec<String>,
     pub(crate) fresh: OsFresh,
     pub(crate) bounds: PolicyBounds,
     pub(crate) base_bounds: PolicyBounds,
@@ -435,6 +437,7 @@ impl CoreHost {
         } = resolved;
         // No silent start without the key of the commitments to a destination's owner: the host runs, and says so
         // (`REQ-ORD-24`, readiness row A12).
+        let mut start_alerts = Vec::new();
         if let Some(line) = keys::destination_owner_alert(&destination_owner) {
             eprintln!("{line}");
         }
@@ -632,6 +635,7 @@ impl CoreHost {
             reported: Prices::new(),
             releases: Releases::new(),
             signer: keys::Operator::new(operator_key).with_owner_key(destination_owner.held()),
+            start_alerts,
             fresh: OsFresh::new(),
             bounds: base_bounds.clone(),
             base_bounds,
@@ -1128,6 +1132,12 @@ impl CoreHost {
                 self.feed_stalled = Some(why);
             }
         }
+    }
+
+    /// The lines the host wrote as it started, besides its journal's: what an operator was told then (the key of the
+    /// commitments to a destination's owner absent, unreadable or malformed, `REQ-ORD-24`).
+    pub fn start_alerts(&self) -> &[String] {
+        &self.start_alerts
     }
 
     /// Why the state machine's feed is stalled, if it is: the input the host refused, and its answer.

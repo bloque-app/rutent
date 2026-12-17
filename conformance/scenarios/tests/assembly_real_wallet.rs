@@ -3737,6 +3737,8 @@ fn a_linked_orders_last_segment_is_held_when_its_destinations_owner_changed() {
         "a linked order delivers to the destination of the order it was handed on from"
     );
     let owner = kit::customer().party.as_str().to_owned();
+    // The key kept for commitments to an owner has been asked for the stuck order's acceptance alone by now.
+    let macs_before = stuck.core.owner_macs_made();
     stuck
         .core
         .registers()
@@ -3782,5 +3784,10 @@ fn a_linked_orders_last_segment_is_held_when_its_destinations_owner_changed() {
     assert!(
         checks.iter().all(|(committed, _)| committed.is_none()),
         "no commitment on any check of a linked order: {checks:?}"
+    );
+    assert_eq!(
+        stuck.core.owner_macs_made(),
+        macs_before,
+        "the key was not read for the linked order"
     );
 }
