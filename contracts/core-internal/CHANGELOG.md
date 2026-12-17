@@ -1,6 +1,17 @@
 # core-internal changelog
 
 ## 4.0.0
+- Within the unreleased 4.0.0 (Rutent's ruling of 2026-12-17, `REQ-ORD-24`, `REQ-AUD-6`, THR-111): `destination_check` gains two
+  optional fields. `accepted_owner` is `{key_id, version, mac}`, a keyed commitment to the owner the destination resolved
+  to, on the check taken when the route is accepted and on the one taken right before the last segment moves value: the
+  HMAC-SHA-256, under a key kept for this alone, of the domain `rutent/destination-owner/v1`, the order and the owner,
+  each length-prefixed (a 4-byte big-endian length, then the bytes), as 64 lowercase hexadecimal digits, so the log holds
+  nothing of the owner and no one without the key can recompute it or confirm a guess. A Core that reopened recomputes it
+  for the owner a fresh resolution names, at the recorded version, and compares it with the acceptance's, so an owner that
+  changed across a restart is caught. `segment` names the segment whose last-moment confirmation the check is, which makes
+  that check a record of its own, written every time. Both absent on any other check and on every entry before them, so
+  those stay valid. Rust: `What::DestinationCheck.accepted_owner` (`OwnerCommitment`) and `.segment`. Fixtures: 1 valid
+  added. Ignorable: yes, for a reader that doesn't verify them. (DEC-4, REQ-ORD-24, REQ-AUD-6)
 - Within the unreleased 4.0.0 (the engineer's ruling of 2026-12-15, `REQ-ORD-12`, `REQ-ORD-4`, `INV-4`): the reading
   `refused_and_unmoved_past_its_wait(order, at, history)` and its constant `REFUSED_UNMOVED_WAIT_SECONDS` (900), a Rust
   function beside `resting_node`, with no change to any entry, schema, fixture or relation. It says whether the log

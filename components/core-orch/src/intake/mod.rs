@@ -1638,7 +1638,20 @@ impl Intake {
             Resolution::NotYet => (DestinationOutcome::NotYet, None),
             Resolution::Refused => (DestinationOutcome::Refused, None),
         };
-        check_destination(desk, order, &request.destination, outcome)?;
+        let committed = match outcome {
+            DestinationOutcome::Resolved => resolved.as_ref(),
+            _ => None,
+        };
+        check_destination(
+            desk,
+            order,
+            &request.destination,
+            outcome,
+            Committed {
+                owner: committed,
+                segment: None,
+            },
+        )?;
         match outcome {
             DestinationOutcome::Resolved => {}
             DestinationOutcome::NotYet => {
@@ -2192,10 +2205,16 @@ fn opened(desk: &mut Desk<'_, '_>, request: OrderRequest) -> Result<Kept, Intake
         Resolution::NotYet => DestinationOutcome::NotYet,
         Resolution::Refused => DestinationOutcome::Refused,
     };
+    let accepted_owner = kept
+        .owner
+        .as_ref()
+        .and_then(|owner| owner_commitment(&mut *desk.parts.operator_key, &order, owner));
     let check = What::DestinationCheck {
         order: order.clone(),
         destination: kept.request.destination.clone(),
         outcome,
+        accepted_owner,
+        segment: None,
     };
     kept.opening
         .push(record::build(desk.parts.clock, desk.core, check)?);
@@ -2379,7 +2398,13 @@ pub(crate) fn check_destination(
     order: &Id,
     destination: &Destination,
     outcome: DestinationOutcome,
+    committed: Committed<'_>,
 ) -> Result<Receipt, AppendFailure> {
+    // A check that commits to an owner (the route's acceptance, or the last-moment confirmation) carries the keyed
+    // commitment to it; one the key can't make carries none (`REQ-ORD-24`, `REQ-AUD-6`).
+    let accepted_owner = committed
+        .owner
+        .and_then(|owner| owner_commitment(&mut *desk.parts.operator_key, order, owner));
     record::append(
         &mut *desk.parts.log,
         desk.parts.clock,
@@ -2388,8 +2413,20 @@ pub(crate) fn check_destination(
             order: order.clone(),
             destination: destination.clone(),
             outcome,
+            accepted_owner,
+            segment: committed.segment.cloned(),
         },
     )
+}
+
+/// What a `destination_check` commits to: the owner it resolved to, and, for the check taken right before a part's last
+/// segment moves value, the segment.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Committed<'a> {
+    /// The owner to commit to.
+    pub(crate) owner: Option<&'a Id>,
+    /// The segment the check is the last-moment confirmation of.
+    pub(crate) segment: Option<&'a Id>,
 }
 
 /// The digest of what was shown: SHA-256 of its RFC 8785 canonical JSON, the recorded decision's own rule.
@@ -2412,6 +2449,38 @@ fn quote_validity(
         (Some(figures), _) => Some(figures),
         (None, hold) => hold.cloned(),
     }
+}
+
+/// The bytes a commitment to `owner` of `order`'s destination is made over (`REQ-ORD-24`): the domain
+/// `rutent/destination-owner/v1`, then the order, then the owner, each with its length in four bytes, big-endian, in front,
+/// so that no two different (order, owner) pairs make the same bytes ("ab" and "c" is not "a" and "bc").
+pub(crate) fn owner_mac_input(order: &Id, owner: &Id) -> Vec<u8> {
+    let mut input = Vec::new();
+    for part in [
+        "rutent/destination-owner/v1",
+        order.as_str(),
+        owner.as_str(),
+    ] {
+        input.extend_from_slice(&u32::try_from(part.len()).unwrap_or(u32::MAX).to_be_bytes());
+        input.extend_from_slice(part.as_bytes());
+    }
+    input
+}
+
+/// A keyed commitment to `owner` of `order`'s destination (`REQ-ORD-24`, `REQ-AUD-6`), made under the key kept for it alone;
+/// `None` where that key can't be read now.
+pub(crate) fn owner_commitment(
+    key: &mut dyn crate::rounds::OperatorKey,
+    order: &Id,
+    owner: &Id,
+) -> Option<rutent_contracts::core_internal::OwnerCommitment> {
+    let made = key.owner_mac(&owner_mac_input(order, owner))?;
+    let mac: String = made.mac.iter().map(|byte| format!("{byte:02x}")).collect();
+    Some(rutent_contracts::core_internal::OwnerCommitment {
+        key_id: Id::new(made.key_id)?,
+        version: rutent_contracts::core_internal::Count::new(made.version)?,
+        mac,
+    })
 }
 
 fn digest_of(quote: &Quote) -> Option<Digest> {
@@ -2473,4 +2542,26 @@ fn route_chosen(
     };
     input.check().map_err(|_| IntakeError::Unofferable)?;
     Ok(input)
+}
+
+#[cfg(test)]
+mod owner_mac {
+    use super::*;
+
+    /// The bytes a commitment is made over keep the order and the owner apart: moving a character from one to the other
+    /// makes other bytes, since each is length-prefixed.
+    // verifies: REQ-ORD-24, REQ-AUD-6
+    #[test]
+    fn the_bytes_of_a_commitment_keep_the_order_and_the_owner_apart() {
+        let id = |text: &str| Id::new(text).unwrap();
+        assert_ne!(
+            owner_mac_input(&id("ab"), &id("c")),
+            owner_mac_input(&id("a"), &id("bc"))
+        );
+        // The domain is part of them, so no other purpose's bytes are these.
+        assert!(
+            owner_mac_input(&id("a"), &id("b"))
+                .starts_with(&[0, 0, 0, 27, b'r', b'u', b't', b'e', b'n', b't'])
+        );
+    }
 }

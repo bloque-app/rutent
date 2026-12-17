@@ -713,7 +713,14 @@ impl Jobs<'_> {
             // Written when the outcome differs from the last the log holds, so a wait that goes on writes nothing a tick,
             // and a confirmation of the owner already recorded is the log's own repeat, which it doesn't take twice.
             let recorded = if last != Some(outcome) {
-                crate::intake::check_destination(desk, order, &destination, outcome).is_ok()
+                crate::intake::check_destination(
+                    desk,
+                    order,
+                    &destination,
+                    outcome,
+                    crate::intake::Committed::default(),
+                )
+                .is_ok()
             } else {
                 true
             };

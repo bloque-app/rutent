@@ -223,6 +223,9 @@ pub struct Signer {
     /// The ids of `records`, in the order they were signed: what a scenario that takes the first or the last record
     /// means, since the ids are drawn and order by chance of what else Core drew.
     signed: Vec<String>,
+    /// Whether the key kept for the commitments to a destination's owner can be read: a scenario turns it off to show
+    /// what Core does where it can't (`REQ-ORD-24`).
+    owner_key_readable: bool,
 }
 
 impl Signer {
@@ -241,6 +244,11 @@ impl Signer {
         named
     }
 
+    /// Makes the key kept for the commitments to a destination's owner readable or not.
+    fn set_owner_key_readable(&mut self, readable: bool) {
+        self.owner_key_readable = readable;
+    }
+
     /// The first record signed, to change.
     fn first_mut(&mut self) -> Option<&mut Vec<u8>> {
         let first = self.in_order().first().map(|(id, _)| (*id).clone())?;
@@ -249,6 +257,26 @@ impl Signer {
 }
 
 impl OperatorKey for Signer {
+    /// The scenarios' stand-in for the host's HMAC key: a fixed digest over a fixed secret and the input, keyed by
+    /// nothing a scenario can read, read or not as the scenario says.
+    fn owner_mac(&mut self, input: &[u8]) -> Option<rutent_core_orch::rounds::OwnerMac> {
+        if !self.owner_key_readable {
+            return None;
+        }
+        let mut keyed = b"scenarios-destination-owner-key".to_vec();
+        keyed.extend_from_slice(input);
+        let hex = rutent_prov::module::wire::sha256(&keyed);
+        let mut mac = [0_u8; 32];
+        for (i, byte) in mac.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+        }
+        Some(rutent_core_orch::rounds::OwnerMac {
+            key_id: "destination-owner-mac".to_owned(),
+            version: 1,
+            mac,
+        })
+    }
+
     fn key(&self) -> rutent_contracts::provider_role::PublicKey {
         self.key.key()
     }
@@ -1424,6 +1452,7 @@ impl Core {
                 key: RealKey::assembly(),
                 records: BTreeMap::new(),
                 signed: Vec::new(),
+                owner_key_readable: true,
             },
             fresh: carried_fresh.unwrap_or_else(|| Seeded::new(config.seed)),
             bounds: kit::bounds(&context),
@@ -2153,6 +2182,11 @@ impl Core {
         rutent_core_audit::measures::hand_trail(&mut policy, &asked, || {
             log.borrow().entries().to_vec()
         })
+    }
+
+    /// Makes the key kept for the commitments to a destination's owner readable or not, from now on (`REQ-ORD-24`).
+    pub fn set_owner_key_readable(&mut self, readable: bool) {
+        self.signer.set_owner_key_readable(readable);
     }
 
     /// The deployment's registers.
