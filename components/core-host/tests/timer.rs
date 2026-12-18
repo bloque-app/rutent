@@ -1180,3 +1180,105 @@ fn a_segment_waiting_on_held_releases_is_written_once() {
     let later = timer.turn(|| round(true)).clone();
     assert_eq!(lines(&later), lines(&first));
 }
+
+/// Ticks that each overrun the period never leave the thread that holds Core to the calls queued behind them: a tick
+/// runs past its period, so the next is due the moment it returns, and a loop that runs the due tick before it looks at
+/// the transport serves no call at all. A call queued while ticks run long is answered in the gap between two of them
+/// (`ANSWER`, the transport's bound, is the longest a caller waits).
+// verifies: REQ-AUD-14
+#[test]
+fn call_queued_behind_ticks_that_overrun_the_period_is_answered_between_them() {
+    use rutent_core_host::transport::{Transport, TransportTls};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use support::Under;
+
+    const PERIOD: Duration = Duration::from_millis(50);
+    const TICK: Duration = Duration::from_millis(200);
+    let deployment = deployment("timer-calls-between-ticks", 50, 10, 3);
+    let (mut host, mut timer) = warmed(&deployment);
+    let settings = deployment.settings();
+    let tls = TransportTls::from_settings(&settings).expect("the transport's TLS");
+    let (transport, asked) =
+        Transport::start(settings.transport.listen, tls).expect("the transport listens");
+    let address = transport.address();
+    let root = deployment.root();
+    let caller = deployment.caller("operator-login", Under::Accepted);
+    let answered = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&answered);
+    // Queued while the first tick of the loop runs.
+    let calling = std::thread::spawn(move || {
+        std::thread::sleep(PERIOD);
+        let answer = support::https(
+            address,
+            &root,
+            &caller,
+            "read_trail",
+            &json!({ "role": "operator", "permission": null }),
+        );
+        seen.store(answer.is_some(), Ordering::SeqCst);
+    });
+    let spans = Spans::default();
+    let began = Instant::now();
+    let served = timer::serve_with(
+        &mut host,
+        &asked,
+        &mut timer,
+        || answered.load(Ordering::SeqCst) || began.elapsed() >= Duration::from_secs(5),
+        timed(&spans, TICK),
+    );
+    assert_eq!(served, Served::Ended);
+    let ticks = spans.into_inner();
+    assert!(
+        ticks
+            .iter()
+            .all(|(start, end)| end.duration_since(*start) >= TICK),
+        "every tick overran the period: {:?}",
+        lengths(&ticks)
+    );
+    assert!(
+        answered.load(Ordering::SeqCst),
+        "the call was answered between ticks, not after {} of them ran back to back",
+        ticks.len()
+    );
+    drop(transport);
+    let _ = calling.join();
+}
+
+/// Ticks that each overrun the period never leave a due backup waiting behind them: the next tick is due the moment a
+/// tick returns, so without a backup between ticks the loop's own backup branch is never reached. With a backup period
+/// shorter than a tick, each tick must start with more backup files under the directory than the one before it.
+// verifies: REQ-AUD-14
+#[test]
+fn backup_due_while_ticks_overrun_the_period_runs_between_the_ticks() {
+    const TICK: Duration = Duration::from_millis(200);
+    let mut deployment = deployment("timer-backup-between-ticks", 50, 10, 3);
+    let backups = deployment.dir.join("backups");
+    deployment.settings["backup"] = json!({ "dir": backups, "period_ms": 100 });
+    let (mut host, mut timer) = warmed(&deployment);
+    let files_at_start = RefCell::new(Vec::<usize>::new());
+    let spans = Spans::default();
+    let mut held = timed(&spans, Duration::ZERO);
+    serve(
+        &mut host,
+        &mut timer,
+        || files_at_start.borrow().len() >= 4,
+        |host| {
+            files_at_start
+                .borrow_mut()
+                .push(rutent_core_host::backup::backups(&backups).len());
+            // Held past the period by spinning on the clock, not by waiting on a sleep.
+            let began = Instant::now();
+            while began.elapsed() < TICK {
+                std::hint::spin_loop();
+            }
+            held(host)
+        },
+    );
+    let seen = files_at_start.into_inner();
+    assert!(
+        seen.windows(2).all(|pair| pair[1] > pair[0]),
+        "a backup was due after every tick (its period is shorter than a tick) and none ran between them: the backup files at each tick's start were {seen:?}"
+    );
+}

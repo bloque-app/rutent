@@ -30,8 +30,8 @@ use rutent_contracts::core_internal::{
 };
 use rutent_contracts::core_internal::{
     Checkpoint, CheckpointOpening, DeploymentOperator, HistoryIndex,
-    IN_A_ROLE_ITS_MAKER_DOES_NOT_HOLD, INDEX_OF_ANOTHER_HISTORY, Index, MeasuredRole, Quantifier,
-    ReportedAs, STATED_RELATIONS, Through, admit_indexed,
+    IN_A_ROLE_ITS_MAKER_DOES_NOT_HOLD, INDEX_OF_ANOTHER_HISTORY, Index, MeasuredRole, Permit,
+    Places, Quantifier, ReportedAs, STATED_RELATIONS, Through, admit_indexed,
 };
 use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::Deployment;
@@ -3748,6 +3748,199 @@ fn once_check_reads_no_more_than_its_index_as_the_history_grows() {
         ),
         Err(Violation(INDEX_OF_ANOTHER_HISTORY))
     );
+}
+
+/// The index as an `Index` that says nothing of the four rows that read it by their fields: the walk answers them, as it
+/// did before the posting lists. The first two methods are the history's own.
+struct Walking<'a>(&'a HistoryIndex);
+
+impl Index for Walking<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn input_named(&self, record: &str) -> bool {
+        self.0.input_named(record)
+    }
+
+    fn latest_of_order(&self, order: &str) -> Option<usize> {
+        self.0.latest_of_order(order)
+    }
+}
+
+/// The kept index, as the rows read it, with each of the four posting lists counted when it names at least one entry:
+/// `permit-backs-one-effect`, `effect-has-one-result`, `status-is-asked-under-a-fresh-transaction` and
+/// `nothing-cites-an-erased-statement`, in that order.
+struct Posted<'a> {
+    index: &'a HistoryIndex,
+    non_empty: std::cell::Cell<[usize; 4]>,
+}
+
+impl Posted<'_> {
+    fn note(&self, row: usize, places: Option<Places>) -> Option<Places> {
+        if places.as_ref().is_some_and(|p| !p.is_empty()) {
+            let mut seen = self.non_empty.get();
+            seen[row] += 1;
+            self.non_empty.set(seen);
+        }
+        places
+    }
+}
+
+impl Index for Posted<'_> {
+    fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    fn input_named(&self, record: &str) -> bool {
+        self.index.input_named(record)
+    }
+
+    fn latest_of_order(&self, order: &str) -> Option<usize> {
+        self.index.latest_of_order(order)
+    }
+
+    fn effects_on_permit(&self, permit: &Permit) -> Option<Places> {
+        self.note(0, self.index.effects_on_permit(permit))
+    }
+
+    fn results_of(&self, effect: &Receipt) -> Option<Places> {
+        self.note(1, self.index.results_of(effect))
+    }
+
+    fn naming_transaction(&self, transaction: &str) -> Option<Places> {
+        self.note(2, self.index.naming_transaction(transaction))
+    }
+
+    fn erasing(&self) -> Option<Places> {
+        self.note(3, self.index.erasing())
+    }
+}
+
+/// The index the log keeps answers as the walk does (`REQ-OPS-1`): for every admission case in the fixtures, a log is
+/// replayed over the entries its history and its entry hold, each offered at every point, so the same entry is
+/// admitted, and refused with the same text, under the index the log keeps and under one that answers `None` for
+/// `permit-backs-one-effect`, `effect-has-one-result`, `status-is-asked-under-a-fresh-transaction` and
+/// `nothing-cites-an-erased-statement`, which then walk. Each offer that is admitted is appended (the kept index
+/// takes it), and each that is refused leaves both as they were; the log is then reopened, its index built from the
+/// history again, and it must be the one kept and answer the same.
+// verifies: REQ-OPS-1, INV-7
+#[test]
+fn indexed_admission_gives_the_walks_verdict_on_every_fixture_history() {
+    let operator = deployment_operator();
+    let mut dir: Vec<_> = std::fs::read_dir(contract_dir().join("fixtures/admission"))
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .collect();
+    dir.sort();
+    let (mut offers, mut refused) = (0usize, 0usize);
+    let mut posted = [0usize; 4];
+    for path in dir {
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let (history, entry) = history_and_entry(&name);
+        let mut pool: Vec<(Receipt, Entry)> = history.clone();
+        if let Some((receipt, _)) = history.last() {
+            pool.push((receipt.clone(), entry.clone()));
+        }
+        // The log grows from empty over the pool, in its order, then once more with the case's own entry first.
+        for order in [false, true] {
+            let mut log: Vec<(Receipt, Entry)> = Vec::new();
+            let mut kept = HistoryIndex::default();
+            let queue: Vec<(Receipt, Entry)> = if order {
+                pool.iter().rev().cloned().collect()
+            } else {
+                pool.clone()
+            };
+            // Every entry is offered at every point of the log's growth, so a refusal and an admission of the same
+            // entry both occur.
+            for step in 0..queue.len() * 2 {
+                let (receipt, offer) = &queue[step % queue.len()];
+                let walking = Walking(&kept);
+                // A decision goes through the policy's handle and a record through the general one.
+                let mut admitted = false;
+                for through in [Through::General, Through::Policy] {
+                    let reading = Posted {
+                        index: &kept,
+                        non_empty: Default::default(),
+                    };
+                    let indexed = admit_indexed(&log, &reading, offer, through, &operator);
+                    for (total, seen) in posted.iter_mut().zip(reading.non_empty.get()) {
+                        *total += seen;
+                    }
+                    let walk = admit_indexed(&log, &walking, offer, through, &operator);
+                    assert_eq!(
+                        indexed, walk,
+                        "{name}: the index and the walk differ at step {step}"
+                    );
+                    admitted |= indexed.is_ok();
+                }
+                offers += 1;
+                match admitted {
+                    true => {
+                        let mut at = receipt.clone();
+                        at.index = (log.len() as u64).try_into().unwrap();
+                        log.push((at, offer.clone()));
+                        kept.take(offer);
+                    }
+                    false => refused += 1,
+                }
+                assert_eq!(
+                    kept,
+                    HistoryIndex::of(&log),
+                    "{name}: the kept index drifted"
+                );
+            }
+            // Reopened: the index built again from the history is the one kept, and answers the same.
+            let reopened = HistoryIndex::of(&log);
+            for (_, offer) in &queue {
+                for through in [Through::General, Through::Policy] {
+                    assert_eq!(
+                        admit_indexed(&log, &reopened, offer, through, &operator),
+                        admit_indexed(&log, &Walking(&reopened), offer, through, &operator),
+                        "{name}: after a reopen"
+                    );
+                }
+            }
+        }
+        // And the case itself, over its own history, as the fixture says it is admitted or refused.
+        // Here the receipts are the fixture's own, so a row that cites by a permit or an effect finds the entries the
+        // fixture put in its history: this is where the index names entries for those rows.
+        let built = HistoryIndex::of(&history);
+        for through in [Through::General, Through::Policy] {
+            let reading = Posted {
+                index: &built,
+                non_empty: Default::default(),
+            };
+            assert_eq!(
+                admit_indexed(&history, &reading, &entry, through, &operator),
+                admit_indexed(&history, &Walking(&built), &entry, through, &operator),
+                "{name}"
+            );
+            for (total, seen) in posted.iter_mut().zip(reading.non_empty.get()) {
+                *total += seen;
+            }
+        }
+    }
+    assert!(
+        offers > 1000 && refused > 100,
+        "{offers} offers, {refused} refused"
+    );
+    // Each of the four indexed rows reached a posting list that named entries, so none was compared with the walk only
+    // over empty lists.
+    for (row, seen) in [
+        "permit-backs-one-effect",
+        "effect-has-one-result",
+        "status-is-asked-under-a-fresh-transaction",
+        "nothing-cites-an-erased-statement",
+    ]
+    .iter()
+    .zip(posted)
+    {
+        assert!(
+            seen > 0,
+            "{row}: the index never named an entry for it ({posted:?})"
+        );
+    }
 }
 
 // --- T-020-21: core-internal's next round ---------------------------------------------------------------------

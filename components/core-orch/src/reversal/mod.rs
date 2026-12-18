@@ -807,20 +807,17 @@ impl Reversals {
             }
         }
         let party_of = |receipt: &Receipt| {
-            history
-                .iter()
-                .find(|(r, _)| r == receipt)
-                .and_then(|(_, e)| match e {
-                    Entry::Stated(s)
-                        if matches!(
-                            s.attribution,
-                            rutent_contracts::core_internal::Attribution::Verified { .. }
-                        ) && s.about.as_ref().and_then(|a| a.order.as_ref()) == Some(order) =>
-                    {
-                        Some(s.attribution.maker().party.clone())
-                    }
-                    _ => None,
-                })
+            entry_of(history, receipt).and_then(|e| match e {
+                Entry::Stated(s)
+                    if matches!(
+                        s.attribution,
+                        rutent_contracts::core_internal::Attribution::Verified { .. }
+                    ) && s.about.as_ref().and_then(|a| a.order.as_ref()) == Some(order) =>
+                {
+                    Some(s.attribution.maker().party.clone())
+                }
+                _ => None,
+            })
         };
         let mut bound = BTreeMap::new();
         let mut requester = None;
@@ -830,7 +827,7 @@ impl Reversals {
         for (_, entry) in history {
             let Some(v) = verified(entry) else { continue };
             if let What::Result { effect } = &v.what
-                && let Some((_, Entry::Verified(asked))) = history.iter().find(|(r, _)| r == effect)
+                && let Some(Entry::Verified(asked)) = entry_of(history, effect)
                 && let What::Effect {
                     action:
                         Action::AskStatus {
@@ -3418,6 +3415,16 @@ fn base64url(bytes: &[u8]) -> String {
 
 fn key(order: &Id, segment: &Id) -> (String, String) {
     (order.as_str().to_owned(), segment.as_str().to_owned())
+}
+
+/// The entry `receipt` names in `history`: where its index says it is, which is where the log keeps it, and only
+/// failing that by a search, so a lookup costs one step and not the log's length.
+fn entry_of<'h>(history: &'h [(Receipt, Entry)], receipt: &Receipt) -> Option<&'h Entry> {
+    let at = usize::try_from(u64::from(receipt.index)).ok();
+    at.and_then(|at| history.get(at))
+        .filter(|(r, _)| r == receipt)
+        .or_else(|| history.iter().find(|(r, _)| r == receipt))
+        .map(|(_, e)| e)
 }
 
 /// The parts the log closes by their resolution: each part with a `stuck_resolved` input in `history`, which the stuck
