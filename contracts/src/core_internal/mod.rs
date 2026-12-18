@@ -91,9 +91,9 @@ pub use attribution::{
 };
 pub use relations::{
     Answers, CLOSING_RELATIONS, Cite, Cites, DeploymentOperator, History, HistoryIndex,
-    INDEX_OF_ANOTHER_HISTORY, Index, IndexRead, Match, Quantifier, RELATIONS, Relation,
+    INDEX_OF_ANOTHER_HISTORY, Index, IndexRead, Match, Places, Quantifier, RELATIONS, Relation,
     STATED_RELATIONS, StatedCiting, Through, VerifiedCiting, admit_entry, admit_indexed, covers,
-    order_of,
+    entries_weighed, order_of,
 };
 pub use standing::{
     REFUSED_UNMOVED_WAIT_SECONDS, holder_of_the_order, refused_and_unmoved_past_its_wait,

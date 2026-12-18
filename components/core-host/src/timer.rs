@@ -932,6 +932,11 @@ impl Timer {
 
 /// Answers the calls already queued on `asked`, none waited for, for up to `within`: the gap between two ticks. A flood
 /// of calls takes no more than one period of it, so the next tick still starts.
+///
+/// What this bounds: a call is answered within one tick plus one gap of its arrival, since Core runs on one thread and
+/// a call waits for the tick running when it arrives. That meets the answer bound only while a tick stays under it:
+/// a tick longer than the answer bound still leaves a call that arrived just after it began unanswered in time. What
+/// keeps a tick under the bound is its own cost, not this loop.
 fn serve_queued(host: &mut CoreHost, asked: &Receiver<Asked>, within: Duration) {
     let until = Instant::now() + within;
     while Instant::now() < until {
@@ -975,6 +980,15 @@ pub fn serve_with(
             // tick is already due: a tick that runs past its period is due again the moment it returns, and a loop
             // that went straight on to it would run ticks back to back and serve no call at all.
             serve_queued(host, asked, timer.period());
+            // Likewise the backup and the cold sweep, each once if due: under a persistent overrun the branches
+            // below are never reached, and they would starve as the calls did. Each is one pass, so the next tick
+            // still follows.
+            if host.backup_due(Instant::now()) {
+                let _ = host.back_up();
+            }
+            if host.cold_sweep_due(Instant::now()) {
+                let _ = host.sweep_cold();
+            }
             continue;
         }
         // The state machine's backup, on this thread, between calls (`T-030-06`).

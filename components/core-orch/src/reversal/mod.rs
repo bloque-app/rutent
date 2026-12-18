@@ -3417,9 +3417,6 @@ fn key(order: &Id, segment: &Id) -> (String, String) {
     (order.as_str().to_owned(), segment.as_str().to_owned())
 }
 
-/// The parts the log closes by their resolution: each part with a `stuck_resolved` input in `history`, which the stuck
-/// path writes only once all the part's value moved, with the receipt of that entry. Only `order`'s where one is
-/// named. Nothing else decides it: no live state, no provider's word, no amount recomputed.
 /// The entry `receipt` names in `history`: where its index says it is, which is where the log keeps it, and only
 /// failing that by a search, so a lookup costs one step and not the log's length.
 fn entry_of<'h>(history: &'h [(Receipt, Entry)], receipt: &Receipt) -> Option<&'h Entry> {
@@ -3430,6 +3427,9 @@ fn entry_of<'h>(history: &'h [(Receipt, Entry)], receipt: &Receipt) -> Option<&'
         .map(|(_, e)| e)
 }
 
+/// The parts the log closes by their resolution: each part with a `stuck_resolved` input in `history`, which the stuck
+/// path writes only once all the part's value moved, with the receipt of that entry. Only `order`'s where one is
+/// named. Nothing else decides it: no live state, no provider's word, no amount recomputed.
 fn closures(
     history: &[(Receipt, Entry)],
     order: Option<&Id>,

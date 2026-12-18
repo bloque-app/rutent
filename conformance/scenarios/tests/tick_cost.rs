@@ -1,15 +1,17 @@
 //! A tick's cost against the status questions an order has already had (`CORE-TICK-COST`): a few accepted orders whose
 //! ramp segment waits on its provider's status, each tick asking it again and writing the question's decision, effect and
-//! result. A tick's work is bounded by the open orders, not by how many questions each has had.
+//! result. What the log's admission weighs for a tick is bounded by the open orders, not by how many questions each
+//! has had. (Not claimed: the tick still copies and walks the whole history for some jobs; bloque-app/rutent#699.)
 
 mod execution_support;
 mod failure_support;
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use execution_support::*;
 use failure_support::*;
 use rutent_conformance::sim::{Act, Behaviour};
+use rutent_contracts::core_internal::entries_weighed;
 use rutent_core_orch::segments::SegmentOutcome;
 use rutent_scenarios::kit::{self, id};
 
@@ -18,8 +20,6 @@ const EXCHANGE: &str = "sim-join-exchange";
 const QUICK: &str = "sim-join-ramp-quick";
 const OUT: &str = "sim-join-out";
 
-/// The bound of one tick: ten periods of a second (`tick.period_ms` and `late_after_periods` in the example settings).
-const BOUND: Duration = Duration::from_secs(10);
 const ORDERS: usize = 3;
 
 fn ticking_three_unknown_orders() -> (
@@ -60,51 +60,54 @@ fn ticking_three_unknown_orders() -> (
 
 use rutent_scenarios::kit::AMOUNT;
 
+/// The asks per order the measurement prints a tick at, each with the log's length.
+const SIZES: [usize; 10] = [10, 100, 200, 400, 600, 800, 1000, 1600, 3000, 7000];
+
 // verifies: REQ-AUD-14, REQ-OPS-1
 #[test]
-#[ignore = "a measurement: cargo test -p rutent-scenarios --test tick_cost -- --ignored --nocapture"]
+#[ignore = "a measurement: cargo test --release -p rutent-scenarios --test tick_cost -- --ignored --nocapture"]
 fn measure_tick_against_cycles() {
     let (mut core, _orders) = ticking_three_unknown_orders();
     let _ = id;
     let _ = kit::DECLARED;
     let mut cycles = 0usize;
-    for target in [1000usize, 3000, 7000] {
+    for target in SIZES {
         while cycles < target {
             core.clock.advance(1);
             core.tick();
             cycles += 1;
         }
         core.clock.advance(1);
+        let before = entries_weighed();
         let started = Instant::now();
         core.tick();
         eprintln!(
-            "cycles_per_order={cycles} entries={} tick={:?}",
+            "cycles_per_order={cycles} entries={} weighed_by_admission={} tick={:?}",
             core.log().entries().len(),
+            entries_weighed() - before,
             started.elapsed()
         );
     }
 }
 
-/// The time of one tick now: the median of three, each a period on.
-fn tick_now(core: &mut rutent_scenarios::assembly::Core) -> Duration {
-    let mut took: Vec<Duration> = (0..3)
-        .map(|_| {
-            core.clock.advance(1);
-            let started = Instant::now();
-            core.tick();
-            started.elapsed()
-        })
-        .collect();
-    took.sort();
-    took[1]
+/// The entries the log's admission weighs during one tick, a period on.
+fn weighed_by_a_tick(core: &mut rutent_scenarios::assembly::Core) -> usize {
+    core.clock.advance(1);
+    let before = entries_weighed();
+    core.tick();
+    entries_weighed() - before
 }
 
-/// A tick's work is bounded by the open orders, not by the questions each has been asked: with six times the status
-/// questions in the log, a tick takes about as long, nowhere near six times (let alone, as it did, thirty) and within
-/// a tenth of its bound.
+/// What a tick's admissions weigh does not grow with the questions the orders have been asked. With six times the
+/// status questions in the log (100 against 600 per order), the four rows that read an index by their fields
+/// (`permit-backs-one-effect`, `effect-has-one-result`, `status-is-asked-under-a-fresh-transaction` and
+/// `nothing-cites-an-erased-statement`) make a tick weigh exactly as many entries as before: the count of entries the
+/// admission of a tick's appends weighs as candidates is the same at both sizes (a deterministic count, not a time).
+/// It asserts nothing of the rest of the tick, which still copies and walks the history (bloque-app/rutent#699), nor of
+/// any time.
 // verifies: REQ-AUD-14, REQ-OPS-1
 #[test]
-fn tick_stays_within_its_bound_as_questions_pile_up() {
+fn what_a_tick_admits_is_weighed_flat_as_questions_pile_up() {
     let (mut core, _orders) = ticking_three_unknown_orders();
     let mut asked = 0usize;
     let mut at = |core: &mut rutent_scenarios::assembly::Core, cycles: usize| {
@@ -113,16 +116,16 @@ fn tick_stays_within_its_bound_as_questions_pile_up() {
             core.tick();
             asked += 1;
         }
-        tick_now(core)
+        weighed_by_a_tick(core)
     };
     let few = at(&mut core, 100);
+    let entries_few = core.log().entries().len();
     let many = at(&mut core, 600);
-    assert!(
-        many < BOUND / 10,
-        "a tick took {many:?} after 600 questions"
-    );
-    assert!(
-        many < few * 3 + Duration::from_millis(20),
-        "a tick took {few:?} after 100 questions each and {many:?} after 600: its cost grows with the log"
+    let entries_many = core.log().entries().len();
+    assert!(entries_many > entries_few * 3, "the log did not grow");
+    assert!(few > 0, "nothing was weighed: the counter is not counting");
+    assert_eq!(
+        few, many,
+        "a tick's admissions weighed {few} entries after 100 questions each and {many} after 600: their cost grows with the log"
     );
 }

@@ -3750,6 +3750,117 @@ fn once_check_reads_no_more_than_its_index_as_the_history_grows() {
     );
 }
 
+/// The index as an `Index` that says nothing of the four rows that read it by their fields: the walk answers them, as it
+/// did before the posting lists. The first two methods are the history's own.
+struct Walking<'a>(&'a HistoryIndex);
+
+impl Index for Walking<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn input_named(&self, record: &str) -> bool {
+        self.0.input_named(record)
+    }
+
+    fn latest_of_order(&self, order: &str) -> Option<usize> {
+        self.0.latest_of_order(order)
+    }
+}
+
+/// The index the log keeps answers as the walk does (`REQ-OPS-1`): for every admission case in the fixtures, a log is
+/// replayed over the entries its history and its entry hold, each offered at every point, so the same entry is
+/// admitted, and refused with the same text, under the index the log keeps and under one that answers `None` for
+/// `permit-backs-one-effect`, `effect-has-one-result`, `status-is-asked-under-a-fresh-transaction` and
+/// `nothing-cites-an-erased-statement`, which then walk. Each offer that is admitted is appended (the kept index
+/// takes it), and each that is refused leaves both as they were; the log is then reopened, its index built from the
+/// history again, and it must be the one kept and answer the same.
+// verifies: REQ-OPS-1, INV-7
+#[test]
+fn indexed_admission_gives_the_walks_verdict_on_every_fixture_history() {
+    let operator = deployment_operator();
+    let mut dir: Vec<_> = std::fs::read_dir(contract_dir().join("fixtures/admission"))
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .collect();
+    dir.sort();
+    let (mut offers, mut refused) = (0usize, 0usize);
+    for path in dir {
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let (history, entry) = history_and_entry(&name);
+        let mut pool: Vec<(Receipt, Entry)> = history.clone();
+        if let Some((receipt, _)) = history.last() {
+            pool.push((receipt.clone(), entry.clone()));
+        }
+        // The log grows from empty over the pool, in its order, then once more with the case's own entry first.
+        for order in [false, true] {
+            let mut log: Vec<(Receipt, Entry)> = Vec::new();
+            let mut kept = HistoryIndex::default();
+            let queue: Vec<(Receipt, Entry)> = if order {
+                pool.iter().rev().cloned().collect()
+            } else {
+                pool.clone()
+            };
+            // Every entry is offered at every point of the log's growth, so a refusal and an admission of the same
+            // entry both occur.
+            for step in 0..queue.len() * 2 {
+                let (receipt, offer) = &queue[step % queue.len()];
+                let walking = Walking(&kept);
+                // A decision goes through the policy's handle and a record through the general one.
+                let mut admitted = false;
+                for through in [Through::General, Through::Policy] {
+                    let indexed = admit_indexed(&log, &kept, offer, through, &operator);
+                    let walk = admit_indexed(&log, &walking, offer, through, &operator);
+                    assert_eq!(
+                        indexed, walk,
+                        "{name}: the index and the walk differ at step {step}"
+                    );
+                    admitted |= indexed.is_ok();
+                }
+                offers += 1;
+                match admitted {
+                    true => {
+                        let mut at = receipt.clone();
+                        at.index = (log.len() as u64).try_into().unwrap();
+                        log.push((at, offer.clone()));
+                        kept.take(offer);
+                    }
+                    false => refused += 1,
+                }
+                assert_eq!(
+                    kept,
+                    HistoryIndex::of(&log),
+                    "{name}: the kept index drifted"
+                );
+            }
+            // Reopened: the index built again from the history is the one kept, and answers the same.
+            let reopened = HistoryIndex::of(&log);
+            for (_, offer) in &queue {
+                for through in [Through::General, Through::Policy] {
+                    assert_eq!(
+                        admit_indexed(&log, &reopened, offer, through, &operator),
+                        admit_indexed(&log, &Walking(&reopened), offer, through, &operator),
+                        "{name}: after a reopen"
+                    );
+                }
+            }
+        }
+        // And the case itself, over its own history, as the fixture says it is admitted or refused.
+        let built = HistoryIndex::of(&history);
+        for through in [Through::General, Through::Policy] {
+            assert_eq!(
+                admit_indexed(&history, &built, &entry, through, &operator),
+                admit_indexed(&history, &Walking(&built), &entry, through, &operator),
+                "{name}"
+            );
+        }
+    }
+    assert!(
+        offers > 1000 && refused > 100,
+        "{offers} offers, {refused} refused"
+    );
+}
+
 // --- T-020-21: core-internal's next round ---------------------------------------------------------------------
 
 /// Runs one admission case through [`admit_entry`] and holds it to what the case expects.

@@ -8,6 +8,7 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::Violation;
 use super::standing::{decided_part, holder_of_the_order, resting_node, standing};
@@ -19,7 +20,7 @@ use crate::state_machine::Observed;
 mod closing;
 mod index;
 pub use closing::CLOSING_RELATIONS;
-pub use index::{HistoryIndex, Index, order_of};
+pub use index::{HistoryIndex, Index, Places, order_of};
 
 /// Whether a row asks for an earlier entry that answers it, or for none that does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +41,7 @@ pub struct Cite {
     pub index: usize,
     /// Where the log's index says every entry that could answer it sits, where it can say, in the history's order: the
     /// rows that find the answering entry by its fields read only these, and walk the history only where this is `None`.
-    pub within: Option<Vec<usize>>,
+    pub within: Option<Places>,
 }
 
 /// How an earlier entry answers a citation: the relation table's own answer, not policy's [`Answer`](super::Answer).
@@ -102,15 +103,15 @@ pub struct IndexRead {
     /// row's `latest`.
     pub latest_of_order: Option<usize>,
     /// For an effect: where the effects on the same permit sit, where the index can say (`permit-backs-one-effect`).
-    pub on_permit: Option<Vec<usize>>,
+    pub on_permit: Option<Places>,
     /// For a `ask_status` effect: where the entries that name its transaction sit, where the index can say
     /// (`status-is-asked-under-a-fresh-transaction`).
-    pub naming_transaction: Option<Vec<usize>>,
+    pub naming_transaction: Option<Places>,
     /// For a result: where the results of the same effect sit, where the index can say (`effect-has-one-result`).
-    pub of_effect: Option<Vec<usize>>,
+    pub of_effect: Option<Places>,
     /// For an entry that rests on statements: where the entries that begin, carry out or end an erasure sit, where the
     /// index can say (`nothing-cites-an-erased-statement`).
-    pub erasing: Option<Vec<usize>>,
+    pub erasing: Option<Places>,
 }
 
 impl IndexRead {
@@ -211,7 +212,7 @@ fn by_fields(index: usize) -> Vec<Cite> {
 }
 
 /// [`by_fields`], where the log's index names the entries that could answer (`within`).
-fn by_fields_in(index: usize, within: Option<Vec<usize>>) -> Vec<Cite> {
+fn by_fields_in(index: usize, within: Option<Places>) -> Vec<Cite> {
     alloc::vec![Cite {
         receipt: None,
         index,
@@ -8129,21 +8130,23 @@ pub fn admit_indexed(
 }
 
 /// The entries of `history` a citation names: where it names no receipt, those the index says could answer it, or all
-/// of them where it says nothing; else the one entry the receipt names. A receipt carries its entry's position, so that entry is read where the position says, one step and not the
-/// history's length; only a receipt that doesn't match the entry held there is looked for by a walk, as before.
+/// of them where it says nothing; else the one entry the receipt names. A receipt carries its entry's position, so
+/// that entry is read where the position says, one step and not the history's length; only a receipt that doesn't
+/// match the entry held there is looked for by a walk, as before.
 fn cited<'h>(
     history: &'h [(Receipt, Entry)],
-    cite: &Cite,
+    cite: &'h Cite,
 ) -> Box<dyn Iterator<Item = &'h (Receipt, Entry)> + 'h> {
     let Some(receipt) = cite.receipt.as_ref() else {
         return match &cite.within {
-            Some(within) => Box::new(
-                within
-                    .clone()
-                    .into_iter()
-                    .filter_map(move |at| history.get(at)),
-            ),
-            None => Box::new(history.iter()),
+            Some(within) => {
+                WALKED.fetch_add(within.len(), Ordering::Relaxed);
+                Box::new(within.iter().filter_map(move |at| history.get(*at)))
+            }
+            None => {
+                WALKED.fetch_add(history.len(), Ordering::Relaxed);
+                Box::new(history.iter())
+            }
         };
     };
     let there = usize::try_from(u64::from(receipt.index))
@@ -8151,12 +8154,27 @@ fn cited<'h>(
         .and_then(|at| history.get(at))
         .filter(|(r, _)| r == receipt);
     match there {
-        Some(found) => Box::new(core::iter::once(found)),
+        Some(found) => {
+            WALKED.fetch_add(1, Ordering::Relaxed);
+            Box::new(core::iter::once(found))
+        }
         None => {
-            let receipt = receipt.clone();
-            Box::new(history.iter().filter(move |(r, _)| *r == receipt))
+            WALKED.fetch_add(history.len(), Ordering::Relaxed);
+            Box::new(history.iter().filter(move |(r, _)| r == receipt))
         }
     }
+}
+
+/// How many entries admission has weighed as candidates for a citation, in this process, since it began: the walk's
+/// length where a row walks the history, the posting list's where the index names the entries, one where a receipt
+/// names it. It is a counter for tests, which read it before and after an append and so measure the work admission
+/// did, in entries and not in seconds. It is shared by every thread of the process, so a test that reads it runs
+/// alone.
+static WALKED: AtomicUsize = AtomicUsize::new(0);
+
+/// The value of the process-wide count of entries admission has weighed (see `WALKED`).
+pub fn entries_weighed() -> usize {
+    WALKED.load(Ordering::Relaxed)
 }
 
 /// Holds `entry` to every row of `rows` over `history`, refusing on the first it breaks.
