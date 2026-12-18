@@ -884,6 +884,36 @@ mod answered_otherwise {
         );
     }
 
+    /// Only the outcome's status, its fault, its refusal's class and whom its evidence is by are told, by field name:
+    /// a field that merely looks plain, such as a reference or account number of digits alone, is never printed.
+    // verifies: REQ-MDL-12
+    #[test]
+    fn a_field_that_merely_looks_plain_is_never_told() {
+        let provider = Id::new("bridge-pay").expect("an id");
+        let failed = result(serde_json::json!({
+            "status": "failed",
+            "fault": "customer",
+            "reference": "123456789",
+            "account": "00112233445566",
+            "evidence": [{ "grade": 1, "reference": "424242", "by": "polygon", "account": "99887766" }],
+        }));
+        assert_eq!(
+            answered_otherwise_line(&provider, &withdrawal(), &failed).as_deref(),
+            Some(
+                "rutent-core-host: bridge-pay withdrawal answered: failed fault=customer by=polygon"
+            )
+        );
+        let refused = result(serde_json::json!({
+            "status": "refused",
+            "refusal": { "class": "waits_on_person", "account": "5566778899" },
+            "reference": "13572468",
+        }));
+        assert_eq!(
+            answered_otherwise_line(&provider, &withdrawal(), &refused).as_deref(),
+            Some("rutent-core-host: bridge-pay withdrawal answered: refused class=waits_on_person")
+        );
+    }
+
     /// A success, and an answer that isn't a result, have no such line.
     // verifies: REQ-MDL-12
     #[test]
