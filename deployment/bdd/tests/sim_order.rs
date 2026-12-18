@@ -88,6 +88,10 @@ fn customers_order_on_the_simulated_reserve_is_quoted_accepted_and_delivered_ove
     //    Anything else fails at once.
     let until = Instant::now() + Duration::from_secs(90);
     loop {
+        // The platform holds a killed host's releases until the operator confirms them: confirmed again each time round, so
+        // a hold the first confirmation didn't reach can't be what keeps the withdrawal from being handed to the module (a
+        // confirmation of nothing held is refused and no matter).
+        let _ = reserve.confirm(&["1.0.0"]);
         let (status, told) = told();
         match (status.0.as_deref(), status.1.as_deref()) {
             (Some("delivered"), _) => {
@@ -105,14 +109,27 @@ fn customers_order_on_the_simulated_reserve_is_quoted_accepted_and_delivered_ove
         if Instant::now() >= until {
             // Where the order stood, as the trail holds it: the last entries that name it, whole enough to read.
             let permission = deployment.grant_the_trail();
-            let about: Vec<String> = deployment
-                .read_the_trail(&permission)
+            let trail = deployment.read_the_trail(&permission);
+            // The order's own entries, and the last of the whole trail beside them (an outbound call's record names its
+            // transaction, not the order).
+            let short = |e: &serde_json::Value| -> String {
+                e["entry"].to_string().chars().take(500).collect()
+            };
+            let about: Vec<String> = trail
                 .iter()
                 .filter(|e| e["entry"].to_string().contains(&order))
-                .map(|e| e["entry"]["what"].to_string().chars().take(400).collect())
+                .filter(|e| !e["entry"].to_string().contains("check_read"))
+                .map(short)
+                .collect();
+            let last: Vec<String> = trail
+                .iter()
+                .filter(|e| !e["entry"].to_string().contains("check_read"))
+                .rev()
+                .take(25)
+                .map(short)
                 .collect();
             panic!(
-                "the order was not delivered in 90 s (the closing's evidence on the ledger's network): {told:?}\nthe trail about it: {about:#?}"
+                "the order was not delivered in 90 s (the closing's evidence on the ledger's network): {told:?}\nthe trail about it: {about:#?}\nthe last of the trail: {last:#?}"
             );
         }
         std::thread::sleep(Duration::from_secs(1));
