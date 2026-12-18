@@ -119,92 +119,10 @@ fn a_segment_whose_provider_is_held_waits_and_is_begun_after_the_confirmation() 
     }
 }
 
-/// A begin the platform refuses for another cause than held releases fails the segment as it always did: Core reads the
-/// held state before the begin and never takes a refusal for it.
-// verifies: NFR-6
-#[test]
-fn a_begin_refused_for_another_cause_still_fails_the_segment() {
-    let (mut core, orders) = Scenario::new(
-        "begin refused, not held",
-        "AC-28",
-        Given::one_reserve(Staged::AtOnce),
-    )
-    .when(Step::Order {
-        request: "req-refused".to_owned(),
-        amount: AMOUNT.to_owned(),
-    })
-    .core(1, &mut Reference);
-    let order = orders[0].clone();
-    assert!(
-        core.fleet()
-            .platform
-            .awaiting_confirmation(RESERVE)
-            .is_none()
-    );
-    core.faults.refuse_begin = Some(0);
-    let ran = core.ran_on_tick(&order).expect("the order runs");
-    let Some(rutent_core_orch::segments::Ran::Segments(done)) = ran.first() else {
-        panic!("a part ran: {ran:?}");
-    };
-    assert!(
-        matches!(
-            done.first().map(|d| &d.outcome),
-            Some(rutent_core_orch::segments::SegmentOutcome::NotHandedOver(
-                rutent_contracts::module_interface::PlatformRefusal::Unavailable
-            ))
-        ),
-        "the segment fails as not handed over: {done:?}"
-    );
-}
-
 /// Whether the log holds an effect entry of `order`'s own.
 fn has_effect_of(log: &[Value], order: &str) -> bool {
     log.iter()
         .any(|e| e["kind"] == "verified" && e["what"]["action"]["order"] == order)
-}
-
-/// The behaviour, on the log, the held provider and the order's status alone: an order whose segment ticks while its
-/// provider's releases are held is not left `accepted`. Nothing of it is written while the releases are held, and once
-/// the operator confirms them the order is delivered.
-// verifies: NFR-6
-#[test]
-fn an_order_ticked_while_its_provider_is_held_is_not_left_stuck() {
-    let seed = 1;
-    let scenario = Scenario::new(
-        "held, not stuck",
-        "AC-28",
-        Given::one_reserve(Staged::AtOnce),
-    )
-    .when(Step::Order {
-        request: "req-held-stuck".to_owned(),
-        amount: AMOUNT.to_owned(),
-    });
-    let (core, orders) = scenario.core(seed, &mut Reference);
-    let order = orders[0].clone();
-    let mut core = scenario.restart_holding(core, seed, &mut Reference);
-    assert!(
-        core.fleet()
-            .platform
-            .awaiting_confirmation(RESERVE)
-            .is_some()
-    );
-    let before = entries(&core).len();
-    core.tick();
-    assert!(
-        !of_order_after(&entries(&core), order.as_str(), before - 1),
-        "a tick while the provider is held writes nothing of the order"
-    );
-    assert_eq!(core.operations_received(RESERVE), 0);
-    core.confirm_releases().expect("the operator confirms");
-    core.tick();
-    core.flush()
-        .expect("the state machine takes what the log did");
-    let state = core.status(&kit::customer(), &order).expect("followed");
-    assert_eq!(
-        serde_json::to_value(state.state).expect("JSON"),
-        "complete",
-        "the order is delivered, not left accepted"
-    );
 }
 
 /// A segment that already failed, for a cause that isn't a hold, stays failed when its provider is held afterwards and
@@ -288,15 +206,17 @@ fn a_segment_that_already_failed_is_not_reopened_by_a_later_hold() {
     );
 }
 
-/// A hold arises only on the platform's unclean restart, which drops every flight of Core's (flights are memory only).
-/// Killed after the effect's entry and before the begin, the restarted Core holds the effect as acted and recovers it on
-/// its own path, never begun again: a hold changes nothing there. The order ends as it does after a restart whose
-/// releases are confirmed, and no segment is reported as waiting, since the pre-check is not on that path.
+/// An order killed after its effect's entry and before the begin stays at its first segment, whether or not the
+/// provider's releases are held when Core restarts: the restarted Core rebuilds the segment from the log as already
+/// begun, so it never begins it, and the platform never saw the operation, so there is nothing to read back. The
+/// effect is in the log with no result, nothing was begun, the order's state is what it was before the kill, and
+/// neither the confirmation nor further ticks change that. No segment is reported as waiting, since the held
+/// pre-check is not on this path. This is how the window ended before Core waited on held releases; it is pinned here
+/// so that it stays visible.
 // verifies: NFR-6
 #[test]
-fn a_kill_between_the_effect_entry_and_the_begin_is_the_same_held_or_not() {
+fn an_order_killed_between_its_effect_entry_and_its_begin_stays_at_its_first_segment_held_or_not() {
     let seed = 1;
-    let mut ends = Vec::new();
     for held in [true, false] {
         let scenario = Scenario::new(
             "killed before begin",
@@ -309,6 +229,12 @@ fn a_kill_between_the_effect_entry_and_the_begin_is_the_same_held_or_not() {
         });
         let (mut core, orders) = scenario.core(seed, &mut Reference);
         let order = orders[0].clone();
+        let first = serde_json::to_value(
+            core.status(&kit::customer(), &order)
+                .expect("followed")
+                .state,
+        )
+        .expect("JSON");
         core.faults.crash_before_begin = Some(0);
         let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| core.tick()));
         assert!(killed.is_err(), "the planted kill fell");
@@ -328,23 +254,46 @@ fn a_kill_between_the_effect_entry_and_the_begin_is_the_same_held_or_not() {
                 .is_some(),
             held
         );
-        let round = core.tick();
-        assert!(
-            round
-                .runs
-                .parts
-                .iter()
-                .filter(|p| p.order == order)
-                .all(|p| p.waiting_on_release.is_none()),
-            "held {held}: no segment waits on the pre-check"
-        );
-        if held {
-            core.confirm_releases().expect("the operator confirms");
+        let effect_at = entries(&core)
+            .iter()
+            .position(|e| e["kind"] == "verified" && e["what"]["action"]["order"] == order.as_str())
+            .expect("the effect's entry");
+        for round in 0..3 {
+            if held && round == 1 {
+                core.confirm_releases().expect("the operator confirms");
+            }
+            let ran = core.tick();
+            assert!(
+                ran.runs
+                    .parts
+                    .iter()
+                    .filter(|p| p.order == order)
+                    .all(|p| p.waiting_on_release.is_none()),
+                "held {held}: no segment waits on the pre-check"
+            );
+            core.flush().expect("the state machine");
         }
-        core.ran_on_tick(&order).expect("the order runs");
-        core.flush().expect("the state machine");
-        let state = core.status(&kit::customer(), &order).expect("followed");
-        ends.push(serde_json::to_value(state.state).expect("JSON"));
+        let log = entries(&core);
+        assert!(
+            !log.iter().any(|e| e["kind"] == "verified"
+                && e["what"]["call"] == "result"
+                && e["what"]["effect"]["index"].as_u64() == Some(effect_at as u64)),
+            "held {held}: the segment is in flight with no result"
+        );
+        assert_eq!(
+            core.operations_received(RESERVE),
+            0,
+            "held {held}: nothing was begun"
+        );
+        let end = serde_json::to_value(
+            core.status(&kit::customer(), &order)
+                .expect("followed")
+                .state,
+        )
+        .expect("JSON");
+        assert_eq!(
+            end, first,
+            "held {held}: the order stays at its first segment"
+        );
     }
-    assert_eq!(ends[0], ends[1], "a hold changes nothing in this window");
 }

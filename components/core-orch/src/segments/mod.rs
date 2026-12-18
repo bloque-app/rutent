@@ -2707,9 +2707,13 @@ impl Segments {
                     // before anything of the segment is built or begun. No hold, no entry, no transaction, no begin call and
                     // no result; the part is run again on a later tick, once the operator has confirmed the releases. Only
                     // a segment not yet handed over waits; one the platform refused already keeps that result.
-                    // A flight is memory only, and the platform's unconfirmed set is filled only when the platform opens on a
-                    // record that didn't end whole (an unclean end), which also drops Core's flights: a provider is never
-                    // held while a flight of Core's exists, so a flight's presence needs no second look at the held state.
+                    // A flight skips this check, and that is safe, for three reasons. A flight rebuilt from the log by
+                    // `reopen.rs` has `begun: true`, so `begin_segment` is never reached for it. A flight made by a running
+                    // Core cannot meet a held provider: the held set is fixed at `Platform::open` and only shrinks, and this
+                    // check runs before a flight is made. And a rebuilt flight can meet a held provider (a kill between
+                    // the effect entry and the begin, then an unclean platform restart), but it is never begun again.
+                    // This assumes that Core and the platform restart together: a platform that opened unclean under a
+                    // Core that kept running would hold a provider a live flight of Core's is about to begin.
                     if !self.flights.contains_key(&key)
                         && parts
                             .modules
