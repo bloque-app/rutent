@@ -340,6 +340,9 @@ impl Modules for Running<'_> {
         if answered == Answered::Refused(PlatformRefusal::NotPermitted) {
             eprintln!("{}", not_permitted_line(effect, provider, operation));
         }
+        if let Some(line) = did_not_answer_line(provider, operation, &answered) {
+            eprintln!("{line}");
+        }
         answered
     }
 
@@ -609,8 +612,28 @@ pub fn did_not_answer_line(
     operation: &Statement<Operation>,
     answered: &Answered,
 ) -> Option<String> {
-    let _ = (provider, operation, answered);
-    None
+    let Answered::Refused(refusal) = answered else {
+        return None;
+    };
+    if *refusal == PlatformRefusal::NotPermitted {
+        return None;
+    }
+    // The operation's kind, as it is written on the wire.
+    let value = serde_json::to_value(&operation.statement).ok();
+    let kind = value
+        .as_ref()
+        .and_then(|v| v["kind"].as_str())
+        .unwrap_or("operation");
+    // The refusal's variant name alone: what a variant carries is cut off.
+    let debug = format!("{refusal:?}");
+    let name = debug
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    Some(format!(
+        "rutent-core-host: {} {kind} did not answer: {name}",
+        provider.as_str()
+    ))
 }
 
 /// The line for an operation that isn't the one `effect` permits.
