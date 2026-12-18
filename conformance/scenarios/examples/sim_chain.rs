@@ -202,6 +202,11 @@ fn take<S: Read + Write>(world: &Endpoints, network: &str, mut stream: S) -> std
         ),
     };
     let answer = answer.to_string();
+    // What the network was told and what it said, on the process's log: a test run's only view of its movements.
+    eprintln!(
+        "sim-chain: {status} {answer} for {}",
+        String::from_utf8_lossy(&body)
+    );
     write!(
         stream,
         "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",

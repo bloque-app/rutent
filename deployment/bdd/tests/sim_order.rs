@@ -102,10 +102,19 @@ fn customers_order_on_the_simulated_reserve_is_quoted_accepted_and_delivered_ove
                 "an accepted order is told only accepted until delivered: {other:?}: {told:?}"
             ),
         }
-        assert!(
-            Instant::now() < until,
-            "the order was not delivered in 90 s (the closing's evidence on the ledger's network): {told:?}"
-        );
+        if Instant::now() >= until {
+            // Where the order stood, as the trail holds it: the last entries that name it, whole enough to read.
+            let permission = deployment.grant_the_trail();
+            let about: Vec<String> = deployment
+                .read_the_trail(&permission)
+                .iter()
+                .filter(|e| e["entry"].to_string().contains(&order))
+                .map(|e| e["entry"]["what"].to_string().chars().take(400).collect())
+                .collect();
+            panic!(
+                "the order was not delivered in 90 s (the closing's evidence on the ledger's network): {told:?}\nthe trail about it: {about:#?}"
+            );
+        }
         std::thread::sleep(Duration::from_secs(1));
     }
 }
