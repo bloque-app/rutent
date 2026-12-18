@@ -906,6 +906,9 @@ pub struct Segments {
     /// wasn't the owner accepted, with what it was: read once by the caller ([`Segments::asked_to_confirm`],
     /// [`Segments::not_confirmed`]).
     to_confirm: BTreeMap<String, Id>,
+    /// The segment of an order, and its provider, that its last run left unbegun because the provider's releases are held
+    /// until the operator confirms them: read once by the caller ([`Segments::waiting_on_release`]).
+    release_waits: BTreeMap<String, (Id, Id)>,
     not_confirmed: BTreeMap<String, Confirmation>,
     /// A carry-on's result the log couldn't take now, by order and segment: its effect's receipt, its outcome, its time
     /// and the answer the segment takes of what came back, written before anything else is tried for the segment, so a
@@ -1077,6 +1080,13 @@ impl Segments {
     /// read once.
     pub fn asked_to_confirm(&mut self, order: &Id) -> Option<Id> {
         self.to_confirm.remove(order.as_str())
+    }
+
+    /// The segment of `order`, and its provider, that its last run left unbegun because the provider's releases are held
+    /// until the operator confirms them (`confirm_releases`, `T-013-11`), read once. Nothing of it was recorded: no
+    /// hold, no question, no effect, no transaction claimed; a later run begins it once the provider is confirmed.
+    pub fn waiting_on_release(&mut self, order: &Id) -> Option<(Id, Id)> {
+        self.release_waits.remove(order.as_str())
     }
 
     /// What the destination was confirmed as, if the last run of `order` stopped before its last segment because it
@@ -2693,6 +2703,24 @@ impl Segments {
                         live.order.as_str().to_owned(),
                         live.record.record_id().as_str().to_owned(),
                     ));
+                    // A segment whose provider's releases are held waits: Core's own read of the platform's unconfirmed set,
+                    // before anything of the segment is built or begun. No hold, no entry, no transaction, no begin call and
+                    // no result; the part is run again on a later tick, once the operator has confirmed the releases. Only
+                    // a segment not yet handed over waits; one the platform refused already keeps that result.
+                    if !self.flights.contains_key(&key)
+                        && parts
+                            .modules
+                            .releases_held(&part.operations[place].provider)
+                    {
+                        self.release_waits.insert(
+                            live.order.as_str().to_owned(),
+                            (
+                                live.segments[place].clone(),
+                                part.operations[place].provider.clone(),
+                            ),
+                        );
+                        break;
+                    }
                     // The last segment, before it is first handed over: the destination is confirmed again, by the
                     // caller, right before value moves, and the segment is handed over only if it is the owner accepted
                     // (`REQ-ORD-24`). A confirmation is used by one attempt.

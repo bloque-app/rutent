@@ -484,6 +484,7 @@ fn grading_outcomes_are_written_as_greppable_lines_once_per_reason() {
         asked: Vec::new(),
         reversed: Vec::new(),
         held_back: None,
+        waiting_on_release: None,
     };
     let round = |statuses, parts| {
         let mut round = Round {
@@ -600,6 +601,7 @@ fn reversal_gradings_are_written_on_the_grading_line_and_finished_segments_are_n
         asked: Vec::new(),
         reversed,
         held_back: None,
+        waiting_on_release: None,
     };
     let no_spelling = || NotCounted::NoSpelling {
         network: "kreivo".to_owned(),
@@ -756,6 +758,7 @@ fn a_reversal_closed_by_its_resolution_is_written_once_with_the_entry_that_close
         asked: Vec::new(),
         reversed,
         held_back: None,
+        waiting_on_release: None,
     };
     let round = |reversed| {
         let mut round = Round::default();
@@ -920,6 +923,7 @@ fn a_part_the_route_guard_refused_is_written_once_per_reason_with_its_place() {
             asked: Vec::new(),
             reversed: Vec::new(),
             held_back: None,
+            waiting_on_release: None,
         }];
         round
     };
@@ -1010,6 +1014,7 @@ fn a_refusal_after_the_order_closed_is_written_again_and_a_malformed_one_carries
             asked: Vec::new(),
             reversed: Vec::new(),
             held_back: None,
+            waiting_on_release: None,
         }];
         if closed {
             round.closed = vec![id("ord-5")];
@@ -1061,6 +1066,7 @@ fn an_order_held_for_a_refused_destination_is_written_once() {
             asked: Vec::new(),
             reversed: Vec::new(),
             held_back,
+            waiting_on_release: None,
         }];
         round
     };

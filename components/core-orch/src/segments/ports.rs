@@ -39,6 +39,15 @@ pub enum Answered {
 
 /// The module platform, as the segments use it (`T-013-06`, `T-014-04`).
 pub trait Modules {
+    /// Whether `provider`'s releases are held out of force until the operator confirms them, after an unclean end
+    /// (`Platform::awaiting_confirmation`, `T-013-11`): the platform's own unconfirmed set, which refuses to begin
+    /// any segment of it. Core asks before a segment is handed over, never after a refusal. The default answers that
+    /// nothing is held, for a platform with no such state.
+    fn releases_held(&self, provider: &Id) -> bool {
+        let _ = provider;
+        false
+    }
+
     /// Begins the segment of `transaction` at `provider`, answering the version it runs on
     /// (`Platform::begin_segment`).
     fn begin_segment(
@@ -590,6 +599,10 @@ pub(crate) fn carry_out_permitted(
 }
 
 impl<W: World> Modules for Platform<W> {
+    fn releases_held(&self, provider: &Id) -> bool {
+        self.awaiting_confirmation(provider.as_str()).is_some()
+    }
+
     fn operation_deadline(&self) -> std::time::Duration {
         Platform::deadline(self)
     }

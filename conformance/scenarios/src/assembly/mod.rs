@@ -448,6 +448,10 @@ struct Running<'a> {
 }
 
 impl Modules for Running<'_> {
+    fn releases_held(&self, provider: &Id) -> bool {
+        Modules::releases_held(&*self.platform, provider)
+    }
+
     fn operation_deadline(&self) -> std::time::Duration {
         Modules::operation_deadline(&*self.platform)
     }

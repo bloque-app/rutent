@@ -55,6 +55,10 @@ impl LogRead for LogHandle {
 pub(super) struct Shared<'a, 'b>(pub(super) &'a RefCell<Running<'b>>);
 
 impl Modules for Shared<'_, '_> {
+    fn releases_held(&self, provider: &Id) -> bool {
+        self.0.borrow().releases_held(provider)
+    }
+
     fn begin_segment(
         &mut self,
         provider: &Id,

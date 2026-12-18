@@ -388,6 +388,49 @@ pub fn destination_refusals(round: &Round) -> Vec<DestinationRefusal> {
     found
 }
 
+/// The prefix of the line the core host writes when a segment waits to begin because its provider's releases are held until
+/// the operator confirms them ([`ReleaseWait::line`]).
+pub const RELEASE_WAIT_PREFIX: &str = "rutent-core-host: waiting ";
+
+/// A segment left unbegun while its provider's releases are held (`confirm_releases`, `T-013-11`): nothing of it is
+/// recorded, and it begins on a tick after the operator confirms.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseWait {
+    /// The order.
+    pub order: String,
+    /// The segment.
+    pub segment: String,
+    /// The provider whose releases are held.
+    pub provider: String,
+}
+
+impl ReleaseWait {
+    /// The line the host writes for it: [`RELEASE_WAIT_PREFIX`] and `order=<id> segment=<id> provider=<id>`, with why.
+    pub fn line(&self) -> String {
+        format!(
+            "{RELEASE_WAIT_PREFIX}order={} segment={} provider={} releases held until the operator confirms them",
+            self.order, self.segment, self.provider
+        )
+    }
+}
+
+/// Every segment of `round` waiting for its provider's releases to be confirmed.
+pub fn release_waits(round: &Round) -> Vec<ReleaseWait> {
+    round
+        .runs
+        .parts
+        .iter()
+        .filter_map(|part| {
+            let (segment, provider) = part.waiting_on_release.as_ref()?;
+            Some(ReleaseWait {
+                order: part.order.as_str().to_owned(),
+                segment: segment.as_str().to_owned(),
+                provider: provider.as_str().to_owned(),
+            })
+        })
+        .collect()
+}
+
 /// Every grading outcome of `round`, per segment, where the operator reads it (the engineer's ruling on the status
 /// answers' silent waits): each status question's answer that said the move settled, what it came to (settled, or
 /// why not), whether the schedule or a part's run asked it; and each segment whose result counted but whose evidence
@@ -519,6 +562,9 @@ pub struct Ticked {
     /// The orders whose destination, confirmed again before their last segment, didn't resolve, that it wrote a line
     /// for ([`destination_refusals`]): each once, while the order holds.
     pub destination_refusals: Vec<DestinationRefusal>,
+    /// The segments waiting on their provider's held releases that it wrote a line for ([`release_waits`]): each once,
+    /// while it waits.
+    pub release_waits: Vec<ReleaseWait>,
 }
 
 /// The timer's signals (`T-033-02` exports them).
@@ -552,6 +598,7 @@ pub struct Timer {
     route_refused: std::collections::BTreeSet<(String, String, &'static str)>,
     /// The orders held for a refused destination a line was written for, by order and part, while they hold.
     destination_refused: std::collections::BTreeSet<String>,
+    release_waiting: std::collections::BTreeSet<(String, String)>,
     /// The hand-on refusals a line was written for, by order and reason, while the order is open: written once per run
     /// of the host, so the guard inside the hand-on, which refuses again each tick, is not told each time.
     refused: std::collections::BTreeSet<(String, String)>,
@@ -656,6 +703,7 @@ impl Timer {
             closed: std::collections::BTreeSet::new(),
             route_refused: std::collections::BTreeSet::new(),
             destination_refused: std::collections::BTreeSet::new(),
+            release_waiting: std::collections::BTreeSet::new(),
             refused: std::collections::BTreeSet::new(),
         }
     }
@@ -753,6 +801,24 @@ impl Timer {
                 destination_lines.push(refusal);
             }
         }
+        // A segment waiting for its provider's releases to be confirmed is written once while it waits; one that no
+        // longer waits is forgotten, so a later wait is written again.
+        let waiting = release_waits(&round);
+        self.release_waiting.retain(|(order, segment)| {
+            waiting
+                .iter()
+                .any(|w| &w.order == order && &w.segment == segment)
+        });
+        let mut release_lines = Vec::new();
+        for wait in waiting {
+            if self
+                .release_waiting
+                .insert((wait.order.clone(), wait.segment.clone()))
+            {
+                eprintln!("{}", wait.line());
+                release_lines.push(wait);
+            }
+        }
         // A hand-on the mover refused for its ends is written once for each refusal it names.
         let mut refused = Vec::new();
         for refusal in hand_on_refusals(&round) {
@@ -817,6 +883,7 @@ impl Timer {
             refusals: route_lines,
             hand_on_refusals: refused,
             destination_refusals: destination_lines,
+            release_waits: release_lines,
         })
     }
 

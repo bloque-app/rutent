@@ -2560,6 +2560,10 @@ impl<'a> Watched<'a> {
 }
 
 impl Modules for Watched<'_> {
+    fn releases_held(&self, provider: &Id) -> bool {
+        Modules::releases_held(&*self.platform, provider)
+    }
+
     fn begin_segment(
         &mut self,
         provider: &Id,
@@ -2677,6 +2681,10 @@ impl<'a, 'p> Sharing<'a, 'p> {
 }
 
 impl Modules for Sharing<'_, '_> {
+    fn releases_held(&self, provider: &Id) -> bool {
+        self.watched.borrow().releases_held(provider)
+    }
+
     fn begin_segment(
         &mut self,
         provider: &Id,
