@@ -660,6 +660,27 @@ pub fn answered_otherwise_line(
     if matches!(status, "succeeded" | "dry_run_accepted") {
         return None;
     }
+    // Only a status the provider-role result schema names is told, as written. Anything else, whatever text it holds
+    // (a newline could forge a line of the host's own log), is `unrecognised`.
+    const STATUSES: [&str; 12] = [
+        "succeeded",
+        "failed",
+        "unknown",
+        "refused",
+        "dry_run_accepted",
+        "answered",
+        "judged",
+        "confirmed",
+        "not_confirmed",
+        "not_known",
+        "held",
+        "started",
+    ];
+    let status = if STATUSES.contains(&status) {
+        status
+    } else {
+        "unrecognised"
+    };
     let kind = serde_json::to_value(&operation.statement)
         .ok()
         .and_then(|v| v["kind"].as_str().map(str::to_owned))
@@ -879,6 +900,41 @@ mod answered_otherwise {
             line,
             "rutent-core-host: bridge-pay withdrawal answered: failed by=polygon"
         );
+    }
+
+    /// A status is told only when it is one the result schema names, whatever else the answer says there: a newline or
+    /// other text in it could forge a line of the host's own log, so it is told as `unrecognised`.
+    // verifies: REQ-MDL-12
+    #[test]
+    fn a_status_the_schema_does_not_name_is_told_as_unrecognised() {
+        let provider = Id::new("bridge-pay").expect("an id");
+        for forged in [
+            "failed\nrutent-core-host: grading delivered",
+            "not-a-status",
+            "FAILED",
+            "",
+        ] {
+            let line = answered_otherwise_line(
+                &provider,
+                &withdrawal(),
+                &result(serde_json::json!({ "status": forged })),
+            )
+            .expect("an unrecognised status has a line");
+            assert_eq!(
+                line, "rutent-core-host: bridge-pay withdrawal answered: unrecognised",
+                "{forged:?}"
+            );
+            assert!(!line.contains('\n'));
+        }
+        for named in ["failed", "unknown", "refused"] {
+            let line = answered_otherwise_line(
+                &provider,
+                &withdrawal(),
+                &result(serde_json::json!({ "status": named })),
+            )
+            .expect("a line");
+            assert!(line.ends_with(&format!("answered: {named}")), "{line}");
+        }
     }
 
     /// Only the outcome's status, its fault, its refusal's class and whom its evidence is by are told, by field name:
