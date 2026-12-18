@@ -317,7 +317,11 @@ impl Modules for Running<'_> {
         provider: &Id,
         transaction: &Identifier,
     ) -> Result<String, PlatformRefusal> {
-        Modules::begin_segment(self.platform, provider, transaction)
+        let begun = Modules::begin_segment(self.platform, provider, transaction);
+        if let Err(refusal) = &begun {
+            eprintln!("{}", would_not_begin_line(provider, refusal));
+        }
+        begun
     }
 
     fn name_calls(
@@ -698,8 +702,15 @@ pub fn answered_otherwise_line(
 /// The line the host writes when the platform wouldn't begin a provider's segment, so nothing was handed to its module:
 /// the provider and the refusal's variant name alone.
 pub fn would_not_begin_line(provider: &Id, refusal: &PlatformRefusal) -> String {
-    let _ = (provider, refusal);
-    String::new()
+    let debug = format!("{refusal:?}");
+    let name = debug
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    format!(
+        "rutent-core-host: {} would not begin a segment: {name}",
+        provider.as_str()
+    )
 }
 
 /// The line for an operation that isn't the one `effect` permits.
