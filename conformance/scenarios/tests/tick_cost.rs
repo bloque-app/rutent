@@ -60,6 +60,7 @@ fn ticking_three_unknown_orders() -> (
 
 use rutent_scenarios::kit::AMOUNT;
 
+// verifies: REQ-AUD-14, REQ-OPS-1
 #[test]
 #[ignore = "a measurement: cargo test -p rutent-scenarios --test tick_cost -- --ignored --nocapture"]
 fn measure_tick_against_cycles() {
@@ -101,6 +102,7 @@ fn tick_now(core: &mut rutent_scenarios::assembly::Core) -> Duration {
 /// A tick's work is bounded by the open orders, not by the questions each has been asked: with six times the status
 /// questions in the log, a tick takes about as long, nowhere near six times (let alone, as it did, thirty) and within
 /// a tenth of its bound.
+// verifies: REQ-AUD-14, REQ-OPS-1
 #[test]
 fn tick_stays_within_its_bound_as_questions_pile_up() {
     let (mut core, _orders) = ticking_three_unknown_orders();
