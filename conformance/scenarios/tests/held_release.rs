@@ -5,10 +5,13 @@
 //! the real platform's held state, never a stand-in for it. A begin the platform refuses for any other cause still fails
 //! the segment.
 
+mod failure_support;
+
+use failure_support::{changes, observed};
 use rutent_scenarios::assembly::machine::Reference;
 use rutent_scenarios::assembly::{Core, Staged};
 use rutent_scenarios::harness::{Given, Scenario, Step};
-use rutent_scenarios::kit::{self, AMOUNT, RESERVE};
+use rutent_scenarios::kit::{self, AMOUNT, DECLARED, RESERVE};
 use rutent_scenarios::on_tick::OnTick;
 use serde_json::Value;
 
@@ -212,7 +215,9 @@ fn a_segment_that_already_failed_is_not_reopened_by_a_later_hold() {
 /// effect is in the log with no result, nothing was begun (the platform sees only Core's status asks), the order's state is what it was before the kill, and
 /// neither the confirmation nor further ticks change that. No segment is reported as waiting, since the held
 /// pre-check is not on this path. This is how the window ended before Core waited on held releases; it is pinned here
-/// so that it stays visible.
+/// so that it stays visible. The designed exit is the stuck check: the order's end state is `not_past_first_segment`,
+/// and with Core's clock moved past twice the advertised time the part is declared stuck (`stuck_declared`,
+/// `over_time`) and the operator is warned.
 // verifies: NFR-6
 #[test]
 fn an_order_killed_between_its_effect_entry_and_its_begin_stays_at_its_first_segment_held_or_not() {
@@ -300,6 +305,65 @@ fn an_order_killed_between_its_effect_entry_and_its_begin_stays_at_its_first_seg
         assert_eq!(
             end, first,
             "held {held}: the order stays at its first segment"
+        );
+        assert_eq!(
+            end, "not_past_first_segment",
+            "held {held}: the order's end state, by name"
+        );
+
+        // The designed exit is the stuck check (`REQ-ORD-29`): the restarted Core times the segment from its reopening,
+        // like any carried one. The tuple has no settlement history, so its bound is twice the advertised time: at
+        // exactly twice the part is not stuck, a second past it the part is declared stuck (`over_time`) and the
+        // operator is warned.
+        let part = core.part_of(&order).expect("a part");
+        let bound = 2 * DECLARED;
+        core.advance(bound);
+        core.tick();
+        core.flush().expect("the state machine");
+        assert!(
+            !core.is_stuck(&order, &part),
+            "held {held}: not stuck at exactly twice the advertised time"
+        );
+        core.advance(1);
+        core.tick();
+        core.flush().expect("the state machine");
+        assert!(
+            core.is_stuck(&order, &part),
+            "held {held}: stuck once past twice the advertised time"
+        );
+        let stuck = core
+            .status(&kit::customer(), &order)
+            .expect("followed")
+            .state;
+        assert_eq!(
+            serde_json::to_value(stuck).expect("JSON"),
+            "stuck",
+            "held {held}: the order's state is stuck"
+        );
+        let declared: Vec<_> = observed(&core, &order)
+            .into_iter()
+            .filter(|o| {
+                matches!(
+                    o,
+                    rutent_contracts::state_machine::Observed::StuckDeclared {
+                        reason: rutent_contracts::state_machine::StuckReason::OverTime
+                    }
+                )
+            })
+            .collect();
+        assert_eq!(
+            declared.len(),
+            1,
+            "held {held}: stuck_declared / over_time is recorded once for the part"
+        );
+        core.notify().expect("the notices read the log");
+        assert_eq!(
+            changes(&core.notices_to(&core.operator_receiver(), &order)).last(),
+            Some(&(
+                "stuck_declared".to_owned(),
+                rutent_contracts::state_machine::OrderState::Stuck
+            )),
+            "held {held}: the operator is warned"
         );
     }
 }
