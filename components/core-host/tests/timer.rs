@@ -484,6 +484,7 @@ fn grading_outcomes_are_written_as_greppable_lines_once_per_reason() {
         asked: Vec::new(),
         reversed: Vec::new(),
         held_back: None,
+        waiting_on_release: None,
     };
     let round = |statuses, parts| {
         let mut round = Round {
@@ -600,6 +601,7 @@ fn reversal_gradings_are_written_on_the_grading_line_and_finished_segments_are_n
         asked: Vec::new(),
         reversed,
         held_back: None,
+        waiting_on_release: None,
     };
     let no_spelling = || NotCounted::NoSpelling {
         network: "kreivo".to_owned(),
@@ -756,6 +758,7 @@ fn a_reversal_closed_by_its_resolution_is_written_once_with_the_entry_that_close
         asked: Vec::new(),
         reversed,
         held_back: None,
+        waiting_on_release: None,
     };
     let round = |reversed| {
         let mut round = Round::default();
@@ -920,6 +923,7 @@ fn a_part_the_route_guard_refused_is_written_once_per_reason_with_its_place() {
             asked: Vec::new(),
             reversed: Vec::new(),
             held_back: None,
+            waiting_on_release: None,
         }];
         round
     };
@@ -1010,6 +1014,7 @@ fn a_refusal_after_the_order_closed_is_written_again_and_a_malformed_one_carries
             asked: Vec::new(),
             reversed: Vec::new(),
             held_back: None,
+            waiting_on_release: None,
         }];
         if closed {
             round.closed = vec![id("ord-5")];
@@ -1061,6 +1066,7 @@ fn an_order_held_for_a_refused_destination_is_written_once() {
             asked: Vec::new(),
             reversed: Vec::new(),
             held_back,
+            waiting_on_release: None,
         }];
         round
     };
@@ -1122,4 +1128,55 @@ fn an_order_held_for_a_refused_destination_is_written_once() {
         .turn(|| round("ord-4", Some(Confirmation::Refused)))
         .clone();
     assert_eq!(lines(&elsewhere).len(), 1);
+}
+
+/// A segment left unbegun for its provider's held releases is shown to whoever runs the system: one line naming the
+/// order, the segment and the provider, the first tick it waits and not again while it waits; once it no longer waits
+/// the line is forgotten, so a later wait is written again.
+// verifies: NFR-6, REQ-OPS-1
+#[test]
+fn a_segment_waiting_on_held_releases_is_written_once() {
+    use rutent_core_orch::schedule::PartRan;
+    let id = |text: &str| rutent_contracts::router_api::Id::new(text).expect("an id");
+    let round = |waiting: bool| {
+        let mut round = Round::default();
+        round.runs.parts = vec![PartRan {
+            order: id("ord-4"),
+            part: id("p1"),
+            carried_on: Vec::new(),
+            ran: None,
+            recalculated: None,
+            no_route: None,
+            asked: Vec::new(),
+            reversed: Vec::new(),
+            held_back: None,
+            waiting_on_release: waiting.then(|| (id("seg-1"), id("reserve-a"))),
+        }];
+        round
+    };
+    let mut timer = Timer::new(&rutent_core_host::settings::Tick {
+        period_ms: 1000,
+        late_after_periods: 10,
+        failures_in_a_row: 3,
+    });
+    let lines = |ticked: &timer::Ticked| {
+        ticked
+            .release_waits
+            .iter()
+            .map(|w| w.line())
+            .collect::<Vec<_>>()
+    };
+    let first = timer.turn(|| round(true)).clone();
+    assert_eq!(
+        lines(&first),
+        [
+            "rutent-core-host: waiting order=ord-4 segment=seg-1 provider=reserve-a releases held until the operator confirms them"
+        ]
+    );
+    let again = timer.turn(|| round(true)).clone();
+    assert!(lines(&again).is_empty(), "{:?}", lines(&again));
+    let begun = timer.turn(|| round(false)).clone();
+    assert!(lines(&begun).is_empty());
+    let later = timer.turn(|| round(true)).clone();
+    assert_eq!(lines(&later), lines(&first));
 }

@@ -76,6 +76,8 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `hand_on.rs` | 29 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `hand_on.rs` | 1 | internal | the one named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `hand_on_record.rs` | 7 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
+| `held_release.rs` | 3 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `held_release_stuck.rs` | 2 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `holds.rs` | 7 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `invariants.rs` | 18 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `invariants.rs` | 1 | internal | the one named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |

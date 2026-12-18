@@ -142,6 +142,10 @@ impl Recording<'_> {
 }
 
 impl Modules for Recording<'_> {
+    fn releases_held(&self, provider: &Id) -> bool {
+        Modules::releases_held(&*self.platform, provider)
+    }
+
     fn begin_segment(
         &mut self,
         provider: &Id,

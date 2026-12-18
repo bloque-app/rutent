@@ -308,6 +308,10 @@ impl Providers for Running<'_> {
 }
 
 impl Modules for Running<'_> {
+    fn releases_held(&self, provider: &Id) -> bool {
+        Modules::releases_held(&*self.platform, provider)
+    }
+
     fn operation_deadline(&self) -> Duration {
         Modules::operation_deadline(&*self.platform)
     }
@@ -464,6 +468,10 @@ impl Providers for Shared<'_, '_> {
 }
 
 impl Modules for Shared<'_, '_> {
+    fn releases_held(&self, provider: &Id) -> bool {
+        self.0.borrow().releases_held(provider)
+    }
+
     fn operation_deadline(&self) -> Duration {
         self.0.borrow().operation_deadline()
     }

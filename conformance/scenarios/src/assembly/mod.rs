@@ -405,6 +405,9 @@ pub struct Faults {
     /// the process crashes: the effect's record is in the log, the platform's record holds the operation carried out,
     /// and the answer went with the Core that stopped (`T-020-61`, item 9).
     pub crash_after_effect: Option<usize>,
+    /// Right before the platform is asked to begin the segment at this place in the calls to begin, the process
+    /// crashes: the effect's entry is in the log and the segment is begun nowhere (`T-013-11`).
+    pub crash_before_begin: Option<usize>,
     /// Right before the platform carries out this effect, the state machine moves to [`Core::swap_to`]: halted,
     /// exported and imported there, mid-order (`REQ-OPS-3`).
     pub swap_before_effect: Option<usize>,
@@ -448,6 +451,10 @@ struct Running<'a> {
 }
 
 impl Modules for Running<'_> {
+    fn releases_held(&self, provider: &Id) -> bool {
+        Modules::releases_held(&*self.platform, provider)
+    }
+
     fn operation_deadline(&self) -> std::time::Duration {
         Modules::operation_deadline(&*self.platform)
     }
@@ -459,6 +466,9 @@ impl Modules for Running<'_> {
     ) -> Result<String, rutent_contracts::module_interface::PlatformRefusal> {
         let place = self.faults.begun;
         self.faults.begun += 1;
+        if self.faults.crash_before_begin == Some(place) {
+            panic!("{}", durable::CRASHED);
+        }
         if self.faults.refuse_begin == Some(place) {
             self.faults.refuse_begin = None;
             return Err(rutent_contracts::module_interface::PlatformRefusal::Unavailable);
@@ -1922,6 +1932,12 @@ impl Core {
     /// where it runs no process.
     pub fn restart_module(&mut self, provider: &str) -> bool {
         self.fleet.platform.restart(provider)
+    }
+
+    /// How many segments' transactions are claimed and kept for their next try, built into no effect yet
+    /// ([`rutent_core_orch::segments::Segments::kept_move_transactions`]).
+    pub fn kept_moves(&self) -> usize {
+        self.segments.kept_move_transactions()
     }
 
     /// The platform with the simulated providers, to read.

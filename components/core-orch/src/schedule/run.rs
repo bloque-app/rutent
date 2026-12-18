@@ -76,6 +76,9 @@ pub struct PartRan {
     /// How the destination confirmed before the part's last segment came out, where it wasn't the owner accepted and so
     /// nothing was handed over (`REQ-ORD-24`); `None` where the part wasn't held back.
     pub held_back: Option<DestinationConfirmation>,
+    /// The segment, and its provider, the run left unbegun because the provider's releases are held until the operator
+    /// confirms them: nothing of it was recorded, and a later run begins it (`T-013-11`); `None` where no segment waited.
+    pub waiting_on_release: Option<(Id, Id)>,
 }
 
 /// A failed segment's reversal, as Core's run took it on a tick (`T-020-61`, item 10): recorded owed in the catalogue's
@@ -488,6 +491,7 @@ impl Jobs<'_> {
             asked: Vec::new(),
             reversed: Vec::new(),
             held_back: None,
+            waiting_on_release: None,
         };
         let Some(route) = self.route_now(order, started, placed) else {
             ran.ran = Some(Err("the route the part runs on now isn't held".to_owned()));
@@ -536,6 +540,9 @@ impl Jobs<'_> {
                 ran.held_back = Some(why);
                 ran.ran = None;
             }
+            self.ports_mut().with_segments(&mut |segments, _| {
+                ran.waiting_on_release = segments.waiting_on_release(order)
+            });
             // What the customer is told follows the guard: it can't proceed while the guard refuses the part, and is
             // accepted again once it passes (`REQ-ORD-18`).
             match &ran.ran {
