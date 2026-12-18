@@ -123,7 +123,10 @@ fn customers_order_on_the_simulated_reserve_is_quoted_accepted_and_delivered_ove
                 .collect();
             let last: Vec<String> = trail
                 .iter()
-                .filter(|e| !e["entry"].to_string().contains("check_read"))
+                .filter(|e| {
+                    let text = e["entry"].to_string();
+                    !text.contains("check_read") && !text.contains("confirm_releases")
+                })
                 .rev()
                 .take(25)
                 .map(short)
