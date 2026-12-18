@@ -14,7 +14,7 @@ use rutent_deployment_bdd::Deployment;
 fn core_host_stopped_by_term_starts_again_holding_nothing_and_by_kill_holds_until_confirmed() {
     let deployment = Deployment::from_env();
     deployment.up();
-    let reserve = deployment.sim("sim-reserve");
+    let reserve = deployment.sim("sim-reserve-settled");
     reserve.ready();
     reserve.quoted("client-order-stop-before", "session-stop", "100000");
 

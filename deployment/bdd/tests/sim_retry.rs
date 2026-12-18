@@ -13,7 +13,7 @@ use rutent_deployment_bdd::Deployment;
 fn acceptance_retried_after_a_lost_answer_starts_the_order_once() {
     let deployment = Deployment::from_env();
     deployment.up();
-    let reserve = deployment.sim("sim-reserve");
+    let reserve = deployment.sim("sim-reserve-settled");
     reserve.ready();
     let (_, order, digest) = reserve.quoted("client-order-retry", "session-retry", "100000");
 

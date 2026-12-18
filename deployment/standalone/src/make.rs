@@ -39,7 +39,11 @@ pub const SIM_PRIVATE_LEDGER_PROVIDERS: [&str; 2] = ["sim-join-exchange", LAUNCH
 /// The third is the launch stub (`D-M1`): a reserve whose holding balance comes from its outside part, built on the
 /// outside-part runner, which calls [`LAUNCH_ORIGIN_HOST`] once per question.
 pub const SIM_PROVIDERS: [(&str, &str, &str); 3] = [
-    ("sim-reserve", "sim-reserve-publisher", "sim-reserve-ledger"),
+    (
+        "sim-reserve-settled",
+        "sim-reserve-publisher",
+        "sim-reserve-settled-ledger",
+    ),
     ("sim-join-exchange", "sim-join-publisher", "sim-join-ledger"),
     (LAUNCH_STUB, "launch-stub-publisher", "launch-stub-ledger"),
 ];
@@ -56,7 +60,7 @@ pub const LAUNCH_ORIGIN_HOST: &str = "origin.launch-stub.example";
 /// The path under [`MOUNT`] of the readers' keys.
 pub const READER_KEYS: &str = "rutent/readers/keys";
 /// The simulated reserve's network, which the sim chain keeps and a test run's reader reads (`T-030-02`).
-pub const SIM_NETWORK: &str = "sim-reserve-ledger";
+pub const SIM_NETWORK: &str = "sim-reserve-settled-ledger";
 /// The simulated reader's name.
 pub const SIM_READER: &str = "sim-reader";
 /// The name the sim chain's ingest leaf holds (`--tls-cert`), under the run's intermediate (`T-030-02`).
@@ -317,6 +321,13 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     for key in KEYS {
         seeds.insert(key.to_owned(), Value::String(base64url(&random::<32>()?)));
     }
+    // The key of the commitments to a destination's owner (`REQ-ORD-24`): 32 random bytes in the store beside the others,
+    // which the core host reads as it starts. Without it a customer order waits before its last segment. It is no
+    // signing key, so it is no part of [`KEYS`] (the run's identity names those's public halves).
+    seeds.insert(
+        "destination-owner-mac".to_owned(),
+        Value::String(base64url(&random::<32>()?)),
+    );
     let operator_key = public_key(seeds["operator"].as_str().unwrap_or_default())?;
     let checkpoints_key = public_key(seeds["checkpoints"].as_str().unwrap_or_default())?;
     write_secret(

@@ -3,7 +3,7 @@
 //! restarts, as the core host's own `joined.rs` does in process.
 //!
 //! The simulated reserve's ledger is the operator's public node, as a FIXTURE of registers alone (no wallet module of the
-//! operator's), and the test run's one simulated network is the ledger's (`sim-reserve-ledger`), whose reader the run adds
+//! operator's), and the test run's one simulated network is the ledger's (`sim-reserve-settled-ledger`), whose reader the run adds
 //! after it is up (`add-network`), listing its spelling of the reserve's asset. The router quotes the route and the guard
 //! passes it (`REQ-ORD-33`, `REQ-CAT-22`), the order is accepted, and the reserve's guest records each movement on the
 //! ledger's network through the sim chain's TLS ingest (`{ledger}.chain.example`, mapped by the run's test profile), which
@@ -27,7 +27,7 @@ fn customers_order_on_the_simulated_reserve_is_quoted_accepted_and_delivered_ove
  {
     let deployment = Deployment::from_env();
     deployment.up();
-    let reserve = deployment.sim("sim-reserve");
+    let reserve = deployment.sim("sim-reserve-settled");
     reserve.ready();
     let (key, order, digest) = reserve.quoted("client-order-1", "session-1", AMOUNT);
 

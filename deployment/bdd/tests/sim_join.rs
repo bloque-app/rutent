@@ -29,7 +29,7 @@ fn acceptances(deployment: &Deployment, provider: &str) -> Vec<String> {
 fn simulated_reserve_is_granted_admitted_and_accepted_over_the_transport_and_survives_a_restart() {
     let deployment = Deployment::from_env();
     deployment.up();
-    let reserve = deployment.sim("sim-reserve");
+    let reserve = deployment.sim("sim-reserve-settled");
 
     // The publishers' accounts at their ledger nodes go in the register, which the core host reads at its start: the
     // grant of a provider needs its publisher's account, and a run that held them from the first start would have the
@@ -43,7 +43,7 @@ fn simulated_reserve_is_granted_admitted_and_accepted_over_the_transport_and_sur
         "the core host didn't start with the accounts"
     );
 
-    let before = acceptances(&deployment, "sim-reserve").len();
+    let before = acceptances(&deployment, "sim-reserve-settled").len();
     let told = reserve.join();
     assert!(told["grant"]["done"].is_object(), "the grant: {told}");
     assert!(
@@ -57,7 +57,7 @@ fn simulated_reserve_is_granted_admitted_and_accepted_over_the_transport_and_sur
     );
     assert!(told["admit"]["done"].is_object(), "the admission: {told}");
     assert!(told["accept"]["done"].is_string(), "the acceptance: {told}");
-    let held = acceptances(&deployment, "sim-reserve");
+    let held = acceptances(&deployment, "sim-reserve-settled");
     assert!(
         held.len() > before,
         "the acceptance isn't in the trail: {held:#?}"
@@ -73,7 +73,7 @@ fn simulated_reserve_is_granted_admitted_and_accepted_over_the_transport_and_sur
         "the core host didn't come back on a log holding an accepted release"
     );
     assert_eq!(
-        acceptances(&deployment, "sim-reserve"),
+        acceptances(&deployment, "sim-reserve-settled"),
         held,
         "the acceptance is not in the trail as it was before the restart"
     );
