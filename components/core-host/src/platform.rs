@@ -340,7 +340,9 @@ impl Modules for Running<'_> {
         if answered == Answered::Refused(PlatformRefusal::NotPermitted) {
             eprintln!("{}", not_permitted_line(effect, provider, operation));
         }
-        if let Some(line) = did_not_answer_line(provider, operation, &answered) {
+        if let Some(line) = did_not_answer_line(provider, operation, &answered)
+            .or_else(|| answered_otherwise_line(provider, operation, &answered))
+        {
             eprintln!("{line}");
         }
         answered
@@ -645,8 +647,52 @@ pub fn answered_otherwise_line(
     operation: &Statement<Operation>,
     answered: &Answered,
 ) -> Option<String> {
-    let _ = (provider, operation, answered);
-    None
+    let Answered::Bytes(bytes) = answered else {
+        return None;
+    };
+    let result: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let outcome = &result["statement"]["outcome"];
+    let status = outcome["status"].as_str()?;
+    if matches!(status, "succeeded" | "dry_run_accepted") {
+        return None;
+    }
+    let kind = serde_json::to_value(&operation.statement)
+        .ok()
+        .and_then(|v| v["kind"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "operation".to_owned());
+    // Only text shaped like an identifier is told: a class, a reason, whom a piece of evidence is by.
+    let plain = |text: &str| {
+        !text.is_empty()
+            && text.len() <= 40
+            && text
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+    };
+    let mut told = Vec::new();
+    let mut note = |name: &str, value: &serde_json::Value| {
+        if let Some(text) = value.as_str().filter(|t| plain(t)) {
+            told.push(format!("{name}={text}"));
+        }
+    };
+    if let Some(fields) = outcome.as_object() {
+        for (name, value) in fields {
+            if name != "status" {
+                note(name, value);
+            }
+        }
+    }
+    for piece in outcome["evidence"].as_array().into_iter().flatten() {
+        note("by", &piece["by"]);
+    }
+    let rest = if told.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", told.join(" "))
+    };
+    Some(format!(
+        "rutent-core-host: {} {kind} answered: {status}{rest}",
+        provider.as_str()
+    ))
 }
 
 /// The line for an operation that isn't the one `effect` permits.
