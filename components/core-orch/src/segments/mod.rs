@@ -2707,6 +2707,9 @@ impl Segments {
                     // before anything of the segment is built or begun. No hold, no entry, no transaction, no begin call and
                     // no result; the part is run again on a later tick, once the operator has confirmed the releases. Only
                     // a segment not yet handed over waits; one the platform refused already keeps that result.
+                    // A flight is memory only, and the platform's unconfirmed set is filled only when the platform opens on a
+                    // record that didn't end whole (an unclean end), which also drops Core's flights: a provider is never
+                    // held while a flight of Core's exists, so a flight's presence needs no second look at the held state.
                     if !self.flights.contains_key(&key)
                         && parts
                             .modules
