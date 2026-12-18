@@ -16,7 +16,7 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 
-use alloc::sync::Arc;
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 use super::{History, input, transactions_named, verified};
@@ -88,7 +88,7 @@ pub struct HistoryIndex {
 
 /// Positions in the history, in its order, shared and not copied: the index hands one to each admission as a pointer, and
 /// appends to its own in place, since no admission holds it by then.
-pub type Places = Arc<Vec<usize>>;
+pub type Places = Rc<Vec<usize>>;
 
 trait MakePush {
     fn make_push(&mut self, at: usize);
@@ -96,7 +96,7 @@ trait MakePush {
 
 impl MakePush for Places {
     fn make_push(&mut self, at: usize) {
-        Arc::make_mut(self).push(at);
+        Rc::make_mut(self).push(at);
     }
 }
 
@@ -197,7 +197,7 @@ impl Index for HistoryIndex {
     }
 
     fn erasing(&self) -> Option<Places> {
-        Some(Arc::clone(&self.erasing))
+        Some(Rc::clone(&self.erasing))
     }
 }
 

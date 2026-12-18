@@ -8,7 +8,6 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::Violation;
 use super::standing::{decided_part, holder_of_the_order, resting_node, standing};
@@ -8140,11 +8139,11 @@ fn cited<'h>(
     let Some(receipt) = cite.receipt.as_ref() else {
         return match &cite.within {
             Some(within) => {
-                WALKED.fetch_add(within.len(), Ordering::Relaxed);
+                weighed(within.len());
                 Box::new(within.iter().filter_map(move |at| history.get(*at)))
             }
             None => {
-                WALKED.fetch_add(history.len(), Ordering::Relaxed);
+                weighed(history.len());
                 Box::new(history.iter())
             }
         };
@@ -8155,11 +8154,11 @@ fn cited<'h>(
         .filter(|(r, _)| r == receipt);
     match there {
         Some(found) => {
-            WALKED.fetch_add(1, Ordering::Relaxed);
+            weighed(1);
             Box::new(core::iter::once(found))
         }
         None => {
-            WALKED.fetch_add(history.len(), Ordering::Relaxed);
+            weighed(history.len());
             Box::new(history.iter().filter(move |(r, _)| r == receipt))
         }
     }
@@ -8169,12 +8168,24 @@ fn cited<'h>(
 /// length where a row walks the history, the posting list's where the index names the entries, one where a receipt
 /// names it. It is a counter for tests, which read it before and after an append and so measure the work admission
 /// did, in entries and not in seconds. It is shared by every thread of the process, so a test that reads it runs
-/// alone.
-static WALKED: AtomicUsize = AtomicUsize::new(0);
+/// alone. Only where the target has atomics: elsewhere it counts nothing and reads 0.
+#[cfg(target_has_atomic = "ptr")]
+static WALKED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(target_has_atomic = "ptr")]
+fn weighed(n: usize) {
+    WALKED.fetch_add(n, core::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(not(target_has_atomic = "ptr"))]
+fn weighed(_: usize) {}
 
 /// The value of the process-wide count of entries admission has weighed (see `WALKED`).
 pub fn entries_weighed() -> usize {
-    WALKED.load(Ordering::Relaxed)
+    #[cfg(target_has_atomic = "ptr")]
+    return WALKED.load(core::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(target_has_atomic = "ptr"))]
+    0
 }
 
 /// Holds `entry` to every row of `rows` over `history`, refusing on the first it breaks.
