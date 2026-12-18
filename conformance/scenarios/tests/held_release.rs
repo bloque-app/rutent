@@ -311,10 +311,11 @@ fn an_order_killed_between_its_effect_entry_and_its_begin_stays_at_its_first_seg
             "held {held}: the order's end state, by name"
         );
 
-        // The designed exit is the stuck check (`REQ-ORD-29`): the restarted Core times the segment from its reopening,
-        // like any carried one. The tuple has no settlement history, so its bound is twice the advertised time: at
-        // exactly twice the part is not stuck, a second past it the part is declared stuck (`over_time`) and the
-        // operator is warned.
+        // The designed exit is the stuck check (`REQ-ORD-29`): the restarted Core times the segment from its start
+        // effect's logged time, like any carried one. The tuple has no settlement history, so its bound is twice the
+        // advertised time: at exactly twice the part is not stuck, and two seconds past it (the log stamps a time at
+        // the whole second after it, so the segment's start is at most a second after the clock's reading) the part
+        // is declared stuck (`over_time`) and the operator is warned.
         let part = core.part_of(&order).expect("a part");
         let bound = 2 * DECLARED;
         core.advance(bound);
@@ -324,7 +325,7 @@ fn an_order_killed_between_its_effect_entry_and_its_begin_stays_at_its_first_seg
             !core.is_stuck(&order, &part),
             "held {held}: not stuck at exactly twice the advertised time"
         );
-        core.advance(1);
+        core.advance(2);
         core.tick();
         core.flush().expect("the state machine");
         assert!(

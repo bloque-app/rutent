@@ -812,7 +812,9 @@ impl Segments {
             begun: true,
             carried: true,
             answered,
-            started: Some(clock.now()),
+            // When its start effect was logged, the time the charge above is made at: the stuck watch times a carried
+            // segment from here, so a restart doesn't reset its clock (`REQ-ORD-29`).
+            started: Some(logged_start(&history[handed.at].1).unwrap_or_else(|| clock.now())),
             unknown: Vec::new(),
             steps,
             evidence: None,
@@ -1559,6 +1561,19 @@ fn settled_result(
             )),
             _ => None,
         }
+    })
+}
+
+/// When the log took a segment's start effect: its reading on Core's clock, to the nanosecond. `None` for an entry
+/// Core didn't stamp itself, or a time before the epoch, where the reopening reads its own clock instead.
+fn logged_start(entry: &Entry) -> Option<Reading> {
+    let Entry::Verified(v) = entry else {
+        return None;
+    };
+    let nanos = u128::try_from(v.when.at.unix_nanos()).ok()?;
+    Some(Reading {
+        seconds: u64::try_from(nanos / 1_000_000_000).ok()?,
+        nanos: u32::try_from(nanos % 1_000_000_000).ok()?,
     })
 }
 
