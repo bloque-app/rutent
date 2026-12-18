@@ -131,8 +131,7 @@ fn customers_order_on_the_simulated_reserve_is_quoted_accepted_and_delivered_ove
 /// told delivered. Runs after the test above (`--test-threads=1`, alphabetical), which leaves the reserve ready.
 // verifies: NFR-6, REQ-OPS-4
 #[test]
-fn held_order_accepted_before_the_release_is_confirmed_waits_and_is_delivered_after()
- {
+fn held_order_accepted_before_the_release_is_confirmed_waits_and_is_delivered_after() {
     let deployment = Deployment::from_env();
     deployment.up();
     let reserve = deployment.sim("sim-reserve-settled");
