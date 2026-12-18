@@ -134,3 +134,72 @@ fn a_segment_carried_less_than_its_bound_across_a_restart_is_not_stuck() {
         "the operator is not warned"
     );
 }
+
+/// A start effect the reopening can't time (its logged time before the epoch; Core never writes one) doesn't restart the
+/// clock, in a debug build or a release one: the segment is held unread. It is never handed over again
+/// (`SegmentsError::AlreadyActed`, which `Segments::handed_over` without a flight stands for), it stays in the value in
+/// flight, and it isn't rebuilt as a flight, whose start would be the reopening's own clock. Public issue #706 tracks that
+/// an unread segment isn't timed by the stuck watch nor raised to the operator yet.
+// verifies: REQ-ORD-29
+#[test]
+fn a_start_effect_the_reopening_cannot_time_is_held_unread_not_restarted() {
+    let seed = 1;
+    let scenario = Scenario::new(
+        "stuck clock, unreadable start",
+        "AC-28",
+        Given::one_reserve(Staged::AtOnce),
+    )
+    .when(Step::Order {
+        request: "req-unread-start".to_owned(),
+        amount: AMOUNT.to_owned(),
+    });
+    let (mut core, orders) = scenario.core(seed, &mut Reference);
+    let order = orders[0].clone();
+    core.faults.crash_before_begin = Some(0);
+    let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| core.tick()));
+    assert!(killed.is_err(), "the planted kill fell");
+    let effect = entries(&core)
+        .into_iter()
+        .find(|e| e["kind"] == "verified" && e["what"]["action"]["order"] == order.as_str())
+        .expect("the effect's entry is in the log");
+    let segment = rutent_contracts::router_api::Id::new(
+        effect["what"]["action"]["segment"]
+            .as_str()
+            .expect("a segment"),
+    )
+    .expect("an id");
+    core.advance(DECLARED);
+
+    // The control: on the log as it is, the segment is rebuilt as a flight, timed from its start effect.
+    let (read, exposed) = core.segments_reopened(false);
+    assert!(
+        read.in_flight(&order, &segment).is_some(),
+        "rebuilt as a flight"
+    );
+    assert!(
+        read.carried_since(&order, &segment).is_some(),
+        "timed from its start"
+    );
+    let in_flight = exposed.totals();
+    assert!(!in_flight.is_empty(), "held in flight");
+
+    // The start effect can't be timed: held unread, in the exposures, no flight and no restarted clock.
+    let (unread, exposed) = core.segments_reopened(true);
+    assert!(
+        unread.in_flight(&order, &segment).is_none(),
+        "not rebuilt as a flight"
+    );
+    assert!(
+        unread.carried_since(&order, &segment).is_none(),
+        "no restarted clock"
+    );
+    assert!(
+        unread.handed_over(&order, &segment),
+        "held unread: never handed over again, as acted on"
+    );
+    assert_eq!(
+        exposed.totals(),
+        in_flight,
+        "held in the exposures as before"
+    );
+}

@@ -153,6 +153,39 @@ impl Core {
         exposures.totals()
     }
 
+    /// The segments and the value in flight a Core that reopened would rebuild from the log it holds now, as Core reads
+    /// them back (a test hook, `REQ-ORD-29`). With `start_before_the_epoch`, each `move_value` effect's logged time is
+    /// first set before the epoch in the copy of the history the reopening reads, so none can give its flight a start:
+    /// the log itself and Core's own state are not changed.
+    pub fn segments_reopened(&mut self, start_before_the_epoch: bool) -> (Segments, Exposures) {
+        let mut history: Vec<(Receipt, Entry)> = self.log.borrow().entries().to_vec();
+        if start_before_the_epoch {
+            for (_, entry) in &mut history {
+                let mut value = serde_json::to_value(&*entry).expect("JSON");
+                if value["what"]["call"] != "effect"
+                    || value["what"]["action"]["kind"] != "move_value"
+                {
+                    continue;
+                }
+                value["when"]["at"] = json!("1969-12-31T23:59:59Z");
+                *entry = serde_json::from_value(value).expect("an entry");
+            }
+        }
+        let mut exposures = Exposures::new();
+        let segments = Segments::reopened(
+            &self.clock,
+            &self.catalogue,
+            &history,
+            &mut Reading {
+                signed: &self.signer.records,
+                entries: &history,
+                kept: &mut self.kept,
+            },
+            &mut exposures,
+        );
+        (segments, exposures)
+    }
+
     /// Reopens Core on the log the disk holds through Core's own entry point (`rutent_core_orch::schedule::reopen`, the
     /// review of #355's round 2, M3), which rebuilds every part in its own order; the assembly hands it only the
     /// deployment's pieces (the clock, the log's and the evidence store's handles, policy's register of authorisations,

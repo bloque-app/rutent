@@ -617,6 +617,14 @@ impl Segments {
         reading: &mut dyn Reopening,
         handed: &Handed<'_>,
     ) -> Option<(InFlight, Option<Operation>)> {
+        // When its start effect was logged: the stuck watch times a carried segment from here, so a restart doesn't reset
+        // its clock (`REQ-ORD-29`). A `move_value` effect is an entry Core stamped itself with its own clock, so this
+        // is unreachable for a Core-written log. Were it ever to fail, the flight is not rebuilt on a guessed start
+        // (the reopening's own clock would quietly bring the reset back): the segment is held unread, in debug and
+        // release alike, as any segment that can't be read back is, held at its provider and counted by the ceilings.
+        // That is not a safe state: an unread segment is not timed by the stuck watch nor raised to the operator
+        // today, which public issue #706 tracks.
+        let started = logged_start(&history[handed.at].1)?;
         let (record_id, place, plan) = plan_of(inputs, handed.order, handed.segment)?;
         let record = reading.record(&record_id)?;
         let operation = operation_of(&record, &plan)?.clone();
@@ -812,9 +820,8 @@ impl Segments {
             begun: true,
             carried: true,
             answered,
-            // When its start effect was logged, the time the charge above is made at: the stuck watch times a carried
-            // segment from here, so a restart doesn't reset its clock (`REQ-ORD-29`).
-            started: Some(logged_start(&history[handed.at].1).unwrap_or_else(|| clock.now())),
+            // When its start effect was logged, the time the charge above is made at (read first, above).
+            started: Some(started),
             unknown: Vec::new(),
             steps,
             evidence: None,
@@ -1565,7 +1572,8 @@ fn settled_result(
 }
 
 /// When the log took a segment's start effect: its reading on Core's clock, to the nanosecond. `None` for an entry
-/// Core didn't stamp itself, or a time before the epoch, where the reopening reads its own clock instead.
+/// Core didn't stamp itself, or a time before the epoch: neither is a Core-written effect, and the flight is then not
+/// rebuilt.
 fn logged_start(entry: &Entry) -> Option<Reading> {
     let Entry::Verified(v) = entry else {
         return None;
