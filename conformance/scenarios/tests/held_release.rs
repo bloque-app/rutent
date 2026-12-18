@@ -209,7 +209,7 @@ fn a_segment_that_already_failed_is_not_reopened_by_a_later_hold() {
 /// An order killed after its effect's entry and before the begin stays at its first segment, whether or not the
 /// provider's releases are held when Core restarts: the restarted Core rebuilds the segment from the log as already
 /// begun, so it never begins it, and the platform never saw the operation, so there is nothing to read back. The
-/// effect is in the log with no result, nothing was begun, the order's state is what it was before the kill, and
+/// effect is in the log with no result, nothing was begun (the platform sees only Core's status asks), the order's state is what it was before the kill, and
 /// neither the confirmation nor further ticks change that. No segment is reported as waiting, since the held
 /// pre-check is not on this path. This is how the window ended before Core waited on held releases; it is pinned here
 /// so that it stays visible.
@@ -280,10 +280,16 @@ fn an_order_killed_between_its_effect_entry_and_its_begin_stays_at_its_first_seg
                 && e["what"]["effect"]["index"].as_u64() == Some(effect_at as u64)),
             "held {held}: the segment is in flight with no result"
         );
+        // Nothing was begun: the platform received only what Core asked after the restart (its status asks), never
+        // the move itself, which has no result and was not handed over.
+        let asks = log
+            .iter()
+            .filter(|e| e["what"]["action"]["kind"] == "ask_status")
+            .count();
         assert_eq!(
             core.operations_received(RESERVE),
-            0,
-            "held {held}: nothing was begun"
+            asks,
+            "held {held}: nothing was begun, the platform saw only status asks"
         );
         let end = serde_json::to_value(
             core.status(&kit::customer(), &order)

@@ -125,24 +125,21 @@ fn customers_order_on_the_simulated_reserve_is_quoted_accepted_and_delivered_ove
     }
 }
 
-/// An order accepted BEFORE the reserve's release is confirmed: after a kill of the core host the platform holds the
-/// release, and Core, ticking meanwhile, doesn't begin the order's segment at that provider (`T-013-11`): nothing of the
-/// order's withdrawal is recorded, so none fails. It is begun after the operator confirms the release, and the order is
-/// told delivered. Runs after the test above (`--test-threads=1`, alphabetical), which leaves the reserve ready.
+/// An order accepted, then the core host killed before the order's segment is begun: the platform holds the reserve's
+/// release after the kill, and Core, ticking meanwhile, doesn't begin the order's segment at that provider
+/// (`T-013-11`): nothing of the order's withdrawal is recorded, so none fails. It is begun after the operator confirms
+/// the release, and the order is told delivered. A provider whose release is held can't be quoted (the quote is
+/// answered `no_route_right_now`), so the order is quoted and accepted first, with the release confirmed, and the kill
+/// follows at once. The test sets up its own reserve and doesn't lean on another test's state.
 // verifies: NFR-6, REQ-OPS-4
 #[test]
 fn held_order_accepted_before_the_release_is_confirmed_waits_and_is_delivered_after() {
     let deployment = Deployment::from_env();
     deployment.up();
     let reserve = deployment.sim("sim-reserve-settled");
-    deployment.controlled("kill", &["core-host", "--signal", "KILL"]);
-    assert!(!deployment.transport_listens(), "the core host is down");
-    deployment.controlled("restart", &["core-host"]);
-    assert!(
-        deployment.transport_listens(),
-        "the core host didn't come back"
-    );
-    // The release is held now; nothing has confirmed it.
+    // Its own setup: the release confirmed (a quote is answered only for a provider whose release isn't held), the
+    // order quoted and accepted, and the core host killed at once, so the platform holds the release when it is back.
+    reserve.ready();
     let (key, order, digest) = reserve.quoted("client-order-held", "session-held", AMOUNT);
     let accepted = reserve.accept_order(&order, &digest);
     assert_eq!(accepted.0, 200, "{accepted:?}");
@@ -151,6 +148,14 @@ fn held_order_accepted_before_the_release_is_confirmed_waits_and_is_delivered_af
         Some("accepted"),
         "{accepted:?}"
     );
+    deployment.controlled("kill", &["core-host", "--signal", "KILL"]);
+    assert!(!deployment.transport_listens(), "the core host is down");
+    deployment.controlled("restart", &["core-host"]);
+    assert!(
+        deployment.transport_listens(),
+        "the core host didn't come back"
+    );
+    // The release is held now; nothing has confirmed it.
 
     let permission = deployment.grant_the_trail();
     let of_order = |e: &serde_json::Value| {
