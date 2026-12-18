@@ -617,6 +617,18 @@ impl Segments {
         reading: &mut dyn Reopening,
         handed: &Handed<'_>,
     ) -> Option<(InFlight, Option<Operation>)> {
+        // When its start effect was logged: the stuck watch times a carried segment from here, so a restart doesn't reset
+        // its clock (`REQ-ORD-29`). A `move_value` effect is an entry Core stamped itself with its own clock, so this
+        // is unreachable for a Core-written log. Were it ever to fail, the flight is not rebuilt on a guessed start
+        // (the reopening's own clock would quietly bring the reset back): it fails closed as any segment that can't be
+        // read back does, held in flight at its provider and counted by the ceilings, and a debug build stops here.
+        let Some(started) = logged_start(&history[handed.at].1) else {
+            debug_assert!(
+                false,
+                "a move_value effect's entry is Core-stamped with a time after the epoch"
+            );
+            return None;
+        };
         let (record_id, place, plan) = plan_of(inputs, handed.order, handed.segment)?;
         let record = reading.record(&record_id)?;
         let operation = operation_of(&record, &plan)?.clone();
@@ -812,9 +824,8 @@ impl Segments {
             begun: true,
             carried: true,
             answered,
-            // When its start effect was logged, the time the charge above is made at: the stuck watch times a carried
-            // segment from here, so a restart doesn't reset its clock (`REQ-ORD-29`).
-            started: Some(logged_start(&history[handed.at].1).unwrap_or_else(|| clock.now())),
+            // When its start effect was logged, the time the charge above is made at (read first, above).
+            started: Some(started),
             unknown: Vec::new(),
             steps,
             evidence: None,
@@ -1565,7 +1576,8 @@ fn settled_result(
 }
 
 /// When the log took a segment's start effect: its reading on Core's clock, to the nanosecond. `None` for an entry
-/// Core didn't stamp itself, or a time before the epoch, where the reopening reads its own clock instead.
+/// Core didn't stamp itself, or a time before the epoch: neither is a Core-written effect, and the flight is then not
+/// rebuilt.
 fn logged_start(entry: &Entry) -> Option<Reading> {
     let Entry::Verified(v) = entry else {
         return None;
@@ -1827,6 +1839,35 @@ mod refused_in_log_tests {
             &mut Unread,
             &mut Exposures::new(),
         )
+    }
+
+    /// A hand-over whose logged time is before the epoch can't give its flight a start: the reopening doesn't fall back
+    /// to its own clock, which would restart the stuck clock (`REQ-ORD-29`). A debug build stops on it.
+    fn before_the_epoch() -> Vec<Entry> {
+        let mut entry = fixture();
+        entry["what"]["action"]["order"] = json!("ord-17");
+        entry["when"]["at"] = json!("1969-12-31T23:59:59Z");
+        vec![serde_json::from_value(entry).expect("an effect")]
+    }
+
+    // verifies: REQ-ORD-29
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "Core-stamped")]
+    fn a_start_effect_before_the_epoch_stops_a_debug_reopen() {
+        let _ = reopened(before_the_epoch());
+    }
+
+    // verifies: REQ-ORD-29
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn a_start_effect_before_the_epoch_is_held_unread_not_restarted() {
+        let segments = reopened(before_the_epoch());
+        assert!(
+            segments
+                .unread_effect(&("ord-17".to_owned(), "seg-2".to_owned()))
+                .is_some()
+        );
     }
 
     /// A Core that reopens keeps no transaction for a move's next try (`INV-7`): what a refused move kept lives in memory only,
