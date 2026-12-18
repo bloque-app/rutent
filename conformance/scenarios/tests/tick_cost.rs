@@ -6,6 +6,7 @@
 mod execution_support;
 mod failure_support;
 
+use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
 use execution_support::*;
@@ -60,13 +61,24 @@ fn ticking_three_unknown_orders() -> (
 
 use rutent_scenarios::kit::AMOUNT;
 
+/// Held by each test that reads the admission counter, which is shared by the whole process: under `--include-ignored`
+/// the measurement and the flat test share this binary's process, and one's ticks would be counted in the other's.
+static COUNTER: Mutex<()> = Mutex::new(());
+
+fn alone() -> MutexGuard<'static, ()> {
+    COUNTER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// The asks per order the measurement prints a tick at, each with the log's length.
 const SIZES: [usize; 10] = [10, 100, 200, 400, 600, 800, 1000, 1600, 3000, 7000];
 
 // verifies: REQ-AUD-14, REQ-OPS-1
 #[test]
-#[ignore = "a measurement: cargo test --release -p rutent-scenarios --test tick_cost -- --ignored --nocapture"]
+#[ignore = "a measurement: cargo test --release -p rutent-scenarios --test tick_cost -- --ignored --nocapture. It reads the process-wide admission counter, so it takes the lock the flat test takes: the two never run at once, with --include-ignored or without"]
 fn measure_tick_against_cycles() {
+    let _alone = alone();
     let (mut core, _orders) = ticking_three_unknown_orders();
     let _ = id;
     let _ = kit::DECLARED;
@@ -108,6 +120,7 @@ fn weighed_by_a_tick(core: &mut rutent_scenarios::assembly::Core) -> usize {
 // verifies: REQ-AUD-14, REQ-OPS-1
 #[test]
 fn what_a_tick_admits_is_weighed_flat_as_questions_pile_up() {
+    let _alone = alone();
     let (mut core, _orders) = ticking_three_unknown_orders();
     let mut asked = 0usize;
     let mut at = |core: &mut rutent_scenarios::assembly::Core, cycles: usize| {
