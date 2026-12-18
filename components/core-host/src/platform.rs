@@ -695,6 +695,13 @@ pub fn answered_otherwise_line(
     ))
 }
 
+/// The line the host writes when the platform wouldn't begin a provider's segment, so nothing was handed to its module:
+/// the provider and the refusal's variant name alone.
+pub fn would_not_begin_line(provider: &Id, refusal: &PlatformRefusal) -> String {
+    let _ = (provider, refusal);
+    String::new()
+}
+
 /// The line for an operation that isn't the one `effect` permits.
 pub fn not_permitted_line(
     effect: &Effect,
@@ -887,5 +894,30 @@ mod answered_otherwise {
             ),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod would_not_begin {
+    use super::*;
+
+    /// A segment the platform wouldn't begin is told by provider and the refusal's name alone.
+    // verifies: REQ-MDL-12, REQ-OPS-4
+    #[test]
+    fn a_segment_the_platform_wouldnt_begin_is_told_by_provider_and_the_refusals_name() {
+        let provider = Id::new("bridge-pay").expect("an id");
+        for (refusal, name) in [
+            (PlatformRefusal::Unavailable, "Unavailable"),
+            (PlatformRefusal::NotHandled, "NotHandled"),
+            (
+                PlatformRefusal::DuplicateTransaction,
+                "DuplicateTransaction",
+            ),
+        ] {
+            assert_eq!(
+                would_not_begin_line(&provider, &refusal),
+                format!("rutent-core-host: bridge-pay would not begin a segment: {name}")
+            );
+        }
     }
 }
