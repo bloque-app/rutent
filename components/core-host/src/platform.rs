@@ -643,8 +643,8 @@ pub fn did_not_answer_line(
 }
 
 /// The line the host writes when the module's answer is a result whose outcome is not a success: the provider, the
-/// operation's kind, the outcome's status and, for each of its identifier-shaped text fields (a class, a reason, whom a
-/// piece of evidence is by), that field's name and value. Nothing else of the result: no reference, amount or address.
+/// operation's kind, the outcome's status and, by field name alone, its fault, its refusal's class and whom each piece
+/// of evidence is by. Nothing else of the result: no reference, amount, account or address.
 /// `None` for a succeeded outcome, a dry run's and anything that isn't a result.
 pub fn answered_otherwise_line(
     provider: &Id,
@@ -678,13 +678,10 @@ pub fn answered_otherwise_line(
             told.push(format!("{name}={text}"));
         }
     };
-    if let Some(fields) = outcome.as_object() {
-        for (name, value) in fields {
-            if name != "status" {
-                note(name, value);
-            }
-        }
-    }
+    // By field NAME, nothing else: the fault, the refusal's class and whom each piece of evidence is by. Any other
+    // field, however plain it looks (a reference or an account number of digits alone), is never told.
+    note("fault", &outcome["fault"]);
+    note("class", &outcome["refusal"]["class"]);
     for piece in outcome["evidence"].as_array().into_iter().flatten() {
         note("by", &piece["by"]);
     }

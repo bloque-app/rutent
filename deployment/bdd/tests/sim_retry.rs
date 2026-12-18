@@ -6,6 +6,8 @@
 //! It runs after `sim_order` and before `stores_scan`, on the reserve `sim_join` left in force. Fails without a run
 //! made with `--sim-guests`.
 
+use std::time::{Duration, Instant};
+
 use rutent_deployment_bdd::Deployment;
 
 // verifies: REQ-ORD-19, AC-23
@@ -15,7 +17,7 @@ fn acceptance_retried_after_a_lost_answer_starts_the_order_once() {
     deployment.up();
     let reserve = deployment.sim("sim-reserve-settled");
     reserve.ready();
-    let (_, order, digest) = reserve.quoted("client-order-retry", "session-retry", "100000");
+    let (key, order, digest) = reserve.quoted("client-order-retry", "session-retry", "100000");
 
     let first = reserve.accept_order(&order, &digest);
     assert_eq!(first.1["status"]["status"], "accepted", "{first:?}");
@@ -73,5 +75,51 @@ fn acceptance_retried_after_a_lost_answer_starts_the_order_once() {
     assert!(
         held_after <= held_before + 1,
         "more than one hold recorded for the order: {held_before} then {held_after}"
+    );
+
+    // A retried acceptance must not move value twice. Once the order has settled (delivered), the trail holds, for each
+    // of its segments, exactly one value-moving effect, and the order exactly one acceptance and one `order_opened`.
+    let until = Instant::now() + Duration::from_secs(90);
+    loop {
+        let told = reserve.customer("told", &serde_json::json!({ "key": key }));
+        if told.1["status"]["status"] == "delivered" {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "the order did not settle in 90 s: {told:?}"
+        );
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let mut effects = std::collections::BTreeMap::<String, usize>::new();
+    let (mut acceptances, mut opened) = (0, 0);
+    for entry in deployment.read_the_trail(&permission) {
+        let what = &entry["entry"]["what"];
+        match what["call"].as_str() {
+            Some("effect")
+                if what["action"]["kind"] == "move_value"
+                    && what["action"]["order"] == order.as_str() =>
+            {
+                *effects
+                    .entry(what["action"]["segment"].to_string())
+                    .or_default() += 1;
+            }
+            Some("acceptance") if entry["entry"].to_string().contains(&order) => acceptances += 1,
+            Some("order_opened") if entry["entry"].to_string().contains(&order) => opened += 1,
+            _ => {}
+        }
+    }
+    assert!(
+        !effects.is_empty(),
+        "a delivered order has a value-moving effect for each segment"
+    );
+    assert!(
+        effects.values().all(|n| *n == 1),
+        "a retried acceptance moved value twice: {effects:?}"
+    );
+    assert_eq!(
+        (acceptances, opened),
+        (1, 1),
+        "one acceptance and one order_opened: {acceptances}, {opened}"
     );
 }
