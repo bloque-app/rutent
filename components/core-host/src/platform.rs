@@ -601,6 +601,18 @@ fn line_of(found: Option<NotTheOneItPermits>) -> String {
     format!("{NOT_PERMITTED_PREFIX}order={order} segment={segment} differed: {differed}")
 }
 
+/// The line the host writes when the platform answered an operation with a refusal other than `NotPermitted` (which has
+/// its own, [`not_permitted_line`]): the provider, the operation's kind and the refusal's variant name, and nothing of any
+/// payload, address or body. `None` for a result, and for a refusal that has its own line.
+pub fn did_not_answer_line(
+    provider: &Id,
+    operation: &Statement<Operation>,
+    answered: &Answered,
+) -> Option<String> {
+    let _ = (provider, operation, answered);
+    None
+}
+
 /// The line for an operation that isn't the one `effect` permits.
 pub fn not_permitted_line(
     effect: &Effect,
@@ -682,5 +694,56 @@ mod not_permitted {
         assert!(line.starts_with(NOT_PERMITTED_PREFIX), "{line}");
         assert!(line.contains("order=ord-17"), "{line}");
         assert!(line.contains("tx-other"), "{line}");
+    }
+}
+
+#[cfg(test)]
+mod did_not_answer {
+    use super::*;
+
+    fn withdrawal() -> Statement<Operation> {
+        serde_json::from_str(include_str!(
+            "../../../contracts/provider-role/fixtures/valid/operation-withdrawal-from-a-bank-reserve.json"
+        ))
+        .expect("an operation fixture")
+    }
+
+    /// A refusal other than the one with its own line is told by provider, operation kind and the refusal's name alone:
+    /// whoever reads the journal learns an operation stopped and why, with no payload, address or body in it.
+    // verifies: REQ-MDL-12, REQ-OPS-4
+    #[test]
+    fn a_refused_operation_is_told_by_provider_kind_and_the_refusals_name() {
+        let provider = Id::new("bridge-pay").expect("an id");
+        for (refusal, name) in [
+            (PlatformRefusal::LimitReached, "LimitReached"),
+            (PlatformRefusal::Unavailable, "Unavailable"),
+            (PlatformRefusal::MalformedOutput, "MalformedOutput"),
+        ] {
+            let line = did_not_answer_line(&provider, &withdrawal(), &Answered::Refused(refusal))
+                .expect("a refusal has a line");
+            assert_eq!(
+                line,
+                format!("rutent-core-host: bridge-pay withdrawal did not answer: {name}")
+            );
+        }
+    }
+
+    /// A result has no line, and neither has the refusal that already has its loud one.
+    // verifies: REQ-MDL-12
+    #[test]
+    fn a_result_and_a_not_permitted_refusal_have_no_such_line() {
+        let provider = Id::new("bridge-pay").expect("an id");
+        assert_eq!(
+            did_not_answer_line(&provider, &withdrawal(), &Answered::Bytes(b"{}".to_vec())),
+            None
+        );
+        assert_eq!(
+            did_not_answer_line(
+                &provider,
+                &withdrawal(),
+                &Answered::Refused(PlatformRefusal::NotPermitted)
+            ),
+            None
+        );
     }
 }
