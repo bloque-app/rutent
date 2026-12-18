@@ -72,7 +72,7 @@ fn deployment_lists_exactly_the_networks_its_list_names_each_through_a_decided_l
     }
     for other in list_names("production.json")
         .iter()
-        .chain(["sim-reserve-ledger".to_owned()].iter())
+        .chain(["sim-reserve-settled-ledger".to_owned()].iter())
     {
         assert!(
             !listings

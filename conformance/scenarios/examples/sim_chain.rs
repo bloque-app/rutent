@@ -90,6 +90,7 @@ fn main() {
                 let (world, network, tls) = (world.clone(), network.clone(), tls.clone());
                 thread::spawn(move || {
                     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+                    eprintln!("sim-chain: a connection to the ingest");
                     match tls {
                         None => {
                             let _ = take(&world, &network, stream);
@@ -99,7 +100,9 @@ fn main() {
                                 return;
                             };
                             let mut stream = rustls::StreamOwned::new(connection, stream);
-                            let _ = take(&world, &network, &mut stream);
+                            if let Err(why) = take(&world, &network, &mut stream) {
+                                eprintln!("sim-chain: the exchange failed: {why}");
+                            }
                             stream.conn.send_close_notify();
                             let _ = stream.flush();
                         }
@@ -202,6 +205,11 @@ fn take<S: Read + Write>(world: &Endpoints, network: &str, mut stream: S) -> std
         ),
     };
     let answer = answer.to_string();
+    // What the network was told and what it said, on the process's log: a test run's only view of its movements.
+    eprintln!(
+        "sim-chain: {status} {answer} for {}",
+        String::from_utf8_lossy(&body)
+    );
     write!(
         stream,
         "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",

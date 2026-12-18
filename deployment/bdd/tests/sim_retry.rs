@@ -6,6 +6,8 @@
 //! It runs after `sim_order` and before `stores_scan`, on the reserve `sim_join` left in force. Fails without a run
 //! made with `--sim-guests`.
 
+use std::time::{Duration, Instant};
+
 use rutent_deployment_bdd::Deployment;
 
 // verifies: REQ-ORD-19, AC-23
@@ -13,9 +15,9 @@ use rutent_deployment_bdd::Deployment;
 fn acceptance_retried_after_a_lost_answer_starts_the_order_once() {
     let deployment = Deployment::from_env();
     deployment.up();
-    let reserve = deployment.sim("sim-reserve");
+    let reserve = deployment.sim("sim-reserve-settled");
     reserve.ready();
-    let (_, order, digest) = reserve.quoted("client-order-retry", "session-retry", "100000");
+    let (key, order, digest) = reserve.quoted("client-order-retry", "session-retry", "100000");
 
     let first = reserve.accept_order(&order, &digest);
     assert_eq!(first.1["status"]["status"], "accepted", "{first:?}");
@@ -24,7 +26,6 @@ fn acceptance_retried_after_a_lost_answer_starts_the_order_once() {
     // trail's own reads (`check_read`, one for each time this test reads it) and policy's decisions (`decide`), and a
     // third waits on Core's own ticks: the hold of a started order whose route cannot close yet. What a retry must not
     // add is anything else, an acceptance or a charge among it: the order is started once.
-    const OURS: [&str; 2] = ["\"check_read\"", "\"decide\""];
     // Core's hold, counted apart: the schedule may record it once more, and no more than once.
     const HELD: &str = "hold: order_refusal no_route_right_now";
     let about = |deployment: &Deployment| {
@@ -57,31 +58,68 @@ fn acceptance_retried_after_a_lost_answer_starts_the_order_once() {
         let again = reserve.accept_order(&order, &digest);
         assert_eq!(again, first, "told the same");
     }
-    let mut after = about(&deployment);
-    let mut before = recorded.clone();
-    for kind in OURS {
-        before.remove(kind);
-        after.remove(kind);
+    // The order now settles on its own (its movements are recorded on the ledger's network and read there, so the
+    // trail gains a settlement's entries while this test runs): a retry's own mark is what it may add, which is an
+    // acceptance again, or a second start of the order. Those are counted; the kinds Core's schedule adds as the order
+    // settles are no part of the retry.
+    let after = about(&deployment);
+    for kind in ["\"acceptance\"", "\"order_opened\"", "\"route_chosen\""] {
+        assert_eq!(
+            after.get(kind),
+            recorded.get(kind),
+            "a retried acceptance recorded another {kind} of the order: {recorded:?} then {after:?}"
+        );
     }
-    let held_before = before.remove(HELD).unwrap_or(0);
-    let held_after = after.remove(HELD).unwrap_or(0);
+    let held_before = recorded.get(HELD).copied().unwrap_or(0);
+    let held_after = after.get(HELD).copied().unwrap_or(0);
     assert!(
         held_after <= held_before + 1,
         "more than one hold recorded for the order: {held_before} then {held_after}"
     );
-    // The entries of a kind the order's trail did not hold before the retries, whole, so a failure names what was
-    // recorded and why: Core's own schedule writes about an accepted order too (a route guard's refusal, `segments`), and
-    // nothing in the counts says which wrote it.
-    let added: Vec<serde_json::Value> = deployment
-        .read_the_trail(&permission)
-        .into_iter()
-        .filter(|e| e["entry"].to_string().contains(&order))
-        .filter(|e| !recorded.contains_key(&e["entry"]["what"]["call"].to_string()))
-        .collect();
+
+    // A retried acceptance must not move value twice. Once the order has settled (delivered), the trail holds, for each
+    // of its segments, exactly one value-moving effect, and the order exactly one acceptance and one `order_opened`.
+    let until = Instant::now() + Duration::from_secs(90);
+    loop {
+        let told = reserve.customer("told", &serde_json::json!({ "key": key }));
+        if told.1["status"]["status"] == "delivered" {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "the order did not settle in 90 s: {told:?}"
+        );
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let mut effects = std::collections::BTreeMap::<String, usize>::new();
+    let (mut acceptances, mut opened) = (0, 0);
+    for entry in deployment.read_the_trail(&permission) {
+        let what = &entry["entry"]["what"];
+        match what["call"].as_str() {
+            Some("effect")
+                if what["action"]["kind"] == "move_value"
+                    && what["action"]["order"] == order.as_str() =>
+            {
+                *effects
+                    .entry(what["action"]["segment"].to_string())
+                    .or_default() += 1;
+            }
+            Some("acceptance") if entry["entry"].to_string().contains(&order) => acceptances += 1,
+            Some("order_opened") if entry["entry"].to_string().contains(&order) => opened += 1,
+            _ => {}
+        }
+    }
+    assert!(
+        !effects.is_empty(),
+        "a delivered order has a value-moving effect for each segment"
+    );
+    assert!(
+        effects.values().all(|n| *n == 1),
+        "a retried acceptance moved value twice: {effects:?}"
+    );
     assert_eq!(
-        after,
-        before,
-        "a retried acceptance recorded something more about the order: {recorded:?} then {:?}; the entries of the new kinds: {added:#?}",
-        about(&deployment)
+        (acceptances, opened),
+        (1, 1),
+        "one acceptance and one order_opened: {acceptances}, {opened}"
     );
 }

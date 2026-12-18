@@ -196,7 +196,7 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
     let joined = made("sim", None, Some("/guests"));
     let proxy = json(&joined, "proxy.json");
     assert_eq!(proxy["roles"]["providers"]["keys"], "rutent/providers/keys");
-    assert_eq!(proxy["providers"]["sim-reserve"], "providers");
+    assert_eq!(proxy["providers"]["sim-reserve-settled"], "providers");
     assert_eq!(proxy["providers"]["sim-join-exchange"], "providers");
     let settings = json(&joined, "settings.json");
     assert!(settings["platform"]["tokens"]["providers"].is_string());
@@ -233,7 +233,7 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
         .iter()
         .map(|account| account["node"].as_str().expect("a node"))
         .collect();
-    assert_eq!(held, ["sim-reserve-ledger"]);
+    assert_eq!(held, ["sim-reserve-settled-ledger"]);
     assert!(
         holding
             .as_array()
@@ -261,7 +261,7 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
     assert!(joined.join("secrets/launch-origin.key.pem").exists());
     assert!(harness["callers"]["customer"]["login"] == "customer-login");
     assert_eq!(harness["sim_providers"]["guests"], "/guests");
-    for provider in ["sim-reserve", "sim-join-exchange", "launch-stub"] {
+    for provider in ["sim-reserve-settled", "sim-join-exchange", "launch-stub"] {
         assert!(harness["sim_providers"]["providers"][provider]["statement_key"].is_string());
         let seeds = json(&joined, "secrets/sim-providers.json");
         assert!(
@@ -269,7 +269,7 @@ fn make_with_sim_guests_lets_the_simulated_providers_join() {
         );
     }
     let seeds = json(&joined, "secrets/sim-providers.json");
-    for provider in ["sim-reserve", "sim-join-exchange"] {
+    for provider in ["sim-reserve-settled", "sim-join-exchange"] {
         for kind in ["advertising", "statement"] {
             let seed = seeds[provider][kind].as_str().expect("a seed");
             assert!(
@@ -323,7 +323,11 @@ fn make_with_sim_guests_writes_each_providers_manifest_for_join_provider() {
     let harness = json(&joined.join("harness.json"));
     let seeds = json(&joined.join("secrets/sim-providers.json"));
     for (provider, floors, sandboxed) in [
-        ("sim-reserve", 2, "/guests/sim-reserve-sandboxed.wasm"),
+        (
+            "sim-reserve-settled",
+            2,
+            "/guests/sim-reserve-sandboxed.wasm",
+        ),
         (
             "sim-join-exchange",
             1,
@@ -739,7 +743,7 @@ fn a_sim_reader_run_is_a_test_profile_run_and_a_plain_run_maps_nothing() {
     )
     .unwrap();
     assert_eq!(entry["name"], "sim-reader");
-    assert_eq!(entry["network"], "sim-reserve-ledger");
+    assert_eq!(entry["network"], "sim-reserve-settled-ledger");
     assert_eq!(
         entry["args"],
         serde_json::json!(["light-client", "--peer", "203.0.113.7:p2p:30333"])
@@ -768,7 +772,7 @@ fn a_sim_reader_run_is_a_test_profile_run_and_a_plain_run_maps_nothing() {
         rutent_standalone::network_add::prepare(&run, &test.join("sim-reader.json"))
             .expect("prepared");
     assert_eq!(name, "sim-reader");
-    assert_eq!(listing["network"], "sim-reserve-ledger");
+    assert_eq!(listing["network"], "sim-reserve-settled-ledger");
     assert_eq!(listing["listing"]["identity"]["kind"], "genesis_hash");
     assert_eq!(
         listing["listing"]["trust"],

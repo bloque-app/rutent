@@ -29,8 +29,8 @@
       "reason": "Kreivo's reader (#479, #484) is on the owner's click: its entry joins this list once its reader program is built"
     },
     {
-      "network": "sim-reserve-ledger",
-      "reason": "the sim network's reader (sim_reader, #534) is the test run's alone, started with --sim-reader; its entry joins this list when that PR lands: identity genesis_hash 0x4b443c59f3f3a3902204d160ecc94c6c89d451caa273859a70aef106fd63ea44"
+      "network": "sim-reserve-settled-ledger",
+      "reason": "the sim network's reader (sim_reader, #534) is the test run's alone, started with --sim-reader; its entry joins this list when that PR lands: identity genesis_hash 0x40436602a38945fee27263be1135d3dbd311d875594b7044601df99916d09f8f"
     }
   ]
 }

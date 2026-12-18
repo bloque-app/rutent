@@ -14,7 +14,7 @@ use rutent_deployment_bdd::Deployment;
 fn order_reopened_before_its_acceptance_is_quoted_again() {
     let deployment = Deployment::from_env();
     deployment.up();
-    let reserve = deployment.sim("sim-reserve");
+    let reserve = deployment.sim("sim-reserve-settled");
     reserve.ready();
     let (key, order, _) = reserve.quoted("client-order-reopen", "session-reopen", "100000");
 

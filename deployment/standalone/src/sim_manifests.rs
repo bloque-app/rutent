@@ -167,9 +167,11 @@ impl Sim<'_> {
             json!({ "name": SETTLE, "destinations": ["rail"], "secrets": [CREDENTIAL] }),
         ];
         if self.role == "reserve" {
-            let chain = format!("chain-{}", self.bank());
+            // The network a reserve's movements are recorded on: its ledger's, which the operator lists public and a reader
+            // serves (`REQ-ORD-33`).
+            let chain = format!("chain-{}", self.node);
             destinations.push(json!({
-                "name": chain, "scheme": "https", "host": format!("{}.chain.example", self.bank()),
+                "name": chain, "scheme": "https", "host": crate::make::sim_chain_name(self.node),
                 "port": 443, "response_cap_bytes": 1048576, "addresses": "public",
             }));
             operations.push(json!({ "name": CHAIN, "destinations": [chain], "secrets": [] }));

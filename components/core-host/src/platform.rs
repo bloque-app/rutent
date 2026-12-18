@@ -317,7 +317,11 @@ impl Modules for Running<'_> {
         provider: &Id,
         transaction: &Identifier,
     ) -> Result<String, PlatformRefusal> {
-        Modules::begin_segment(self.platform, provider, transaction)
+        let begun = Modules::begin_segment(self.platform, provider, transaction);
+        if let Err(refusal) = &begun {
+            eprintln!("{}", would_not_begin_line(provider, refusal));
+        }
+        begun
     }
 
     fn name_calls(
@@ -339,6 +343,11 @@ impl Modules for Running<'_> {
         let answered = Modules::carry_out(self.platform, effect, provider, operation);
         if answered == Answered::Refused(PlatformRefusal::NotPermitted) {
             eprintln!("{}", not_permitted_line(effect, provider, operation));
+        }
+        if let Some(line) = did_not_answer_line(provider, operation, &answered)
+            .or_else(|| answered_otherwise_line(provider, operation, &answered))
+        {
+            eprintln!("{line}");
         }
         answered
     }
@@ -601,6 +610,106 @@ fn line_of(found: Option<NotTheOneItPermits>) -> String {
     format!("{NOT_PERMITTED_PREFIX}order={order} segment={segment} differed: {differed}")
 }
 
+/// The line the host writes when the platform answered an operation with a refusal other than `NotPermitted` (which has
+/// its own, [`not_permitted_line`]): the provider, the operation's kind and the refusal's variant name, and nothing of any
+/// payload, address or body. `None` for a result, and for a refusal that has its own line.
+pub fn did_not_answer_line(
+    provider: &Id,
+    operation: &Statement<Operation>,
+    answered: &Answered,
+) -> Option<String> {
+    let Answered::Refused(refusal) = answered else {
+        return None;
+    };
+    if *refusal == PlatformRefusal::NotPermitted {
+        return None;
+    }
+    // The operation's kind, as it is written on the wire.
+    let value = serde_json::to_value(&operation.statement).ok();
+    let kind = value
+        .as_ref()
+        .and_then(|v| v["kind"].as_str())
+        .unwrap_or("operation");
+    // The refusal's variant name alone: what a variant carries is cut off.
+    let debug = format!("{refusal:?}");
+    let name = debug
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    Some(format!(
+        "rutent-core-host: {} {kind} did not answer: {name}",
+        provider.as_str()
+    ))
+}
+
+/// The line the host writes when the module's answer is a result whose outcome is not a success: the provider, the
+/// operation's kind, the outcome's status and, by field name alone, its fault, its refusal's class and whom each piece
+/// of evidence is by. Nothing else of the result: no reference, amount, account or address.
+/// `None` for a succeeded outcome, a dry run's and anything that isn't a result.
+pub fn answered_otherwise_line(
+    provider: &Id,
+    operation: &Statement<Operation>,
+    answered: &Answered,
+) -> Option<String> {
+    let Answered::Bytes(bytes) = answered else {
+        return None;
+    };
+    let result: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let outcome = &result["statement"]["outcome"];
+    let status = outcome["status"].as_str()?;
+    if matches!(status, "succeeded" | "dry_run_accepted") {
+        return None;
+    }
+    let kind = serde_json::to_value(&operation.statement)
+        .ok()
+        .and_then(|v| v["kind"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "operation".to_owned());
+    // Only text shaped like an identifier is told: a class, a reason, whom a piece of evidence is by.
+    let plain = |text: &str| {
+        !text.is_empty()
+            && text.len() <= 40
+            && text
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+    };
+    let mut told = Vec::new();
+    let mut note = |name: &str, value: &serde_json::Value| {
+        if let Some(text) = value.as_str().filter(|t| plain(t)) {
+            told.push(format!("{name}={text}"));
+        }
+    };
+    // By field NAME, nothing else: the fault, the refusal's class and whom each piece of evidence is by. Any other
+    // field, however plain it looks (a reference or an account number of digits alone), is never told.
+    note("fault", &outcome["fault"]);
+    note("class", &outcome["refusal"]["class"]);
+    for piece in outcome["evidence"].as_array().into_iter().flatten() {
+        note("by", &piece["by"]);
+    }
+    let rest = if told.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", told.join(" "))
+    };
+    Some(format!(
+        "rutent-core-host: {} {kind} answered: {status}{rest}",
+        provider.as_str()
+    ))
+}
+
+/// The line the host writes when the platform wouldn't begin a provider's segment, so nothing was handed to its module:
+/// the provider and the refusal's variant name alone.
+pub fn would_not_begin_line(provider: &Id, refusal: &PlatformRefusal) -> String {
+    let debug = format!("{refusal:?}");
+    let name = debug
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    format!(
+        "rutent-core-host: {} would not begin a segment: {name}",
+        provider.as_str()
+    )
+}
+
 /// The line for an operation that isn't the one `effect` permits.
 pub fn not_permitted_line(
     effect: &Effect,
@@ -682,5 +791,171 @@ mod not_permitted {
         assert!(line.starts_with(NOT_PERMITTED_PREFIX), "{line}");
         assert!(line.contains("order=ord-17"), "{line}");
         assert!(line.contains("tx-other"), "{line}");
+    }
+}
+
+#[cfg(test)]
+mod did_not_answer {
+    use super::*;
+
+    fn withdrawal() -> Statement<Operation> {
+        serde_json::from_str(include_str!(
+            "../../../contracts/provider-role/fixtures/valid/operation-withdrawal-from-a-bank-reserve.json"
+        ))
+        .expect("an operation fixture")
+    }
+
+    /// A refusal other than the one with its own line is told by provider, operation kind and the refusal's name alone:
+    /// whoever reads the journal learns an operation stopped and why, with no payload, address or body in it.
+    // verifies: REQ-MDL-12, REQ-OPS-4
+    #[test]
+    fn a_refused_operation_is_told_by_provider_kind_and_the_refusals_name() {
+        let provider = Id::new("bridge-pay").expect("an id");
+        for (refusal, name) in [
+            (PlatformRefusal::LimitReached, "LimitReached"),
+            (PlatformRefusal::Unavailable, "Unavailable"),
+            (PlatformRefusal::MalformedOutput, "MalformedOutput"),
+        ] {
+            let line = did_not_answer_line(&provider, &withdrawal(), &Answered::Refused(refusal))
+                .expect("a refusal has a line");
+            assert_eq!(
+                line,
+                format!("rutent-core-host: bridge-pay withdrawal did not answer: {name}")
+            );
+        }
+    }
+
+    /// A result has no line, and neither has the refusal that already has its loud one.
+    // verifies: REQ-MDL-12
+    #[test]
+    fn a_result_and_a_not_permitted_refusal_have_no_such_line() {
+        let provider = Id::new("bridge-pay").expect("an id");
+        assert_eq!(
+            did_not_answer_line(&provider, &withdrawal(), &Answered::Bytes(b"{}".to_vec())),
+            None
+        );
+        assert_eq!(
+            did_not_answer_line(
+                &provider,
+                &withdrawal(),
+                &Answered::Refused(PlatformRefusal::NotPermitted)
+            ),
+            None
+        );
+    }
+}
+
+#[cfg(test)]
+mod answered_otherwise {
+    use super::*;
+
+    fn withdrawal() -> Statement<Operation> {
+        serde_json::from_str(include_str!(
+            "../../../contracts/provider-role/fixtures/valid/operation-withdrawal-from-a-bank-reserve.json"
+        ))
+        .expect("an operation fixture")
+    }
+
+    fn result(outcome: serde_json::Value) -> Answered {
+        Answered::Bytes(
+            serde_json::json!({ "statement": { "kind": "withdrawal", "transaction": "tx-1", "outcome": outcome } })
+                .to_string()
+                .into_bytes(),
+        )
+    }
+
+    /// A failed result is told by status and whom its evidence is by, and never by a reference or any other value.
+    // verifies: REQ-MDL-12
+    #[test]
+    fn a_failed_result_is_told_by_status_and_whom_its_evidence_is_by() {
+        let provider = Id::new("bridge-pay").expect("an id");
+        let answered = result(serde_json::json!({
+            "status": "failed",
+            "evidence": [{ "grade": 1, "reference": "0x9f3c2a-secret", "by": "polygon" }],
+        }));
+        let line = answered_otherwise_line(&provider, &withdrawal(), &answered)
+            .expect("a failure has a line");
+        assert_eq!(
+            line,
+            "rutent-core-host: bridge-pay withdrawal answered: failed by=polygon"
+        );
+    }
+
+    /// Only the outcome's status, its fault, its refusal's class and whom its evidence is by are told, by field name:
+    /// a field that merely looks plain, such as a reference or account number of digits alone, is never printed.
+    // verifies: REQ-MDL-12
+    #[test]
+    fn a_field_that_merely_looks_plain_is_never_told() {
+        let provider = Id::new("bridge-pay").expect("an id");
+        let failed = result(serde_json::json!({
+            "status": "failed",
+            "fault": "customer",
+            "reference": "123456789",
+            "account": "00112233445566",
+            "evidence": [{ "grade": 1, "reference": "424242", "by": "polygon", "account": "99887766" }],
+        }));
+        assert_eq!(
+            answered_otherwise_line(&provider, &withdrawal(), &failed).as_deref(),
+            Some(
+                "rutent-core-host: bridge-pay withdrawal answered: failed fault=customer by=polygon"
+            )
+        );
+        let refused = result(serde_json::json!({
+            "status": "refused",
+            "refusal": { "class": "waits_on_person", "account": "5566778899" },
+            "reference": "13572468",
+        }));
+        assert_eq!(
+            answered_otherwise_line(&provider, &withdrawal(), &refused).as_deref(),
+            Some("rutent-core-host: bridge-pay withdrawal answered: refused class=waits_on_person")
+        );
+    }
+
+    /// A success, and an answer that isn't a result, have no such line.
+    // verifies: REQ-MDL-12
+    #[test]
+    fn a_success_and_a_refusal_have_no_such_line() {
+        let provider = Id::new("bridge-pay").expect("an id");
+        assert_eq!(
+            answered_otherwise_line(
+                &provider,
+                &withdrawal(),
+                &result(serde_json::json!({ "status": "succeeded" }))
+            ),
+            None
+        );
+        assert_eq!(
+            answered_otherwise_line(
+                &provider,
+                &withdrawal(),
+                &Answered::Refused(PlatformRefusal::Unavailable)
+            ),
+            None
+        );
+    }
+}
+
+#[cfg(test)]
+mod would_not_begin {
+    use super::*;
+
+    /// A segment the platform wouldn't begin is told by provider and the refusal's name alone.
+    // verifies: REQ-MDL-12, REQ-OPS-4
+    #[test]
+    fn a_segment_the_platform_wouldnt_begin_is_told_by_provider_and_the_refusals_name() {
+        let provider = Id::new("bridge-pay").expect("an id");
+        for (refusal, name) in [
+            (PlatformRefusal::Unavailable, "Unavailable"),
+            (PlatformRefusal::NotHandled, "NotHandled"),
+            (
+                PlatformRefusal::DuplicateTransaction,
+                "DuplicateTransaction",
+            ),
+        ] {
+            assert_eq!(
+                would_not_begin_line(&provider, &refusal),
+                format!("rutent-core-host: bridge-pay would not begin a segment: {name}")
+            );
+        }
     }
 }
