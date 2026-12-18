@@ -1123,3 +1123,54 @@ fn an_order_held_for_a_refused_destination_is_written_once() {
         .clone();
     assert_eq!(lines(&elsewhere).len(), 1);
 }
+
+/// A segment left unbegun for its provider's held releases is shown to whoever runs the system: one line naming the
+/// order, the segment and the provider, the first tick it waits and not again while it waits; once it no longer waits
+/// the line is forgotten, so a later wait is written again.
+// verifies: NFR-6, REQ-OPS-1
+#[test]
+fn a_segment_waiting_on_held_releases_is_written_once() {
+    use rutent_core_orch::schedule::PartRan;
+    let id = |text: &str| rutent_contracts::router_api::Id::new(text).expect("an id");
+    let round = |waiting: bool| {
+        let mut round = Round::default();
+        round.runs.parts = vec![PartRan {
+            order: id("ord-4"),
+            part: id("p1"),
+            carried_on: Vec::new(),
+            ran: None,
+            recalculated: None,
+            no_route: None,
+            asked: Vec::new(),
+            reversed: Vec::new(),
+            held_back: None,
+            waiting_on_release: waiting.then(|| (id("seg-1"), id("reserve-a"))),
+        }];
+        round
+    };
+    let mut timer = Timer::new(&rutent_core_host::settings::Tick {
+        period_ms: 1000,
+        late_after_periods: 10,
+        failures_in_a_row: 3,
+    });
+    let lines = |ticked: &timer::Ticked| {
+        ticked
+            .release_waits
+            .iter()
+            .map(|w| w.line())
+            .collect::<Vec<_>>()
+    };
+    let first = timer.turn(|| round(true)).clone();
+    assert_eq!(
+        lines(&first),
+        [
+            "rutent-core-host: waiting order=ord-4 segment=seg-1 provider=reserve-a releases held until the operator confirms them"
+        ]
+    );
+    let again = timer.turn(|| round(true)).clone();
+    assert!(lines(&again).is_empty(), "{:?}", lines(&again));
+    let begun = timer.turn(|| round(false)).clone();
+    assert!(lines(&begun).is_empty());
+    let later = timer.turn(|| round(true)).clone();
+    assert_eq!(lines(&later), lines(&first));
+}

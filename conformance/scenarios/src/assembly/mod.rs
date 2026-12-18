@@ -1924,6 +1924,12 @@ impl Core {
         self.fleet.platform.restart(provider)
     }
 
+    /// How many segments' transactions are claimed and kept for their next try, built into no effect yet
+    /// ([`rutent_core_orch::segments::Segments::kept_move_transactions`]).
+    pub fn kept_moves(&self) -> usize {
+        self.segments.kept_move_transactions()
+    }
+
     /// The platform with the simulated providers, to read.
     pub fn fleet(&self) -> &Fleet {
         &self.fleet

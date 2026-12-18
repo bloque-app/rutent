@@ -124,3 +124,92 @@ fn customers_order_on_the_simulated_reserve_is_quoted_accepted_and_delivered_ove
         std::thread::sleep(Duration::from_secs(1));
     }
 }
+
+/// An order accepted BEFORE the reserve's release is confirmed: after a kill of the core host the platform holds the
+/// release, and Core, ticking meanwhile, doesn't begin the order's segment at that provider (`T-013-11`): nothing of the
+/// order's withdrawal is recorded, so none fails. It is begun after the operator confirms the release, and the order is
+/// told delivered. Runs after the test above (`--test-threads=1`, alphabetical), which leaves the reserve ready.
+// verifies: NFR-6, REQ-OPS-4
+#[test]
+fn held_order_accepted_before_the_release_is_confirmed_waits_and_is_delivered_after()
+ {
+    let deployment = Deployment::from_env();
+    deployment.up();
+    let reserve = deployment.sim("sim-reserve-settled");
+    deployment.controlled("kill", &["core-host", "--signal", "KILL"]);
+    assert!(!deployment.transport_listens(), "the core host is down");
+    deployment.controlled("restart", &["core-host"]);
+    assert!(
+        deployment.transport_listens(),
+        "the core host didn't come back"
+    );
+    // The release is held now; nothing has confirmed it.
+    let (key, order, digest) = reserve.quoted("client-order-held", "session-held", AMOUNT);
+    let accepted = reserve.accept_order(&order, &digest);
+    assert_eq!(accepted.0, 200, "{accepted:?}");
+    assert_eq!(
+        accepted.1["status"]["status"].as_str(),
+        Some("accepted"),
+        "{accepted:?}"
+    );
+
+    let permission = deployment.grant_the_trail();
+    let of_order = |e: &serde_json::Value| {
+        e["entry"]["what"]["action"]["order"] == order.as_str()
+            || e["entry"]["what"]["input"]["subject"]["order"] == order.as_str()
+    };
+    let trail_of_order = || {
+        let trail = deployment.read_the_trail(&permission);
+        let effects = trail.iter().filter(|e| of_order(e)).count();
+        let failed = trail
+            .iter()
+            .filter(|e| {
+                e["entry"]["what"]["call"] == "result"
+                    && e["entry"]["outcome"]["status"] == "failed"
+                    && e["entry"]["what"]["effect"]["index"]
+                        .as_u64()
+                        .and_then(|at| trail.get(usize::try_from(at).ok()?))
+                        .is_some_and(of_order)
+            })
+            .count();
+        (effects, failed)
+    };
+    // The core host ticks for a few seconds with the release held: no effect of the order is recorded, and none fails.
+    let before = trail_of_order();
+    std::thread::sleep(Duration::from_secs(5));
+    let held = trail_of_order();
+    assert_eq!(held.1, 0, "a held segment fails nothing: {held:?}");
+    assert_eq!(
+        held, before,
+        "a held segment records nothing: {before:?} then {held:?}"
+    );
+    let told = || {
+        let told = reserve.customer("told", &serde_json::json!({ "key": key }));
+        assert_eq!(told.1["order"], order.as_str(), "{told:?}");
+        told
+    };
+    assert_eq!(
+        told().1["status"]["status"].as_str(),
+        Some("accepted"),
+        "the order waits, accepted"
+    );
+
+    reserve.ready();
+    let until = Instant::now() + Duration::from_secs(90);
+    loop {
+        let told = told();
+        if told.1["status"]["status"].as_str() == Some("delivered") {
+            assert!(
+                told.1["status"]["evidence"].is_string(),
+                "delivered with its evidence: {told:?}"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "not delivered 90 s after the release was confirmed: {told:?}"
+        );
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    assert_eq!(trail_of_order().1, 0, "the order's withdrawal never failed");
+}
