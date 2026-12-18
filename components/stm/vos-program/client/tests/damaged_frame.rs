@@ -15,7 +15,7 @@
 //!
 //! The damage is one of three, all in the bytes the last submit wrote: one byte flipped at the first place the id sits
 //! (the batch of the append, its length intact, with whatever the submit wrote after it behind), the range's last
-//! byte, or the journal cut just after the first place (a torn tail). The outcome is printed as a line beginning
+//! byte, or the journal cut one byte into the range (a torn tail). The outcome is printed as a line beginning
 //! `G-54` and appended to the file `G54_OUT` names, if set: `refused` (the node did not start, or started and
 //! never answered with its log naming damage), `recovered` (its own replica holds every acknowledged record), `cut
 //! and repaired by replication` (three nodes: its own replica lost the record, said nothing, and the cluster gave it
@@ -206,6 +206,27 @@ fn places(data: &Path, needle: &[u8]) -> Vec<Place> {
     }
 }
 
+/// Where to cut the journal so that the last record is certain to go: `begin + 1`, one byte into the bytes the last
+/// submit wrote (`begin..end`). Every copy of the id sits at or after `begin`, since the id did not exist before the
+/// submit, so a journal cut there cannot hold a whole copy, however many copies the submit wrote and wherever they
+/// fall. The cut is a torn write: the submit's first byte is kept and everything after it is gone. It does not depend
+/// on which copy of the id is the one the record needs, which the first byte match did not say.
+fn torn_cut(begin: usize, end: usize, copies: impl Iterator<Item = usize>, id_len: usize) -> usize {
+    let cut = begin + 1;
+    assert!(
+        cut < end,
+        "the submit wrote {} bytes, too few to tear",
+        end - begin
+    );
+    for copy in copies {
+        assert!(
+            copy >= begin && cut < copy + id_len,
+            "a copy of the id at {copy} would survive a cut at {cut}"
+        );
+    }
+    cut
+}
+
 /// The length of each of the node's journal files (`*.jnl`).
 fn journal_lengths(data: &Path) -> std::collections::BTreeMap<PathBuf, usize> {
     files_under(data)
@@ -278,8 +299,8 @@ enum Where {
     InTheRecord,
     /// The last byte of what the last submit wrote: the end of its final frame, whatever that frame holds.
     LastByte,
-    /// The journal cut just after the first place the id sits in what the last submit wrote: a torn tail, whatever
-    /// frame boundary that is. A torn tail is what a journal's recovery is built to cut.
+    /// The journal cut one byte into what the last submit wrote: a torn tail that takes the whole submit, so the
+    /// record is certain to go. A torn tail is what a journal's recovery is built to cut.
     TornInTheRecord,
 }
 
@@ -295,9 +316,7 @@ impl Where {
                 "one byte inside the first place of the id in the last submit's bytes"
             }
             Where::LastByte => "last byte of the last submit's bytes",
-            Where::TornInTheRecord => {
-                "journal cut just after the id's first place in the last submit's bytes"
-            }
+            Where::TornInTheRecord => "journal cut one byte into the last submit's bytes",
         }
     }
 }
@@ -386,12 +405,20 @@ fn g54(replicas: usize, name: &str, at: Where, ends_order: bool) -> Finding {
             }]);
         }
         Where::TornInTheRecord => {
+            // The cut lands one byte into what the last submit wrote, so no whole copy of the id can survive it.
+            let cut = torn_cut(begin, end, found.iter().map(|p| p.offset), last.len());
             let open = std::fs::OpenOptions::new()
                 .write(true)
                 .open(&file)
                 .expect("a journal file");
-            open.set_len((found[0].offset + last.len()) as u64)
-                .expect("cutting a journal file");
+            open.set_len(cut as u64).expect("cutting a journal file");
+            // Checked before the restart: the cut file holds no copy of the id, so the record is gone from it.
+            let left = std::fs::read(&file).expect("the cut journal file");
+            assert_eq!(left.len(), cut, "the journal was cut at {cut}");
+            assert!(
+                occurrences(&left, last.as_bytes()).is_empty(),
+                "a whole copy of the id {last} is still in the journal cut at {cut}"
+            );
         }
     }
 
@@ -581,6 +608,25 @@ fn damaged_last_append_that_ends_an_order_on_the_vos_leader_of_three_is_refused_
 fn damaged_last_append_that_leaves_an_order_running_on_the_vos_leader_of_three_is_refused_or_recovered_and_neither_cut_silently_nor_unreproduced()
  {
     both(3, "leader of three", false);
+}
+
+/// The torn cut keeps one byte of the submit's range, so no whole copy of the id survives it.
+// verifies: NFR-6, INV-7
+#[test]
+fn the_torn_cut_leaves_no_whole_copy_of_the_id_wherever_the_copies_sit() {
+    // Copies early, late, and the first at the very start of the range.
+    for copies in [vec![40819, 41000, 45000], vec![100], vec![100, 130]] {
+        let cut = torn_cut(100, 5000, copies.iter().copied().chain([]), 20);
+        assert_eq!(cut, 101);
+    }
+}
+
+/// A copy before the range, or a one-byte id, cannot be cut safely: the cut says so rather than pass.
+// verifies: NFR-6, INV-7
+#[test]
+#[should_panic(expected = "would survive")]
+fn the_torn_cut_refuses_a_copy_it_would_leave() {
+    torn_cut(100, 5000, [50].into_iter(), 20);
 }
 
 /// The harness can find an id's bytes: the check the test's damage rests on.
