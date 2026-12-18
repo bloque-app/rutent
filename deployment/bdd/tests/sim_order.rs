@@ -129,8 +129,10 @@ fn customers_order_on_the_simulated_reserve_is_quoted_accepted_and_delivered_ove
 /// release after the kill, and Core, ticking meanwhile, doesn't begin the order's segment at that provider
 /// (`T-013-11`): nothing of the order's withdrawal is recorded, so none fails. It is begun after the operator confirms
 /// the release, and the order is told delivered. A provider whose release is held can't be quoted (the quote is
-/// answered `no_route_right_now`), so the order is quoted and accepted first, with the release confirmed, and the kill
-/// follows at once. The test sets up its own reserve and doesn't lean on another test's state.
+/// answered `no_route_right_now`, which the test observes before it confirms the release), so the order is quoted and
+/// accepted first, with the release confirmed, and the kill follows at once. The kill races Core's tick: a run where
+/// the tick began the segment first finds an effect of the order on the trail after the restart and fails as
+/// inconclusive, never passes. The test confirms its own release and doesn't lean on another test's state.
 // verifies: NFR-6, REQ-OPS-4
 #[test]
 fn held_order_accepted_before_the_release_is_confirmed_waits_and_is_delivered_after() {
@@ -162,6 +164,16 @@ fn held_order_accepted_before_the_release_is_confirmed_waits_and_is_delivered_af
         e["entry"]["what"]["action"]["order"] == order.as_str()
             || e["entry"]["what"]["input"]["subject"]["order"] == order.as_str()
     };
+    // The kill follows the accept at once, but Core's tick isn't synchronised with it: if a tick fell between the two,
+    // Core began the segment before the kill and the rest of the test would prove nothing. The trail then holds an
+    // effect of the order beside its acceptance. That run is inconclusive and fails here; it never passes.
+    let begun = deployment
+        .read_the_trail(&permission)
+        .iter()
+        .filter(|e| e["entry"]["what"]["call"] == "effect")
+        .filter(|e| e["entry"]["what"]["action"]["order"] == order.as_str())
+        .count();
+    assert_eq!(begun, 0, "kill fell after the begin; inconclusive");
     let trail_of_order = || {
         let trail = deployment.read_the_trail(&permission);
         let effects = trail.iter().filter(|e| of_order(e)).count();
@@ -196,6 +208,29 @@ fn held_order_accepted_before_the_release_is_confirmed_waits_and_is_delivered_af
         told().1["status"]["status"].as_str(),
         Some("accepted"),
         "the order waits, accepted"
+    );
+    // The hold itself, observed before the release is confirmed: a fresh order is answered `no_route_right_now`, as a
+    // provider whose release is held can't be quoted. That shows the release really was held while the order waited.
+    let probe = reserve.customer(
+        "open",
+        &reserve.order("client-order-probe", "session-held", AMOUNT),
+    );
+    assert_eq!(
+        (probe.0, probe.1["told"].as_str()),
+        (200, Some("exists")),
+        "{probe:?}"
+    );
+    let probe_quote = reserve.customer(
+        "quote",
+        &serde_json::json!({ "order": probe.1["order"].as_str().expect("an order") }),
+    );
+    assert_eq!(
+        (
+            probe_quote.1["status"]["status"].as_str(),
+            probe_quote.1["status"]["class"].as_str()
+        ),
+        (Some("cant_proceed"), Some("no_route_right_now")),
+        "a held release is not quoted: {probe_quote:?}"
     );
 
     reserve.ready();
