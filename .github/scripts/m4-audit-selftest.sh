@@ -81,6 +81,27 @@ absent "$green" "the green merge"
 rerun=$(awk '$1 == 5 {print $3}' "$work/prs")
 absent "$rerun" "the merge whose cancelled and failed runs were run again green"
 
+# The accepted list exempts exactly the commits it names by full hash: one entry clears that commit only, every other
+# finding still fails the audit, and a prefix of a hash exempts nothing.
+red=$(awk '$1 == 2 {print $3}' "$work/prs")
+echo "$red accepted in the self-test" > "$work/accepted-one"
+if run "$work/accepted-one"; then echo "self-test: one accepted commit made the audit pass"; exit 1; fi
+absent "$red" "the accepted commit"
+expect "a commit that is not accepted" "^$direct is not the merge"
+echo "${red:0:12} a prefix is not a full hash" > "$work/accepted-prefix"
+if run "$work/accepted-prefix"; then echo "self-test: a prefix exempted a commit"; exit 1; fi
+expect "a commit named only by a prefix" "^$red "
+
+# The repository's own list holds only full 40-hex hashes, each with a reason, and exactly the two merges of the
+# 2026-12-15 history rewrite (the re-merge of #670 and #669).
+listed=$(grep -v '^#' "$(dirname "$audit")/../m4-audit-accepted.txt" | grep -v '^$' || true)
+if printf '%s\n' "$listed" | grep -qvE '^[0-9a-f]{40} .+'; then
+  echo "self-test: an entry of m4-audit-accepted.txt is not '<40-hex hash> <reason>'"; exit 1
+fi
+want=$(printf '%s\n' 2af2f52f23cdb089d1c9b889ff78ea912f4e06ec 37469be57a4a7c5d4fd2db7d3768b29949e8653c)
+[ "$(printf '%s\n' "$listed" | awk '{print $1}' | sort)" = "$(printf '%s\n' "$want" | sort)" ] \
+  || { echo "self-test: m4-audit-accepted.txt must list exactly the two re-merged commits"; exit 1; }
+
 # Accepting the findings (by the owner's list) makes the audit pass; a reason is required on each line.
 { git rev-list --first-parent m4 | while read -r sha; do echo "$sha accepted in the self-test"; done; } > "$work/accepted"
 run "$work/accepted" || { echo "self-test: accepted commits still failed the audit"; cat "$work/findings"; exit 1; }
