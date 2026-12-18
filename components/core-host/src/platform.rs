@@ -636,6 +636,19 @@ pub fn did_not_answer_line(
     ))
 }
 
+/// The line the host writes when the module's answer is a result whose outcome is not a success: the provider, the
+/// operation's kind, the outcome's status and, for each of its identifier-shaped text fields (a class, a reason, whom a
+/// piece of evidence is by), that field's name and value. Nothing else of the result: no reference, amount or address.
+/// `None` for a succeeded outcome, a dry run's and anything that isn't a result.
+pub fn answered_otherwise_line(
+    provider: &Id,
+    operation: &Statement<Operation>,
+    answered: &Answered,
+) -> Option<String> {
+    let _ = (provider, operation, answered);
+    None
+}
+
 /// The line for an operation that isn't the one `effect` permits.
 pub fn not_permitted_line(
     effect: &Effect,
@@ -765,6 +778,66 @@ mod did_not_answer {
                 &provider,
                 &withdrawal(),
                 &Answered::Refused(PlatformRefusal::NotPermitted)
+            ),
+            None
+        );
+    }
+}
+
+#[cfg(test)]
+mod answered_otherwise {
+    use super::*;
+
+    fn withdrawal() -> Statement<Operation> {
+        serde_json::from_str(include_str!(
+            "../../../contracts/provider-role/fixtures/valid/operation-withdrawal-from-a-bank-reserve.json"
+        ))
+        .expect("an operation fixture")
+    }
+
+    fn result(outcome: serde_json::Value) -> Answered {
+        Answered::Bytes(
+            serde_json::json!({ "statement": { "kind": "withdrawal", "transaction": "tx-1", "outcome": outcome } })
+                .to_string()
+                .into_bytes(),
+        )
+    }
+
+    /// A failed result is told by status and whom its evidence is by, and never by a reference or any other value.
+    // verifies: REQ-MDL-12
+    #[test]
+    fn a_failed_result_is_told_by_status_and_whom_its_evidence_is_by() {
+        let provider = Id::new("bridge-pay").expect("an id");
+        let answered = result(serde_json::json!({
+            "status": "failed",
+            "evidence": [{ "grade": 1, "reference": "0x9f3c2a-secret", "by": "polygon" }],
+        }));
+        let line = answered_otherwise_line(&provider, &withdrawal(), &answered)
+            .expect("a failure has a line");
+        assert_eq!(
+            line,
+            "rutent-core-host: bridge-pay withdrawal answered: failed by=polygon"
+        );
+    }
+
+    /// A success, and an answer that isn't a result, have no such line.
+    // verifies: REQ-MDL-12
+    #[test]
+    fn a_success_and_a_refusal_have_no_such_line() {
+        let provider = Id::new("bridge-pay").expect("an id");
+        assert_eq!(
+            answered_otherwise_line(
+                &provider,
+                &withdrawal(),
+                &result(serde_json::json!({ "status": "succeeded" }))
+            ),
+            None
+        );
+        assert_eq!(
+            answered_otherwise_line(
+                &provider,
+                &withdrawal(),
+                &Answered::Refused(PlatformRefusal::Unavailable)
             ),
             None
         );
