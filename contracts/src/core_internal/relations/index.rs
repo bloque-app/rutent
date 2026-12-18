@@ -16,8 +16,10 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 
-use super::{History, input, verified};
-use crate::core_internal::types::{Action, Entry, What};
+use alloc::vec::Vec;
+
+use super::{History, input, transactions_named, verified};
+use crate::core_internal::types::{Action, Entry, Permit, Receipt, What};
 
 /// What the log keeps beside its history, as the rows read it. [`HistoryIndex`] is the one built from a history; a log
 /// may keep its own, which must answer as [`HistoryIndex::of`] its history would.
@@ -36,6 +38,29 @@ pub trait Index {
     /// Where in the history, from 0, the latest decision, effect or input of `order` sits ([`order_of`]), or `None`
     /// where it holds none.
     fn latest_of_order(&self, order: &str) -> Option<usize>;
+
+    /// Where in the history the effects on `permit` sit, in its order; `None` where this index doesn't say, and a row
+    /// walks the history. The three below answer likewise: an index that answers them must answer as
+    /// [`HistoryIndex::of`] its history would, or at least name every entry the row could weigh.
+    fn effects_on_permit(&self, _permit: &Permit) -> Option<Vec<usize>> {
+        None
+    }
+
+    /// Where the results of the effect at `effect` sit.
+    fn results_of(&self, _effect: &Receipt) -> Option<Vec<usize>> {
+        None
+    }
+
+    /// Where the entries that name `transaction` sit: a stated entry's `about`, or a verified entry's transactions.
+    fn naming_transaction(&self, _transaction: &str) -> Option<Vec<usize>> {
+        None
+    }
+
+    /// Where the entries that begin, carry out or end an erasure sit: an `erasure`, an `erase_statement` effect, and
+    /// the results of one.
+    fn erasing(&self) -> Option<Vec<usize>> {
+        None
+    }
 }
 
 /// The index of a history: built from one in one walk ([`HistoryIndex::of`]), or kept entry by entry as a log takes
@@ -48,6 +73,20 @@ pub struct HistoryIndex {
     latest: BTreeMap<String, usize>,
     /// How many entries it indexes.
     len: usize,
+    /// Where the effects on each permit sit, by the permit as it is written.
+    on_permit: BTreeMap<String, Vec<usize>>,
+    /// Where the results of each effect sit, by the effect's place.
+    results: BTreeMap<u64, Vec<usize>>,
+    /// Where the entries naming each transaction sit.
+    naming: BTreeMap<String, Vec<usize>>,
+    /// Where the erasure entries, the erase effects and their results sit.
+    erasing: Vec<usize>,
+    /// Where the erase effects sit.
+    erase_effects: BTreeSet<usize>,
+}
+
+fn permit_key(permit: &Permit) -> Option<String> {
+    serde_json::to_string(permit).ok()
 }
 
 impl HistoryIndex {
@@ -70,6 +109,44 @@ impl HistoryIndex {
         if let Some(order) = order_of(entry) {
             self.latest.insert(order.to_string(), at);
         }
+        match entry {
+            Entry::Stated(s) => {
+                if let Some(transaction) = s.about.as_ref().and_then(|a| a.transaction.as_ref()) {
+                    self.naming
+                        .entry(transaction.as_str().to_string())
+                        .or_default()
+                        .push(at);
+                }
+            }
+            Entry::Verified(v) => {
+                for transaction in transactions_named(v) {
+                    let places = self.naming.entry(transaction.to_string()).or_default();
+                    if places.last() != Some(&at) {
+                        places.push(at);
+                    }
+                }
+                match &v.what {
+                    What::Effect { action, decision } => {
+                        if let Some(key) = permit_key(decision) {
+                            self.on_permit.entry(key).or_default().push(at);
+                        }
+                        if matches!(action, Action::EraseStatement { .. }) {
+                            self.erase_effects.insert(at);
+                            self.erasing.push(at);
+                        }
+                    }
+                    What::Result { effect } => {
+                        let of = u64::from(effect.index);
+                        self.results.entry(of).or_default().push(at);
+                        if usize::try_from(of).is_ok_and(|of| self.erase_effects.contains(&of)) {
+                            self.erasing.push(at);
+                        }
+                    }
+                    What::Erasure { .. } => self.erasing.push(at),
+                    _ => {}
+                }
+            }
+        }
     }
 }
 
@@ -84,6 +161,28 @@ impl Index for HistoryIndex {
 
     fn latest_of_order(&self, order: &str) -> Option<usize> {
         self.latest.get(order).copied()
+    }
+
+    fn effects_on_permit(&self, permit: &Permit) -> Option<Vec<usize>> {
+        let key = permit_key(permit)?;
+        Some(self.on_permit.get(&key).cloned().unwrap_or_default())
+    }
+
+    fn results_of(&self, effect: &Receipt) -> Option<Vec<usize>> {
+        Some(
+            self.results
+                .get(&u64::from(effect.index))
+                .cloned()
+                .unwrap_or_default(),
+        )
+    }
+
+    fn naming_transaction(&self, transaction: &str) -> Option<Vec<usize>> {
+        Some(self.naming.get(transaction).cloned().unwrap_or_default())
+    }
+
+    fn erasing(&self) -> Option<Vec<usize>> {
+        Some(self.erasing.clone())
     }
 }
 

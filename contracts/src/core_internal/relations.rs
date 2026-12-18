@@ -6,6 +6,7 @@
 //! it; a `none other` row when one does. `contracts/core-internal/README.md` lists the same table, and
 //! `tests/core-internal.rs` holds an admitted and a refused case for every row and every matched field.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use super::Violation;
@@ -37,6 +38,9 @@ pub struct Cite {
     pub receipt: Option<Receipt>,
     /// Which citation of the entry this is.
     pub index: usize,
+    /// Where the log's index says every entry that could answer it sits, where it can say, in the history's order: the
+    /// rows that find the answering entry by its fields read only these, and walk the history only where this is `None`.
+    pub within: Option<Vec<usize>>,
 }
 
 /// How an earlier entry answers a citation: the relation table's own answer, not policy's [`Answer`](super::Answer).
@@ -97,19 +101,44 @@ pub struct IndexRead {
     /// Where in the history the latest decision, effect or input of this input's order sits ([`order_of`]): the end
     /// row's `latest`.
     pub latest_of_order: Option<usize>,
+    /// For an effect: where the effects on the same permit sit, where the index can say (`permit-backs-one-effect`).
+    pub on_permit: Option<Vec<usize>>,
+    /// For a `ask_status` effect: where the entries that name its transaction sit, where the index can say
+    /// (`status-is-asked-under-a-fresh-transaction`).
+    pub naming_transaction: Option<Vec<usize>>,
+    /// For a result: where the results of the same effect sit, where the index can say (`effect-has-one-result`).
+    pub of_effect: Option<Vec<usize>>,
+    /// For an entry that rests on statements: where the entries that begin, carry out or end an erasure sit, where the
+    /// index can say (`nothing-cites-an-erased-statement`).
+    pub erasing: Option<Vec<usize>>,
 }
 
 impl IndexRead {
     /// What `index` answers about `entry`: for an input, whether its record id is named, and where its order's
     /// latest decision, effect or input sits; for anything else, nothing.
     fn of(index: &dyn Index, entry: &VerifiedEntry) -> Self {
-        match input(entry) {
+        let mut read = match input(entry) {
             Some(i) => IndexRead {
                 record_named: index.input_named(i.record_id.as_str()),
                 latest_of_order: index.latest_of_order(i.subject.order.as_str()),
+                ..IndexRead::default()
             },
             None => IndexRead::default(),
+        };
+        match &entry.what {
+            What::Effect { action, decision } => {
+                read.on_permit = index.effects_on_permit(decision);
+                if let Action::AskStatus { transaction, .. } = action {
+                    read.naming_transaction = index.naming_transaction(transaction.as_str());
+                }
+            }
+            What::Result { effect } => read.of_effect = index.results_of(effect),
+            _ => {}
         }
+        if rests_on_statements(entry) {
+            read.erasing = index.erasing();
+        }
+        read
     }
 }
 
@@ -173,13 +202,20 @@ fn by_receipt(receipt: &Receipt, index: usize) -> Cite {
     Cite {
         receipt: Some(receipt.clone()),
         index,
+        within: None,
     }
 }
 
 fn by_fields(index: usize) -> Vec<Cite> {
+    by_fields_in(index, None)
+}
+
+/// [`by_fields`], where the log's index names the entries that could answer (`within`).
+fn by_fields_in(index: usize, within: Option<Vec<usize>>) -> Vec<Cite> {
     alloc::vec![Cite {
         receipt: None,
         index,
+        within,
     }]
 }
 
@@ -772,7 +808,9 @@ pub static RELATIONS: [Relation; 132] = [
         quantifier: Quantifier::NoneOther,
         refusal: "a permit backs one effect only",
         fields: &[],
-        cites: |e, _| effect_action(e).map_or_else(none, |_| by_fields(0)),
+        cites: |e, _| {
+            effect_action(e).map_or_else(none, |_| by_fields_in(0, e.index.on_permit.clone()))
+        },
         answers: |e, _, t, _| {
             let (Some((_, permit)), Some(t)) = (effect_action(e), verified(t)) else {
                 return Match::NotTarget;
@@ -1565,7 +1603,7 @@ pub static RELATIONS: [Relation; 132] = [
         refusal: "an effect has one result",
         fields: &[],
         cites: |e, _| match &e.what {
-            What::Result { .. } => by_fields(0),
+            What::Result { .. } => by_fields_in(0, e.index.of_effect.clone()),
             _ => none(),
         },
         // One exception: a move whose outcome was unknown, `unanswered`, takes one final result, which settles only
@@ -2868,7 +2906,9 @@ pub static RELATIONS: [Relation; 132] = [
         // `about` or a verified entry's transaction ([`transactions_named`]), but for its own permitting decision, the
         // one at its permit's receipt deciding the same action. The same effect retried is no other.
         cites: |e, _| match effect_action(e) {
-            Some((Action::AskStatus { .. }, _)) => by_fields(0),
+            Some((Action::AskStatus { .. }, _)) => {
+                by_fields_in(0, e.index.naming_transaction.clone())
+            }
             _ => none(),
         },
         answers: |e, _, t, h| {
@@ -3496,10 +3536,12 @@ pub static RELATIONS: [Relation; 132] = [
                 Cite {
                     receipt: None,
                     index: 0,
+                    within: None,
                 },
                 Cite {
                     receipt: None,
                     index: 1,
+                    within: None,
                 },
             ],
             _ => none(),
@@ -4420,7 +4462,7 @@ pub static RELATIONS: [Relation; 132] = [
         fields: &[],
         cites: |e, _| {
             if rests_on_statements(e) {
-                by_fields(0)
+                by_fields_in(0, e.index.erasing.clone())
             } else {
                 none()
             }
@@ -8086,6 +8128,37 @@ pub fn admit_indexed(
     }
 }
 
+/// The entries of `history` a citation names: where it names no receipt, those the index says could answer it, or all
+/// of them where it says nothing; else the one entry the receipt names. A receipt carries its entry's position, so that entry is read where the position says, one step and not the
+/// history's length; only a receipt that doesn't match the entry held there is looked for by a walk, as before.
+fn cited<'h>(
+    history: &'h [(Receipt, Entry)],
+    cite: &Cite,
+) -> Box<dyn Iterator<Item = &'h (Receipt, Entry)> + 'h> {
+    let Some(receipt) = cite.receipt.as_ref() else {
+        return match &cite.within {
+            Some(within) => Box::new(
+                within
+                    .clone()
+                    .into_iter()
+                    .filter_map(move |at| history.get(at)),
+            ),
+            None => Box::new(history.iter()),
+        };
+    };
+    let there = usize::try_from(u64::from(receipt.index))
+        .ok()
+        .and_then(|at| history.get(at))
+        .filter(|(r, _)| r == receipt);
+    match there {
+        Some(found) => Box::new(core::iter::once(found)),
+        None => {
+            let receipt = receipt.clone();
+            Box::new(history.iter().filter(move |(r, _)| *r == receipt))
+        }
+    }
+}
+
 /// Holds `entry` to every row of `rows` over `history`, refusing on the first it breaks.
 fn admit_under<C>(
     rows: &[Relation<C>],
@@ -8094,10 +8167,8 @@ fn admit_under<C>(
 ) -> Result<(), Violation> {
     for row in rows {
         for cite in (row.cites)(entry, history) {
-            let candidates = history
-                .iter()
-                .filter(|(r, _)| cite.receipt.as_ref().is_none_or(|c| c == r))
-                .map(|(_, e)| (row.answers)(entry, &cite, e, history));
+            let candidates =
+                cited(history, &cite).map(|(_, e)| (row.answers)(entry, &cite, e, history));
             match row.quantifier {
                 Quantifier::Exists => {
                     let mut closest: Option<usize> = None;

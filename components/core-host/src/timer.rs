@@ -930,6 +930,17 @@ impl Timer {
     }
 }
 
+/// Answers the calls already queued on `asked`, none waited for, for up to `within`: the gap between two ticks. A flood
+/// of calls takes no more than one period of it, so the next tick still starts.
+fn serve_queued(host: &mut CoreHost, asked: &Receiver<Asked>, within: Duration) {
+    let until = Instant::now() + within;
+    while Instant::now() < until {
+        let Ok(call) = asked.try_recv() else { return };
+        let (status, body) = host.answer(&call.login, &call.request.call, &call.request.body);
+        call.answer(status, body);
+    }
+}
+
 /// Answers each call `asked` hands over and runs Core's schedule on `timer`, on the thread that holds `host`, one at a
 /// time, until `until` says so, the transport stops, or the host stops. The first tick runs at once.
 pub fn serve(
@@ -960,6 +971,10 @@ pub fn serve_with(
         if timer.due(now) {
             timer.turn(|| tick(host));
             host.publish_metrics(timer, Instant::now());
+            // The calls that queued while the tick ran are answered before the next tick may start, even where that
+            // tick is already due: a tick that runs past its period is due again the moment it returns, and a loop
+            // that went straight on to it would run ticks back to back and serve no call at all.
+            serve_queued(host, asked, timer.period());
             continue;
         }
         // The state machine's backup, on this thread, between calls (`T-030-06`).
