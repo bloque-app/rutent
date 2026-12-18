@@ -5,8 +5,16 @@
 //! written after the acknowledged append, which the log replays over. So this test measures the append: it reads the
 //! length of the node's journal when the node is quiet before the last submit and again when it is quiet after it,
 //! so the bytes that submit wrote are a range, and it finds the last input's record id by content inside that range.
-//! It cannot read fjall's frame boundaries (the format was not read), so "the frame holding the append" is the
-//! range's first place of the id, and each kind of damage says where it fell in the range.
+//! It does not parse fjall's frames, so each kind of damage is placed by the range and by where the id sits in it,
+//! and says where it fell.
+//!
+//! Why the first cut missed: the public `EXP-1` record (`experiments/2026-11-06-runtime-host/runs/EXP-1-vos-20261107-1.md`,
+//! row `G-54`; `experiments/2026-11-06-runtime-host/outcome.md:95-100`) read fjall's journal recovery. A batch has a
+//! start tag and a trailer; a bad tag, a short read or an unterminated last batch is discarded by `TolerateCorruptTail`
+//! without an error; and which batch holds an acknowledged append "depends on the unsynced commit-index and apply
+//! batches that follow it". So the range one submit writes holds several batches, and the first copy of the id can sit
+//! in an earlier one than the append. A cut just after that copy, as the test first made it, could leave the batch the
+//! record needs. That the old cut missed for exactly this reason is a hypothesis: the bytes of that run were not read.
 //!
 //! On three nodes every node is killed and only the leader's data is damaged. The leader is then started alone,
 //! and its own replica is asked (an applied-consistency query, which a lone node of three answers from what it
@@ -15,7 +23,10 @@
 //!
 //! The damage is one of three, all in the bytes the last submit wrote: one byte flipped at the first place the id sits
 //! (the batch of the append, its length intact, with whatever the submit wrote after it behind), the range's last
-//! byte, or the journal cut one byte into the range (a torn tail). The outcome is printed as a line beginning
+//! byte, or the journal cut one byte into the range (a torn tail: the minimal tear, which keeps fewer bytes than a
+//! batch header holds, so it exercises the short-read branch only, not a tear inside a batch's keys or values or a
+//! missing trailer; a stray write between the quiet read and the submit only moves `begin` earlier, so the cut then
+//! removes more, which is safe). The outcome is printed as a line beginning
 //! `G-54` and appended to the file `G54_OUT` names, if set: `refused` (the node did not start, or started and
 //! never answered with its log naming damage), `recovered` (its own replica holds every acknowledged record), `cut
 //! and repaired by replication` (three nodes: its own replica lost the record, said nothing, and the cluster gave it
@@ -173,23 +184,29 @@ struct Place {
     after: usize,
 }
 
+/// Every place the id's bytes sit in any file under the node's data directory: a byte search of each file, with no
+/// filter on the file's name or on a range. A copy in a rotated journal or a flushed table is in it.
+fn every_copy(data: &Path, needle: &[u8]) -> Vec<Place> {
+    files_under(data)
+        .into_iter()
+        .filter_map(|f| std::fs::read(&f).ok().map(|bytes| (f, bytes)))
+        .flat_map(|(file, bytes)| {
+            occurrences(&bytes, needle)
+                .into_iter()
+                .map(|offset| Place {
+                    file: file.clone(),
+                    offset,
+                    after: bytes.len() - offset - needle.len(),
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// Where the id's bytes sit in the node's journal files: every file under its data directory whose path says
 /// `journal`, or, if none does, every file that holds them.
 fn places(data: &Path, needle: &[u8]) -> Vec<Place> {
-    let all: Vec<(PathBuf, Vec<u8>)> = files_under(data)
-        .into_iter()
-        .filter_map(|f| std::fs::read(&f).ok().map(|bytes| (f, bytes)))
-        .collect();
-    let held: Vec<Place> = all
-        .iter()
-        .flat_map(|(file, bytes)| {
-            occurrences(bytes, needle).into_iter().map(|offset| Place {
-                file: file.clone(),
-                offset,
-                after: bytes.len() - offset - needle.len(),
-            })
-        })
-        .collect();
+    let held = every_copy(data, needle);
     let in_journals: Vec<Place> = held
         .iter()
         .filter(|p| p.file.to_string_lossy().contains("journal"))
@@ -209,8 +226,13 @@ fn places(data: &Path, needle: &[u8]) -> Vec<Place> {
 /// Where to cut the journal so that the last record is certain to go: `begin + 1`, one byte into the bytes the last
 /// submit wrote (`begin..end`). Every copy of the id sits at or after `begin`, since the id did not exist before the
 /// submit, so a journal cut there cannot hold a whole copy, however many copies the submit wrote and wherever they
-/// fall. The cut is a torn write: the submit's first byte is kept and everything after it is gone. It does not depend
-/// on which copy of the id is the one the record needs, which the first byte match did not say.
+/// fall. The cut is the minimal torn write: the submit's first byte is kept and everything after it is gone (a short
+/// read of the next batch's header, and no more). It does not depend on which copy of the id is the one the record
+/// needs.
+///
+/// `copies` are the offsets of the id in the cut file, all of them, not only those in `begin..end`: a copy before
+/// `begin` means the id existed before the submit, and a copy past `end` means the file is longer than the range, and
+/// either makes this refuse the cut.
 fn torn_cut(begin: usize, end: usize, copies: impl Iterator<Item = usize>, id_len: usize) -> usize {
     let cut = begin + 1;
     assert!(
@@ -220,8 +242,8 @@ fn torn_cut(begin: usize, end: usize, copies: impl Iterator<Item = usize>, id_le
     );
     for copy in copies {
         assert!(
-            copy >= begin && cut < copy + id_len,
-            "a copy of the id at {copy} would survive a cut at {cut}"
+            copy >= begin && copy < end && cut < copy + id_len,
+            "a copy of the id at {copy} would survive a cut at {cut}, or lies outside the submit's {begin}..{end}"
         );
     }
     cut
@@ -233,6 +255,40 @@ fn journal_lengths(data: &Path) -> std::collections::BTreeMap<PathBuf, usize> {
         .into_iter()
         .filter(|f| f.extension().is_some_and(|e| e == "jnl"))
         .filter_map(|f| std::fs::metadata(&f).ok().map(|m| (f, m.len() as usize)))
+        .collect()
+}
+
+/// The journal file with the highest number in its name (`9.jnl` is older than `10.jnl`, though it sorts after it).
+fn newest_journal(
+    lengths: &std::collections::BTreeMap<PathBuf, usize>,
+) -> Option<(PathBuf, usize)> {
+    lengths
+        .iter()
+        .max_by_key(|(f, _)| {
+            (
+                f.file_stem()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(0),
+                (*f).clone(),
+            )
+        })
+        .map(|(f, l)| (f.clone(), *l))
+}
+
+/// The journal files other than `cut` whose length differs between `before` and `after`, or that exist in only one.
+fn changed_besides(
+    before: &std::collections::BTreeMap<PathBuf, usize>,
+    after: &std::collections::BTreeMap<PathBuf, usize>,
+    cut: &Path,
+) -> Vec<PathBuf> {
+    let mut files: Vec<&PathBuf> = before.keys().chain(after.keys()).collect();
+    files.sort();
+    files.dedup();
+    files
+        .into_iter()
+        .filter(|f| f.as_path() != cut && before.get(*f) != after.get(*f))
+        .cloned()
         .collect()
 }
 
@@ -299,8 +355,9 @@ enum Where {
     InTheRecord,
     /// The last byte of what the last submit wrote: the end of its final frame, whatever that frame holds.
     LastByte,
-    /// The journal cut one byte into what the last submit wrote: a torn tail that takes the whole submit, so the
-    /// record is certain to go. A torn tail is what a journal's recovery is built to cut.
+    /// The journal cut one byte into what the last submit wrote: the minimal torn tail (a short read of the next
+    /// batch, not a tear inside a batch), which takes the whole submit, so the record is certain to go. A torn tail
+    /// is what a journal's recovery is built to cut.
     TornInTheRecord,
 }
 
@@ -371,11 +428,7 @@ fn g54(replicas: usize, name: &str, at: Where, ends_order: bool) -> Finding {
     host.cluster.kill_all();
 
     // The newest journal file, and the bytes of it the last submit wrote.
-    let (file, end) = after
-        .iter()
-        .next_back()
-        .map(|(f, l)| (f.clone(), *l))
-        .expect("a journal file");
+    let (file, end) = newest_journal(&after).expect("a journal file");
     let begin = before.get(&file).copied().unwrap_or(0);
     let found: Vec<Place> = places(&data, last.as_bytes())
         .into_iter()
@@ -405,19 +458,42 @@ fn g54(replicas: usize, name: &str, at: Where, ends_order: bool) -> Finding {
             }]);
         }
         Where::TornInTheRecord => {
-            // The cut lands one byte into what the last submit wrote, so no whole copy of the id can survive it.
-            let cut = torn_cut(begin, end, found.iter().map(|p| p.offset), last.len());
+            // The cut is the frame-tail tear only if this submit wrote into a file that was already there, and only
+            // into that one: a new file would be cut to a header tear, and a second file would keep its copies.
+            assert!(
+                before.contains_key(&file),
+                "the submit began a new journal file {}: a cut one byte in would be a header tear, not a torn tail",
+                file.display()
+            );
+            let grew = changed_besides(&before, &after, &file);
+            assert!(
+                grew.is_empty(),
+                "the submit also changed journal files other than the one cut: {grew:?}"
+            );
+            // Every copy of the id in the cut file, in the range or not, so the cut's own checks can fire.
+            let in_file: Vec<usize> = every_copy(&data, last.as_bytes())
+                .into_iter()
+                .filter(|p| p.file == file)
+                .map(|p| p.offset)
+                .collect();
+            let cut = torn_cut(begin, end, in_file.into_iter(), last.len());
             let open = std::fs::OpenOptions::new()
                 .write(true)
                 .open(&file)
                 .expect("a journal file");
             open.set_len(cut as u64).expect("cutting a journal file");
-            // Checked before the restart: the cut file holds no copy of the id, so the record is gone from it.
+            // Checked before the restart, in every file under the node's data directory with an unfiltered byte
+            // search: the cut file holds no copy of the id, and no other file (a rotated journal, a flushed table)
+            // holds one either, so a record still on the node would read as recovered.
             let left = std::fs::read(&file).expect("the cut journal file");
             assert_eq!(left.len(), cut, "the journal was cut at {cut}");
+            let remaining: Vec<String> = every_copy(&data, last.as_bytes())
+                .into_iter()
+                .map(|p| format!("{}@{}", p.file.display(), p.offset))
+                .collect();
             assert!(
-                occurrences(&left, last.as_bytes()).is_empty(),
-                "a whole copy of the id {last} is still in the journal cut at {cut}"
+                remaining.is_empty(),
+                "a copy of the id {last} is still on the node after the journal was cut at {cut}: {remaining:?}"
             );
         }
     }
@@ -613,26 +689,90 @@ fn damaged_last_append_that_leaves_an_order_running_on_the_vos_leader_of_three_i
 /// The torn cut keeps one byte of the submit's range, so no whole copy of the id survives it.
 // verifies: NFR-6, INV-7
 #[test]
-fn the_torn_cut_leaves_no_whole_copy_of_the_id_wherever_the_copies_sit() {
+fn unit_the_torn_cut_leaves_no_whole_copy_of_the_id_wherever_the_copies_sit() {
     // Copies early, late, and the first at the very start of the range.
     for copies in [vec![40819, 41000, 45000], vec![100], vec![100, 130]] {
-        let cut = torn_cut(100, 5000, copies.iter().copied().chain([]), 20);
+        let cut = torn_cut(100, 50000, copies.iter().copied(), 20);
         assert_eq!(cut, 101);
     }
 }
 
-/// A copy before the range, or a one-byte id, cannot be cut safely: the cut says so rather than pass.
+/// A copy before the range cannot be cut safely: the cut says so rather than pass.
 // verifies: NFR-6, INV-7
 #[test]
 #[should_panic(expected = "would survive")]
-fn the_torn_cut_refuses_a_copy_it_would_leave() {
+fn unit_the_torn_cut_refuses_a_copy_before_the_range() {
     torn_cut(100, 5000, [50].into_iter(), 20);
+}
+
+/// A copy past the range's end means the file is not what the range says: the cut says so rather than pass.
+// verifies: NFR-6, INV-7
+#[test]
+#[should_panic(expected = "would survive")]
+fn unit_the_torn_cut_refuses_a_copy_after_the_range() {
+    torn_cut(100, 5000, [5000].into_iter(), 20);
+}
+
+/// The newest journal is the highest number, not the last path.
+// verifies: NFR-6, INV-7
+#[test]
+fn unit_the_newest_journal_is_the_highest_number_not_the_last_path() {
+    let lengths: std::collections::BTreeMap<PathBuf, usize> =
+        [("s/9.jnl", 5), ("s/10.jnl", 7), ("s/2.jnl", 9)]
+            .into_iter()
+            .map(|(f, l)| (PathBuf::from(f), l))
+            .collect();
+    assert_eq!(
+        newest_journal(&lengths),
+        Some((PathBuf::from("s/10.jnl"), 7))
+    );
+}
+
+/// Another journal file that grew, appeared or went is named; the cut one is not.
+// verifies: NFR-6, INV-7
+#[test]
+fn unit_a_journal_file_other_than_the_cut_one_that_changed_is_named() {
+    let map = |files: &[(&str, usize)]| -> std::collections::BTreeMap<PathBuf, usize> {
+        files.iter().map(|(f, l)| (PathBuf::from(f), *l)).collect()
+    };
+    let before = map(&[("s/1.jnl", 100), ("s/2.jnl", 50)]);
+    let cut = Path::new("s/2.jnl");
+    assert!(changed_besides(&before, &map(&[("s/1.jnl", 100), ("s/2.jnl", 90)]), cut).is_empty());
+    assert_eq!(
+        changed_besides(&before, &map(&[("s/1.jnl", 130), ("s/2.jnl", 90)]), cut),
+        vec![PathBuf::from("s/1.jnl")]
+    );
+    assert_eq!(
+        changed_besides(
+            &before,
+            &map(&[("s/1.jnl", 100), ("s/2.jnl", 50), ("s/3.jnl", 4)]),
+            cut
+        ),
+        vec![PathBuf::from("s/3.jnl")]
+    );
+}
+
+/// A copy of the id in a file that is not a journal is found by the unfiltered search, which `places` leaves out.
+// verifies: NFR-6, INV-7
+#[test]
+fn unit_every_copy_finds_a_copy_in_any_file_under_the_data_directory() {
+    let dir = std::env::temp_dir().join(format!("rsv-every-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("journals")).unwrap();
+    std::fs::create_dir_all(dir.join("tables")).unwrap();
+    std::fs::write(dir.join("journals/1"), b"rec-7").unwrap();
+    std::fs::write(dir.join("tables/9"), b"..rec-7").unwrap();
+    let all = every_copy(&dir, b"rec-7");
+    let journal_only = places(&dir, b"rec-7");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(all.len(), 2);
+    assert_eq!(journal_only.len(), 1);
 }
 
 /// The harness can find an id's bytes: the check the test's damage rests on.
 // verifies: NFR-6, INV-7
 #[test]
-fn the_places_of_an_id_are_found_by_its_bytes() {
+fn unit_the_places_of_an_id_are_found_by_its_bytes() {
     let dir = std::env::temp_dir().join(format!("rsv-places-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("journals")).unwrap();
