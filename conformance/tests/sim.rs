@@ -612,3 +612,39 @@ fn dry_run_asked_after_the_stand_ins_fixed_validity_is_valid_from_its_question()
     let early = sim.answer(&deposit("2026-11-09T00:00:00Z"), &Behaviour::default());
     assert_eq!(outcome(&early.body)["valid_until"], "2026-11-13T15:04:05Z");
 }
+
+/// The reserve the standalone test deployment runs (`sim-reserve-settled`): a withdrawal from its private bank into its
+/// public ledger succeeds and the one movement it makes is recorded on the ledger's network, which a reader serves.
+// verifies: REQ-ORD-33, REQ-MOD-4
+#[test]
+fn the_standalone_reserve_withdraws_into_its_public_ledger_and_records_it_there() {
+    let mut sim = Simulated::new(Spec::of(Role::Reserve, "sim-reserve-settled"), &context());
+    let operation = operation(
+        &context(),
+        json!({
+            "kind": "withdrawal",
+            "transaction": "tx-1",
+            "provider": "sim-reserve-settled",
+            "session": context().session,
+            "origin": { "network": "sim-reserve-settled-bank" },
+            "destination": "sim-reserve-settled-ledger",
+            "asset": "COP",
+            "amount": "100000",
+            "dry_run": false,
+            "inputs": { "payer.bank_account": "acct-1" },
+        }),
+    );
+    let answer = sim.answer(&operation, &Behaviour::default());
+    assert_eq!(
+        outcome(&answer.body)["status"],
+        "succeeded",
+        "{}",
+        String::from_utf8_lossy(&answer.body)
+    );
+    let networks: Vec<&str> = answer
+        .movements
+        .iter()
+        .map(|m| m.network.as_str())
+        .collect();
+    assert_eq!(networks, ["sim-reserve-settled-ledger"]);
+}
