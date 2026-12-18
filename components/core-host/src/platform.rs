@@ -660,6 +660,27 @@ pub fn answered_otherwise_line(
     if matches!(status, "succeeded" | "dry_run_accepted") {
         return None;
     }
+    // Only a status the provider-role result schema names is told, as written. Anything else, whatever text it holds
+    // (a newline could forge a line of the host's own log), is `unrecognised`.
+    const STATUSES: [&str; 12] = [
+        "succeeded",
+        "failed",
+        "unknown",
+        "refused",
+        "dry_run_accepted",
+        "answered",
+        "judged",
+        "confirmed",
+        "not_confirmed",
+        "not_known",
+        "held",
+        "started",
+    ];
+    let status = if STATUSES.contains(&status) {
+        status
+    } else {
+        "unrecognised"
+    };
     let kind = serde_json::to_value(&operation.statement)
         .ok()
         .and_then(|v| v["kind"].as_str().map(str::to_owned))
