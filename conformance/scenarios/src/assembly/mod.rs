@@ -1876,6 +1876,12 @@ impl Core {
         self.log.borrow()
     }
 
+    /// Makes room in the log's storage for `room` more entries, so that a measurement of a tick does not meet the one
+    /// tick in many where the log's own storage grows.
+    pub fn give_the_log_room(&mut self, room: usize) {
+        self.log.borrow_mut().reserve(room);
+    }
+
     /// The bytes the evidence store keeps behind `commitment`, as the log's own read finds them: what a stated entry
     /// rests on, read back by a scenario.
     pub fn kept_bytes(

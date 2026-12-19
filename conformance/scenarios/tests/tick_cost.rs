@@ -149,8 +149,9 @@ fn what_a_tick_admits_is_weighed_flat_as_questions_pile_up() {
 
 /// Counts, per thread, the bytes of the heap blocks this thread asks for that are big enough to hold half of the log's
 /// entries: what a copy of the history (a `Vec` of its entries, or of its parts) allocates for itself. Nothing else a
-/// tick allocates is that big (the log's own storage is counted too when it grows, which is why a tick's figure is the
-/// least of three). It is a deterministic measure, with no time and no other thread in it.
+/// tick allocates is that big, except the log's own storage when it grows: the measurement gives the log room first
+/// (`give_the_log_room`), so that no tick measured grows it. It is a deterministic measure, with no time and no other
+/// thread in it.
 struct Counting;
 
 thread_local! {
@@ -191,12 +192,15 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-/// The bytes one tick, a period on, allocates in blocks big enough to be a copy of the history: the least of three
-/// ticks in a row, so the one tick in many where the log's own storage grows does not count.
-fn copied_by_a_tick(core: &mut rutent_scenarios::assembly::Core) -> usize {
+/// The bytes each of three ticks in a row allocates in blocks big enough to be a copy of the history, after the log is
+/// given room for them: every tick is counted, none is the least of anything.
+fn copied_by_each_of_three_ticks(core: &mut rutent_scenarios::assembly::Core) -> [usize; 3] {
     use rutent_contracts::core_internal::{Entry, Receipt};
-    let mut least = usize::MAX;
-    for _ in 0..3 {
+    // Room well past what the log keeps ahead of itself (a tenth of its length and 512), and past what three ticks append.
+    let room = core.log().entries().len() / 10 + 4096;
+    core.give_the_log_room(room);
+    let mut copied = [0usize; 3];
+    for each in &mut copied {
         core.clock.advance(1);
         FROM.with(|from| {
             from.set(std::mem::size_of::<(Receipt, Entry)>() * (core.log().entries().len() / 2))
@@ -204,9 +208,9 @@ fn copied_by_a_tick(core: &mut rutent_scenarios::assembly::Core) -> usize {
         COPIED.with(|n| n.set(0));
         core.tick();
         FROM.with(|from| from.set(0));
-        least = least.min(COPIED.with(Cell::get));
+        *each = COPIED.with(Cell::get);
     }
-    least
+    copied
 }
 
 /// (Both tests below take the lock too: their ticks would be counted by the admission test.)
@@ -230,13 +234,19 @@ fn the_counter_sees_a_copy_of_the_history() {
     assert!(COPIED.with(Cell::get) >= std::mem::size_of_val(core.log().entries()));
 }
 
-/// What a tick copies of the history does not grow with the log: the same three open orders, ticked at two log
-/// lengths (100 and 600 questions each), make a tick allocate exactly as many bytes in history-sized blocks at both.
-/// A tick that copies the history allocates the history's size at each copy, so its figure grows with the log
-/// (bloque-app/rutent#699). Not claimed: the walks a tick still makes over the history, which allocate small blocks.
+/// What a tick copies of the history is nothing, at any log length: the same three open orders, ticked at two log
+/// lengths (100 and 600 questions each), make each of three ticks at each length allocate 0 bytes in history-sized
+/// blocks. A tick that copies the history allocates the history's size at each copy, so its figure is not 0 and grows
+/// with the log (bloque-app/rutent#699). Not claimed: the walks a tick still makes over the history, which allocate
+/// small blocks.
+///
+/// What it drives is the scenarios assembly's `Ports` (`conformance/scenarios/src/assembly/schedule.rs`), through the
+/// real assembled Core's `tick()`; the host's `Ports::history` is checked by `core-host`'s own test
+/// (`components/core-host/tests/history_is_not_copied.rs`) with the same counter.
 // verifies: REQ-AUD-14, REQ-OPS-1
 #[test]
-fn what_a_tick_copies_of_the_history_is_flat_as_the_log_grows_at_a_fixed_number_of_open_orders() {
+fn what_a_tick_copies_of_the_history_is_nothing_at_any_log_length_with_a_fixed_number_of_open_orders()
+ {
     let _alone = alone();
     let (mut core, _orders) = ticking_three_unknown_orders();
     let mut asked = 0usize;
@@ -246,7 +256,7 @@ fn what_a_tick_copies_of_the_history_is_flat_as_the_log_grows_at_a_fixed_number_
             core.tick();
             asked += 1;
         }
-        copied_by_a_tick(core)
+        copied_by_each_of_three_ticks(core)
     };
     let few = at(&mut core, 100);
     let entries_few = core.log().entries().len();
@@ -254,8 +264,13 @@ fn what_a_tick_copies_of_the_history_is_flat_as_the_log_grows_at_a_fixed_number_
     let entries_many = core.log().entries().len();
     assert!(entries_many > entries_few * 3, "the log did not grow");
     assert_eq!(
-        few, many,
-        "a tick allocated {few} bytes in history-sized blocks with {entries_few} entries in the log and {many} with \
-         {entries_many}: it copies the history"
+        few, [0; 3],
+        "ticks allocated {few:?} bytes in history-sized blocks with {entries_few} entries in the log: they copy the \
+         history"
+    );
+    assert_eq!(
+        many, [0; 3],
+        "ticks allocated {many:?} bytes in history-sized blocks with {entries_many} entries in the log: they copy the \
+         history"
     );
 }
