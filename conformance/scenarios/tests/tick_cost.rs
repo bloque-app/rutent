@@ -213,6 +213,7 @@ fn copied_by_a_tick(core: &mut rutent_scenarios::assembly::Core) -> usize {
 ///
 /// The counter sees a copy of the history: one taken here is counted, so a count of 0 below means no copy, not a
 /// counter that counts nothing.
+// verifies: REQ-OPS-1
 #[test]
 fn the_counter_sees_a_copy_of_the_history() {
     let _alone = alone();

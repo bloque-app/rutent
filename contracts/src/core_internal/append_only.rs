@@ -266,6 +266,7 @@ mod tests {
     use alloc::rc::Rc;
     use alloc::string::{String, ToString};
 
+    // verifies: REQ-OPS-1
     #[test]
     fn a_view_keeps_what_it_saw_across_pushes_and_growth() {
         let mut run: AppendOnly<String> = AppendOnly::default();
@@ -283,6 +284,7 @@ mod tests {
         assert!(run.starts_with(&early));
     }
 
+    // verifies: REQ-OPS-1
     #[test]
     fn a_view_taken_with_room_survives_the_pass_that_appends() {
         let mut run: AppendOnly<String> =
@@ -299,6 +301,7 @@ mod tests {
         );
     }
 
+    // verifies: REQ-OPS-1
     #[test]
     fn dropping_runs_and_views_drops_each_value_once() {
         let mark = Rc::new(());
