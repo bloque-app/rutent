@@ -318,4 +318,29 @@ mod tests {
         drop(view);
         assert_eq!(Rc::strong_count(&mark), 1);
     }
+
+    // verifies: REQ-OPS-1
+    #[test]
+    fn a_second_view_taken_while_the_first_lives_does_not_clone_the_run() {
+        // A job that asks for the history twice, keeping the first view (`Ports::history` is `frozen`, here the first
+        // taken when the run still had room): the run is near its store's end, so the second `frozen` would make room, and cannot move the values under the first
+        // view, so it would clone the whole run on a tick.
+        let mut run: AppendOnly<String> =
+            (0..2000).map(|n| n.to_string()).collect::<Vec<_>>().into();
+        for n in 0..600 {
+            run.push(format!("late-{n}"));
+        }
+        let first = run.view();
+        let second = run.frozen();
+        assert_eq!(second.len(), first.len());
+        assert!(
+            Arc::ptr_eq(&first.store, &second.store),
+            "the second view cloned the run"
+        );
+        run.push("after".to_string());
+        assert!(
+            Arc::ptr_eq(&first.store, &run.store),
+            "a push after the second view cloned the run"
+        );
+    }
 }
