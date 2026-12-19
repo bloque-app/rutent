@@ -628,6 +628,40 @@ being allowed to fail. On one node the last submit wrote bytes 40582..46840 of `
   and three replicas repair it. `T-010-07`'s sealing hid it only when the order's last input sealed the journal (the
   `not reproduced` cell); with the order still running the record sits in the live tail and the cut takes it.
 
+#### After the cut was fixed (public PR 705, run 50410771923 at `b23fb5be`, branch `m4-damaged-frame-cut`; recorded 2026-12-18)
+
+The torn cut had cut just after the id's first place, which could leave the batch the record needs, so some runs read
+`not reproduced`. The test now cuts one byte into the bytes the last submit wrote (`begin + 1`), so no whole copy of
+the id survives; `not reproduced` is gone from this run. **G-54 now measures.** What is recorded, with the JIT, on
+Linux x86_64:
+
+| Damage | One node, last input ends the order | One node, order running | Leader of three, order ends | Leader of three, order running |
+|---|---|---|---|---|
+| Byte flipped in the id | refused (`ChecksumMismatch`) | refused | refused | refused |
+| The submit's last byte | recovered, 7 of 7 | recovered, 6 of 6 | undetermined, whole once the others joined (the lone node answered `Rejected(Behind)`; with the others up its replica held all 7) | undetermined, whole once the others joined (the lone node answered `Rejected(Behind)`; with the others up its replica held all 6) |
+| Journal cut one byte into the submit (the torn tail) | **cut silently**: 6 of 7, no log line names the damage | **cut silently**: 5 of 6, no log line | **cut and repaired by replication**: 6 of 7, then caught up | **cut and repaired by replication**: 5 of 6, then caught up |
+
+- **Test result line:** `test result: FAILED. 7 passed; 4 failed`. The seven that passed are the seven `unit_*`
+  helper tests; they also pass in the gating step "G-54's helper unit tests" (`7 passed; 0 failed; 4 filtered out`).
+  All four cluster cases failed, because each asserts that no damage is cut silently or repaired
+  only by replication, and the torn-tail row is one or the other in all four.
+- **The leader-of-three "submit's last byte" results differ between runs.** In run 50396263907 at `c78826c9`, "order
+  ends" logged `cut and repaired by replication (JIT)` (node 2 of 3, `6 then 6 of 7 records, and caught up from the
+  others`). In run 50410771923 at `b23fb5be`, both leader cases logged `undetermined, whole once the others joined
+  (JIT)` (node 3 of 3, the lone node answered `Rejected(Behind)`). This is a measurement of two runs, not a fix.
+- **The `G-54` step does not gate the job.** It is `continue-on-error: true` (`stm-vos.yml`), so the job was green
+  with four failed cluster tests. The result is a measurement, not a pass. The test's verdict logic was not changed to
+  make it pass.
+- **What the torn tail shows:** on one node an acknowledged record is lost with nothing logged (6 of 7 held, and 5 of
+  6); on the leader of three the node loses it too and the others give it back. This is the same residual the owner's
+  item below names, now shown with a cut that is certain to take the record.
+- **The tear is the minimal one.** The cut keeps one byte of the submit, fewer than a batch header, so it exercises
+  fjall's short-read branch only; a tear inside a batch's keys or values, or a missing trailer, is not run.
+- **Cause of the old miss:** the public `EXP-1` record (`experiments/2026-11-06-runtime-host/runs/EXP-1-vos-20261107-1.md`,
+  row `G-54`; `outcome.md:95-100`) says which batch holds an acknowledged append depends on the unsynced commit-index
+  and apply batches after it, so a submit's range holds several batches; that the old cut hit an earlier one is a
+  hypothesis, the old run's bytes were not read.
+
 ### Owner's item: `vos-g54-silent-tail-cut` (torn tail shown in run 42758365383 and again at the head in run 42814589946)
 
 Evidence: torn tail, **shown** in run 42758365383 at `20567be` and again at the head, in run 42814589946 at `878fc04`

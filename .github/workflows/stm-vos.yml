@@ -210,6 +210,13 @@ jobs:
           cp "$BUILD-portable/node-build.log" "$OUT/node-build-portable.log" || true
           RUN_ID="T-010-08-$GITHUB_RUN_ID" $PROGRAM/test.sh "$BUILD-portable" --test vos_node the_host_contract_suite 2>&1 | tee "$OUT/vos-tests-portable.txt"
 
+      # The test's own helpers (the torn cut, the newest journal, the byte search), which need no node. Their names all
+      # begin `unit_`; this step gates the job, and the cluster cases of the next step do not.
+      - name: G-54's helper unit tests
+        run: |
+          set -o pipefail
+          $PROGRAM/test.sh "$BUILD" --test damaged_frame unit_ 2>&1 | tee "$OUT/g54-unit-tests.txt"
+
       - name: G-54, a damaged last acknowledged append on one node and on the leader of three; its result is recorded and need not pass
         continue-on-error: true
         run: |
