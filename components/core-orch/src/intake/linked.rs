@@ -133,8 +133,12 @@ pub fn accept_linked(
         .ok_or(LinkedError::NotStarted)?;
     let actors = ports.actors();
     let bounds = ports.bounds();
-    let history = ports.history();
-    let parties = parties_of(&history, &linked.from).ok_or(LinkedError::NoParties)?;
+    // The view ends with this block: the calls below take their own (bloque-app/rutent#699).
+    let parties = {
+        let history = ports.history();
+        parties_of(&history, &linked.from)
+    }
+    .ok_or(LinkedError::NoParties)?;
     // The linked order's identifiers, drawn before anything is asked or recorded, so policy is asked for the
     // authorisation the acceptance will name before Core records anything of the order (the review of #641, M1).
     let mut drawn = None;

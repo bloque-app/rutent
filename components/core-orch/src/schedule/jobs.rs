@@ -1633,24 +1633,28 @@ impl Duties for Jobs<'_> {
                 graded: None,
             };
         };
-        let history = self.ports.history();
-        let mut asked = Err("the reversals weren't lent".to_owned());
-        self.ports.with_reversals(&mut |reversals, parts, moving| {
-            reversals.follow(&unknown.order, &history);
-            asked = match reversals.ask_unknown_status_again(
-                parts,
-                moving,
-                At {
-                    order: &unknown.order,
-                    part: &placed.part,
-                    segment: &unknown.segment,
-                },
-            ) {
-                Ok(Some(asked)) => Ok(asked),
-                Ok(None) => Err("no question was put".to_owned()),
-                Err(why) => Err(format!("{why:?}")),
-            };
-        });
+        // The view ends before `settle_on_answer` below takes its own (bloque-app/rutent#699).
+        let asked = {
+            let history = self.ports.history();
+            let mut asked = Err("the reversals weren't lent".to_owned());
+            self.ports.with_reversals(&mut |reversals, parts, moving| {
+                reversals.follow(&unknown.order, &history);
+                asked = match reversals.ask_unknown_status_again(
+                    parts,
+                    moving,
+                    At {
+                        order: &unknown.order,
+                        part: &placed.part,
+                        segment: &unknown.segment,
+                    },
+                ) {
+                    Ok(Some(asked)) => Ok(asked),
+                    Ok(None) => Err("no question was put".to_owned()),
+                    Err(why) => Err(format!("{why:?}")),
+                };
+            });
+            asked
+        };
         self.ports.fed();
         let kept = asked.as_ref().ok().and_then(|a| a.answer.clone());
         // An answer that says the move settled settles it here, where it grades and the part isn't stuck (#634).

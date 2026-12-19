@@ -596,25 +596,36 @@ impl Jobs<'_> {
         route: &Route,
     ) -> Result<Ran, String> {
         let actors = self.ports().actors();
-        let history = self.ports().history();
-        let entry = record_entry(&history, &route.record);
-        let live = route.live(order, part, started, &actors, entry.as_ref());
-        // The judgements the route's eligibility figures carry, each found in the log (`REQ-CPL-12`): what Core declares
-        // the inputs of a segment it hands over rest on, before the segment is handed over.
-        let judgements: Vec<_> = route
-            .record
-            .snapshot
-            .figures
-            .iter()
-            .filter_map(|f| match &f.value {
-                rutent_contracts::router_api::FigureValue::Eligibility { judgement, .. } => {
-                    let ports = self.ports_mut();
-                    crate::reliance::stated_judgement(&history, &mut |c| ports.kept(c), judgement)
+        // The view of the history ends with this block: `confirm_destination` below takes its own, and a second view
+        // taken under a live one could not make room (bloque-app/rutent#699).
+        let (entry, judgements) = {
+            let history = self.ports().history();
+            let entry = record_entry(&history, &route.record);
+            // The judgements the route's eligibility figures carry, each found in the log (`REQ-CPL-12`): what Core
+            // declares the inputs of a segment it hands over rest on, before the segment is handed over.
+            let judgements: Vec<_> = route
+                .record
+                .snapshot
+                .figures
+                .iter()
+                .filter_map(|f| match &f.value {
+                    rutent_contracts::router_api::FigureValue::Eligibility {
+                        judgement, ..
+                    } => {
+                        let ports = self.ports_mut();
+                        crate::reliance::stated_judgement(
+                            &history,
+                            &mut |c| ports.kept(c),
+                            judgement,
+                        )
                         .map(|found| ((**judgement).clone(), found))
-                }
-                _ => None,
-            })
-            .collect();
+                    }
+                    _ => None,
+                })
+                .collect();
+            (entry, judgements)
+        };
+        let live = route.live(order, part, started, &actors, entry.as_ref());
         let mut ran = self.run_lent(&live, &judgements);
         // The part stopped right before its last segment, which moves value, for want of a confirmation of its
         // destination (`REQ-ORD-24`): confirmed now, once, and the part run again with the answer; one that isn't the
@@ -914,24 +925,28 @@ impl Jobs<'_> {
                 segment: segment.clone(),
                 provider: moved.provider.as_str().to_owned(),
             };
-            let history = self.ports().history();
-            let mut tried: Result<Option<crate::reversal::StatusAsked>, String> =
-                Err("the reversals weren't lent".to_owned());
-            self.ports_mut()
-                .with_reversals(&mut |reversals, parts, moving| {
-                    reversals.follow(order, &history);
-                    tried = reversals
-                        .ask_unknown_status(
-                            parts,
-                            moving,
-                            At {
-                                order,
-                                part,
-                                segment,
-                            },
-                        )
-                        .map_err(|why| format!("{why:?}"));
-                });
+            // The view ends before `settle_on_answer` below takes its own (bloque-app/rutent#699).
+            let tried = {
+                let history = self.ports().history();
+                let mut tried: Result<Option<crate::reversal::StatusAsked>, String> =
+                    Err("the reversals weren't lent".to_owned());
+                self.ports_mut()
+                    .with_reversals(&mut |reversals, parts, moving| {
+                        reversals.follow(order, &history);
+                        tried = reversals
+                            .ask_unknown_status(
+                                parts,
+                                moving,
+                                At {
+                                    order,
+                                    part,
+                                    segment,
+                                },
+                            )
+                            .map_err(|why| format!("{why:?}"));
+                    });
+                tried
+            };
             self.ports_mut().fed();
             match tried {
                 Ok(None) => {}
