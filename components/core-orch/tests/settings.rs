@@ -62,8 +62,8 @@ struct KeptLog {
 }
 
 impl rutent_core_orch::segments::lifecycle::Journal for KeptLog {
-    fn history(&self) -> Vec<(Receipt, Entry)> {
-        self.entries.clone()
+    fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)> {
+        self.entries.clone().into()
     }
 }
 

@@ -175,8 +175,11 @@ pub fn destination_change(part: &stm::Part, plan: &[SegmentPlan]) -> Result<(), 
 }
 
 /// The requester the log holds for `order`: the parties of its first acceptance in `recorded`, the log's entries.
-pub fn requester_of<'a>(recorded: &'a [Entry], order: &Id) -> Option<&'a Id> {
-    recorded.iter().find_map(|entry| match entry {
+pub fn requester_of<'a>(
+    recorded: impl IntoIterator<Item = &'a Entry>,
+    order: &Id,
+) -> Option<&'a Id> {
+    recorded.into_iter().find_map(|entry| match entry {
         Entry::Verified(v) => match &v.what {
             What::Acceptance {
                 order: o, parties, ..
@@ -221,10 +224,14 @@ impl Accepted<'_> {
 /// log read it (`T-021-04`): the first permitted `authorise` covering the part, then each later one its customer
 /// gave (role `customer`, the acceptance's requester as its party). With it, whether a later one of the customer's
 /// replaced the first, and its place in `recorded`.
-pub fn in_force<'a>(recorded: &'a [Entry], order: &Id, part: &str) -> Option<InForce<'a>> {
-    let requester = requester_of(recorded, order);
+pub fn in_force<'a>(
+    recorded: impl IntoIterator<Item = &'a Entry> + Clone,
+    order: &Id,
+    part: &str,
+) -> Option<InForce<'a>> {
+    let requester = requester_of(recorded.clone(), order);
     let mut current: Option<InForce<'a>> = None;
-    for (at, entry) in recorded.iter().enumerate() {
+    for (at, entry) in recorded.into_iter().enumerate() {
         let Entry::Verified(v) = entry else { continue };
         if !matches!(v.outcome, Outcome::Permitted {}) {
             continue;
@@ -294,8 +301,11 @@ pub fn fresh_terms<'a>(recorded: &'a [Entry], order: &Id, part: &str) -> Option<
 }
 
 /// The acceptance `acceptance` in `recorded`, the log's entries.
-pub fn acceptance_of<'a>(recorded: &'a [Entry], acceptance: &Id) -> Option<Accepted<'a>> {
-    recorded.iter().find_map(|entry| match entry {
+pub fn acceptance_of<'a>(
+    recorded: impl IntoIterator<Item = &'a Entry>,
+    acceptance: &Id,
+) -> Option<Accepted<'a>> {
+    recorded.into_iter().find_map(|entry| match entry {
         Entry::Verified(v) => match &v.what {
             What::Acceptance {
                 acceptance: a,
@@ -395,19 +405,21 @@ impl EndsDiffer {
 /// Holds the linked order's ends to the stuck order's, as the log holds them: the authorisation in force for `part` of
 /// `order` against the permitted authorisation `linked_authorisation`, which the linked order's acceptance names, and
 /// which must be the linked order `linked`'s own (`INV-10`, `REQ-ORD-43`).
-pub fn linked_keeps_ends(
-    recorded: &[Entry],
+pub fn linked_keeps_ends<'a>(
+    recorded: impl IntoIterator<Item = &'a Entry> + Clone,
     order: &Id,
     part: &Id,
     linked: &Id,
     linked_authorisation: &Id,
 ) -> Result<(), EndsDiffer> {
-    let stuck = in_force(recorded, order, part.as_str()).ok_or(EndsDiffer::NoAuthorisation)?;
+    let stuck =
+        in_force(recorded.clone(), order, part.as_str()).ok_or(EndsDiffer::NoAuthorisation)?;
     // The linked order's own: the permitted `authorise` its acceptance names, never one the caller gives, and one of
     // the linked order itself: an id that names another order's authorisation (the stuck order's own, say) holds no
     // ends of the linked order's.
     let linked = recorded
-        .iter()
+        .clone()
+        .into_iter()
         .find_map(|entry| match entry {
             Entry::Verified(v) if matches!(v.outcome, Outcome::Permitted {}) => match &v.what {
                 What::Authorise {

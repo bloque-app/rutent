@@ -92,8 +92,8 @@ impl rutent_core_orch::quote::Recorded for LogNow<'_> {
             .map(|(_, e)| e.clone())
     }
 
-    fn history(&self) -> Vec<(Receipt, Entry)> {
-        self.0.borrow().entries().to_vec()
+    fn history(&self) -> Frozen<(Receipt, Entry)> {
+        self.0.borrow().view()
     }
 }
 

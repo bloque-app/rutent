@@ -41,13 +41,8 @@ use crate::sim::InstalledWallet;
 pub(super) struct LogHandle(pub(super) Rc<RefCell<CoreLog>>);
 
 impl LogRead for LogHandle {
-    fn entries(&self) -> Vec<Entry> {
-        self.0
-            .borrow()
-            .entries()
-            .iter()
-            .map(|(_, entry)| entry.clone())
-            .collect()
+    fn entries(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)> {
+        self.0.borrow().view()
     }
 }
 

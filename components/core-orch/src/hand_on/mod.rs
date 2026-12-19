@@ -1969,7 +1969,7 @@ fn at_rest(
 /// plan, in order, each from the reserve its first segment runs at (`chosen-route-rests-on-its-orders-acceptance`).
 /// The production mover runs it before the holding account is asked anything (`T-020-17`).
 pub(crate) fn linked_accepted<'a>(
-    entries: &'a [Entry],
+    entries: impl IntoIterator<Item = &'a Entry> + Clone,
     requester: &Id,
     linked: &Id,
     record_id: &Id,
@@ -1977,7 +1977,7 @@ pub(crate) fn linked_accepted<'a>(
     plan: &[PartPlan],
 ) -> Result<Accepted<'a>, HandOnError> {
     // Its route cites a decision record of its own (`input-cites-its-decision-record`).
-    let recorded_route = entries.iter().any(|e| {
+    let recorded_route = entries.clone().into_iter().any(|e| {
         matches!(e, Entry::Verified(v) if matches!(&v.what,
                 What::DecisionRecord { decision_record, order, .. }
                     if decision_record == record_id && order == linked))

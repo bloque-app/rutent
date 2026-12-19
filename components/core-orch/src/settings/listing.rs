@@ -262,8 +262,9 @@ fn join_received(
 pub struct Advertising<'a> {
     /// Core's general handle on the log.
     pub log: &'a mut dyn Log,
-    /// The log's entries as it holds them now, read after the advertisement's entry is appended.
-    pub history: &'a dyn Fn() -> Vec<(Receipt, Entry)>,
+    /// The log's entries as it holds them now, read after the advertisement's entry is appended: a frozen view that
+    /// shares them with the log, so nothing is copied (bloque-app/rutent#699).
+    pub history: &'a dyn Fn() -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)>,
     /// The evidence store, which keeps the advertisement's bytes before the log names them.
     pub evidence: &'a mut dyn Evidence,
     /// When the log receives it: Core's clock, as a timestamp.

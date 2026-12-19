@@ -47,8 +47,9 @@ use crate::snapshot::Clock;
 /// log order. A confirmation reads the restrictions it takes again from the same log its effect is appended to, so no
 /// caller can hand it another history, or none (`T-020-49`, L5 of #337's review); the settings' reopening reads it too.
 pub trait Journal: Log {
-    /// Every entry the log holds now, with its receipt, in log order.
-    fn history(&self) -> Vec<(Receipt, Entry)>;
+    /// Every entry the log holds now, with its receipt, in log order: a frozen view that shares them with the log, so
+    /// nothing is copied (bloque-app/rutent#699).
+    fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)>;
 }
 
 /// A release waiting for its fresh acceptance, as the platform holds it.

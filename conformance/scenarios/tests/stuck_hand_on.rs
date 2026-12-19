@@ -236,10 +236,10 @@ impl LinkedRoutes for Routes {
 }
 
 /// The log's entries, as they stand when the move is asked.
-struct Entries(Vec<Entry>);
+struct Entries(rutent_contracts::core_internal::Frozen<(Receipt, Entry)>);
 
 impl LogRead for Entries {
-    fn entries(&self) -> Vec<Entry> {
+    fn entries(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)> {
         self.0.clone()
     }
 }
@@ -417,12 +417,13 @@ fn move_it(
 ) -> Result<Moved, ResolveError> {
     let (order, actor) = (id(ORDER), segments_support::core());
     let entries = Entries(
-        core.log
-            .borrow()
-            .entries
-            .iter()
-            .map(|(e, _)| e.clone())
-            .collect(),
+        {
+            let log = core.log.borrow();
+            (0..log.entries.len())
+                .map(|i| (log.receipt_at(i), log.entries[i].0.clone()))
+                .collect::<Vec<_>>()
+        }
+        .into(),
     );
     let mut watched = Watched::new(&mut world.fleet.platform);
     on_platform_handing(
@@ -1467,12 +1468,13 @@ fn a_hand_on_resolved_directly_for_less_than_the_part_holds_is_refused() {
     let mut wallet = Wallet::of(&core, Script::Pays);
     let routes = Routes(Some(accepted(&core)));
     let entries = Entries(
-        core.log
-            .borrow()
-            .entries
-            .iter()
-            .map(|(e, _)| e.clone())
-            .collect(),
+        {
+            let log = core.log.borrow();
+            (0..log.entries.len())
+                .map(|i| (log.receipt_at(i), log.entries[i].0.clone()))
+                .collect::<Vec<_>>()
+        }
+        .into(),
     );
     let (order, actor) = (id(ORDER), segments_support::core());
     let mut watched = Watched::new(&mut world.fleet.platform);
@@ -2572,8 +2574,8 @@ impl ReserveStarts for Reserves {
 struct OperatorHeldWorld(Vec<(Receipt, Entry)>);
 
 impl ReserveReads for OperatorHeldWorld {
-    fn history(&self) -> Vec<(Receipt, Entry)> {
-        self.0.clone()
+    fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)> {
+        self.0.clone().into()
     }
     fn wallet_holder(&self, _: &str) -> Option<String> {
         Some("operator-wallet".to_owned())
@@ -2910,8 +2912,8 @@ impl ReserveOwnedWorld {
 }
 
 impl ReserveReads for ReserveOwnedWorld {
-    fn history(&self) -> Vec<(Receipt, Entry)> {
-        self.history.clone()
+    fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)> {
+        self.history.clone().into()
     }
     fn wallet_holder(&self, _: &str) -> Option<String> {
         None

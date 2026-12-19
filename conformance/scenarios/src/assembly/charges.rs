@@ -9,7 +9,7 @@
 //! This module holds no check of its own.
 
 use ed25519_dalek::Signer as _;
-use rutent_contracts::core_internal::{Entry, Raise, Receipt, VerifiedEntry, What};
+use rutent_contracts::core_internal::{Entry, Frozen, Raise, Receipt, VerifiedEntry, What};
 use rutent_contracts::provider_role::PublicKey;
 use rutent_contracts::router_api::Id;
 use rutent_core_orch::notice::{About, Notice, NoticeKey, Receiver, Transport};
@@ -72,9 +72,9 @@ impl Transport for Wire {
 }
 
 /// The log's recorded entries, read by receipt.
-pub(super) struct Log<'a>(pub(super) &'a [(Receipt, Entry)]);
+pub(super) struct Log(pub(super) Frozen<(Receipt, Entry)>);
 
-impl Recorded for Log<'_> {
+impl Recorded for Log {
     fn entry(&self, receipt: &Receipt) -> Option<Entry> {
         let place = usize::try_from(u64::from(receipt.index)).ok()?;
         self.0
@@ -83,8 +83,8 @@ impl Recorded for Log<'_> {
             .map(|(_, e)| e.clone())
     }
 
-    fn history(&self) -> Vec<(Receipt, Entry)> {
-        self.0.to_vec()
+    fn history(&self) -> Frozen<(Receipt, Entry)> {
+        self.0.clone()
     }
 }
 

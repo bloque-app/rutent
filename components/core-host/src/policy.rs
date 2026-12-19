@@ -21,7 +21,7 @@ use rutent_contracts::core_internal::calls::{
 };
 use rutent_contracts::core_internal::{
     ActorKind, Authorisation, CatalogueChange, Charge, ChargeAnswer, Decision, DecisionRequest,
-    Entry, PermissionChange, PersonAnswer, PersonQuestion, ReadAnswer, ReadCheck, Receipt,
+    Entry, Frozen, PermissionChange, PersonAnswer, PersonQuestion, ReadAnswer, ReadCheck, Receipt,
     RefusalClass, Role, SessionAnswer, SessionRequest, SettingKind,
 };
 use rutent_contracts::router_api::Id;
@@ -44,9 +44,11 @@ impl PolicyHandle {
         Self(Rc::clone(log))
     }
 
-    fn entries(&self) -> Result<Vec<Entry>, ReadFailure> {
+    /// The log's entries with their receipts, as a view that shares them with the log: nothing is copied
+    /// (bloque-app/rutent#699). A read that appends nothing, so it makes no room (`view`, not `frozen`).
+    fn entries(&self) -> Result<Frozen<(Receipt, Entry)>, ReadFailure> {
         let log = self.0.try_borrow().map_err(|_| ReadFailure::Unavailable)?;
-        Ok(log.entries().iter().map(|(_, e)| e.clone()).collect())
+        Ok(log.view())
     }
 }
 
@@ -59,31 +61,37 @@ impl PolicyLog for PolicyHandle {
 /// Policy's read of the log, on policy's handle itself, so the read and the append are one wire (`T-021-04`).
 impl rutent_core_authz::funds::Recorded for PolicyHandle {
     fn permitted(&mut self) -> Result<Vec<Authorisation>, ReadFailure> {
-        Ok(rutent_core_authz::funds::permitted_in(&self.entries()?))
+        Ok(rutent_core_authz::funds::permitted_in(
+            self.entries()?.iter().map(|(_, e)| e),
+        ))
     }
 
     fn charged(&mut self) -> Result<Vec<rutent_core_authz::parties::Counted>, ReadFailure> {
-        Ok(rutent_core_authz::parties::charged_in(&self.entries()?))
+        Ok(rutent_core_authz::parties::charged_in(
+            self.entries()?.iter().map(|(_, e)| e),
+        ))
     }
 
     fn part_of(&mut self, order: &Id, segment: &Id) -> Result<Option<Id>, ReadFailure> {
         Ok(rutent_core_authz::funds::part_in(
-            &self.entries()?,
+            self.entries()?.iter().map(|(_, e)| e),
             order,
             segment,
         ))
     }
 
     fn registered(&mut self) -> Result<rutent_core_authz::session::Registered, ReadFailure> {
-        Ok(rutent_core_authz::session::registered_in(&self.entries()?))
+        Ok(rutent_core_authz::session::registered_in(
+            self.entries()?.iter().map(|(_, e)| e),
+        ))
     }
 }
 
 /// Policy's read of a stuck order's steps, each entry with its receipt (`T-021-06`).
 impl rutent_core_authz::stuck::Receipted for PolicyHandle {
-    fn receipted(&mut self) -> Result<Vec<(Receipt, Entry)>, ReadFailure> {
+    fn receipted(&mut self) -> Result<Frozen<(Receipt, Entry)>, ReadFailure> {
         let log = self.0.try_borrow().map_err(|_| ReadFailure::Unavailable)?;
-        Ok(log.entries().to_vec())
+        Ok(log.view())
     }
 }
 

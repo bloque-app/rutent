@@ -119,7 +119,9 @@ impl PolicyLog for Shared {
 
 /// What the log holds, with the fixtures' orders' acceptances before it, each with a receipt of its own.
 impl crate::stuck::Receipted for Shared {
-    fn receipted(&mut self) -> Result<Vec<(Receipt, Entry)>, ReadFailure> {
+    fn receipted(
+        &mut self,
+    ) -> Result<rutent_contracts::core_internal::Frozen<(Receipt, Entry)>, ReadFailure> {
         if matches!(*self.wiring.borrow(), Wiring::Fails) {
             return Err(ReadFailure::Unavailable);
         }
@@ -133,7 +135,7 @@ impl crate::stuck::Receipted for Shared {
             .unwrap();
             (receipt, e.clone())
         }));
-        Ok(entries)
+        Ok(entries.into())
     }
 }
 

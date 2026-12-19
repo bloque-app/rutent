@@ -152,8 +152,9 @@ pub struct LiveEntry {
 
 /// Everything the reserve arm reads that isn't Core's segments or the catalogue's publishers.
 pub trait ReserveReads {
-    /// The log, with its receipts.
-    fn history(&self) -> Vec<(Receipt, Entry)>;
+    /// The log, with its receipts: a frozen view that shares them with the log, so nothing is copied
+    /// (bloque-app/rutent#699).
+    fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)>;
     /// The provider whose wallet is the operator's holding account at `node` (G5).
     fn wallet_holder(&self, node: &str) -> Option<String>;
     /// Whether the catalogue's holding entry at `node` is the operator's (G5).

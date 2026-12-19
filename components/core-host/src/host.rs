@@ -51,7 +51,7 @@ use std::rc::Rc;
 
 use rutent_contracts::core_internal::calls::{AppendFailure, GeneralEntry, KeptStatements, Log};
 use rutent_contracts::core_internal::{
-    Actor, ActorKind, Authorisation, Entry, Receipt, Role, VerifiedEntry, What,
+    Actor, ActorKind, Authorisation, Entry, Frozen, Receipt, Role, VerifiedEntry, What,
 };
 use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::{Deployment, ProtocolVersions, VERSION};
@@ -100,8 +100,8 @@ impl Log for GeneralHandle {
 }
 
 impl rutent_core_orch::segments::lifecycle::Journal for GeneralHandle {
-    fn history(&self) -> Vec<(Receipt, Entry)> {
-        self.0.borrow().entries().to_vec()
+    fn history(&self) -> Frozen<(Receipt, Entry)> {
+        self.0.borrow().view()
     }
 }
 

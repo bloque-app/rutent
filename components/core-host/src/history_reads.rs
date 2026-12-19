@@ -117,7 +117,7 @@ fn the_hosts_adapters_read_the_history_without_copying_it() {
     let mut policy = PolicyHandle::new(log);
     let copiers = std::cell::RefCell::new(Vec::new());
     let read = |what: &str, mut body: Box<dyn FnMut() + '_>| {
-        let copied = copied_by(entries, || body());
+        let copied = copied_by(entries, &mut body);
         if copied > 0 {
             copiers
                 .borrow_mut()

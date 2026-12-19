@@ -95,10 +95,13 @@ impl crate::funds::Recorded for Kept {
 
 /// What the log holds, with the fixtures' orders' acceptances before it.
 impl crate::stuck::Receipted for Kept {
-    fn receipted(&mut self) -> Result<Vec<(Receipt, Entry)>, crate::funds::ReadFailure> {
+    fn receipted(
+        &mut self,
+    ) -> Result<rutent_contracts::core_internal::Frozen<(Receipt, Entry)>, crate::funds::ReadFailure>
+    {
         let mut entries = crate::funds::acceptances_of_the_fixtures();
         entries.extend(self.0.iter().cloned());
-        Ok(entries)
+        Ok(entries.into())
     }
 }
 
@@ -4228,7 +4231,10 @@ impl crate::funds::Recorded for Blind {
 }
 
 impl crate::stuck::Receipted for Blind {
-    fn receipted(&mut self) -> Result<Vec<(Receipt, Entry)>, crate::funds::ReadFailure> {
+    fn receipted(
+        &mut self,
+    ) -> Result<rutent_contracts::core_internal::Frozen<(Receipt, Entry)>, crate::funds::ReadFailure>
+    {
         self.0.receipted()
     }
 }

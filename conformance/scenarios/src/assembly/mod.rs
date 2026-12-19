@@ -678,11 +678,11 @@ pub(crate) struct LogNow<'a>(pub(crate) &'a RefCell<CoreLog>);
 
 impl rutent_core_orch::quote::Recorded for LogNow<'_> {
     fn entry(&self, receipt: &Receipt) -> Option<Entry> {
-        rutent_core_orch::quote::Recorded::entry(&charges::Log(self.0.borrow().entries()), receipt)
+        rutent_core_orch::quote::Recorded::entry(&charges::Log(self.0.borrow().view()), receipt)
     }
 
-    fn history(&self) -> Vec<(Receipt, Entry)> {
-        self.0.borrow().entries().to_vec()
+    fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)> {
+        self.0.borrow().view()
     }
 }
 
@@ -2486,7 +2486,7 @@ impl Core {
     ) -> Result<rutent_core_orch::settings::listing::Advertised, AssemblyError> {
         use rutent_core_orch::settings::listing::{Advertising, advertise};
         let log = Rc::clone(&self.log);
-        let history = move || log.borrow().entries().to_vec();
+        let history = move || log.borrow().view();
         let register = Rc::clone(&self.log);
         let accepted = move |maker: &str| {
             register
