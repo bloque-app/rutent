@@ -560,6 +560,40 @@ fn a_hand_on_tick_asks_for_no_second_view_under_the_one_it_holds() {
     );
 }
 
+/// A hand-on's tick builds it from the history in place: `build_on` collected every entry into a `Vec<Entry>` to find
+/// the requester (bloque-app/rutent#699, part 2).
+// verifies: REQ-OPS-1
+#[test]
+fn a_hand_on_tick_copies_none_of_the_history() {
+    let mut stuck = stuck_at_the_public_node();
+    let wallet = stuck.wallet.clone();
+    let linked = stuck
+        .core
+        .accept_linked(&linked_order(&stuck))
+        .expect("the linked order is accepted");
+    let (bob, decision) = operator_decides(&mut stuck, &linked, &wallet.provider);
+    let decision = decision.expect("asked");
+    let carries_out = Decided {
+        request: decision.request.clone(),
+        decision: decision.decision.clone(),
+    };
+    stuck
+        .core
+        .move_stuck_in_core(&stuck.order, &carries_out, &bob)
+        .expect("moved");
+    let entries = stuck.core.log().entries().len();
+    let copied = copied_by(entries, || {
+        stuck
+            .core
+            .handed_on_on_tick(&stuck.order)
+            .expect("handed on");
+    });
+    assert_eq!(
+        copied, 0,
+        "the hand-on tick allocated in history-sized blocks with {entries} entries in the log: it copies the history"
+    );
+}
+
 /// A linked order the customer accepts is routed from the node by the router, shown as a quote, and accepted on the
 /// yes of the provider its route starts with, in the customer's own session, which the log holds. The order isn't
 /// opened by its acceptance: it starts, at the inner node where the value rests, when the value is handed on, and
