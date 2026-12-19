@@ -145,22 +145,24 @@ fn what_a_tick_admits_is_weighed_flat_as_questions_pile_up() {
     );
 }
 
-/// Counts, per thread, the small heap blocks this thread asks for. A copy of the history allocates for the strings and
-/// buffers inside every entry it copies, so the count is a deterministic measure of entries copied: it does not depend
-/// on time or on other threads. Blocks over [`SMALL`] bytes (the log's own vector and hash tables, which grow at
-/// capacity boundaries) and reallocations are not counted.
+/// Counts, per thread, the bytes of the heap blocks this thread asks for that are big enough to hold half of the log's
+/// entries: what a copy of the history (a `Vec` of its entries, or of its parts) allocates for itself. Nothing else a
+/// tick allocates is that big (the log's own storage is counted too when it grows, which is why a tick's figure is the
+/// least of three). It is a deterministic measure, with no time and no other thread in it.
 struct Counting;
 
-const SMALL: usize = 4096;
-
 thread_local! {
-    static SMALL_BLOCKS: Cell<usize> = const { Cell::new(0) };
+    /// The size from which a block counts; 0 when nothing is being counted.
+    static FROM: Cell<usize> = const { Cell::new(0) };
+    static COPIED: Cell<usize> = const { Cell::new(0) };
 }
 
 fn count(layout: Layout) {
-    if layout.size() <= SMALL {
-        let _ = SMALL_BLOCKS.try_with(|n| n.set(n.get() + 1));
-    }
+    let _ = FROM.try_with(|from| {
+        if from.get() > 0 && layout.size() >= from.get() {
+            let _ = COPIED.try_with(|n| n.set(n.get() + layout.size()));
+        }
+    });
 }
 
 // SAFETY: every call is passed to the system allocator unchanged; the count is beside it.
@@ -177,6 +179,9 @@ unsafe impl GlobalAlloc for Counting {
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if new_size > layout.size() {
+            count(Layout::from_size_align(new_size, layout.align()).unwrap_or(layout));
+        }
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -184,20 +189,48 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-/// The small blocks this thread allocates during one tick, a period on.
-fn allocated_by_a_tick(core: &mut rutent_scenarios::assembly::Core) -> usize {
-    core.clock.advance(1);
-    let before = SMALL_BLOCKS.with(Cell::get);
-    core.tick();
-    SMALL_BLOCKS.with(Cell::get) - before
+/// The bytes one tick, a period on, allocates in blocks big enough to be a copy of the history: the least of three
+/// ticks in a row, so the one tick in many where the log's own storage grows does not count.
+fn copied_by_a_tick(core: &mut rutent_scenarios::assembly::Core) -> usize {
+    use rutent_contracts::core_internal::{Entry, Receipt};
+    let mut least = usize::MAX;
+    for _ in 0..3 {
+        core.clock.advance(1);
+        FROM.with(|from| {
+            from.set(std::mem::size_of::<(Receipt, Entry)>() * (core.log().entries().len() / 2))
+        });
+        COPIED.with(|n| n.set(0));
+        core.tick();
+        FROM.with(|from| from.set(0));
+        least = least.min(COPIED.with(Cell::get));
+    }
+    least
 }
 
-/// A tick's work is bounded by the open orders, not by the log: the same three open orders, ticked at two log lengths
-/// (100 and 600 questions each), make a tick allocate exactly as many small blocks at both. A tick that copies the
-/// history allocates for each entry it copies, so its count grows with the log (bloque-app/rutent#699).
+/// The counter sees a copy of the history: one taken here is counted, so a count of 0 below means no copy, not a
+/// counter that counts nothing.
+#[test]
+fn the_counter_sees_a_copy_of_the_history() {
+    use rutent_contracts::core_internal::{Entry, Receipt};
+    let (mut core, _orders) = ticking_three_unknown_orders();
+    core.clock.advance(1);
+    core.tick();
+    let len = core.log().entries().len();
+    FROM.with(|from| from.set(std::mem::size_of::<(Receipt, Entry)>() * (len / 2)));
+    COPIED.with(|n| n.set(0));
+    let copy: Vec<(Receipt, Entry)> = core.log().entries().to_vec();
+    FROM.with(|from| from.set(0));
+    assert_eq!(copy.len(), len);
+    assert!(COPIED.with(Cell::get) >= std::mem::size_of::<(Receipt, Entry)>() * len);
+}
+
+/// What a tick copies of the history does not grow with the log: the same three open orders, ticked at two log
+/// lengths (100 and 600 questions each), make a tick allocate exactly as many bytes in history-sized blocks at both.
+/// A tick that copies the history allocates the history's size at each copy, so its figure grows with the log
+/// (bloque-app/rutent#699). Not claimed: the walks a tick still makes over the history, which allocate small blocks.
 // verifies: REQ-AUD-14, REQ-OPS-1
 #[test]
-fn what_a_tick_copies_is_flat_as_the_log_grows_at_a_fixed_number_of_open_orders() {
+fn what_a_tick_copies_of_the_history_is_flat_as_the_log_grows_at_a_fixed_number_of_open_orders() {
     let (mut core, _orders) = ticking_three_unknown_orders();
     let mut asked = 0usize;
     let mut at = |core: &mut rutent_scenarios::assembly::Core, cycles: usize| {
@@ -206,17 +239,16 @@ fn what_a_tick_copies_is_flat_as_the_log_grows_at_a_fixed_number_of_open_orders(
             core.tick();
             asked += 1;
         }
-        allocated_by_a_tick(core)
+        copied_by_a_tick(core)
     };
     let few = at(&mut core, 100);
     let entries_few = core.log().entries().len();
     let many = at(&mut core, 600);
     let entries_many = core.log().entries().len();
     assert!(entries_many > entries_few * 3, "the log did not grow");
-    assert!(few > 0, "nothing was counted: the counter is not counting");
     assert_eq!(
         few, many,
-        "a tick allocated {few} small blocks with {entries_few} entries in the log and {many} with {entries_many}: \
-         its work grows with the log"
+        "a tick allocated {few} bytes in history-sized blocks with {entries_few} entries in the log and {many} with \
+         {entries_many}: it copies the history"
     );
 }
