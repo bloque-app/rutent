@@ -51,6 +51,11 @@ pub struct Disk {
     /// The statements kept that a Core reopened on this disk can't read back: the shelf keeps them, and the store
     /// answers nothing under them to Core's reopening.
     unreadable: Rc<RefCell<Vec<Digest>>>,
+    /// Whether a Core reopened on this disk reads each start effect's logged time as one before the epoch, which no
+    /// Core-written entry carries: the log and the shelf are not changed.
+    starts_unreadable: Rc<Cell<bool>>,
+    /// Whether the operator's channel takes nothing: a Core on this disk, restarts included, has its raises undelivered.
+    operator_unreachable: Rc<Cell<bool>>,
 }
 
 /// A refusal of one effect's result ([`Disk::refuse_result_of`]): the effect's action kind, and, once that effect is
@@ -84,6 +89,29 @@ impl Disk {
     /// this disk, as `Core::intake_reopened_without` plants it for intake alone. The shelf keeps it, so the log opens.
     pub fn unreadable_on_reopen(&self, commitment: &Digest) {
         self.unreadable.borrow_mut().push(commitment.clone());
+    }
+
+    /// A fault the scenarios plant (`REQ-ORD-29`): from now on a Core reopened on this disk reads the logged time of each
+    /// `move_value` effect as one before the epoch, so no segment it carried can be timed from its start. Only the copy
+    /// of the history the reopening reads is changed: the log's store is not.
+    pub fn starts_unreadable_on_reopen(&self) {
+        self.starts_unreadable.set(true);
+    }
+
+    /// A fault the scenarios plant: while `unreachable`, no notice reaches the operator, so each raise to them is recorded
+    /// as not delivered.
+    pub fn operator_unreachable(&self, unreachable: bool) {
+        self.operator_unreachable.set(unreachable);
+    }
+
+    /// The flag [`Disk::operator_unreachable`] sets, for the transport to read.
+    pub(crate) fn operator_unreachable_flag(&self) -> Rc<Cell<bool>> {
+        Rc::clone(&self.operator_unreachable)
+    }
+
+    /// Whether a reopened Core reads each start effect's logged time as one before the epoch.
+    pub(crate) fn are_starts_unreadable(&self) -> bool {
+        self.starts_unreadable.get()
     }
 
     /// Whether the statement kept under `commitment` is one a reopened Core can't read back.

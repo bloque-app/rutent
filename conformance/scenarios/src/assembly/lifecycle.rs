@@ -55,6 +55,19 @@ impl Core {
         self.disk.unreadable_on_reopen(commitment);
     }
 
+    /// A fault the scenarios plant (`REQ-ORD-29`): a Core reopened on this disk from now on reads each start effect's
+    /// logged time as one before the epoch, so no segment it carried can be timed from its start; the log keeps it as it
+    /// is.
+    pub fn starts_unreadable_on_reopen(&self) {
+        self.disk.starts_unreadable_on_reopen();
+    }
+
+    /// A fault the scenarios plant: while `unreachable`, no notice reaches the operator (Core, restarts included, records
+    /// each raise to them as not delivered).
+    pub fn operator_unreachable(&self, unreachable: bool) {
+        self.disk.operator_unreachable(unreachable);
+    }
+
     /// From now on Core holds no decision record `id` of a recalculated route: a fault a scenario plants (#316's round-3 L7),
     /// as a Core whose evidence store no longer gives the record back would hold it.
     pub fn forget_decision_record(&mut self, id: &Id) {

@@ -40,8 +40,10 @@ use rutent_contracts::provider_role::{OPERATION_SHAPE, RESULT_SHAPE};
 use rutent_contracts::router_api::Operation;
 use rutent_contracts::state_machine::SegmentPlan;
 
+use super::unread::{Unread, moved_on};
 use super::*;
 use rutent_contracts::core_internal::ReadBy;
+use rutent_contracts::core_internal::SegmentNotRead;
 
 /// What a Core that reopens reads beside its log (`T-020-46`): the decision records it signed, and the statements the
 /// evidence store keeps.
@@ -598,12 +600,25 @@ impl Segments {
         if self.flights.contains_key(&key_of) {
             return None;
         }
-        let Some((rebuilt, held)) =
-            self.read_flight(clock, catalogue, history, inputs, reading, handed)
-        else {
-            self.unread.insert(key_of, handed.effect.receipt.clone());
-            return stated_value(history, inputs, reading, handed);
-        };
+        let (rebuilt, held) =
+            match self.read_flight(clock, catalogue, history, inputs, reading, handed) {
+                Ok(read) => read,
+                Err(why) => {
+                    // Held unread: never handed over again, and held in the exposures at the value it states. It is timed
+                    // from its start effect's logged time where that reads, and declared stuck at once where it doesn't
+                    // (`Segments::unread_since`), and the reopening raises it to the operator (`Segments::raise_unread`).
+                    self.unread.insert(
+                        key_of,
+                        Unread {
+                            effect: handed.effect.receipt.clone(),
+                            why,
+                            since: logged_start(&history[handed.at].1),
+                            moved_on: moved_on(inputs, handed.order, handed.segment),
+                        },
+                    );
+                    return stated_value(history, inputs, reading, handed);
+                }
+            };
         self.flights.insert(key_of, rebuilt);
         held.map(|operation| Hold::Route(Box::new(operation)))
     }
@@ -616,18 +631,24 @@ impl Segments {
         inputs: &[RecordedInput],
         reading: &mut dyn Reopening,
         handed: &Handed<'_>,
-    ) -> Option<(InFlight, Option<Operation>)> {
+    ) -> Result<(InFlight, Option<Operation>), SegmentNotRead> {
         // When its start effect was logged: the stuck watch times a carried segment from here, so a restart doesn't reset
         // its clock (`REQ-ORD-29`). A `move_value` effect is an entry Core stamped itself with its own clock, so this
         // is unreachable for a Core-written log. Were it ever to fail, the flight is not rebuilt on a guessed start
         // (the reopening's own clock would quietly bring the reset back): the segment is held unread, in debug and
         // release alike, as any segment that can't be read back is, held at its provider and counted by the ceilings.
-        // That is not a safe state: an unread segment is not timed by the stuck watch nor raised to the operator
-        // today, which public issue #706 tracks.
-        let started = logged_start(&history[handed.at].1)?;
-        let (record_id, place, plan) = plan_of(inputs, handed.order, handed.segment)?;
-        let record = reading.record(&record_id)?;
-        let operation = operation_of(&record, &plan)?.clone();
+        // A segment held unread is timed by the stuck watch from the logged time where that reads, and declared stuck at
+        // once where it doesn't, and the reopening raises it to the operator (`Segments::unread_since`,
+        // `Segments::raise_unread`, public issue #706).
+        let started = logged_start(&history[handed.at].1).ok_or(SegmentNotRead::StartNotTimed)?;
+        let (record_id, place, plan) =
+            plan_of(inputs, handed.order, handed.segment).ok_or(SegmentNotRead::PlanNotRead)?;
+        let record = reading
+            .record(&record_id)
+            .ok_or(SegmentNotRead::RecordNotRead)?;
+        let operation = operation_of(&record, &plan)
+            .ok_or(SegmentNotRead::OperationNotRead)?
+            .clone();
         // The operator's question about the segment, the last before its effect: its transaction and signed bytes.
         let (question_receipt, question, transaction) = history[..handed.at]
             .iter()
@@ -644,9 +665,13 @@ impl Segments {
                     Some((receipt.clone(), stated.clone(), transaction))
                 }
                 _ => None,
-            })?;
-        let bytes = reading.kept(&question.commitment)?;
-        let statement: Statement<ProviderOperation> = serde_json::from_slice(&bytes).ok()?;
+            })
+            .ok_or(SegmentNotRead::QuestionNotRead)?;
+        let bytes = reading
+            .kept(&question.commitment)
+            .ok_or(SegmentNotRead::StatementNotRead)?;
+        let statement: Statement<ProviderOperation> =
+            serde_json::from_slice(&bytes).map_err(|_| SegmentNotRead::StatementNotRead)?;
         let caller = history
             .iter()
             .find_map(|(receipt, entry)| match entry {
@@ -670,14 +695,16 @@ impl Segments {
         steps.insert(
             "question",
             Step {
-                entry: GeneralEntry::try_from(Entry::Stated(appended)).ok()?,
+                entry: GeneralEntry::try_from(Entry::Stated(appended))
+                    .map_err(|_| SegmentNotRead::EntryNotRead)?,
                 receipt: Some(question_receipt),
             },
         );
         steps.insert(
             "effect",
             Step {
-                entry: GeneralEntry::try_from(history[handed.at].1.clone()).ok()?,
+                entry: GeneralEntry::try_from(history[handed.at].1.clone())
+                    .map_err(|_| SegmentNotRead::EntryNotRead)?,
                 receipt: Some(handed.effect.receipt.clone()),
             },
         );
@@ -790,7 +817,7 @@ impl Segments {
             (Some(SegmentOutcome::Settled { .. }), Some(judged)) => {
                 let started_at = match &history[handed.at].1 {
                     Entry::Verified(v) => v.when.at.clone(),
-                    Entry::Stated(_) => return None,
+                    Entry::Stated(_) => return Err(SegmentNotRead::EntryNotRead),
                 };
                 charged_of(
                     handed,
@@ -874,7 +901,7 @@ impl Segments {
                 Entry::Stated(_) => false,
             }),
         };
-        Some((flight, held))
+        Ok((flight, held))
     }
 
     /// The measure records a restart dropped, kept again for the writer (`REQ-AUD-7`, `T-020-46`): each segment
@@ -1107,21 +1134,10 @@ impl Segments {
             else {
                 continue;
             };
-            let moved_on = inputs.iter().any(|i| {
-                i.subject.order.as_str() == order
-                    && i.subject
-                        .segment
-                        .as_ref()
-                        .is_some_and(|s| s.as_str() == segment)
-                    && matches!(
-                        i.observed,
-                        Observed::SegmentSettled { .. } | Observed::ReversalCompleted { .. }
-                    )
-            });
             let (Some(order_id), Some(segment_id)) = (Id::new(order), Id::new(segment)) else {
                 continue;
             };
-            if moved_on || self.retired_in_the_log(order, segment) {
+            if moved_on(inputs, &order_id, &segment_id) || self.retired_in_the_log(order, segment) {
                 continue;
             }
             let _ = exposures.hold_resting(&order_id, &segment_id, provider, asset, amount);
@@ -1142,7 +1158,7 @@ impl Segments {
     /// Whether `segment` of `order` is one a reopened Core holds as acted on, though it couldn't read its operation
     /// back: it is never handed over again (`INV-8`).
     pub(super) fn unread_effect(&self, at: &(String, String)) -> Option<&Receipt> {
-        self.unread.get(at)
+        self.unread.get(at).map(|unread| &unread.effect)
     }
 }
 

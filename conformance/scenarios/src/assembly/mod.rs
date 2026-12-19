@@ -1425,6 +1425,7 @@ impl Core {
                 Feed::new(environment, config.delivery, config.seed).map_err(AssemblyError::Host)?
             }
         };
+        let wire = charges::Wire::refusing_while(disk.operator_unreachable_flag());
         let mut core = Core {
             general: GeneralHandle(Rc::clone(&log)),
             log,
@@ -1456,7 +1457,7 @@ impl Core {
                 kit::operator().party,
             ),
             notice_signer: charges::NoticeSigner::assembly(),
-            wire: charges::Wire::default(),
+            wire,
             kept,
             kept_through: None,
             closing: rutent_core_orch::closing::Closing::new(),

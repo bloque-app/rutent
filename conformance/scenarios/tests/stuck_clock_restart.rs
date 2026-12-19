@@ -138,8 +138,8 @@ fn a_segment_carried_less_than_its_bound_across_a_restart_is_not_stuck() {
 /// A start effect the reopening can't time (its logged time before the epoch; Core never writes one) doesn't restart the
 /// clock, in a debug build or a release one: the segment is held unread. It is never handed over again
 /// (`SegmentsError::AlreadyActed`, which `Segments::handed_over` without a flight stands for), it stays in the value in
-/// flight, and it isn't rebuilt as a flight, whose start would be the reopening's own clock. Public issue #706 tracks that
-/// an unread segment isn't timed by the stuck watch nor raised to the operator yet.
+/// flight, and it isn't rebuilt as a flight, whose start would be the reopening's own clock. The stuck watch and the operator's notice cover such a
+/// segment all the same (`stuck_unread_segment.rs`, public issue #706).
 // verifies: REQ-ORD-29
 #[test]
 fn a_start_effect_the_reopening_cannot_time_is_held_unread_not_restarted() {

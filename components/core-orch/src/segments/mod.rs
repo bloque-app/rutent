@@ -101,6 +101,7 @@ mod reserve;
 mod returned;
 pub mod roll_back;
 mod sign;
+mod unread;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -985,7 +986,7 @@ pub struct Segments {
     returned: BTreeMap<(String, String), (String, String, Amount)>,
     /// The segments a reopened Core holds as handed over whose operation it couldn't read back, with their effects'
     /// receipts: never handed over again, and in motion (`T-020-46`, `INV-8`).
-    unread: BTreeMap<(String, String), Receipt>,
+    unread: BTreeMap<(String, String), unread::Unread>,
     /// The transactions of the reversals Core carried out for each order: what a private node's publisher's record may
     /// list besides the order's segments, and be read (`REQ-ORD-41`, `T-020-47`).
     reversal_txs: BTreeMap<String, Vec<Id>>,

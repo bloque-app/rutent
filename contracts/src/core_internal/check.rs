@@ -480,7 +480,8 @@ impl Raise {
             | Difference::ReaderStarted { .. }
             | Difference::ReserveHolding { .. }
             | Difference::AmbiguousMovement { .. }
-            | Difference::UnlistedNetwork { .. } => false,
+            | Difference::UnlistedNetwork { .. }
+            | Difference::SegmentNotRead { .. } => false,
             Difference::PublicEnd {
                 found,
                 moved,

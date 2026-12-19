@@ -55,6 +55,7 @@
             "reader_started",
             "ambiguous_movement",
             "unlisted_network",
+            "segment_not_read",
             "reserve_holding"
           ]
         }
@@ -253,6 +254,21 @@
           },
           "then": {
             "$ref": "#/$defs/difference_unlisted_network"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "segment_not_read"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/difference_segment_not_read"
           }
         },
         {
@@ -638,6 +654,47 @@
           "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
         }
       }
+    },
+    "difference_segment_not_read": {
+      "description": "A segment a reopened Core holds unread (REQ-ORD-29): handed over, but its record, operation or start effect's logged time couldn't be read back, so it is held as acted on, never handed over again, and counted in the value in flight. Raised once when the reopening finds it; it cites the segment's start effect. Advisory: it moves nothing and takes no input (ADR-0009). The stuck watch times the segment on from there.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "order",
+        "part",
+        "segment",
+        "why"
+      ],
+      "properties": {
+        "kind": {
+          "const": "segment_not_read"
+        },
+        "order": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "part": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "segment": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "why": {
+          "$ref": "#/$defs/segment_not_read"
+        }
+      }
+    },
+    "segment_not_read": {
+      "description": "Why a reopened Core couldn't read a segment it handed over back.",
+      "enum": [
+        "start_not_timed",
+        "plan_not_read",
+        "record_not_read",
+        "operation_not_read",
+        "question_not_read",
+        "statement_not_read",
+        "entry_not_read"
+      ]
     },
     "difference_reserve_holding": {
       "description": "A public node whose holding account a reserve owns, where Core refused to let value move out of it, or found its records apart (REQ-CAT-23, F-020 Shape A): the node's kept holder (what the into-segment's closing kept) is missing, or is not the live register's entry, or a segment out of the node is another provider's. It moves nothing (ADR-0009). It cites the entry that shows it.",

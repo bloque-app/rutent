@@ -153,6 +153,19 @@ impl Core {
         exposures.totals()
     }
 
+    /// Sets each `move_value` effect's logged time in `history` before the epoch, in the copy a reopening reads.
+    fn start_before_the_epoch(history: &mut [(Receipt, Entry)]) {
+        for (_, entry) in history {
+            let mut value = serde_json::to_value(&*entry).expect("JSON");
+            if value["what"]["call"] != "effect" || value["what"]["action"]["kind"] != "move_value"
+            {
+                continue;
+            }
+            value["when"]["at"] = json!("1969-12-31T23:59:59Z");
+            *entry = serde_json::from_value(value).expect("an entry");
+        }
+    }
+
     /// The segments and the value in flight a Core that reopened would rebuild from the log it holds now, as Core reads
     /// them back (a test hook, `REQ-ORD-29`). With `start_before_the_epoch`, each `move_value` effect's logged time is
     /// first set before the epoch in the copy of the history the reopening reads, so none can give its flight a start:
@@ -160,16 +173,7 @@ impl Core {
     pub fn segments_reopened(&mut self, start_before_the_epoch: bool) -> (Segments, Exposures) {
         let mut history: Vec<(Receipt, Entry)> = self.log.borrow().entries().to_vec();
         if start_before_the_epoch {
-            for (_, entry) in &mut history {
-                let mut value = serde_json::to_value(&*entry).expect("JSON");
-                if value["what"]["call"] != "effect"
-                    || value["what"]["action"]["kind"] != "move_value"
-                {
-                    continue;
-                }
-                value["when"]["at"] = json!("1969-12-31T23:59:59Z");
-                *entry = serde_json::from_value(value).expect("an entry");
-            }
+            Self::start_before_the_epoch(&mut history);
         }
         let mut exposures = Exposures::new();
         let segments = Segments::reopened(
@@ -252,7 +256,10 @@ impl Core {
                 with(&mut landing);
             }
         }
-        let history: Vec<(Receipt, Entry)> = self.log.borrow().entries().to_vec();
+        let mut history: Vec<(Receipt, Entry)> = self.log.borrow().entries().to_vec();
+        if self.disk.are_starts_unreadable() {
+            Self::start_before_the_epoch(&mut history);
+        }
         let installed = self.installed.clone();
         for one in &installed {
             self.record_release(one);
