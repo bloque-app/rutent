@@ -2686,6 +2686,127 @@ fn a_refused_reserve_hand_on_leaves_no_question_in_the_log() {
     }
 }
 
+/// A thread-local count of the bytes of the heap blocks this thread asks for that are big enough to be a copy of the
+/// log's history, as `assembly_real_wallet.rs`'s is (bloque-app/rutent#699, part 2).
+struct Counting;
+
+thread_local! {
+    static FROM: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn count_block(layout: std::alloc::Layout) {
+    let _ = FROM.try_with(|from| {
+        if from.get() > 0 && layout.size() >= from.get() {
+            let _ = COPIED.try_with(|n| n.set(n.get() + layout.size()));
+        }
+    });
+}
+
+// SAFETY: every call is passed to the system allocator unchanged; the count is beside it.
+unsafe impl std::alloc::GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        count_block(layout);
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        count_block(layout);
+        unsafe { std::alloc::System.alloc_zeroed(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        if new_size > layout.size() {
+            count_block(
+                std::alloc::Layout::from_size_align(new_size, layout.align()).unwrap_or(layout),
+            );
+        }
+        unsafe { std::alloc::System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// The bytes `body` allocates in blocks big enough to hold three quarters of `entries` entries.
+fn copied_by<T>(entries: usize, body: impl FnOnce() -> T) -> (T, usize) {
+    let size = std::mem::size_of::<Entry>();
+    FROM.with(|from| from.set(size * entries * 3 / 4));
+    COPIED.with(|n| n.set(0));
+    let out = body();
+    FROM.with(|from| from.set(0));
+    (out, COPIED.with(std::cell::Cell::get))
+}
+
+/// The counter sees a copy of the history, so a 0 below is no copy and not a counter that counts nothing.
+// verifies: REQ-OPS-1
+#[test]
+fn the_counter_sees_a_copy_of_the_history() {
+    let (_world, core, _stuck) = stuck_with_a_linked_order();
+    let history = recorded_with_receipts(&core);
+    let (copy, seen) = copied_by(history.len(), || {
+        history
+            .iter()
+            .map(|(_, e)| e.clone())
+            .collect::<Vec<Entry>>()
+    });
+    assert_eq!(copy.len(), history.len());
+    assert!(seen >= std::mem::size_of::<Entry>() * history.len());
+}
+
+/// A hand-on's first resolution through a mover the reserve is lent to copies none of the history: `facts_of` collected
+/// every entry into a `Vec<Entry>` before it knew whether the value rests at a reserve, and the host always lends the
+/// reserve (bloque-app/rutent#699, part 2).
+// verifies: REQ-OPS-1
+#[test]
+fn a_hand_ons_first_resolution_with_the_reserve_lent_copies_none_of_the_history() {
+    let (mut world, mut core, mut stuck) = stuck_with_a_linked_order();
+    let mut mover = Mover::new();
+    let mut policy = PermitsEveryStep::new(&core.log);
+    let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+    let carries_out = decide(&mut core, &mut stuck, &mut policy, &alice);
+    let routes = Routes(Some(accepted(&core)));
+    let mut reserves = Reserves { asked: 0 };
+    let history = recorded_with_receipts(&core);
+    let entries = history.len();
+    let reads = OperatorHeldWorld(history);
+    let (order, actor) = (id(ORDER), segments_support::core());
+    let mut watched = Watched::new(&mut world.fleet.platform);
+    let mut no_proxy = NoProxy;
+    let (_, copied) = copied_by(entries, || {
+        on_platform_reserving(
+            &mut core,
+            &world.catalogue,
+            &mut watched,
+            &mut mover,
+            ReserveHanding {
+                starts: &mut reserves,
+                routes: &routes,
+                reads: &reads,
+            },
+            &mut no_proxy,
+            |parts, delivering| {
+                stuck.carry_out(
+                    parts,
+                    &mut policy,
+                    delivering,
+                    Moving {
+                        order: &order,
+                        carries_out: &carries_out,
+                        mover: &bob,
+                        core: &actor,
+                    },
+                )
+            },
+        )
+    });
+    assert_eq!(
+        copied, 0,
+        "the resolution allocated in history-sized blocks with {entries} entries in the history: it copies it"
+    );
+}
+
 /// A refusal whose result the log couldn't take is made again by a mover with no memory of it, and refused again: the
 /// reserve was shown nothing the first time, so nothing may have passed out, and it is asked nothing the second.
 // verifies: INV-8, INV-2
