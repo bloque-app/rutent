@@ -18,7 +18,7 @@
 use std::collections::BTreeSet;
 
 use rutent_contracts::core_internal::calls::{Comparisons, Measures, Operator, StuckOrders};
-use rutent_contracts::core_internal::{Actor, Authorisation, Entry, Receipt};
+use rutent_contracts::core_internal::{Actor, Authorisation, Entry, Frozen, Receipt};
 use rutent_contracts::router_api::{Id, PolicyBounds};
 use rutent_core_audit::compare::Compare;
 use rutent_core_audit::log::General;
@@ -446,8 +446,14 @@ impl Ports for Due<'_> {
         self.0.recheck_readers()
     }
 
-    fn history(&self) -> Vec<(Receipt, Entry)> {
-        self.0.log.borrow().entries().to_vec()
+    fn history(&self) -> Frozen<(Receipt, Entry)> {
+        // Room is made first where the log can be borrowed for writing. Where a `Ref` of the log is alive (it cannot be
+        // today, but a panic here would be a new way to fail), the view is taken under a shared borrow: the same full,
+        // current history, only without the room-making.
+        match self.0.log.try_borrow_mut() {
+            Ok(mut log) => log.frozen(),
+            Err(_) => self.0.log.borrow().view(),
+        }
     }
 
     fn kept(&mut self, commitment: &rutent_contracts::module_interface::Digest) -> Option<Vec<u8>> {
@@ -464,15 +470,12 @@ impl Ports for Due<'_> {
     }
 
     fn in_force(&mut self, order: &Id, authorisation: &Id) -> Option<Authorisation> {
-        let logged: Vec<Entry> = self
-            .0
-            .log
-            .borrow()
-            .entries()
-            .iter()
-            .map(|(_, e)| e.clone())
-            .collect();
-        super::authorised(&logged, order, authorisation)
+        let logged = self.0.log.borrow();
+        super::authorised(
+            logged.entries().iter().map(|(_, e)| e),
+            order,
+            authorisation,
+        )
     }
 
     fn intake(&self) -> &Intake {

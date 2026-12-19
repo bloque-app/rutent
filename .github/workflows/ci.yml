@@ -746,11 +746,48 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+  # Miri on the one file of `unsafe` the log's history keeps its storage in (`contracts/src/core_internal/append_only.rs`,
+  # bloque-app/rutent#699): a view read while the writer pushes and grows, a zero-sized value, a clone that panics during
+  # a grow, and a view read after its run is dropped. It gates: no `continue-on-error`, and `ci` needs it. Miri needs a
+  # nightly, pinned here by date (moving it is a deliberate change, like the stable one's); the rest of the workspace
+  # stays on the stable `rust-toolchain.toml` names. The step prints how many tests ran, and fails if fewer than the
+  # file's eight did, so a filter that matched nothing cannot pass.
+  miri:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || !startsWith(github.head_ref, 'm')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MIRI_NIGHTLY: nightly-2026-09-20
+      MIRIFLAGS: -Zmiri-strict-provenance
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: nightly-2026-09-20
+          components: miri, rust-src
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: miri
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/m4' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
+          workspaces: |
+            .
+      - name: Miri, the append-only run
+        # `shell: bash` keeps `-o pipefail`, so Miri's failure is the step's.
+        shell: bash
+        run: |
+          cargo "+$MIRI_NIGHTLY" miri test -p rutent-contracts --lib core_internal::append_only 2>&1 | tee "$RUNNER_TEMP/miri.txt"
+          grep -E '^test result: ok\. [0-9]+ passed; 0 failed' "$RUNNER_TEMP/miri.txt"
+          passed=$(sed -En 's/^test result: ok\. ([0-9]+) passed.*/\1/p' "$RUNNER_TEMP/miri.txt")
+          echo "Miri ran $passed append_only tests"
+          test "$passed" -ge 8
+
   # The gate. `main`'s branch protection requires a check named `ci`; this job needs every other job of the old `ci` and
   # fails unless each one succeeded (a skipped or cancelled one fails it too), so that check still gates all of them.
   ci:
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft || !startsWith(github.head_ref, 'm'))
-    needs: [fmt, lint, docs, build, test, jail, evidence, seeded, fuzz, live-resolvers, kreivo, store, deployment-settings]
+    needs: [fmt, lint, docs, build, test, jail, evidence, seeded, fuzz, live-resolvers, kreivo, store, miri, deployment-settings]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

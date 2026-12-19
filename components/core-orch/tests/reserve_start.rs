@@ -732,8 +732,8 @@ mod through_jobs {
                 operator: actor(super::OPERATOR),
             }
         }
-        fn history(&self) -> Vec<(Receipt, Entry)> {
-            self.history.clone()
+        fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)> {
+            rutent_contracts::core_internal::Frozen::from(self.history.clone())
         }
         fn kept(&mut self, commitment: &Digest) -> Option<Vec<u8>> {
             self.kept.kept(commitment)
