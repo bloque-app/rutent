@@ -2768,7 +2768,13 @@ fn a_hand_ons_first_resolution_with_the_reserve_lent_copies_none_of_the_history(
     let carries_out = decide(&mut core, &mut stuck, &mut policy, &alice);
     let routes = Routes(Some(accepted(&core)));
     let mut reserves = Reserves { asked: 0 };
-    let history = recorded_with_receipts(&core);
+    // The history the reserve reads is the kit's, padded after its own entries with copies of them (the rules take the
+    // first match) so that a copy of it is bigger than any other block the mover asks for.
+    let mut history = recorded_with_receipts(&core);
+    let kit = history.clone();
+    for _ in 0..8 {
+        history.extend(kit.iter().cloned());
+    }
     let entries = history.len();
     let reads = OperatorHeldWorld(history.into());
     let (order, actor) = (id(ORDER), segments_support::core());
