@@ -479,26 +479,49 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
+/// The bytes `body` allocates in blocks big enough to hold three quarters of `entries` entries, which is what a copy of
+/// the log's history allocates.
+fn copied_by(entries: usize, body: impl FnOnce()) -> usize {
+    let size = std::mem::size_of::<rutent_contracts::core_internal::Entry>();
+    FROM.with(|from| from.set(size * entries * 3 / 4));
+    COPIED.with(|n| n.set(0));
+    body();
+    FROM.with(|from| from.set(0));
+    COPIED.with(std::cell::Cell::get)
+}
+
+/// The counter sees a copy of the log's history, so a 0 in the tests below is no copy and not a counter that counts
+/// nothing.
+// verifies: REQ-OPS-1
+#[test]
+fn the_counter_sees_a_copy_of_the_history() {
+    let stuck = stuck_at_the_public_node();
+    let entries = stuck.core.log().entries().len();
+    let mut copy = Vec::new();
+    let seen = copied_by(entries, || copy = stuck.core.log().entries().to_vec());
+    assert!(
+        seen >= std::mem::size_of_val(stuck.core.log().entries()),
+        "a copy of the {entries} entries counted {seen} bytes"
+    );
+    assert_eq!(copy.len(), entries);
+}
+
 /// The customer's `accept_linked_call` reads the requester out of the history in place: it copies none of its entries
 /// (it collected every one into a `Vec<Entry>` to find the requester; bloque-app/rutent#699, part 2).
 // verifies: REQ-OPS-1
 #[test]
 fn accept_linked_call_copies_none_of_the_history() {
-    use std::cell::Cell;
     let mut stuck = stuck_at_the_public_node();
     let linked = linked_call(&stuck);
     let entries = stuck.core.log().entries().len();
-    let size = std::mem::size_of::<rutent_contracts::core_internal::Entry>();
-    FROM.with(|from| from.set(size * entries * 3 / 4));
-    COPIED.with(|n| n.set(0));
-    stuck
-        .core
-        .accept_linked_call(&kit::customer(), &linked)
-        .expect("the customer's call accepts the linked order");
-    FROM.with(|from| from.set(0));
+    let copied = copied_by(entries, || {
+        stuck
+            .core
+            .accept_linked_call(&kit::customer(), &linked)
+            .expect("the customer's call accepts the linked order");
+    });
     assert_eq!(
-        COPIED.with(Cell::get),
-        0,
+        copied, 0,
         "accept_linked_call allocated in history-sized blocks with {entries} entries in the log: it copies the history"
     );
 }
