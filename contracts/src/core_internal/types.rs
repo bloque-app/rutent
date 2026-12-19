@@ -2493,6 +2493,21 @@ pub enum Difference {
         /// The network grading read, as the segment's public end names it.
         network: Id,
     },
+    /// A segment a reopened Core holds unread (`REQ-ORD-29`, public issue #706): handed over, but its record, operation
+    /// or start effect's logged time couldn't be read back, so it is held as acted on, never handed over again, and
+    /// counted in the value in flight. Raised once when the reopening finds it, naming the order, the part, the segment
+    /// and why; it cites the segment's start effect. Advisory: it moves nothing and takes no input (ADR-0009). The stuck
+    /// watch times the segment on from there, which is what declares the part stuck.
+    SegmentNotRead {
+        /// The order.
+        order: Id,
+        /// The part the segment is in.
+        part: Id,
+        /// The segment.
+        segment: Id,
+        /// Why it couldn't be read back.
+        why: SegmentNotRead,
+    },
     /// A public node whose holding account a reserve owns, where Core refused to let value move out of it or found its
     /// records apart (`REQ-CAT-23`, F-020 Shape A): the kept holder is missing, or isn't the live entry, or a segment out
     /// of the node is another provider's. It moves nothing (ADR-0009). It cites the entry that shows it.
@@ -2522,6 +2537,28 @@ pub enum Difference {
         /// The p99 now, in seconds.
         now_seconds: SafeInteger,
     },
+}
+
+/// Why a reopened Core couldn't read a segment it handed over back. Schema:
+/// `urn:rutent:core-internal:raise#/$defs/segment_not_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SegmentNotRead {
+    /// Its start effect's logged time is none Core can read (before the epoch, or no Core-stamped entry): the segment
+    /// can't be timed from its start.
+    StartNotTimed,
+    /// The log holds no plan of the segment's route to read it by.
+    PlanNotRead,
+    /// The decision record its plan names isn't held.
+    RecordNotRead,
+    /// The record holds no operation for the segment.
+    OperationNotRead,
+    /// The operator's question about the segment isn't in the log.
+    QuestionNotRead,
+    /// The signed operation behind the question can't be read back, or isn't one.
+    StatementNotRead,
+    /// Another entry of the segment can't be read back as the log took it.
+    EntryNotRead,
 }
 
 /// What Core found at a reserve-owned public node. Schema: `urn:rutent:core-internal:raise#/$defs/difference_reserve_holding`.

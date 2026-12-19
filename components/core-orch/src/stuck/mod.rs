@@ -1042,8 +1042,15 @@ impl Stuck {
         let advertised = declared_times(watching.record, chosen);
         let now = parts.clock.now();
         for (place, segment) in watching.segments.iter().enumerate() {
-            let Some(since) = parts.segments.carried_since(watching.order, segment) else {
-                continue;
+            // A flight is timed from its start. A segment a reopening holds unread has no flight: it is timed from its start
+            // effect's logged time where that reads, and where even that time can't be read there is nothing to time it
+            // from (the reopening's own clock is never taken for one), so it is over its time at once (#706).
+            let since = match parts.segments.carried_since(watching.order, segment) {
+                Some(since) => Some(since),
+                None => match parts.segments.unread_since(watching.order, segment) {
+                    Some(since) => since,
+                    None => continue,
+                },
             };
             let operation = route
                 .operations
@@ -1057,7 +1064,12 @@ impl Stuck {
             // A tuple that never settles, with no history, is held to a floor window and not left untimed: an owed
             // reversal at it would never make its order stuck (`INV-3`).
             let (basis, figure) = timing::stuck_clock(self.timings.tuples.get(&tuple), declared);
-            let held = now.floor().0.saturating_sub(since.floor().0);
+            // Where there is no start to time from, the call is recorded at the least that is over the bound, which is all
+            // that is known of it.
+            let held = match since {
+                Some(since) => now.floor().0.saturating_sub(since.floor().0),
+                None => figure.saturating_mul(2).saturating_add(1),
+            };
             if !over_time(figure, held) {
                 continue;
             }

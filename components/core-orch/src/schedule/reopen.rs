@@ -370,6 +370,16 @@ pub fn reopen(
         &mut reading,
         &mut exposures,
     );
+    // Each segment held unread is raised to the operator, once, with why it couldn't be read back (`REQ-ORD-29`, #706): a
+    // delivered notice, recorded. The stuck watch times it on from there. A raise the log can't take now is not tried
+    // again: the notice was delivered first, and the part is declared stuck whatever became of the record.
+    let _ = segments.raise_unread(crate::segments::RaiseDesk {
+        log: &mut *deployment.log,
+        clock: deployment.clock,
+        fresh: &mut *deployment.fresh,
+        operator: &mut *deployment.operator,
+        core: deployment.core,
+    });
     let entries: Vec<Entry> = history.iter().map(|(_, e)| e.clone()).collect();
     HandOn::recover_starts(&mut segments, &entries);
     let hand_on = HandOn::reopened(history, &segments, &mut reading);
