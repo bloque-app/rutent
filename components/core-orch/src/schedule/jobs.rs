@@ -208,11 +208,13 @@ pub trait Ports {
     /// copies, but it is not counted by the guard either). A job that asks
     /// again drops its first view before it does, so that the log's room-making has no view to clone for; the count
     /// `rutent_contracts::core_internal::frozen_while_viewed` reads (this thread's) is the guard, and the tick tests hold
-    /// it at 0. Exactly one path keeps a view across other work, and is accepted as the one bounded clone path: a tick's
-    /// hand-ons (`hand_ons`) hold one view for all of them, which the log's room-making cannot move values under, so a
-    /// tick that appends more than about a tenth of the log's length plus 512 entries after that view was taken clones
-    /// the log once when the store fills. No `history()` is asked inside a hand-on while that view lives
-    /// (bloque-app/rutent#699).
+    /// it at 0. Exactly one path keeps a view across an unbounded number of appends, and is accepted as the one bounded
+    /// clone path: a tick's hand-ons (`hand_ons`) hold one view for all of them, which the log's room-making cannot move
+    /// values under, so a tick that appends more than about a tenth of the log's length plus 512 entries after that view
+    /// was taken clones the log once when the store fills. The others (`ask_unknown`, `ask_status_again`,
+    /// `reverse_owed`, `end_refused`, `confirm_destination`) keep theirs across a `with_*` lend that appends a handful of
+    /// entries, well within the room `frozen()` made, so they cannot clone. No `history()` is asked inside a hand-on while
+    /// that view lives (bloque-app/rutent#699).
     fn history(&self) -> Frozen<(Receipt, Entry)>;
     /// The bytes the evidence store keeps behind `commitment`, as the log's own read gives them: what Core reads its
     /// decision records back from, held to the log's digests (`T-020-61`).

@@ -402,8 +402,8 @@ fn operator_decides(
 
 /// `accept_linked` takes the history once, for the original order's parties, and lets that view go before it asks
 /// anything that takes the history again (bloque-app/rutent#699): the count of `frozen` calls made under a live view
-/// does not move across the call. (The counter is the process's: this binary's other tests tick beside it, so the
-/// assertion is on what the call made, and a nested view anywhere in this binary would show here.)
+/// does not move across the call. (The counter is this thread's: the assertion reads only what this test's own call
+/// made, whatever this binary's other tests do beside it.)
 // verifies: REQ-OPS-1
 #[test]
 fn accept_linked_takes_its_views_of_the_history_one_at_a_time() {
