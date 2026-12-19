@@ -346,7 +346,7 @@ fn copied_by(
 }
 
 /// The scenarios assembly's other reads of the history (the notices' read, the charges rebuilt from the log, the reader
-/// host's move, the arrivals' open orders) copy none of it either (bloque-app/rutent#699, part 2): each is a view of
+/// host's move) copy none of it either (bloque-app/rutent#699, part 2): each is a view of
 /// the log's own storage, as the ticks' are. The same counter as the tick's.
 // verifies: REQ-OPS-1
 #[test]

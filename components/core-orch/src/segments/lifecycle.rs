@@ -48,7 +48,8 @@ use crate::snapshot::Clock;
 /// caller can hand it another history, or none (`T-020-49`, L5 of #337's review); the settings' reopening reads it too.
 pub trait Journal: Log {
     /// Every entry the log holds now, with its receipt, in log order: a frozen view that shares them with the log, so
-    /// nothing is copied (bloque-app/rutent#699).
+    /// nothing is copied (bloque-app/rutent#699). Taking it copies nothing; a push while it is held can clone the run
+    /// once when the store fills.
     fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)>;
 }
 

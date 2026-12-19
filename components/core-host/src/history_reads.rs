@@ -2,7 +2,9 @@
 //! hands a read the history (policy's handle, the quote's `LogNow`, orchestration's journal, the mover's log) answers
 //! from the log's own storage, as a view that shares it. The counter is a thread-local count of the bytes of the heap
 //! blocks the thread asks for that are big enough to hold half of the log's entries, which is what a copy of the
-//! history allocates; its self-check shows it sees a copy.
+//! history allocates; its self-check shows it sees a copy. The `#[global_allocator]` below applies to the whole
+//! `rutent-core-host` lib-test binary: every unit test of the crate runs on it (it only counts, and forwards every call
+//! to the system allocator).
 
 #[path = "../tests/support/mod.rs"]
 mod support;
