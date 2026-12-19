@@ -1129,9 +1129,13 @@ impl Jobs<'_> {
         });
         self.ports_mut().fed();
         if recorded.is_ok() {
-            let history: Vec<Entry> = self.ports().history().into_iter().map(|(_, e)| e).collect();
+            let history = self.ports().history();
             self.ports_mut().with_stuck(&mut |stuck, parts, _, _| {
-                let _ = stuck.follow(&*parts.segments, &history, order);
+                let _ = stuck.follow(
+                    &*parts.segments,
+                    history.iter().map(|(_, entry)| entry),
+                    order,
+                );
             });
         }
         recorded

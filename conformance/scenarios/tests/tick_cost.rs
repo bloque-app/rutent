@@ -1,7 +1,9 @@
 //! A tick's cost against the status questions an order has already had (`CORE-TICK-COST`): a few accepted orders whose
 //! ramp segment waits on its provider's status, each tick asking it again and writing the question's decision, effect and
 //! result. What the log's admission weighs for a tick is bounded by the open orders, not by how many questions each
-//! has had. (Not claimed: the tick still copies and walks the whole history for some jobs; bloque-app/rutent#699.)
+//! has had. What a tick copies of the history is flat too, at a fixed number of open orders. (Not claimed: the walks a
+//! tick still makes over the history, in `Reversals::follow` and in row helpers, nor the copies a hand-on makes;
+//! bloque-app/rutent#699.)
 
 mod execution_support;
 mod failure_support;
@@ -221,7 +223,7 @@ fn the_counter_sees_a_copy_of_the_history() {
     let copy: Vec<(Receipt, Entry)> = core.log().entries().to_vec();
     FROM.with(|from| from.set(0));
     assert_eq!(copy.len(), len);
-    assert!(COPIED.with(Cell::get) >= std::mem::size_of::<(Receipt, Entry)>() * len);
+    assert!(COPIED.with(Cell::get) >= std::mem::size_of_val(core.log().entries()));
 }
 
 /// What a tick copies of the history does not grow with the log: the same three open orders, ticked at two log

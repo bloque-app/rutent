@@ -76,6 +76,7 @@
 //! so they could name these types; a source check in `tools/boundary-check` fails if any of them names
 //! `core_internal` at all (`DEC-2`).
 
+mod append_only;
 mod attribution;
 pub mod calls;
 mod check;
@@ -85,6 +86,7 @@ mod types;
 
 #[cfg(feature = "rule-switches")]
 pub use crate::rule_switch::without_rule;
+pub use append_only::{AppendOnly, Frozen};
 pub use attribution::{
     IN_A_ROLE_ITS_MAKER_DOES_NOT_HOLD, STATED_WITHOUT_ITS_KEPT_BYTES, attribute,
     granted_advertising_keys, release_statement_keys, revoked_before_receipt,

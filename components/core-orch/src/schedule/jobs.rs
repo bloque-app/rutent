@@ -33,8 +33,8 @@ use rutent_contracts::core_internal::calls::{
     AppendFailure, Authorisations, Comparisons, Measures, Operator, OutcomeDeclines, StuckOrders,
 };
 use rutent_contracts::core_internal::{
-    Actor, Authorisation, Difference, Entry, HoldingNotRead, HoldingReading, Receipt, Role, What,
-    Word,
+    Actor, Authorisation, Difference, Entry, Frozen, HoldingNotRead, HoldingReading, Receipt, Role,
+    What, Word,
 };
 use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::{
@@ -202,8 +202,9 @@ pub trait Ports {
     fn clock(&self) -> &dyn Clock;
     /// Who Core acts as, and the operator.
     fn actors(&self) -> Actors;
-    /// The log's entries, each with its receipt, as the log holds them now.
-    fn history(&self) -> Vec<(Receipt, Entry)>;
+    /// The log's entries, each with its receipt, as the log holds them now: a frozen view that shares them with the log, so
+    /// taking it copies none, and that no later append reaches.
+    fn history(&self) -> Frozen<(Receipt, Entry)>;
     /// The bytes the evidence store keeps behind `commitment`, as the log's own read gives them: what Core reads its
     /// decision records back from, held to the log's digests (`T-020-61`).
     fn kept(&mut self, commitment: &Digest) -> Option<Vec<u8>>;
@@ -1837,8 +1838,8 @@ mod tests {
                 operator: actor("operator"),
             }
         }
-        fn history(&self) -> Vec<(Receipt, Entry)> {
-            Vec::new()
+        fn history(&self) -> Frozen<(Receipt, Entry)> {
+            Frozen::from(Vec::new())
         }
         fn kept(&mut self, _: &Digest) -> Option<Vec<u8>> {
             None

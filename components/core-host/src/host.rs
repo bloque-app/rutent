@@ -197,12 +197,13 @@ pub fn tuple_id(provider: &str, tuple: &rutent_prov::catalogue::TupleKey) -> Id 
 }
 
 /// The authorisation `authorisation` of `order` with the terms policy's register holds in force for it.
-pub(crate) fn authorised(
-    entries: &[Entry],
+pub(crate) fn authorised<'a>(
+    entries: impl IntoIterator<Item = &'a Entry> + Clone,
     order: &Id,
     authorisation: &Id,
 ) -> Option<Authorisation> {
-    let requester = rutent_core_authz::funds::parties_in(entries, order).map(|p| p.requester);
+    let requester =
+        rutent_core_authz::funds::parties_in(entries.clone(), order).map(|p| p.requester);
     rutent_core_authz::funds::Authorised::of(rutent_core_authz::funds::permitted_in(entries))
         .in_force_as(order, None, requester.as_ref(), authorisation)
         .cloned()

@@ -53,7 +53,7 @@ use rutent_contracts::core_internal::calls::{
     Log, PolicyLog, RECORD_ON_THE_POLICY_HANDLE, is_decision,
 };
 use rutent_contracts::core_internal::{
-    Attribution, Entry, HistoryIndex, KeptStatement, Outcome, Receipt,
+    AppendOnly, Attribution, Entry, Frozen, HistoryIndex, KeptStatement, Outcome, Receipt,
     STATED_WITHOUT_ITS_KEPT_BYTES, StatedEntry, Through, Violation, What, admit_indexed, attribute,
 };
 use rutent_contracts::module_interface::{Digest, DigestAlgorithm, DigestValue};
@@ -233,7 +233,7 @@ pub struct AuditLog<S: Store, K: KeptStatements> {
 /// place by its digest, and the register.
 #[derive(Default)]
 struct State {
-    history: Vec<(Receipt, Entry)>,
+    history: AppendOnly<(Receipt, Entry)>,
     /// The history's index, taken entry by entry with it, which the admission reads (`T-020-69`).
     index: HistoryIndex,
     leaves: Vec<Hash>,
@@ -539,6 +539,18 @@ impl<S: Store, K: KeptStatements> AuditLog<S, K> {
     /// Every entry of the log with its receipt, in order.
     pub fn entries(&self) -> &[(Receipt, Entry)] {
         &self.state.history
+    }
+
+    /// The history as it stands, frozen: the same entries in the same order, shared with the log and not copied, and
+    /// blind to any entry appended after. Room is made first where the log is near its store's end, so the appends
+    /// of one pass over the frozen history do not copy it (bloque-app/rutent#699).
+    pub fn frozen(&mut self) -> Frozen<(Receipt, Entry)> {
+        self.state.history.frozen()
+    }
+
+    /// The history as it stands, frozen without making room first: for a read that appends nothing.
+    pub fn view(&self) -> Frozen<(Receipt, Entry)> {
+        self.state.history.view()
     }
 
     /// The index the log keeps of its history, which its admission reads (`T-020-69`): taken entry by entry as each is
