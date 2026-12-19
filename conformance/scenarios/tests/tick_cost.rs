@@ -16,7 +16,7 @@ use std::time::Instant;
 use execution_support::*;
 use failure_support::*;
 use rutent_conformance::sim::{Act, Behaviour};
-use rutent_contracts::core_internal::entries_weighed;
+use rutent_contracts::core_internal::{entries_weighed, frozen_while_viewed};
 use rutent_core_orch::segments::SegmentOutcome;
 use rutent_scenarios::kit::{self, id};
 
@@ -106,6 +106,17 @@ fn measure_tick_against_cycles() {
     }
 }
 
+/// No job asked for the history while it held another view of it, since `before`: every tick of the test (the three
+/// orders each go through `ask_unknown` on every tick) took its views one at a time. A second `frozen` under a live view
+/// cannot make room, so past the store's end it clones the run (bloque-app/rutent#699).
+fn assert_nested_views_none(before: usize) {
+    assert_eq!(
+        frozen_while_viewed() - before,
+        0,
+        "a job asked for the history while it held a view of it: its second `frozen` could not make room"
+    );
+}
+
 /// The entries the log's admission weighs during one tick, a period on.
 fn weighed_by_a_tick(core: &mut rutent_scenarios::assembly::Core) -> usize {
     core.clock.advance(1);
@@ -125,6 +136,7 @@ fn weighed_by_a_tick(core: &mut rutent_scenarios::assembly::Core) -> usize {
 #[test]
 fn what_a_tick_admits_is_weighed_flat_as_questions_pile_up() {
     let _alone = alone();
+    let nested_before = frozen_while_viewed();
     let (mut core, _orders) = ticking_three_unknown_orders();
     let mut asked = 0usize;
     let mut at = |core: &mut rutent_scenarios::assembly::Core, cycles: usize| {
@@ -145,6 +157,7 @@ fn what_a_tick_admits_is_weighed_flat_as_questions_pile_up() {
         few, many,
         "a tick's admissions weighed {few} entries after 100 questions each and {many} after 600: their cost grows with the log"
     );
+    assert_nested_views_none(nested_before);
 }
 
 /// Counts, per thread, the bytes of the heap blocks this thread asks for that are big enough to hold half of the log's
@@ -248,6 +261,7 @@ fn the_counter_sees_a_copy_of_the_history() {
 fn what_a_tick_copies_of_the_history_is_nothing_at_any_log_length_with_a_fixed_number_of_open_orders()
  {
     let _alone = alone();
+    let nested_before = frozen_while_viewed();
     let (mut core, _orders) = ticking_three_unknown_orders();
     let mut asked = 0usize;
     let mut at = |core: &mut rutent_scenarios::assembly::Core, cycles: usize| {
@@ -273,4 +287,46 @@ fn what_a_tick_copies_of_the_history_is_nothing_at_any_log_length_with_a_fixed_n
         "ticks allocated {many:?} bytes in history-sized blocks with {entries_many} entries in the log: they copy the \
          history"
     );
+    assert_nested_views_none(nested_before);
+}
+
+/// An order run to its last segment confirms its destination first (`REQ-ORD-24`): `run_route` runs the part, finds it
+/// asked to confirm, and `confirm_destination` asks for the history again. It must not do that while `run_route`'s own
+/// view of the history is alive (bloque-app/rutent#699): the guard stays at 0 through the order's run and the ticks after.
+// verifies: REQ-OPS-1
+#[test]
+fn an_order_run_to_its_last_segment_asks_for_the_history_one_view_at_a_time() {
+    let _alone = alone();
+    let nested_before = frozen_while_viewed();
+    let (mut core, session) = core_with("AC-5", &[IN, EXCHANGE, QUICK, OUT]);
+    let (_order, ran) = run(
+        &mut core,
+        request(
+            "req-confirmed",
+            &session,
+            AMOUNT,
+            IN,
+            outer("sim-join-in-bank", "COP"),
+            outer("sim-join-out-bank", "USD"),
+            OUT,
+            OTHER,
+            "lowest_total_cost",
+        ),
+    );
+    assert!(!ran.is_empty(), "the order did not run");
+    for _ in 0..3 {
+        core.clock.advance(1);
+        core.tick();
+    }
+    assert!(
+        !core.log().entries().is_empty()
+            && core
+                .log()
+                .entries()
+                .iter()
+                .any(|(_, e)| format!("{e:?}").contains("destination_check")
+                    || format!("{e:?}").contains("DestinationCheck")),
+        "the run never confirmed the destination, so it did not reach `confirm_destination`"
+    );
+    assert_nested_views_none(nested_before);
 }

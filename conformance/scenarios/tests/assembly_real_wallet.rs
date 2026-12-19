@@ -400,6 +400,26 @@ fn operator_decides(
     (bob, decision)
 }
 
+/// `accept_linked` takes the history once, for the original order's parties, and lets that view go before it asks
+/// anything that takes the history again (bloque-app/rutent#699): the count of `frozen` calls made under a live view
+/// does not move across the call. (The counter is the process's: this binary's other tests tick beside it, so the
+/// assertion is on what the call made, and a nested view anywhere in this binary would show here.)
+// verifies: REQ-OPS-1
+#[test]
+fn accept_linked_takes_its_views_of_the_history_one_at_a_time() {
+    let mut stuck = stuck_at_the_public_node();
+    let before = rutent_contracts::core_internal::frozen_while_viewed();
+    stuck
+        .core
+        .accept_linked(&linked_order(&stuck))
+        .expect("the linked order is accepted");
+    assert_eq!(
+        rutent_contracts::core_internal::frozen_while_viewed() - before,
+        0,
+        "accept_linked asked for the history while it held a view of it"
+    );
+}
+
 /// A linked order the customer accepts is routed from the node by the router, shown as a quote, and accepted on the
 /// yes of the provider its route starts with, in the customer's own session, which the log holds. The order isn't
 /// opened by its acceptance: it starts, at the inner node where the value rests, when the value is handed on, and

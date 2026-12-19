@@ -117,6 +117,24 @@ impl<T> Drop for Store<T> {
     }
 }
 
+/// How many times, in this process, [`AppendOnly::frozen`] was called while another view of the same store was alive (the
+/// store's share count above one at the call): a job that asks for the history a second time before it has let go of the
+/// first. Making room then would clone the run, so `frozen` skips it, which is why such a call is a defect to count and
+/// not a cost to pay. It is a counter for tests, which read it before and after a tick (or a call) and assert it did not
+/// move. It is shared by every thread of the process, so a test that reads it takes care that no other test's job runs
+/// beside it. Only where the target has atomics: elsewhere it counts nothing and reads 0.
+#[cfg(target_has_atomic = "ptr")]
+static FROZEN_WHILE_VIEWED: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+
+/// The value of the process-wide count of `frozen` calls made while another view was alive (see `FROZEN_WHILE_VIEWED`).
+pub fn frozen_while_viewed() -> usize {
+    #[cfg(target_has_atomic = "ptr")]
+    return FROZEN_WHILE_VIEWED.load(core::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(target_has_atomic = "ptr"))]
+    0
+}
+
 /// The room kept ahead of the run when it grows: a tenth of its length, and at least this many values.
 const MIN_ROOM: usize = 1024;
 
@@ -194,6 +212,10 @@ impl<T: Clone> AppendOnly<T> {
     /// near its store's end and no view is held, so that the appends of one pass over it do not clone the run: where a
     /// view is held, making room would clone, so it is left to a later call (or to the push that fills the store).
     pub fn frozen(&mut self) -> Frozen<T> {
+        #[cfg(target_has_atomic = "ptr")]
+        if Arc::strong_count(&self.store) > 1 {
+            FROZEN_WHILE_VIEWED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        }
         if Arc::strong_count(&self.store) == 1
             && self.store.capacity() - self.len < self.len / 10 + MIN_ROOM / 2
         {
