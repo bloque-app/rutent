@@ -10,7 +10,7 @@
 //! | measures, pairs, unbuilt pairs | `Segments::write_measures`, `write_pairs`, `write_unbuilt` | the log's comparisons and measure writer (`CMP-CORE-AUDIT`) |
 //! | closing | which orders, the records of the routes each ran (intake's, each held to the log's digest), `closing::report_logged_price` | nothing more |
 //! | holding check | each account of the register read once a check (`L3`) by a decided read ([`Segments::read_holding_balance`]), the reading built (account, provider, word, what Core's segments rest there, time) and checked, a public node's beside the wallet host's own record as a second comparison; an account not read, or the catalogue's holder the register doesn't name, raised once a spell (`holding_not_read`) | the register of holding accounts and the host's record of each; the platform, which carries the question to the module |
-//! | status questions | which segments are unknown, at whose cadence ([`super::Schedule`]), `Reversals::ask_unknown_status_again` | the platform, policy |
+//! | status questions | which segments are unknown, at whose cadence ([`super::Schedule`]), `Reversals::ask_unknown_status_again`; an answer saying the move settled, of a part not stuck, settled on through `Segments::answer_settles` once it grades at or above its tuple's floor (#634) | the platform, policy |
 //! | stuck watch | which orders, their current route, `Stuck::watch`; a route Core can't name declared stuck (L7) | the notices channel |
 //! | stuck reports | only a stuck part, only the move's own provider's typed answer (`L5`), the mover as reporter, the kept statement named once | policy |
 //! | waits | `Arrivals::end_expired` | intake's desk |
@@ -30,7 +30,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rutent_contracts::core_internal::calls::{
-    AppendFailure, Authorisations, Comparisons, Measures, Operator, StuckOrders,
+    AppendFailure, Authorisations, Comparisons, Measures, Operator, OutcomeDeclines, StuckOrders,
 };
 use rutent_contracts::core_internal::{
     Actor, Authorisation, Difference, Entry, HoldingNotRead, HoldingReading, Receipt, Role, What,
@@ -57,14 +57,14 @@ use crate::notice::{NoticeKey, Notices, Transport};
 use crate::recalc::{Parts as RecalcParts, Recalculations};
 use crate::reversal::{At, Moving, Parts as ReversalParts, ReversalError, Reversals};
 use crate::segments::{
-    Balance, BalanceRead, Landings, Parts as SegmentParts, RepeatOf, Repeated, Says, Segments,
-    UnbuiltPair,
+    Balance, BalanceRead, ConfirmedDone, GradingOutcome, Landings, Live, Parts as SegmentParts,
+    RepeatOf, Repeated, Says, Segments, UnbuiltPair,
 };
 use crate::snapshot::Clock;
 use crate::snapshot::Price;
 use crate::stuck::{
-    ConfirmingSegment, Moved, Parts as StuckParts, Reporting, ResolveError, Resolved, Stated,
-    Stuck, Watch, Watching,
+    ConfirmingSegment, Moved, Parts as StuckParts, Reporting, ResolveError, Resolved, Settling,
+    Stated, Stuck, Watch, Watching,
 };
 use crate::stuck::{Delivering, Mover};
 
@@ -102,6 +102,21 @@ pub struct PublicAccount {
     pub attribution: Vec<HeldForOrder>,
 }
 
+/// A public node's holding account that a reserve provider owns, as the deployment's register of reserve-owned accounts
+/// names it (`REQ-CAT-23`, F-020 Shape A): read from the owner's own module under the owner's id, and checked to
+/// cover what Core's segments rest there. No wallet host holds a record of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReserveAccount {
+    /// The node.
+    pub node: String,
+    /// The reserve provider that owns the account, whose module answers for it.
+    pub owner: String,
+    /// The asset the account holds.
+    pub asset: String,
+    /// The decimals of the account's asset, as the register gives them.
+    pub decimals: u8,
+}
+
 /// The account a private node's publisher keeps for the value resting inside it, as the deployment's register of
 /// holding accounts names it (`REQ-CAT-23`): it outlives a restart of Core, as the register does (`S1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +138,11 @@ pub struct PublisherAccount {
 pub type StuckLent<'f> =
     dyn FnMut(&mut Stuck, &mut StuckParts<'_>, &mut dyn StuckOrders, &mut dyn Operator) + 'f;
 
+/// What a confirmation of a done report does with what the deployment lends to settle a segment: the stuck orders,
+/// what they reach, policy, and what the segments' settlement reaches ([`Settling`]).
+pub type SettlingLent<'f> =
+    dyn FnMut(&mut Stuck, &mut StuckParts<'_>, &mut dyn StuckOrders, &mut Settling<'_>) + 'f;
+
 /// What a job does with the recalculations the deployment lends: the recalculations, what they reach, and the prices.
 pub type RecalculationsLent<'f> =
     dyn FnMut(&mut Recalculations, &mut RecalcParts<'_>, &[Price]) + 'f;
@@ -130,7 +150,14 @@ pub type RecalculationsLent<'f> =
 /// What a stuck command does with what the deployment lends to carry a move out: the stuck orders, what they reach,
 /// policy, and the production mover with what a hand-on's withdrawal reaches.
 pub type MoverLent<'f> =
-    dyn FnMut(&mut Stuck, &mut StuckParts<'_>, &mut dyn StuckOrders, &mut Delivering<'_>) + 'f;
+    dyn FnMut(&mut Stuck, &mut StuckParts<'_>, &mut dyn StuckPolicy, &mut Delivering<'_>) + 'f;
+
+/// The policy a stuck command is decided by: its two steps and the settling of an unknown move
+/// ([`StuckOrders`]), and the decline of a report ([`OutcomeDeclines`]). It adds nothing of its own: a policy that
+/// offers both is one (`T-030-18`).
+pub trait StuckPolicy: StuckOrders + OutcomeDeclines {}
+
+impl<T: StuckOrders + OutcomeDeclines + ?Sized> StuckPolicy for T {}
 
 /// The platform as a reversal reaches it: the modules a reversal asked of a failed provider is carried out through, and
 /// the providers' modules a reserve's confirmation question is handed to, exactly as Core signed it (`REQ-ORD-3`).
@@ -215,19 +242,41 @@ pub trait Ports {
     fn public_accounts(&self) -> Vec<PublicAccount>;
     /// The register's private nodes' accounts.
     fn publisher_accounts(&self) -> Vec<PublisherAccount>;
+    /// The register's public nodes' accounts a reserve owns (F-020 Shape A): none where the deployment names none.
+    fn reserve_accounts(&self) -> Vec<ReserveAccount> {
+        Vec::new()
+    }
     /// Runs the checkpointer's ticks due and publishes what they issue (`REQ-AUD-14`); how many it published.
     ///
     /// # Errors
     ///
     /// Why it stopped.
     fn run_checkpoints(&mut self) -> Result<usize, String>;
+    /// Refreshes the prices Core quotes from ([`crate::rounds::prices::refresh`]); each tuple's refresh. A deployment
+    /// that sources no prices this way (the scenario assembly, which builds its prices from its stand-ins) refreshes
+    /// none.
+    fn refresh_prices(&mut self) -> Vec<crate::rounds::prices::Refreshed> {
+        Vec::new()
+    }
+    /// Asks the start-up check again of each listed network whose reader failed it, where its wait has passed
+    /// ([`crate::closing::readers::Readers::recheck`], `T-030-17`); each attempt. A deployment with no reader adapter of
+    /// its own (the scenario assembly) asks none.
+    fn recheck_readers(&mut self) -> Vec<crate::closing::readers::Rechecked> {
+        Vec::new()
+    }
     /// What the log took reaches the state machine.
     fn fed(&mut self);
 
     /// Lends intake, to hold what an order Core started runs on (`T-020-61`).
     fn with_intake(&mut self, with: &mut dyn FnMut(&mut Intake));
-    /// Lends policy's authorisations, to register a linked order's authorisation as its acceptance names it.
-    fn with_authorisations(&mut self, with: &mut dyn FnMut(&mut dyn Authorisations));
+    /// Lends policy's authorisations, to register a linked order's authorisation as its acceptance names it, with the
+    /// register of the orders' records handed over before the log holds them ([`crate::arrival::FiledOrders`]): a
+    /// linked order is authorised before anything of it is recorded (the review of #641, M1), so its record is handed
+    /// over for policy to read its parties from, and withdrawn once policy answered.
+    fn with_authorisations(
+        &mut self,
+        with: &mut dyn FnMut(&mut dyn Authorisations, &mut dyn crate::arrival::FiledOrders),
+    );
     /// Lends Core's own register of the routes linked orders were accepted on, for Core to keep one in as it accepts
     /// the order ([`crate::intake::linked::accept_linked`], `T-020-68`): the register the mover holds a hand-on's route
     /// to. A deployment that lends none accepts no linked order.
@@ -251,6 +300,10 @@ pub trait Ports {
     fn with_reversal_desk(&mut self, with: &mut ReversalsLent<'_>);
     /// Lends the stuck orders, with what they reach, policy and the operator's channel.
     fn with_stuck(&mut self, with: &mut StuckLent<'_>);
+    /// Lends the stuck orders with what settling a segment reaches, `live` being the part the segment is on: what a
+    /// confirmation of a done report is carried out through (`AC-6`, `REQ-ORD-33`). A deployment that lends none
+    /// settles no done report: [`confirm_reported_outcome`] answers [`NotConfirmed::NotLent`].
+    fn with_settling(&mut self, _live: &Live<'_>, _with: &mut SettlingLent<'_>) {}
     /// Lends the segments with the register of holding accounts, asked through the platform.
     fn with_landings(&mut self, with: &mut dyn FnMut(&mut Segments, &mut dyn Landings));
     /// Lends the segments with the log's comparisons and measure writer.
@@ -481,6 +534,26 @@ fn reading_of(
     })
 }
 
+/// A reserve's own account's reading: the balance as its owner's module answered, beside what Core's segments rest
+/// there, under the reserve's own word (M2).
+fn reserve_reading_of(
+    account: &ReserveAccount,
+    balance: &str,
+    core: &[(String, String)],
+    at: &rutent_contracts::router_api::Timestamp,
+) -> Option<HoldingReading> {
+    reading_of(
+        &account.node,
+        &account.owner,
+        &account.asset,
+        account.decimals,
+        balance,
+        Word::Reserve,
+        core,
+        at,
+    )
+}
+
 /// One account to check: where it is, its module's provider, and what was read of it.
 struct ToCheck {
     node: String,
@@ -541,12 +614,19 @@ impl Jobs<'_> {
             .into_iter()
             .filter(|a| wanted(&a.node))
             .collect();
+        let reserve: Vec<ReserveAccount> = self
+            .ports
+            .reserve_accounts()
+            .into_iter()
+            .filter(|a| wanted(&a.node))
+            .collect();
         let registered_all: BTreeSet<String> = self
             .ports
             .public_accounts()
             .into_iter()
             .map(|a| a.node)
             .chain(self.ports.publisher_accounts().into_iter().map(|a| a.node))
+            .chain(self.ports.reserve_accounts().into_iter().map(|a| a.node))
             .collect();
         let resting = self.ports.segments().resting_totals_by_asset();
         let mut checks = Vec::new();
@@ -611,6 +691,28 @@ impl Jobs<'_> {
                 provider: account.provider,
                 reading,
                 wallet,
+            });
+        }
+        // A reserve's own account: its owner's module is asked under the owner's id, and the balance has to cover what
+        // Core rests there. A read that isn't answered is raised as not read, like any other, and records no zero.
+        for account in reserve {
+            let reading = match &at {
+                Some(at) => self
+                    .read_balance(&account.node, &account.owner, &account.asset)
+                    .and_then(|balance| {
+                        let core = held_by(&resting, &account.node, &account.asset);
+                        reserve_reading_of(&account, &balance, &core, at).ok_or((
+                            HoldingNotRead::NotABalance {},
+                            "the balance isn't an amount".to_owned(),
+                        ))
+                    }),
+                None => Err(not_timed()),
+            };
+            checks.push(ToCheck {
+                node: account.node,
+                provider: account.owner,
+                reading,
+                wallet: None,
             });
         }
         for account in private {
@@ -793,6 +895,71 @@ impl Jobs<'_> {
         }
     }
 
+    /// Settles the move of `one`, unknown until now, on `answer`, its own provider's answer to Core's status question as
+    /// Core kept it (#634): taken as the segment's own provider's result about the move's transaction
+    /// ([`Segments::late_kept`]) and, where it says settled, settled by the segments on it
+    /// ([`Segments::answer_settles`]), the path a confirmed done takes, with no report or second actor: only where the
+    /// part isn't stuck and the answer grades at or above the evidence floor of the segment's tuple. A stuck part's move
+    /// settles only through its mover's report and another actor's confirmation (`AC-6`, [`Jobs::report_kept_for`]); an
+    /// answer saying failed is left to that path as before. `None` where the answer says nothing settled, or the part is
+    /// stuck; why it didn't settle, where it says settled; each with its outcome in the operator's tokens
+    /// ([`GradingOutcome`]).
+    pub(super) fn settle_on_answer(
+        &mut self,
+        one: &Unknown,
+        answer: &Receipt,
+    ) -> Option<(Result<Receipt, String>, GradingOutcome)> {
+        let started = self.ports.intake().started(&one.order).cloned()?;
+        let placed = started.placed(&one.segment)?;
+        if self.ports.stuck().is_stuck(&one.order, &placed.part) {
+            return None;
+        }
+        self.ports
+            .segments()
+            .unknown_move(&one.order, &one.segment)?;
+        let bytes = self
+            .ports
+            .reversals()
+            .kept_statement_receipts(&one.order, &one.segment)
+            .into_iter()
+            .find(|(_, kept)| *kept == Some(answer))
+            .map(|(bytes, _)| bytes.to_vec())?;
+        let actors = self.ports.actors();
+        let history = self.ports.history();
+        let entry = record_entry(&history, &started.record);
+        let live = started.live(&one.order, &placed, &actors, entry.as_ref());
+        let mut settled = None;
+        self.ports.with_segments(&mut |segments, parts| {
+            let late = match segments.late_kept(parts, &live, &one.segment, &bytes, answer) {
+                Ok(late) => late,
+                Err(why) => {
+                    settled = Some((Err(format!("{why:?}")), GradingOutcome::not_counted()));
+                    return;
+                }
+            };
+            if late.says != Says::Settled {
+                return;
+            }
+            settled = Some(
+                match segments.answer_settles(
+                    parts,
+                    &live,
+                    ConfirmedDone {
+                        order: &one.order,
+                        part: &placed.part,
+                        segment: &one.segment,
+                        evidence: &late.receipt,
+                    },
+                ) {
+                    Ok(done) => (Ok(done), GradingOutcome::settled()),
+                    Err(why) => (Err(format!("{why:?}")), GradingOutcome::of_answer(&why)),
+                },
+            );
+        });
+        self.ports.fed();
+        settled
+    }
+
     /// The stuck move `one` reported to its mover from what Core kept of its provider's answers (`AC-6`, `REQ-ORD-1`):
     /// only a segment of a part Core declared stuck, only an answer the segments judge the move's own provider's and
     /// saying failed or settled (typed, `L5`), the move's mover as the reporter, and the statement named by the entry
@@ -885,6 +1052,103 @@ pub enum NotConfirmed {
     Refused(ResolveError),
     /// The deployment lent nothing.
     NotLent,
+    /// The confirmer is the segment's own provider, or acts for its publisher: a provider doesn't confirm its own word.
+    ConfirmerIsProvider,
+}
+
+/// The report a confirmation names (`AC-6`): what the confirmer read in it.
+#[derive(Debug, Clone, Copy)]
+pub struct ReportNamed<'a> {
+    /// The outcome the report states.
+    pub outcome: Resolved,
+    /// The report's version.
+    pub version: u64,
+    /// The statement the report rests on.
+    pub evidence: &'a Receipt,
+}
+
+/// Confirms the outcome a mover reported for the unknown `segment` of `order`, failed or done
+/// (`Stuck::confirm_segment_outcome`, `Stuck::confirm_segment_done`).
+///
+/// # Errors
+///
+/// As [`confirm_reported_failure`].
+pub fn confirm_reported_outcome(
+    ports: &mut dyn Ports,
+    order: &Id,
+    segment: &Id,
+    confirmer: &Actor,
+    report: ReportNamed<'_>,
+    other: &[u8],
+) -> Result<Moved, NotConfirmed> {
+    let started = ports
+        .intake()
+        .started(order)
+        .cloned()
+        .ok_or(NotConfirmed::NotStarted)?;
+    let placed = started.placed(segment).ok_or(NotConfirmed::NotStarted)?;
+    let actors = ports.actors();
+    // A provider doesn't confirm its own word: not the module, nor an actor of the party that publishes it.
+    let unknown = ports
+        .segments()
+        .unknown_move(order, segment)
+        .ok_or(NotConfirmed::Refused(ResolveError::NotUnknown))?;
+    if confirmer.acts.as_str() == unknown.provider.as_str() {
+        return Err(NotConfirmed::ConfirmerIsProvider);
+    }
+    let publisher = match ports
+        .catalogue()
+        .publishers()
+        .publisher(unknown.provider.as_str())
+    {
+        Some(rutent_prov::catalogue::Publisher::Party(party)) => Some(party),
+        Some(rutent_prov::catalogue::Publisher::Operator) => {
+            Some(actors.operator.party.as_str().to_owned())
+        }
+        None => None,
+    };
+    if publisher.is_some_and(|party| party == confirmer.party.as_str()) {
+        return Err(NotConfirmed::ConfirmerIsProvider);
+    }
+    let history = ports.history();
+    let entry = record_entry(&history, &started.record);
+    let live = started.live(order, &placed, &actors, entry.as_ref());
+    let mut late = None;
+    ports.with_segments(&mut |segments, parts| {
+        late = Some(segments.late_statement(parts, &live, segment, other));
+    });
+    let late = late
+        .ok_or(NotConfirmed::NotLent)?
+        .map_err(NotConfirmed::NotEvidence)?;
+    let stated = Stated::from(&late);
+    let history = ports.history();
+    let confirming = ConfirmingSegment {
+        order,
+        part: &placed.part,
+        segment,
+        confirmer,
+        outcome: report.outcome,
+        report: report.version,
+        reported_with: report.evidence,
+        evidence: &stated,
+        core: &actors.core,
+    };
+    let mut moved = None;
+    match report.outcome {
+        // A failed outcome takes the path it always took.
+        Resolved::Failed => ports.with_stuck(&mut |stuck, parts, policy, _channel| {
+            moved = Some(stuck.confirm_segment_outcome(parts, policy, confirming, &history));
+        }),
+        // A done one is graded through `CMP-EVIDENCE` and settles the segment only on a grade.
+        Resolved::Done => ports.with_settling(&live, &mut |stuck, parts, policy, settling| {
+            moved = Some(stuck.confirm_segment_done(parts, policy, confirming, settling, &history));
+        }),
+        Resolved::Unknown => moved = Some(Err(ResolveError::OutcomeUnknown)),
+    }
+    ports.fed();
+    moved
+        .ok_or(NotConfirmed::NotLent)?
+        .map_err(NotConfirmed::Refused)
 }
 
 /// Confirms the failed outcome a mover reported for the unknown `segment` of `order` (`Stuck::confirm_segment_outcome`,
@@ -904,48 +1168,18 @@ pub fn confirm_reported_failure(
     report: (u64, &Receipt),
     other: &[u8],
 ) -> Result<Moved, NotConfirmed> {
-    let started = ports
-        .intake()
-        .started(order)
-        .cloned()
-        .ok_or(NotConfirmed::NotStarted)?;
-    let placed = started.placed(segment).ok_or(NotConfirmed::NotStarted)?;
-    let actors = ports.actors();
-    let history = ports.history();
-    let entry = record_entry(&history, &started.record);
-    let live = started.live(order, &placed, &actors, entry.as_ref());
-    let mut late = None;
-    ports.with_segments(&mut |segments, parts| {
-        late = Some(segments.late_statement(parts, &live, segment, other));
-    });
-    let late = late
-        .ok_or(NotConfirmed::NotLent)?
-        .map_err(NotConfirmed::NotEvidence)?;
-    let stated = Stated::from(&late);
-    let history = ports.history();
-    let mut moved = None;
-    ports.with_stuck(&mut |stuck, parts, policy, _channel| {
-        moved = Some(stuck.confirm_segment_outcome(
-            parts,
-            policy,
-            ConfirmingSegment {
-                order,
-                part: &placed.part,
-                segment,
-                confirmer,
-                outcome: Resolved::Failed,
-                report: report.0,
-                reported_with: report.1,
-                evidence: &stated,
-                core: &actors.core,
-            },
-            &history,
-        ));
-    });
-    ports.fed();
-    moved
-        .ok_or(NotConfirmed::NotLent)?
-        .map_err(NotConfirmed::Refused)
+    confirm_reported_outcome(
+        ports,
+        order,
+        segment,
+        confirmer,
+        ReportNamed {
+            outcome: Resolved::Failed,
+            version: report.0,
+            evidence: report.1,
+        },
+        other,
+    )
 }
 
 impl Duties for Jobs<'_> {
@@ -1385,6 +1619,8 @@ impl Duties for Jobs<'_> {
                 asked: Err("the order didn't start".to_owned()),
                 kept: None,
                 status: None,
+                settled: None,
+                graded: None,
             };
         };
         let history = self.ports.history();
@@ -1406,11 +1642,19 @@ impl Duties for Jobs<'_> {
             };
         });
         self.ports.fed();
+        let kept = asked.as_ref().ok().and_then(|a| a.answer.clone());
+        // An answer that says the move settled settles it here, where it grades and the part isn't stuck (#634).
+        let (settled, graded) = kept
+            .as_ref()
+            .and_then(|answer| self.settle_on_answer(unknown, answer))
+            .unzip();
         StatusTried {
             unknown: unknown.clone(),
-            kept: asked.as_ref().ok().and_then(|a| a.answer.clone()),
+            kept,
             status: asked.as_ref().ok().cloned(),
             asked: asked.map(|a| a.effect),
+            settled,
+            graded,
         }
     }
 
@@ -1469,6 +1713,14 @@ impl Duties for Jobs<'_> {
 
     fn checkpoints(&mut self) -> Result<usize, String> {
         self.ports.run_checkpoints()
+    }
+
+    fn refresh_prices(&mut self) -> Vec<crate::rounds::prices::Refreshed> {
+        self.ports.refresh_prices()
+    }
+
+    fn recheck_readers(&mut self) -> Vec<crate::closing::readers::Rechecked> {
+        self.ports.recheck_readers()
     }
 }
 
@@ -1554,8 +1806,19 @@ mod tests {
         catalogue: Catalogue,
         told: Told,
         next: u32,
+        /// How many identifiers the balance reads have drawn, so no two reads in a tick share a transaction.
+        drawn: u32,
+        /// The entries the balance reads wrote, kept across reads so each effect has its own receipt.
+        entries: Vec<Entry>,
         /// The nodes the register names: the public account's and the private node's, unless left out.
         register: bool,
+        /// The public nodes' accounts a reserve owns, as the register names them (F-020 Shape A).
+        reserve: Vec<ReserveAccount>,
+        /// What each provider's module answers to a balance read, by provider: the balance, or none where it answers
+        /// nothing. A deployment with no script lends no segments, so no balance is read (`REQ-AUZ-5`).
+        answers: Option<BTreeMap<String, Option<String>>>,
+        /// The balance reads the platform was asked: the provider asked, and the node the question names.
+        asked: std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>,
     }
 
     impl Ports for Bare {
@@ -1593,7 +1856,11 @@ mod tests {
             &self.mover
         }
         fn with_intake(&mut self, _: &mut dyn FnMut(&mut Intake)) {}
-        fn with_authorisations(&mut self, _: &mut dyn FnMut(&mut dyn Authorisations)) {}
+        fn with_authorisations(
+            &mut self,
+            _: &mut dyn FnMut(&mut dyn Authorisations, &mut dyn crate::arrival::FiledOrders),
+        ) {
+        }
         fn with_linked(&mut self, _: &mut dyn FnMut(&mut crate::stuck::Linked)) {}
         fn with_recalculations(&mut self, _: &mut RecalculationsLent<'_>) {}
         fn with_hand_on(&mut self, _: &mut dyn FnMut(&mut HandOn, &mut HandParts<'_>)) {}
@@ -1645,6 +1912,9 @@ mod tests {
                 ],
             }]
         }
+        fn reserve_accounts(&self) -> Vec<ReserveAccount> {
+            self.reserve.clone()
+        }
         fn publisher_accounts(&self) -> Vec<PublisherAccount> {
             if !self.register {
                 return Vec::new();
@@ -1661,7 +1931,40 @@ mod tests {
             Err("the checkpointer can't be reached".to_owned())
         }
         fn fed(&mut self) {}
-        fn with_segments(&mut self, _: &mut dyn FnMut(&mut Segments, &mut SegmentParts<'_>)) {}
+        fn with_segments(&mut self, with: &mut dyn FnMut(&mut Segments, &mut SegmentParts<'_>)) {
+            let Some(answers) = self.answers.clone() else {
+                return;
+            };
+            let (mut log, mut store, mut policy) = (
+                TakesAll(std::mem::take(&mut self.entries)),
+                NoStore,
+                PermitsAll(0),
+            );
+            let mut key = TestKey(ed25519_dalek::SigningKey::from_bytes(&[7; 32]));
+            let mut fresh = Drawn(self.drawn);
+            let mut platform = Scripted {
+                answers,
+                asked: std::rc::Rc::clone(&self.asked),
+            };
+            let mut parts = SegmentParts {
+                clock: &self.clock,
+                catalogue: &self.catalogue,
+                log: &mut log,
+                evidence: &mut store,
+                decisions: &mut policy,
+                modules: &mut platform,
+                uses: &mut crate::segments::NoProxy,
+                grading: &mut crate::segments::ProvidersWord,
+                operator_key: &mut key,
+                fresh: &mut fresh,
+                issued: &self.issued,
+                exposures: &mut self.exposures,
+                channel: &mut Refuses,
+            };
+            with(&mut self.segments, &mut parts);
+            self.drawn = fresh.0;
+            self.entries = std::mem::take(&mut log.0);
+        }
         fn with_reversals(
             &mut self,
             _: &mut dyn FnMut(&mut Reversals, &mut ReversalParts<'_>, &mut Moving<'_>),
@@ -1749,6 +2052,160 @@ mod tests {
         }
     }
 
+    /// A log that takes every entry.
+    struct TakesAll(Vec<Entry>);
+
+    impl rutent_contracts::core_internal::calls::Log for TakesAll {
+        fn append(
+            &mut self,
+            entry: &rutent_contracts::core_internal::calls::GeneralEntry,
+        ) -> Result<Receipt, AppendFailure> {
+            self.0.push(entry.entry().clone());
+            Ok(serde_json::from_value(serde_json::json!({
+                "log": "log-1", "index": self.0.len() - 1,
+                "entry": { "algorithm": "sha-256", "value": format!("{:064x}", self.0.len() - 1) },
+            }))
+            .expect("a receipt"))
+        }
+    }
+
+    /// An evidence store that keeps nothing.
+    struct NoStore;
+
+    impl rutent_contracts::core_internal::calls::Evidence for NoStore {
+        fn keep(
+            &mut self,
+            _: &[u8],
+        ) -> Result<rutent_contracts::core_internal::calls::Kept, AppendFailure> {
+            Err(AppendFailure::Unavailable)
+        }
+        fn fetch(
+            &mut self,
+            _: &rutent_contracts::core_internal::ReadCheck,
+        ) -> Result<rutent_contracts::core_internal::calls::Fetched, AppendFailure> {
+            Ok(rutent_contracts::core_internal::calls::Fetched::Erased)
+        }
+    }
+
+    /// A policy that permits every request.
+    struct PermitsAll(usize);
+
+    impl rutent_contracts::core_internal::calls::Decisions for PermitsAll {
+        fn decide(
+            &mut self,
+            request: &rutent_contracts::core_internal::DecisionRequest,
+        ) -> Result<rutent_contracts::core_internal::Decision, AppendFailure> {
+            self.0 += 1;
+            Ok(rutent_contracts::core_internal::Decision {
+                request: request.request.clone(),
+                decision: id(&format!("dec-{}", self.0)).unwrap(),
+                outcome: rutent_contracts::core_internal::Answer::Permit {},
+                receipt: serde_json::from_value(serde_json::json!({
+                    "log": "log-1", "index": 10_000 + self.0,
+                    "entry": { "algorithm": "sha-256", "value": format!("{:064x}", 10_000 + self.0) },
+                }))
+                .expect("a receipt"),
+            })
+        }
+    }
+
+    struct TestKey(ed25519_dalek::SigningKey);
+
+    impl crate::rounds::OperatorKey for TestKey {
+        fn key(&self) -> rutent_contracts::provider_role::PublicKey {
+            rutent_contracts::provider_role::PublicKey::new("A".repeat(43)).expect("a key")
+        }
+        fn sign(&mut self, input: &[u8]) -> Option<[u8; 64]> {
+            use ed25519_dalek::Signer;
+            Some(self.0.sign(input).to_bytes())
+        }
+    }
+
+    /// The module platform: it answers a balance read from its script, naming the transaction it was asked under, and
+    /// records whom it was asked.
+    struct Scripted {
+        answers: BTreeMap<String, Option<String>>,
+        asked: std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>,
+    }
+
+    impl crate::segments::Modules for Scripted {
+        fn begin_segment(
+            &mut self,
+            _: &Id,
+            _: &rutent_contracts::module_interface::Identifier,
+        ) -> Result<String, rutent_contracts::module_interface::PlatformRefusal> {
+            Err(rutent_contracts::module_interface::PlatformRefusal::NotHandled)
+        }
+        fn name_calls(
+            &mut self,
+            _: &rutent_contracts::module_interface::Identifier,
+            _: &DecisionRecord,
+            _: (usize, usize),
+            _: &rutent_contracts::module_interface::Identifier,
+        ) -> Result<usize, rutent_prov::proxy::RouteNotNamed> {
+            Ok(0)
+        }
+        fn carry_out(
+            &mut self,
+            _: &rutent_contracts::core_internal::Effect,
+            _: &Id,
+            _: &Statement<rutent_contracts::provider_role::Operation>,
+        ) -> crate::segments::Answered {
+            crate::segments::Answered::Refused(
+                rutent_contracts::module_interface::PlatformRefusal::NotHandled,
+            )
+        }
+        fn ask_for_balance(
+            &mut self,
+            _: &rutent_contracts::core_internal::Effect,
+            provider: &Id,
+            question: &Statement<rutent_contracts::provider_role::Operation>,
+        ) -> crate::segments::Answered {
+            let asked = serde_json::to_value(&question.statement).unwrap();
+            self.asked.borrow_mut().push((
+                provider.as_str().to_owned(),
+                asked["node"].as_str().unwrap_or_default().to_owned(),
+            ));
+            match self.answers.get(provider.as_str()) {
+                Some(Some(balance)) => {
+                    let mut body: serde_json::Value = serde_json::from_str(include_str!(
+                        "../../../../contracts/provider-role/fixtures/valid/result-holding-balance-answered.json"
+                    ))
+                    .expect("the result fixture");
+                    body["maker"] = provider.as_str().into();
+                    body["statement"]["transaction"] = asked["transaction"].clone();
+                    body["statement"]["outcome"]["balance"] = balance.as_str().into();
+                    crate::segments::Answered::Bytes(serde_json::to_vec(&body).unwrap())
+                }
+                _ => crate::segments::Answered::Refused(
+                    rutent_contracts::module_interface::PlatformRefusal::Unavailable,
+                ),
+            }
+        }
+        fn take_events(&mut self) -> rutent_prov::module::types::Events {
+            rutent_prov::module::types::Events::default()
+        }
+        fn end_segment(
+            &mut self,
+            _: &rutent_contracts::module_interface::Identifier,
+        ) -> Option<rutent_prov::module::lifecycle::SegmentRecord> {
+            None
+        }
+        fn end_calls(&mut self, _: &rutent_contracts::module_interface::Identifier) {}
+        fn staged(&self, _: &Id) -> Option<String> {
+            None
+        }
+        fn promote(
+            &mut self,
+            _: &rutent_contracts::core_internal::Effect,
+            _: &Id,
+            _: &Id,
+            _: rutent_prov::catalogue::Instant,
+        ) -> Result<String, rutent_prov::module::lifecycle::LifecycleRefusal> {
+            Err(rutent_prov::module::lifecycle::LifecycleRefusal::NotStaged)
+        }
+    }
+
     /// Fresh identifiers, counted.
     struct Drawn(u32);
 
@@ -1773,8 +2230,45 @@ mod tests {
             catalogue: Catalogue::new(),
             told: Told::default(),
             next: 0,
+            drawn: 0,
+            entries: Vec::new(),
             register: true,
+            reserve: Vec::new(),
+            answers: None,
+            asked: std::rc::Rc::default(),
         }
+    }
+
+    /// What the mover names as a hand-on it refused for its ends reaches the tick's round, through the run's own read of
+    /// the mover (`run_orders`): the host's journal writes it from there, and the mover is emptied of it.
+    // verifies: REQ-ORD-43, INV-10
+    #[test]
+    fn a_hand_on_the_mover_refused_for_its_ends_reaches_the_ticks_round() {
+        use crate::hand_on::EndsDiffer;
+        let mut deployment = bare();
+        let (order, part, linked) = (
+            id("ord-1").unwrap(),
+            id("p1").unwrap(),
+            id("ord-2").unwrap(),
+        );
+        deployment
+            .mover
+            .refuse_hand_on(&order, &part, &linked, EndsDiffer::Parts);
+        let mut schedule = Schedule::new();
+        let round = schedule.tick(1_764_000_000, &mut Jobs::new(&mut deployment));
+        assert_eq!(
+            round.runs.hand_on_refused,
+            [crate::stuck::HandOnRefusal {
+                order,
+                part,
+                linked,
+                reason: EndsDiffer::Parts,
+            }]
+        );
+        assert!(
+            deployment.mover.take_refusals().is_empty(),
+            "the round took it"
+        );
     }
 
     /// A late answer is presented by the provider its segment was handed to, never by the maker its envelope claims
@@ -1958,6 +2452,133 @@ mod tests {
         );
     }
 
+    /// E-B3: the holding check's job over a public node a reserve owns, through the real read and the real job. The
+    /// balance is asked of the owner's module under the owner's id, at the account's node; the reading handed to the
+    /// log's comparison carries the balance as the owner answered, under its own word, for Core's own resting values; a
+    /// reserve node is never raised as not registered. An account whose owner answers nothing is raised as not read,
+    /// once, with no reading and so no zero recorded; the register keeps the entry; and an answer that isn't an amount
+    /// is raised as not read for that.
+    // verifies: REQ-AUD-15, REQ-CAT-23
+    #[test]
+    fn the_holding_check_reads_a_reserve_owned_account_of_its_owner_and_raises_one_not_read() {
+        let account = ReserveAccount {
+            node: "polygon".into(),
+            owner: "reserve-q".into(),
+            asset: "USDC".into(),
+            decimals: 6,
+        };
+        let run = |answer: Option<&str>| {
+            let mut deployment = bare();
+            deployment.register = false;
+            deployment.reserve = vec![account.clone()];
+            deployment.answers = Some(BTreeMap::from([(
+                "reserve-q".to_owned(),
+                answer.map(str::to_owned),
+            )]));
+            let mut schedule = Schedule::new();
+            let round = schedule.tick(1_764_000_000, &mut Jobs::new(&mut deployment));
+            assert!(
+                round.holding_of("polygon").is_some(),
+                "the reserve's account is in the round"
+            );
+            (deployment, round)
+        };
+        // Answered: the owner's module is asked at the node, and the balance as answered is what the log compares.
+        let (deployment, round) = run(Some("900"));
+        assert_eq!(
+            *deployment.asked.borrow(),
+            [("reserve-q".to_owned(), "polygon".to_owned())],
+            "asked of the owner, under its id"
+        );
+        assert_eq!(
+            deployment.told.readings.len(),
+            1,
+            "{:?}",
+            deployment.told.unread
+        );
+        let reading = &deployment.told.readings[0];
+        assert_eq!(reading.balance.as_str(), "900", "the balance as read");
+        assert_eq!(reading.word, Word::Reserve);
+        assert_eq!(reading.provider.as_str(), "reserve-q");
+        assert!(
+            deployment.told.unread.is_empty(),
+            "a reserve node isn't raised as not registered, nor as not read: {:?}",
+            deployment.told.unread
+        );
+        assert!(round.holding_of("polygon").unwrap().not_read.is_none());
+        // Nothing answered: not read, raised once, no reading, no zero; the register still names the account.
+        let (deployment, round) = run(None);
+        assert!(deployment.told.readings.is_empty(), "no zero is recorded");
+        assert_eq!(deployment.told.unread.len(), 1);
+        assert_eq!(deployment.told.unread[0].2.as_str(), "reserve-q");
+        assert_eq!(
+            deployment.told.unread[0].3,
+            HoldingNotRead::NotAnswered {},
+            "raised as not read, not as not registered"
+        );
+        assert!(round.holding_of("polygon").unwrap().not_read.is_some());
+        assert_eq!(
+            deployment.reserve_accounts(),
+            std::slice::from_ref(&account)
+        );
+        // An answer that isn't an amount.
+        let (deployment, _) = run(Some("lots"));
+        assert!(deployment.told.readings.is_empty());
+        assert_eq!(deployment.told.unread.len(), 1);
+    }
+
+    /// The reserve's word (N3, owed to A4): through the real job, the only reading carried under `Word::Reserve` is the
+    /// one of an account the deployment's reserve register names, read of its owner. An operator's public account is
+    /// read under `Checked` and a private node's under `Publisher`, whatever the balance each answers, so `Over` is
+    /// suppressed for a reserve's own account alone. (Core is the only writer of a reading; a cross-check at the
+    /// comparison itself would need product code and is listed in the PR.)
+    // verifies: REQ-AUD-15, REQ-CAT-23
+    #[test]
+    fn only_a_reserves_own_account_is_read_under_the_reserves_word() {
+        let mut deployment = bare();
+        deployment.reserve = vec![ReserveAccount {
+            node: "polygon".into(),
+            owner: "reserve-q".into(),
+            asset: "USDC".into(),
+            decimals: 6,
+        }];
+        deployment.answers = Some(BTreeMap::from([
+            ("reserve-q".to_owned(), Some("900".to_owned())),
+            ("operator-wallet".to_owned(), Some("1500".to_owned())),
+            ("rail-account".to_owned(), Some("10".to_owned())),
+        ]));
+        let mut schedule = Schedule::new();
+        let _ = schedule.tick(1_764_000_000, &mut Jobs::new(&mut deployment));
+        let words: BTreeMap<String, Word> = deployment
+            .told
+            .readings
+            .iter()
+            .map(|reading| (reading.provider.as_str().to_owned(), reading.word))
+            .collect();
+        assert_eq!(
+            words.get("reserve-q"),
+            Some(&Word::Reserve),
+            "{words:?}, asked {:?}, unread {:?}",
+            deployment.asked.borrow(),
+            deployment.told.unread
+        );
+        assert_eq!(
+            words.get("operator-wallet"),
+            Some(&Word::Checked),
+            "{words:?}"
+        );
+        assert_eq!(
+            words.get("rail-account"),
+            Some(&Word::Publisher),
+            "{words:?}"
+        );
+        assert_eq!(
+            words.values().filter(|w| **w == Word::Reserve).count(),
+            1,
+            "{words:?}"
+        );
+    }
+
     /// A clock that gives no time to stamp a reading with doesn't skip the accounts: each is raised as not read, and
     /// nothing is asked of any module (`INV-1`, `REQ-AUD-15`, `T-020-63`; the review of `T-020-48`'s first build).
     // verifies: INV-1
@@ -2011,7 +2632,7 @@ mod tests {
             .expect("a public node");
         deployment
             .catalogue
-            .register_public_holding("bank-ledger", "operator-wallet")
+            .register_public_holding("bank-ledger", "operator-wallet", "bank-ledger-holding")
             .expect("its holding account");
         let mut schedule = Schedule::new();
         let round = schedule.tick(1_764_000_000, &mut Jobs::new(&mut deployment));
@@ -2019,6 +2640,62 @@ mod tests {
         assert_eq!(round.holding[0].node, "bank-ledger");
         assert!(round.holding[0].reading.is_err(), "{:?}", round.holding);
         assert_eq!(deployment.told.unread.len(), 1);
+    }
+
+    /// Policy's session register, holding every session open for `party` until far ahead: so the only thing a call
+    /// over [`Bare`] can be refused for is what the test asks.
+    struct OpenFor;
+
+    impl crate::intake::SessionRegister for OpenFor {
+        fn held(&mut self, _: &Id) -> Option<crate::intake::HeldSession> {
+            Some(crate::intake::HeldSession {
+                holder: id("customer-party").unwrap(),
+                expires_at: rutent_contracts::router_api::Timestamp::new("2999-01-01T00:00:00Z")
+                    .unwrap(),
+            })
+        }
+        fn unread(&mut self) -> bool {
+            false
+        }
+    }
+
+    /// The customer's `accept_linked` call over a deployment that lends no register of linked routes is refused before
+    /// anything is read, routed, shown or appended (#635): Core keeps the accepted route in its own register, and
+    /// without it the mover could hold no hand-on to the route.
+    // verifies: REQ-ORD-43
+    #[test]
+    fn accept_linked_call_over_a_deployment_lending_no_register_is_refused_first() {
+        use crate::intake::linked::{LinkedCall, LinkedCallError, LinkedError, accept_linked_call};
+        let endpoint = |node: serde_json::Value| -> rutent_contracts::router_api::Endpoint {
+            serde_json::from_value(serde_json::json!({
+                "node": node, "asset": { "id": "USDC", "decimals": 2 }
+            }))
+            .unwrap()
+        };
+        let call = LinkedCall {
+            from: id("ord-1").unwrap(),
+            holder: id("operator-wallet").unwrap(),
+            session: id("session-1").unwrap(),
+            start: endpoint(serde_json::json!("ledger")),
+            to: endpoint(serde_json::json!({ "network": "chain" })),
+            objective: serde_json::from_value(serde_json::json!({ "kind": "lowest_total_cost" }))
+                .unwrap(),
+            inputs: BTreeMap::new(),
+            floor: rutent_contracts::router_api::PositiveAmount::new("1").unwrap(),
+        };
+        let customer = Actor {
+            party: id("customer-party").unwrap(),
+            acts: id("alice").unwrap(),
+            role: Role::Customer,
+            kind: ActorKind::Person,
+        };
+        let mut ports = bare();
+        assert_eq!(
+            accept_linked_call(&mut ports, &mut OpenFor, &customer, &call).err(),
+            Some(LinkedCallError::Linked(LinkedError::Unrecorded(
+                "the register of linked routes"
+            )))
+        );
     }
 }
 
@@ -2057,5 +2734,43 @@ mod held_by_tests {
             [("ord-1".to_owned(), "70".to_owned())]
         );
         assert!(held_by(&resting, "ledger", "EUR").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod reserve_reading_tests {
+    use super::*;
+
+    fn held(amounts: &[&str]) -> Vec<(String, String)> {
+        amounts
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (format!("ord-{i}"), (*a).to_owned()))
+            .collect()
+    }
+
+    fn account() -> ReserveAccount {
+        ReserveAccount {
+            node: "polygon".into(),
+            owner: "reserve-q".into(),
+            asset: "USDC".into(),
+            decimals: 6,
+        }
+    }
+
+    /// M2: the reading carries the balance as the reserve's module answered, however it sits against what Core rests,
+    /// under the reserve's own word, never Core's sum under "checked". Whether it covers is the check's comparison.
+    // verifies: REQ-AUD-15
+    #[test]
+    fn a_reserve_owned_reading_logs_the_balance_as_the_reserve_answered_under_its_own_word() {
+        let at = rutent_contracts::router_api::Timestamp::new("2026-12-13T00:00:00Z").unwrap();
+        for balance in ["900", "700", "699", "5"] {
+            let reading =
+                reserve_reading_of(&account(), balance, &held(&["300", "400"]), &at).unwrap();
+            assert_eq!(reading.balance.as_str(), balance);
+            assert_eq!(reading.word, Word::Reserve);
+            assert_eq!(reading.held_for.len(), 2);
+        }
+        assert!(reserve_reading_of(&account(), "lots", &held(&["300"]), &at).is_none());
     }
 }

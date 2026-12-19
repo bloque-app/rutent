@@ -12,17 +12,19 @@ use rutent_contracts::provider_role::{
     RuleViolation, Statement, StatementShape, Terms, TermsViolation, TransferOutcome, TupleTerms,
 };
 use rutent_contracts::provider_role::{
-    DepositDestination, HoldMismatch, HoldOutcome, HoldRequest, InnerSegmentsMismatch,
-    InnerSegmentsOutcome, InnerSegmentsQuery, ProtocolVersions, StatusMismatch, StatusOutcome,
-    StatusQuery,
+    DepositDestination, HandOnStartMismatch, HoldMismatch, HoldOutcome, HoldRequest,
+    InnerSegmentsMismatch, InnerSegmentsOutcome, InnerSegmentsQuery, ProtocolVersions,
+    StatusMismatch, StatusOutcome, StatusQuery,
 };
-use rutent_contracts::provider_role::{InnerSegments, InnerSegmentsViolation, Standing};
+use rutent_contracts::provider_role::{
+    InnerSegments, InnerSegmentsViolation, ReserveRecord, Standing,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Every schema of the contract, registered by `$id` as `urn:rutent:provider-role:<name>`.
-const SCHEMAS: [&str; 15] = [
+const SCHEMAS: [&str; 16] = [
     "common",
     "declarations",
     "reserve-declaration",
@@ -34,6 +36,7 @@ const SCHEMAS: [&str; 15] = [
     "reversal-confirmation",
     "terms",
     "hold",
+    "reserve-record",
     "arrival-notice",
     "arrival-question",
     "arrival-answer",
@@ -44,13 +47,14 @@ const SCHEMAS: [&str; 15] = [
 /// followed by `-`. `successive-advertisements`, `answered-operation`, `arrival-notices` and
 /// `answered-arrival-question` are bundles of values, not schemas of their own: see [`SuccessiveAdvertisements`],
 /// [`AnsweredOperation`], [`ArrivalNotices`] and [`AnsweredArrivalQuestion`].
-const SHAPES: [&str; 18] = [
+const SHAPES: [&str; 20] = [
     "advertisement",
     "statement-envelope",
     "operation",
     "result",
     "terms",
     "hold",
+    "reserve-record",
     "arrival-notice",
     "arrival-question",
     "arrival-answer",
@@ -63,6 +67,7 @@ const SHAPES: [&str; 18] = [
     "answered-status-query",
     "answered-hold",
     "answered-inner-segments-query",
+    "answered-hand-on-start",
 ];
 
 /// The members of an `answered-status-query` bundle: the operator's enveloped status question and the provider's
@@ -85,6 +90,28 @@ const ANSWERED_INNER_SEGMENTS_QUERY_MEMBERS: [(&str, &str); 2] = [
     ("question", "urn:rutent:provider-role:operation"),
     ("answer", "urn:rutent:provider-role:result"),
 ];
+
+/// The members of an `answered-hand-on-start` bundle: the operator's enveloped hand-on start question and the reserve's
+/// enveloped answer (`check_hand_on_start_answer`, 5.0.0, Shape A).
+const ANSWERED_HAND_ON_START_MEMBERS: [(&str, &str); 2] = [
+    ("question", "urn:rutent:provider-role:operation"),
+    ("answer", "urn:rutent:provider-role:result"),
+];
+
+/// An `answered-hand-on-start` fixture.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnsweredHandOnStart {
+    question: Statement<Operation>,
+    answer: Statement<ResultBody>,
+}
+
+impl AnsweredHandOnStart {
+    fn check(&self) -> Result<(), String> {
+        provider_role::check_hand_on_start_answer(&self.question, &self.answer)
+            .map_err(|v| format!("{v:?}"))
+    }
+}
 
 /// An `answered-inner-segments-query` fixture.
 #[derive(Debug, Serialize, Deserialize)]
@@ -413,6 +440,21 @@ fn schema_rule_fixtures() -> Vec<(&'static str, Vec<(&'static str, &'static str)
         (
             "result-transfer-failed-showing-the-providers-own-fault",
             vec![("/statement/outcome/fault", "enum")],
+        ),
+        (
+            "result-deposit-naming-its-public-transaction-without-its-hash",
+            vec![("/statement/outcome/public_transaction", "required")],
+        ),
+        (
+            "result-deposit-naming-its-public-transaction-in-upper-case",
+            vec![("/statement/outcome/public_transaction/hash", "pattern")],
+        ),
+        (
+            "result-deposit-naming-a-negative-log-position",
+            vec![(
+                "/statement/outcome/public_transaction/log_position",
+                "minimum",
+            )],
         ),
         (
             "advertisement-key-without-a-purpose",
@@ -859,6 +901,63 @@ fn schema_rule_fixtures() -> Vec<(&'static str, Vec<(&'static str, &'static str)
             )],
         ),
         (
+            "advertisement-reserve-declaring-holding-accounts-as-null",
+            vec![(
+                "/statement/offers/reserve/declaration/holding_accounts",
+                "type",
+            )],
+        ),
+        (
+            "advertisement-reserve-declaring-a-holding-account-without-its-address",
+            vec![(
+                "/statement/offers/reserve/declaration/holding_accounts/0",
+                "required",
+            )],
+        ),
+        (
+            "advertisement-reserve-declaring-a-holding-account-with-an-extra-field",
+            vec![(
+                "/statement/offers/reserve/declaration/holding_accounts/0",
+                "additionalProperties",
+            )],
+        ),
+        (
+            "operation-hand-on-start-without-its-first-segment",
+            vec![("/statement", "required")],
+        ),
+        (
+            "operation-hand-on-start-of-a-zero-amount",
+            vec![("/statement/amount", "pattern")],
+        ),
+        (
+            "operation-hand-on-start-as-a-dry-run",
+            vec![("/statement", "additionalProperties")],
+        ),
+        (
+            "operation-hand-on-start-with-a-null-account",
+            vec![("/statement/account", "type")],
+        ),
+        (
+            "result-hand-on-start-started-without-its-record",
+            vec![("/statement/outcome", "required")],
+        ),
+        (
+            "result-hand-on-start-refused-in-an-unknown-class",
+            vec![("/statement/outcome/refusal/class", "enum")],
+        ),
+        (
+            "reserve-record-without-its-reference",
+            vec![("/statement", "required")],
+        ),
+        (
+            "reserve-record-with-a-null-account",
+            vec![("/statement/account", "type")],
+        ),
+        (
+            "reserve-record-without-the-order-it-is-for",
+            vec![("/statement", "required")],
+        ),
+        (
             "advertisement-with-a-null-offer",
             vec![("/statement/offers/exchange", "type")],
         ),
@@ -888,7 +987,32 @@ fn rust_rule_fixtures() -> Vec<(&'static str, String)> {
     let status = |v: StatusMismatch| format!("{:?}", vec![v]);
     let hold = |v: HoldMismatch| format!("{:?}", vec![v]);
     let record = |v: InnerSegmentsMismatch| format!("{:?}", vec![v]);
+    let started = |v: HandOnStartMismatch| format!("{:?}", vec![v]);
     vec![
+        (
+            "answered-hand-on-start-under-another-transaction",
+            started(HandOnStartMismatch::AnswersAnotherQuestion),
+        ),
+        (
+            "answered-hand-on-start-carrying-another-providers-record",
+            "NestedMaker".to_owned(),
+        ),
+        (
+            "answered-hand-on-start-recording-another-amount",
+            started(HandOnStartMismatch::RecordsAnotherStart),
+        ),
+        (
+            "answered-hand-on-start-recording-another-node",
+            started(HandOnStartMismatch::RecordsAnotherStart),
+        ),
+        (
+            "answered-hand-on-start-recording-another-account",
+            started(HandOnStartMismatch::RecordsAnotherStart),
+        ),
+        (
+            "answered-hand-on-start-by-an-answer-to-another-question",
+            started(HandOnStartMismatch::NotAHandOnStart),
+        ),
         (
             "result-inner-segments-query-carrying-another-makers-record",
             "NestedMaker".to_owned(),
@@ -1068,6 +1192,13 @@ fn rust_rule_fixtures() -> Vec<(&'static str, String)> {
         (
             "advertisement-reserve-declaration-of-another-maker",
             advertisement(RuleViolation::ReserveDeclarationOfAnotherMaker),
+        ),
+        (
+            "advertisement-reserve-declaring-a-holding-account-twice",
+            advertisement(RuleViolation::ReserveDeclaresAHoldingAccountTwice {
+                account: 1,
+                first: 0,
+            }),
         ),
         (
             "advertisement-made-by-another-party",
@@ -1286,6 +1417,20 @@ fn rust_rules(shape: &str, value: &Value) -> Result<(), String> {
                 .map_err(|e| context_rule(&e))?;
             bundle.check()
         }
+        "answered-hand-on-start" => {
+            let bundle: AnsweredHandOnStart =
+                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            bundle
+                .question
+                .check_signed_by_operator()
+                .map_err(|_| "NotSignedByOperator".to_owned())?;
+            let (versions, at) = own_context(&bundle.answer);
+            bundle
+                .answer
+                .check_context(&bundle.answer.deployment, &versions, &at)
+                .map_err(|e| context_rule(&e))?;
+            bundle.check()
+        }
         "answered-hold" => {
             let bundle: AnsweredHold =
                 serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
@@ -1318,6 +1463,14 @@ fn context_rule(e: &ContextMismatch) -> String {
 /// reject it. Every other schema-rejected fixture must fail to deserialise.
 fn rust_accepts() -> Vec<(&'static str, &'static str)> {
     vec![
+        (
+            "operation-hand-on-start-of-a-zero-amount",
+            "pattern: amounts are strings in Rust",
+        ),
+        (
+            "result-deposit-naming-its-public-transaction-in-upper-case",
+            "pattern: a hash is a string in Rust, held to its spelling by PublicTransaction::is_canonical",
+        ),
         (
             "arrival-notice-of-a-zero-amount",
             "pattern: amounts are strings in Rust",
@@ -1516,6 +1669,7 @@ fn shape_errors(shape: &str, instance: &Value) -> Vec<(String, String)> {
         "published-inner-segments" => &PUBLISHED_INNER_SEGMENTS_MEMBERS,
         "answered-status-query" => &ANSWERED_STATUS_QUERY_MEMBERS,
         "answered-hold" => &ANSWERED_HOLD_MEMBERS,
+        "answered-hand-on-start" => &ANSWERED_HAND_ON_START_MEMBERS,
         "answered-inner-segments-query" => &ANSWERED_INNER_SEGMENTS_QUERY_MEMBERS,
         _ => return schema_errors(&validator(shape), instance),
     };
@@ -1570,6 +1724,7 @@ fn through_rust(shape: &str, value: &Value) -> Result<Value, String> {
         "result" => checked_round_trip::<ResultBody>(value),
         "terms" => checked_round_trip::<TupleTerms>(value),
         "hold" => checked_round_trip::<Hold>(value),
+        "reserve-record" => checked_round_trip::<ReserveRecord>(value),
         "arrival-notice" => checked_round_trip::<ArrivalNotice>(value),
         "arrival-question" => checked_round_trip::<ArrivalQuestion>(value),
         "arrival-answer" => checked_round_trip::<ArrivalAnswer>(value),
@@ -1623,6 +1778,16 @@ fn through_rust(shape: &str, value: &Value) -> Result<Value, String> {
         }
         "answered-inner-segments-query" => {
             let bundle: AnsweredInnerSegmentsQuery =
+                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            bundle
+                .question
+                .check_shape()
+                .map_err(|e| format!("{e:?}"))?;
+            bundle.answer.check_shape().map_err(|e| format!("{e:?}"))?;
+            serde_json::to_value(&bundle).map_err(|e| e.to_string())
+        }
+        "answered-hand-on-start" => {
+            let bundle: AnsweredHandOnStart =
                 serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
             bundle
                 .question
@@ -2721,19 +2886,68 @@ fn deposit_tuple_declaring_batched_payouts_is_valid() {
 
 /// A provider re-signs under 4.0.0 before 3.0.0's cutover: until then a reader holding 3.0.0 in force takes a
 /// statement under it, a nested one included; one holding 4.0.0 alone, or reading a version it holds nowhere, refuses
-/// it (finding 9 of `M3`'s milestone review; `REQ-PRT-1`'s exact binding kept).
+/// it (finding 9 of `M3`'s milestone review, kept as `T-020-45` named it; the rule doesn't depend on which version is
+/// current, so it names 4.0.0 as the current one itself, and the test below holds it for 5.0.0).
 // verifies: REQ-PRT-1, REQ-PRT-4
 #[test]
 fn statement_under_provider_role_3_0_0_is_taken_under_4_0_0_only_while_3_0_0_is_in_force() {
-    assert_eq!(provider_role::VERSION, "4.0.0");
+    const CURRENT: &str = "4.0.0";
     let cutover = "2026-12-01T00:00:00Z";
     let before = "2026-11-30T23:59:59.999Z";
-    let in_force = ProtocolVersions::only(provider_role::VERSION).with_older("3.0.0", cutover);
+    let in_force = ProtocolVersions::only(CURRENT).with_older("3.0.0", cutover);
     for name in ["result-transfer-failed", "result-judgement-yes"] {
         let mut value = fixture("valid", name);
         value["protocol_version"] = "3.0.0".into();
         if let Some(nested) = value.pointer_mut("/statement/outcome/judgement") {
             nested["protocol_version"] = "3.0.0".into();
+        }
+        let statement: Statement<ResultBody> = serde_json::from_value(value).expect("deserialises");
+        let here = statement.deployment.clone();
+        assert_eq!(
+            statement.check_context(&here, &in_force, before),
+            Ok(()),
+            "{name}"
+        );
+        assert!(
+            matches!(
+                statement.check_context(&here, &ProtocolVersions::only(CURRENT), before),
+                Err(ContextMismatch::ProtocolVersion { .. })
+            ),
+            "{name}: 4.0.0 alone takes nothing under 3.0.0"
+        );
+        let other = ProtocolVersions::only(CURRENT).with_older("3.1.0", cutover);
+        assert!(
+            matches!(
+                statement.check_context(&here, &other, before),
+                Err(ContextMismatch::ProtocolVersion { .. })
+            ),
+            "{name}: a version in force is named exactly"
+        );
+    }
+    // The current version is never an older one, and a version named twice keeps its first cutover.
+    let twice = in_force
+        .clone()
+        .with_older(CURRENT, cutover)
+        .with_older("3.0.0", "2027-01-01T00:00:00Z");
+    assert_eq!(twice, in_force);
+}
+
+/// A provider re-signs under 5.0.0 before 4.0.0's cutover: until then a reader holding 4.0.0 in force takes a
+/// statement under it, a nested one included; one holding 5.0.0 alone, or reading a version it holds nowhere, refuses
+/// it (finding 9 of `M3`'s milestone review, first written for 3.0.0 and 4.0.0; `T-031-09` moved it on with
+/// 5.0.0; `REQ-PRT-1`'s exact binding kept).
+// verifies: REQ-PRT-1, REQ-PRT-4
+#[test]
+fn statement_under_provider_role_4_0_0_is_taken_under_5_0_0_only_while_4_0_0_is_in_force() {
+    assert_eq!(provider_role::VERSION, "5.0.0");
+    let cutover = "2026-12-01T00:00:00Z";
+    let before = "2026-11-30T23:59:59.999Z";
+    let in_force = ProtocolVersions::only(provider_role::VERSION).with_older("4.0.0", cutover);
+    for name in ["result-transfer-failed", "result-judgement-yes"] {
+        let mut value = fixture("valid", name);
+        value["protocol_version"] = "4.0.0".into();
+        if let Some(nested) = value.pointer_mut("/statement/outcome/judgement") {
+            nested["protocol_version"] = "4.0.0".into();
         }
         let statement: Statement<ResultBody> = serde_json::from_value(value).expect("deserialises");
         let here = statement.deployment.clone();
@@ -2751,9 +2965,9 @@ fn statement_under_provider_role_3_0_0_is_taken_under_4_0_0_only_while_3_0_0_is_
                 ),
                 Err(ContextMismatch::ProtocolVersion { .. })
             ),
-            "{name}: 4.0.0 alone takes nothing under 3.0.0"
+            "{name}: 5.0.0 alone takes nothing under 4.0.0"
         );
-        let other = ProtocolVersions::only(provider_role::VERSION).with_older("3.1.0", cutover);
+        let other = ProtocolVersions::only(provider_role::VERSION).with_older("4.1.0", cutover);
         assert!(
             matches!(
                 statement.check_context(&here, &other, before),
@@ -2775,7 +2989,7 @@ fn statement_under_provider_role_3_0_0_is_taken_under_4_0_0_only_while_3_0_0_is_
     let twice = in_force
         .clone()
         .with_older(provider_role::VERSION, cutover)
-        .with_older("3.0.0", "2027-01-01T00:00:00Z");
+        .with_older("4.0.0", "2027-01-01T00:00:00Z");
     assert_eq!(twice, in_force);
 }
 
@@ -2901,6 +3115,176 @@ fn status_question_is_answered_by_the_providers_own_result_for_the_transaction_a
         {
             assert_rule_rejects(name, &rule);
         }
+    }
+}
+
+/// An answer to a hand-on start question as the reserve gave it, and the question it answers.
+fn answered_hand_on_start(name: &str) -> AnsweredHandOnStart {
+    serde_json::from_value(fixture("valid", name)).expect("deserialises")
+}
+
+/// The reserve's record inside an answer to a hand-on start question, for a test to change.
+fn started_record(answer: &mut Statement<ResultBody>) -> &mut Statement<ReserveRecord> {
+    let ResultBody::HandOnStart(result) = &mut answer.statement else {
+        panic!("a hand-on start answer");
+    };
+    let provider_role::HandOnStartOutcome::Started(started) = &mut result.outcome else {
+        panic!("a started answer");
+    };
+    &mut started.record
+}
+
+/// What `check_hand_on_start_answer` finds in the answer once `change` has been made to it.
+fn hand_on_start_findings(
+    name: &str,
+    change: impl FnOnce(&mut AnsweredHandOnStart),
+) -> Result<(), Vec<HandOnStartMismatch>> {
+    let mut answered = answered_hand_on_start(name);
+    change(&mut answered);
+    provider_role::check_hand_on_start_answer(&answered.question, &answered.answer)
+}
+
+/// A reserve's answer to a hand-on start question holds only where it is the reserve asked's own, under the question's
+/// transaction, with a record of that reserve, in the answer's own context, that repeats every field of the question and
+/// carries a reference of the reserve's own. Each way it fails is one mismatch (`REQ-ORD-16`, `REQ-ORD-40`, design note
+/// 8.4.1, F6). Red first: each case below is the one mismatch it names and no other.
+// verifies: REQ-ORD-16, REQ-ORD-40
+#[test]
+fn hand_on_start_answer_is_held_to_the_question_by_exactly_the_listed_mismatches() {
+    for name in [
+        "answered-hand-on-start-by-the-reserves-record",
+        "answered-hand-on-start-at-a-reserve-owned-public-node",
+        "answered-hand-on-start-refused-as-not-held",
+    ] {
+        assert_eq!(hand_on_start_findings(name, |_| {}), Ok(()), "{name}");
+    }
+    let base = "answered-hand-on-start-by-the-reserves-record";
+    let one = |v| Err(vec![v]);
+    // NotAHandOnStart: the question, or the answer, is of another kind.
+    assert_eq!(
+        hand_on_start_findings(base, |a| {
+            a.question = serde_json::from_value(fixture("valid", "operation-holding-balance"))
+                .expect("deserialises");
+        }),
+        one(HandOnStartMismatch::NotAHandOnStart)
+    );
+    // OfAnotherReserve: the outer answer's maker is not the provider asked.
+    assert_eq!(
+        hand_on_start_findings(base, |a| a.answer.maker = "reserve-eu-bank".to_owned()),
+        one(HandOnStartMismatch::OfAnotherReserve)
+    );
+    // RecordOfAnotherProvider: another provider's record inside the reserve's answer (F6).
+    assert_eq!(
+        hand_on_start_findings(base, |a| started_record(&mut a.answer).maker =
+            "reserve-eu-bank".to_owned()),
+        one(HandOnStartMismatch::RecordOfAnotherProvider)
+    );
+    // RecordOutOfContext: another deployment, another protocol version, or another shape than the answer's (F6).
+    assert_eq!(
+        hand_on_start_findings(base, |a| started_record(&mut a.answer).deployment.name =
+            "another-deployment".to_owned()),
+        one(HandOnStartMismatch::RecordOutOfContext)
+    );
+    assert_eq!(
+        hand_on_start_findings(base, |a| started_record(&mut a.answer).protocol_version =
+            "2.0.0".to_owned()),
+        one(HandOnStartMismatch::RecordOutOfContext)
+    );
+    assert_eq!(
+        hand_on_start_findings(base, |a| started_record(&mut a.answer).shape =
+            provider_role::HOLD_SHAPE.to_owned()),
+        one(HandOnStartMismatch::RecordOutOfContext)
+    );
+    // AnswersAnotherQuestion: the answer's transaction, or the record's, is not the question's.
+    assert_eq!(
+        hand_on_start_findings(base, |a| {
+            let ResultBody::HandOnStart(r) = &mut a.answer.statement else {
+                panic!("an answer");
+            };
+            r.transaction = "tx-start-2".to_owned();
+        }),
+        one(HandOnStartMismatch::AnswersAnotherQuestion)
+    );
+    assert_eq!(
+        hand_on_start_findings(base, |a| started_record(&mut a.answer)
+            .statement
+            .transaction = "tx-start-2".to_owned()),
+        one(HandOnStartMismatch::AnswersAnotherQuestion)
+    );
+    // RecordsAnotherStart: any one field of the record is not the question's.
+    for field in [
+        "provider",
+        "node",
+        "asset",
+        "amount",
+        "from_order",
+        "into",
+        "to_order",
+        "account",
+    ] {
+        assert_eq!(
+            hand_on_start_findings(base, |a| {
+                let record = &mut started_record(&mut a.answer).statement;
+                let other = "another-value".to_owned();
+                match field {
+                    "provider" => record.provider = other,
+                    "node" => record.node = other,
+                    "asset" => record.asset = other,
+                    "amount" => record.amount = "1".to_owned(),
+                    "from_order" => record.from_order = other,
+                    "into" => record.into = other,
+                    "to_order" => record.to_order = other,
+                    _ => record.account = Some(other),
+                }
+            }),
+            one(HandOnStartMismatch::RecordsAnotherStart),
+            "{field}"
+        );
+    }
+    // NoReference: the reserve gave no reference of its own.
+    assert_eq!(
+        hand_on_start_findings(base, |a| started_record(&mut a.answer)
+            .statement
+            .reference = String::new()),
+        one(HandOnStartMismatch::NoReference)
+    );
+    // A refusal carries no record to check: only the maker and the transaction are held.
+    assert_eq!(
+        hand_on_start_findings("answered-hand-on-start-refused-as-not-held", |a| a
+            .answer
+            .maker =
+            "reserve-eu-bank".to_owned()),
+        one(HandOnStartMismatch::OfAnotherReserve)
+    );
+    for (name, rule) in rust_rule_fixtures() {
+        if name.starts_with("answered-hand-on-start-") {
+            assert_rule_rejects(name, &rule);
+        }
+    }
+}
+
+/// The hand-on start question is an operation of its own: it reads as its Rust type with the optional account, is a
+/// kind a module's `handles` may list, and is never a dry run (`REQ-ORD-16`).
+// verifies: REQ-ORD-16
+#[test]
+fn hand_on_start_is_an_operation_of_its_own_with_an_optional_account() {
+    for (name, account) in [
+        ("operation-hand-on-start", None),
+        (
+            "operation-hand-on-start-at-a-reserve-owned-public-node",
+            Some("0x00000000000000000000000000000000000000a1"),
+        ),
+    ] {
+        let question: Statement<Operation> =
+            serde_json::from_value(fixture("valid", name)).expect("deserialises");
+        let Operation::HandOnStart(asked) = &question.statement else {
+            panic!("{name} isn't a hand-on start");
+        };
+        assert_eq!(asked.account.as_deref(), account, "{name}");
+        assert_eq!(
+            rutent_contracts::module_interface::OperationKind::of(&question.statement),
+            rutent_contracts::module_interface::OperationKind::HandOnStart
+        );
     }
 }
 
@@ -3106,4 +3490,92 @@ fn reserve_declaration_admits_a_field_a_later_version_adds() {
             .as_ref()
             .is_some_and(|reserve| reserve.declaration.answers_hold_requests())
     );
+}
+
+/// A reserve declares the public nodes' holding accounts it owns (the optional `holding_accounts`, provider-role 5.0.0):
+/// read back unchanged, and absent in a declaration that makes none. An older reader's declaration without the field
+/// still reads (`REQ-CAT-6`, `REQ-PRT-2`).
+// verifies: REQ-CAT-6, REQ-PRT-2
+#[test]
+fn reserve_declaration_reads_the_holding_accounts_it_declares() {
+    let declared: Statement<Advertisement> = serde_json::from_value(fixture(
+        "valid",
+        "advertisement-reserve-declaring-its-holding-accounts",
+    ))
+    .expect("deserialises");
+    let accounts = declared
+        .statement
+        .offers
+        .reserve
+        .as_ref()
+        .and_then(|reserve| reserve.declaration.holding_accounts.as_ref())
+        .expect("the declaration lists its accounts");
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].node, "polygon");
+    assert_eq!(accounts[0].asset, "USDC");
+
+    let silent: Statement<Advertisement> = serde_json::from_value(fixture(
+        "valid",
+        "advertisement-reserve-answering-hold-requests",
+    ))
+    .expect("deserialises");
+    assert_eq!(
+        silent
+            .statement
+            .offers
+            .reserve
+            .as_ref()
+            .expect("a reserve")
+            .declaration
+            .holding_accounts,
+        None
+    );
+}
+
+/// A succeeded movement's settlement names the on-chain transaction at its public end (provider-role 5.0.0,
+/// `T-031-09`): typed, its hash in the one canonical spelling and its log position among its transaction's own logs,
+/// read back unchanged; a settlement that moved nothing on a public network names none. The hash in another spelling is
+/// refused by the schema, and `PublicTransaction::is_canonical` holds it in Rust.
+// verifies: REQ-ORD-1, DEC-13
+#[test]
+fn succeeded_movement_names_its_on_chain_transaction() {
+    let named: Statement<ResultBody> = serde_json::from_value(fixture(
+        "valid",
+        "result-deposit-naming-its-public-transaction",
+    ))
+    .expect("deserialises");
+    let ResultBody::Deposit(deposit) = &named.statement else {
+        panic!("a deposit");
+    };
+    let provider_role::ReserveMovementOutcome::Succeeded(settled) = &deposit.outcome else {
+        panic!("succeeded");
+    };
+    let public = settled
+        .public_transaction
+        .as_ref()
+        .expect("its public transaction");
+    assert_eq!(
+        public.hash,
+        "0x9f3c2a7b4e1d0c5f8a6b3e2d1c0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a29"
+    );
+    assert_eq!(public.log_position, Some(0));
+    assert!(public.is_canonical());
+    assert_eq!(
+        serde_json::to_value(&named).unwrap(),
+        fixture("valid", "result-deposit-naming-its-public-transaction")
+    );
+    let mut upper = public.clone();
+    upper.hash = upper.hash.to_uppercase().replacen("0X", "0x", 1);
+    assert!(!upper.is_canonical());
+
+    let plain: Statement<ResultBody> =
+        serde_json::from_value(fixture("valid", "result-withdrawal-succeeded"))
+            .expect("deserialises");
+    let ResultBody::Withdrawal(withdrawal) = &plain.statement else {
+        panic!("a withdrawal");
+    };
+    let provider_role::ReserveMovementOutcome::Succeeded(settled) = &withdrawal.outcome else {
+        panic!("succeeded");
+    };
+    assert_eq!(settled.public_transaction, None);
 }

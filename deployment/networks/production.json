@@ -1,0 +1,53 @@
+{
+  "deployment": "production",
+  "networks": [
+    {
+      "network": "evm-a",
+      "identity": {
+        "kind": "chain_id",
+        "id": "8453"
+      },
+      "reader": {
+        "name": "evm-reader-a",
+        "program": "evm-reader",
+        "version": "0.1.0"
+      },
+      "trust": {
+        "rule": "rpc_pool",
+        "quorum": 2,
+        "endpoints": [
+          "TBD",
+          "TBD"
+        ]
+      },
+      "confirmations": 200
+    },
+    {
+      "network": "evm-b",
+      "identity": {
+        "kind": "chain_id",
+        "id": "137"
+      },
+      "reader": {
+        "name": "evm-reader-b",
+        "program": "evm-reader",
+        "version": "0.1.0"
+      },
+      "trust": {
+        "rule": "rpc_pool",
+        "quorum": 2,
+        "endpoints": [
+          "TBD",
+          "TBD"
+        ]
+      },
+      "confirmations": 20
+    }
+  ],
+  "deferred": [
+    {
+      "network": "kreivo",
+      "reason": "Kreivo's reader is deferred past the first release"
+    }
+  ]
+}

@@ -75,9 +75,10 @@ pub fn judge<'a>(
     // Which way, and never by how much: the figure, with what the log holds, would state the balance (`REQ-AUD-6`).
     let direction = if !past.is_zero() {
         Direction::Short
-    } else if !left.is_zero() {
+    } else if !left.is_zero() && word != Word::Reserve {
         Direction::Over
     } else {
+        // A reserve's own balance covering what is held is met: its books hold others' value too.
         return HoldingVerdict::Match;
     };
     HoldingVerdict::Differs(Difference::Holding {

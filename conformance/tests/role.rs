@@ -143,6 +143,85 @@ fn certification_takes_a_run_without_hooks_and_a_hooked_one() {
     assert!(!broken.passed_without_hooks());
 }
 
+/// A provider whose segment delivers value onto a public network, at the route's destination or a holding account,
+/// names the on-chain transaction there, or it fails certification (`T-031-09`, the milestone reviewer's ruling of
+/// 2026-12-03): with no transaction reported, Core can't ask a reader to single out the segment's movement at a holding
+/// wallet every order shares, so a missing one is a provider's defect caught before admission, not a segment waiting
+/// in production. Both of its runs fail on that rule alone; the reserve that names it passes both.
+// verifies: REQ-MDL-1, DEC-13
+#[test]
+fn a_settlement_at_a_public_end_without_its_transaction_fails_certification() {
+    let context = SuiteContext::default();
+    let certify = |provider: &mut dyn RoleHarness| run_role_suite(provider, &context, &Accepting);
+    let without = certify(&mut WithoutHooks(
+        Reserve::new(&context).omitting_its_public_transaction(),
+    ));
+    let hooked = certify(&mut Reserve::new(&context).omitting_its_public_transaction());
+    for (run, report) in [("without hooks", &without), ("hooked", &hooked)] {
+        assert!(!report.findings.is_empty(), "{run}: no finding");
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|f| f.check == Check::PublicTransactionNamed),
+            "{run}: {:?}",
+            report.findings
+        );
+    }
+    assert!(!without.passed_without_hooks());
+    assert!(!hooked.passed());
+    assert!(certify(&mut WithoutHooks(Reserve::new(&context))).passed_without_hooks());
+    assert!(certify(&mut Reserve::new(&context)).passed());
+}
+
+/// A reversal that brings the value back to a public node reaches that node's holding account, so it names the
+/// transaction that did, or its provider fails certification (`T-031-09`, the milestone reviewer's ruling of
+/// 2026-12-03): Core confirms the value back through the node's reader, which can't single out a return to a holding
+/// wallet every order shares from its address alone. The ramp's hooked run, which owes a reversal, fails on that rule
+/// alone; the ramp that names it passes.
+// verifies: REQ-MDL-1, DEC-13
+#[test]
+fn a_reversal_back_to_a_public_node_without_its_transaction_fails_certification() {
+    let context = SuiteContext::default();
+    let certify = |provider: &mut dyn RoleHarness| run_role_suite(provider, &context, &Accepting);
+    let hooked = certify(&mut Ramp::new(&context).omitting_its_public_transaction_on_reversals());
+    assert!(!hooked.findings.is_empty(), "no finding");
+    assert!(
+        hooked
+            .findings
+            .iter()
+            .all(|f| f.check == Check::PublicTransactionNamed && f.detail.contains("reversal")),
+        "{:?}",
+        hooked.findings
+    );
+    assert!(!hooked.passed());
+    assert!(certify(&mut Ramp::new(&context)).passed());
+}
+
+/// A public transaction's hash is in its one canonical spelling, `0x` and 64 lower-case hexadecimal characters, or its
+/// provider fails certification (`T-031-09`; the review agent's review of `T-031-03`, M1; the milestone reviewer,
+/// 2026-12-03): another spelling of one transaction would be two to whatever keys by it, so a provider's casing slip is
+/// caught before admission, not at a live segment.
+// verifies: REQ-MDL-1, REQ-ORD-38
+#[test]
+fn a_public_transaction_in_another_spelling_fails_certification() {
+    let context = SuiteContext::default();
+    let certify = |provider: &mut dyn RoleHarness| run_role_suite(provider, &context, &Accepting);
+    let report = certify(&mut WithoutHooks(
+        Reserve::new(&context).spelling_its_public_transaction_in_upper_case(),
+    ));
+    assert!(!report.findings.is_empty(), "no finding");
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.check == Check::PublicTransactionNamed && f.detail.contains("spelling")),
+        "{:?}",
+        report.findings
+    );
+    assert!(!report.passed_without_hooks());
+}
+
 // verifies: REQ-CAT-8, REQ-CAT-14
 #[test]
 fn stand_in_that_refuses_everything_fails_on_coverage_alone() {
@@ -326,6 +405,21 @@ fn stand_in_that_breaks_its_role_is_flagged() {
             "a ramp with weaker evidence",
             Box::new(Ramp::new(&context).with_weaker_evidence()),
             Check::EvidenceAtDeclaredGrade,
+        ),
+        (
+            "a reserve omitting its public transaction",
+            Box::new(Reserve::new(&context).omitting_its_public_transaction()),
+            Check::PublicTransactionNamed,
+        ),
+        (
+            "a reserve spelling its public transaction in upper case",
+            Box::new(Reserve::new(&context).spelling_its_public_transaction_in_upper_case()),
+            Check::PublicTransactionNamed,
+        ),
+        (
+            "a ramp omitting its public transaction on reversals",
+            Box::new(Ramp::new(&context).omitting_its_public_transaction_on_reversals()),
+            Check::PublicTransactionNamed,
         ),
         (
             "a reserve ignoring the session",

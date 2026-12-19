@@ -60,9 +60,11 @@ mod class;
 mod hold;
 pub mod linked;
 mod record;
+mod standing;
 mod started;
 
 pub use hold::HOLD_SECONDS;
+pub use standing::standing;
 pub use started::{
     Begun, Placed, Started, accepted_authorisation, held_record, kept_bytes, start_in, started_on,
 };
@@ -115,6 +117,12 @@ pub enum Resolution {
 pub trait Destinations {
     /// Resolves `destination` now.
     fn resolve(&mut self, destination: &Destination) -> Resolution;
+
+    /// Tells the assembly that the filing of an automatic deposit waits on a destination not resolved yet, while the
+    /// money has already arrived: `reserve` holds it, and `arrival` is the receipt of its entry in the log. An order
+    /// at intake has moved nothing, so it has no such call; this one is for the deposit, which no longer is refused and
+    /// recorded but waits. Every assembly answers it: a host that did nothing here would leave the wait unseen.
+    fn money_waiting(&mut self, reserve: &Id, arrival: &Receipt);
 }
 
 /// The register of actors policy reads (`F-021`'s `ActsFor`): whether an actor, as external authentication
@@ -226,6 +234,9 @@ pub enum Wait {
     /// Its destination's owner changed since it was asked for: the customer confirms the new owner, then accepts
     /// anew (`REQ-ORD-24`).
     OwnerChanged,
+    /// Its destination, confirmed again right before the last segment would move value, didn't resolve: nothing moved,
+    /// and the order is the customer's to act on (`REQ-ORD-24`, `REQ-ORD-43`).
+    DestinationRefused,
     /// Policy couldn't decide its authorisation: nothing moves on it (`REQ-AUZ-5`).
     PolicyNotKnown,
 }
@@ -459,6 +470,10 @@ struct Kept {
     /// Rebuilt from the log by a Core that reopened (`T-020-46`): `asked` holds what the log holds of the request,
     /// and a repeat is held to that.
     reopened: bool,
+    /// The acceptance an accepted order is told under, while the route guard refuses its part at run time and the order
+    /// is told it can't proceed instead ([`Intake::route_refused`]); it is told accepted again once the guard passes
+    /// ([`Intake::route_passes`]).
+    guarded: Option<Id>,
 }
 
 impl Kept {
@@ -515,6 +530,10 @@ pub struct Intake {
     /// The orders a Core that reopened couldn't read the inputs of (`T-020-46`): the statement `order_opened` names is
     /// gone, unreadable, of another shape or of another order. They are held: never run again with inputs missing.
     held: std::collections::BTreeSet<String>,
+    /// The orders held since the state machine's restore (`T-030-06`), by id, each with its `order_held` entry's receipt:
+    /// their inputs read back, and what they run on is built, but nothing runs until the operator releases them
+    /// ([`crate::restored`]).
+    restored: std::collections::BTreeMap<String, Receipt>,
     /// What each order Core started that intake didn't open runs on (`T-020-61`): an order filed on an automatic
     /// deposit, or a linked order a hand-on started. Core's run builds each from the log as it builds intake's own.
     others: BTreeMap<String, Started>,
@@ -780,14 +799,14 @@ impl Intake {
                         .ok()
                     })
                     .filter(|s| s.shape == ORDER_INPUTS_SHAPE && &s.statement.order == order)
-                    .map(|s| s.statement.inputs)
+                    .map(|s| (s.statement.inputs, s.statement.needs))
             });
             // Failing closed: an order whose inputs statement can't be read back is held, never run again with its
             // inputs missing.
             if matches!(read, Some(None)) {
                 intake.held.insert(order.as_str().to_owned());
             }
-            let stated = read.flatten().unwrap_or_default();
+            let (stated, stated_needs) = read.flatten().unwrap_or_default();
             let asked = OrderRequest {
                 request: request.clone(),
                 caller: (**caller).clone(),
@@ -801,7 +820,8 @@ impl Intake {
                     .filter(|(name, _)| name.as_str() != DESTINATION_INPUT)
                     .map(|(name, value)| (name.clone(), value.clone()))
                     .collect(),
-                needs: Vec::new(),
+                // The needs the request named, as the kept statement fixes them (`T-030-15`).
+                needs: stated_needs.iter().map(need_of).collect(),
             };
             let mut ran = asked.clone();
             ran.inputs.insert(
@@ -837,7 +857,26 @@ impl Intake {
                 _ => None,
             });
             let logged = acceptance.is_some();
+            // An order Core ended for want of a route stays told it can't proceed: the log holds the guard's refusal and
+            // Core's own end of the order, and a Core that reopened has no in-memory mark of the guard's refusal to
+            // tell it by (`Kept::guarded`), so the log is what it is told by (`REQ-ORD-18`).
+            let ended_for_want_of_a_route = history.iter().any(|(_, entry)| {
+                matches!(entry, Entry::Verified(v)
+                    if v.who.role == rutent_contracts::core_internal::Role::Core
+                        && matches!(&v.what, What::Input { input }
+                            if input.subject.order.as_str() == order.as_str()
+                                && matches!(input.observed, Observed::EndRequested {})))
+            }) && verified().any(|(_, w)| {
+                matches!(w, What::OrderRefusal {
+                    order: Some(o),
+                    class: OrderRefusalClass::NoRouteRightNow,
+                    ..
+                } if o == order)
+            });
             let status = match (&acceptance, &started, refused) {
+                (Some(_), Some(_), _) if ended_for_want_of_a_route => Status::CantProceed {
+                    class: OrderRefusalClass::NoRouteRightNow,
+                },
                 (Some(acceptance), Some(_), _) => Status::Accepted {
                     acceptance: acceptance.clone(),
                 },
@@ -898,10 +937,35 @@ impl Intake {
                     run: run.map(Box::new),
                     logged,
                     reopened: true,
+                    guarded: None,
                 },
             );
         }
+        // The holds since a restore the log holds in force, after what each order runs on is built (`T-030-06`).
+        intake.restored = crate::restored::holds_in(history);
         intake
+    }
+
+    /// Whether `order` is held: its inputs unreadable on reopening (`T-020-46`), or since the state machine's restore
+    /// (`T-030-06`).
+    fn is_held(&self, order: &str) -> bool {
+        self.held.contains(order) || self.restored.contains_key(order)
+    }
+
+    /// The orders held since the state machine's restore, by id, each with its `order_held` entry's receipt (`T-030-06`).
+    pub fn restored_holds(&self) -> &std::collections::BTreeMap<String, Receipt> {
+        &self.restored
+    }
+
+    /// Holds `order` since the state machine's restore, under the `order_held` entry at `hold` (`T-030-06`).
+    pub fn hold_restored(&mut self, order: &Id, hold: Receipt) {
+        self.restored.insert(order.as_str().to_owned(), hold);
+    }
+
+    /// Ends `order`'s hold since the state machine's restore, once its release's result is `done` (`T-030-06`): true
+    /// where it was so held. An order held for unreadable inputs stays held.
+    pub fn release_restored(&mut self, order: &Id) -> bool {
+        self.restored.remove(order.as_str()).is_some()
     }
 
     /// Every order intake holds, by id.
@@ -912,7 +976,7 @@ impl Intake {
     /// The request `order` runs under, as intake runs it: its destination's account set as the deposit's input.
     /// `None` for an order a reopened Core holds because it couldn't read its inputs back (`T-020-46`).
     pub fn request_of(&self, order: &Id) -> Option<&OrderRequest> {
-        if self.held.contains(order.as_str()) {
+        if self.is_held(order.as_str()) {
             return None;
         }
         Some(&self.requests.get(self.orders.get(order.as_str())?)?.request)
@@ -920,14 +984,14 @@ impl Intake {
 
     /// Whether a reopened Core holds `order` because it couldn't read its inputs back (`T-020-46`).
     pub fn held(&self, order: &Id) -> bool {
-        self.held.contains(order.as_str())
+        self.is_held(order.as_str())
     }
 
     /// What `order` runs on, once it started (`T-020-61`): built on its acceptance and held here, or held for an order
     /// intake didn't open ([`Intake::hold_started`]). `None` for an order that didn't start, one a reopened Core holds
     /// ([`Intake::held`]), and one whose record the log doesn't hold to its digest.
     pub fn started(&self, order: &Id) -> Option<&Started> {
-        if self.held.contains(order.as_str()) {
+        if self.is_held(order.as_str()) {
             return None;
         }
         self.orders
@@ -967,7 +1031,7 @@ impl Intake {
     /// automatic deposit, or a linked order. An order intake opened, or one already held, is left as it is; an order
     /// a reopened Core holds is never given anything to run on.
     pub fn hold_started(&mut self, order: &Id, started: Started) {
-        if self.held.contains(order.as_str()) || self.started(order).is_some() {
+        if self.is_held(order.as_str()) || self.started(order).is_some() {
             return;
         }
         if let Some(kept) = self
@@ -985,7 +1049,7 @@ impl Intake {
 
     /// What `order` runs on, to change: a fault a scenario plants on what Core holds (`T-020-63`'s unpriced route).
     pub fn started_mut(&mut self, order: &Id) -> Option<&mut Started> {
-        if self.held.contains(order.as_str()) {
+        if self.is_held(order.as_str()) {
             return None;
         }
         if let Some(key) = self.orders.get(order.as_str()) {
@@ -995,6 +1059,91 @@ impl Intake {
                 .and_then(|kept| kept.run.as_deref_mut());
         }
         self.others.get_mut(order.as_str())
+    }
+
+    /// The route guard refused a part of the accepted `order` at run time, `class` the refusal's class: the customer is told
+    /// the order can't proceed, `class`, from now on ([`Status::CantProceed`]) until the guard passes
+    /// ([`Intake::route_passes`]), a status read like any other (`REQ-ORD-18`, `REQ-ORD-19`). An order not accepted, or one
+    /// told so already, is left as it is.
+    pub fn route_refused(&mut self, order: &Id, class: OrderRefusalClass) {
+        if let Some(kept) = self
+            .orders
+            .get(order.as_str())
+            .and_then(|key| self.requests.get_mut(key))
+            && let Status::Accepted { acceptance } = &kept.status
+        {
+            kept.guarded = Some(acceptance.clone());
+            kept.status = Status::CantProceed { class };
+        }
+    }
+
+    /// The route guard passed the part of `order` it refused: the customer is told it is accepted again, under its
+    /// acceptance. An order the guard never refused is left as it is.
+    pub fn route_passes(&mut self, order: &Id) {
+        if let Some(kept) = self
+            .orders
+            .get(order.as_str())
+            .and_then(|key| self.requests.get_mut(key))
+            && let Some(acceptance) = kept.guarded.take()
+        {
+            kept.status = Status::Accepted { acceptance };
+        }
+    }
+
+    /// The destination `order` was asked for and the owner the customer accepted it at, for the segments to confirm it
+    /// again right before the last of them moves value (`REQ-ORD-24`): the owner the customer last accepted, or
+    /// confirmed after it changed. The owner is `None` where intake holds none: a Core that reopened keeps none, and the
+    /// first confirmation is then the baseline ([`Intake::accepted_at`]). `None` for an order intake holds no request
+    /// of (a linked order).
+    pub fn accepted_destination(&self, order: &Id) -> Option<(Destination, Option<Id>)> {
+        let kept = self
+            .orders
+            .get(order.as_str())
+            .and_then(|key| self.requests.get(key))?;
+        Some((
+            kept.request.destination.clone(),
+            kept.changed_owner.clone().or_else(|| kept.owner.clone()),
+        ))
+    }
+
+    /// Takes `owner` as the one `order`'s destination was accepted at, where intake holds none.
+    pub fn accepted_at(&mut self, order: &Id, owner: Id) {
+        if let Some(kept) = self
+            .orders
+            .get(order.as_str())
+            .and_then(|key| self.requests.get_mut(key))
+            && kept.owner.is_none()
+            && kept.changed_owner.is_none()
+        {
+            kept.owner = Some(owner);
+        }
+    }
+
+    /// The destination of the accepted `order` didn't confirm as the owner accepted, right before its last segment was
+    /// to move value (`REQ-ORD-24`): the customer is told what it is, from now on, until a confirmation passes
+    /// ([`Intake::route_passes`], on the run of the part). Another owner and one not resolved yet wait; a destination
+    /// that doesn't resolve waits for the customer to act, and the value stays where it rests. An order not accepted is
+    /// left as it is.
+    pub fn destination_not_confirmed(&mut self, order: &Id, why: crate::segments::Confirmation) {
+        use crate::segments::Confirmation;
+        let wait = match why {
+            Confirmation::Same => return,
+            Confirmation::OwnerChanged => Wait::OwnerChanged,
+            Confirmation::NotYet => Wait::DestinationNotYetResolved,
+            Confirmation::Refused => Wait::DestinationRefused,
+        };
+        if let Some(kept) = self
+            .orders
+            .get(order.as_str())
+            .and_then(|key| self.requests.get_mut(key))
+        {
+            if let Status::Accepted { acceptance } = &kept.status {
+                kept.guarded = Some(acceptance.clone());
+            }
+            if kept.guarded.is_some() {
+                kept.status = Status::Waiting { wait };
+            }
+        }
     }
 
     /// Holds `record`, the decision record of a route Core recalculated, held to the log's digest (`T-020-61`).
@@ -1025,7 +1174,7 @@ impl Intake {
     pub fn record(&self, order: &Id) -> Option<OrderRecord> {
         // An order held because its inputs can't be read back answers nothing to policy's sources, failing closed
         // (`T-020-46`, `T-020-52`).
-        if self.held.contains(order.as_str()) {
+        if self.is_held(order.as_str()) {
             return None;
         }
         let kept = self.requests.get(self.orders.get(order.as_str())?)?;
@@ -1043,7 +1192,7 @@ impl Intake {
     pub fn start(&self, order: &Id) -> Option<&RecordedInput> {
         // A held order never starts: one accepted before a restart whose inputs can't be read back after it is
         // followed by nothing (`T-020-46`, `T-020-52`).
-        if self.held.contains(order.as_str()) {
+        if self.is_held(order.as_str()) {
             return None;
         }
         self.requests
@@ -1164,9 +1313,10 @@ impl Intake {
     ) -> Result<Told, IntakeError> {
         // An order a reopened Core holds, its inputs statement unreadable, is never quoted again with its inputs
         // missing (failing closed, `T-020-46`).
-        let held = self.held.contains(order.as_str());
+        let held = self.is_held(order.as_str());
         let kept = self.kept_for(desk.actors, caller, order)?;
-        if let Status::Accepted { .. } = kept.status {
+        // An accepted order is told as it stands, the guard's refusal of it at run time included: it is never quoted again.
+        if matches!(kept.status, Status::Accepted { .. }) || kept.guarded.is_some() {
             return Ok(kept.told());
         }
         if held {
@@ -1375,7 +1525,7 @@ impl Intake {
     ) -> Result<Told, IntakeError> {
         // An order a reopened Core holds, its inputs statement unreadable, is never accepted: what it would run on
         // can't be read back (failing closed, `T-020-46`).
-        let held = self.held.contains(order.as_str());
+        let held = self.is_held(order.as_str());
         let kept = self.kept_for(desk.actors, by, order)?;
         if matches!(kept.status, Status::Accepted { .. }) || kept.ended {
             return Ok(kept.told());
@@ -1486,7 +1636,20 @@ impl Intake {
             Resolution::NotYet => (DestinationOutcome::NotYet, None),
             Resolution::Refused => (DestinationOutcome::Refused, None),
         };
-        check_destination(desk, order, &request.destination, outcome)?;
+        let committed = match outcome {
+            DestinationOutcome::Resolved => resolved.as_ref(),
+            _ => None,
+        };
+        check_destination(
+            desk,
+            order,
+            &request.destination,
+            outcome,
+            Committed {
+                owner: committed,
+                segment: None,
+            },
+        )?;
         match outcome {
             DestinationOutcome::Resolved => {}
             DestinationOutcome::NotYet => {
@@ -1951,6 +2114,7 @@ fn opened(desk: &mut Desk<'_, '_>, request: OrderRequest) -> Result<Kept, Intake
         run: None,
         logged: false,
         reopened: false,
+        guarded: None,
     };
     let refused = |desk: &mut Desk<'_, '_>, kept: &mut Kept, class| {
         let what = refusal(&kept.asked.request, None, class);
@@ -1979,8 +2143,10 @@ fn opened(desk: &mut Desk<'_, '_>, request: OrderRequest) -> Result<Kept, Intake
     // The order as opened, the log's one record of it before its acceptance, for a Core that reopens to read its open
     // orders from (`T-020-46`). The tuples' inputs stay out of the log (`REQ-AUD-6`).
     // The order's inputs, which may carry accounts, as the operator's statement of them, kept in the evidence store:
-    // the log holds its salted commitment alone, which `order_opened` names (`T-020-46`, `REQ-AUD-6`).
-    let inputs = if kept.request.inputs.is_empty() {
+    // the log holds its salted commitment alone, which `order_opened` names (`T-020-46`, `REQ-AUD-6`). The statement
+    // holds the order's needs too, so a Core that reopens holds a repeat to them and quotes again with them
+    // (`T-030-15`).
+    let inputs = if kept.request.inputs.is_empty() && kept.request.needs.is_empty() {
         None
     } else {
         let made_at = record::now(desk.parts.clock)?;
@@ -1993,6 +2159,7 @@ fn opened(desk: &mut Desk<'_, '_>, request: OrderRequest) -> Result<Kept, Intake
             OrderInputs {
                 order: order.clone(),
                 inputs: kept.request.inputs.clone(),
+                needs: kept.request.needs.iter().map(filing_need).collect(),
             },
         )
         .map_err(|_| IntakeError::Unofferable)?;
@@ -2036,10 +2203,16 @@ fn opened(desk: &mut Desk<'_, '_>, request: OrderRequest) -> Result<Kept, Intake
         Resolution::NotYet => DestinationOutcome::NotYet,
         Resolution::Refused => DestinationOutcome::Refused,
     };
+    let accepted_owner = kept
+        .owner
+        .as_ref()
+        .and_then(|owner| owner_commitment(&mut *desk.parts.operator_key, &order, owner));
     let check = What::DestinationCheck {
         order: order.clone(),
         destination: kept.request.destination.clone(),
         outcome,
+        accepted_owner,
+        segment: None,
     };
     kept.opening
         .push(record::build(desk.parts.clock, desk.core, check)?);
@@ -2092,10 +2265,12 @@ fn same_request(first: &OrderRequest, again: &OrderRequest) -> bool {
         }
 }
 
-/// [`same_request`], for a request rebuilt from the log (`T-020-46`): `logged` holds its inputs as the operator's
-/// statement of them names them, the destination's account apart, which intake sets, and no needs, which the log
-/// doesn't hold, so `again` repeats it where it is the same in every field the log holds.
+/// [`same_request`], for a request rebuilt from the log (`T-020-46`): `logged` holds its inputs and needs as the
+/// operator's statement of them names them, the destination's account apart, which intake sets, so `again` repeats it
+/// where it is the same in every field the log and the statement hold.
 fn same_logged_request(logged: &OrderRequest, again: &OrderRequest) -> bool {
+    // The needs are the kept statement's since `T-030-15`, so a repeat is held to them as to the inputs: one that
+    // differs only in its needs is another request.
     same_request(
         logged,
         &OrderRequest {
@@ -2105,10 +2280,31 @@ fn same_logged_request(logged: &OrderRequest, again: &OrderRequest) -> bool {
                 .filter(|(name, _)| name.as_str() != DESTINATION_INPUT)
                 .map(|(name, value)| (name.clone(), value.clone()))
                 .collect(),
-            needs: Vec::new(),
             ..again.clone()
         },
     )
+}
+
+/// A need, as the operator's statement of an order's inputs keeps it (`T-030-15`).
+fn filing_need(need: &Need) -> rutent_contracts::core_internal::FilingNeed {
+    rutent_contracts::core_internal::FilingNeed {
+        tuple: need.tuple.clone(),
+        person: need.person.clone(),
+        verifier: need.verifier.clone(),
+        subject: need.subject.clone(),
+        class: need.class.clone(),
+    }
+}
+
+/// A need, as the operator's statement of an order's inputs kept it.
+fn need_of(need: &rutent_contracts::core_internal::FilingNeed) -> Need {
+    Need {
+        tuple: need.tuple.clone(),
+        person: need.person.clone(),
+        verifier: need.verifier.clone(),
+        subject: need.subject.clone(),
+        class: need.class.clone(),
+    }
 }
 
 /// Whether `caller` speaks for the request's requester: an actor for its party, in the customer's role, a person or
@@ -2195,12 +2391,18 @@ fn refuse(
 }
 
 /// Records a `destination_check`.
-fn check_destination(
+pub(crate) fn check_destination(
     desk: &mut Desk<'_, '_>,
     order: &Id,
     destination: &Destination,
     outcome: DestinationOutcome,
+    committed: Committed<'_>,
 ) -> Result<Receipt, AppendFailure> {
+    // A check that commits to an owner (the route's acceptance, or the last-moment confirmation) carries the keyed
+    // commitment to it; one the key can't make carries none (`REQ-ORD-24`, `REQ-AUD-6`).
+    let accepted_owner = committed
+        .owner
+        .and_then(|owner| owner_commitment(&mut *desk.parts.operator_key, order, owner));
     record::append(
         &mut *desk.parts.log,
         desk.parts.clock,
@@ -2209,8 +2411,20 @@ fn check_destination(
             order: order.clone(),
             destination: destination.clone(),
             outcome,
+            accepted_owner,
+            segment: committed.segment.cloned(),
         },
     )
+}
+
+/// What a `destination_check` commits to: the owner it resolved to, and, for the check taken right before a part's last
+/// segment moves value, the segment.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Committed<'a> {
+    /// The owner to commit to.
+    pub(crate) owner: Option<&'a Id>,
+    /// The segment the check is the last-moment confirmation of.
+    pub(crate) segment: Option<&'a Id>,
 }
 
 /// The digest of what was shown: SHA-256 of its RFC 8785 canonical JSON, the recorded decision's own rule.
@@ -2233,6 +2447,38 @@ fn quote_validity(
         (Some(figures), _) => Some(figures),
         (None, hold) => hold.cloned(),
     }
+}
+
+/// The bytes a commitment to `owner` of `order`'s destination is made over (`REQ-ORD-24`): the domain
+/// `rutent/destination-owner/v1`, then the order, then the owner, each with its length in four bytes, big-endian, in front,
+/// so that no two different (order, owner) pairs make the same bytes ("ab" and "c" is not "a" and "bc").
+pub fn owner_mac_input(order: &Id, owner: &Id) -> Vec<u8> {
+    let mut input = Vec::new();
+    for part in [
+        "rutent/destination-owner/v1",
+        order.as_str(),
+        owner.as_str(),
+    ] {
+        input.extend_from_slice(&u32::try_from(part.len()).unwrap_or(u32::MAX).to_be_bytes());
+        input.extend_from_slice(part.as_bytes());
+    }
+    input
+}
+
+/// A keyed commitment to `owner` of `order`'s destination (`REQ-ORD-24`, `REQ-AUD-6`), made under the key kept for it alone;
+/// `None` where that key can't be read now.
+pub(crate) fn owner_commitment(
+    key: &mut dyn crate::rounds::OperatorKey,
+    order: &Id,
+    owner: &Id,
+) -> Option<rutent_contracts::core_internal::OwnerCommitment> {
+    let made = key.owner_mac(&owner_mac_input(order, owner))?;
+    let mac: String = made.mac.iter().map(|byte| format!("{byte:02x}")).collect();
+    Some(rutent_contracts::core_internal::OwnerCommitment {
+        key_id: Id::new(made.key_id)?,
+        version: rutent_contracts::core_internal::Count::new(made.version)?,
+        mac,
+    })
 }
 
 fn digest_of(quote: &Quote) -> Option<Digest> {
@@ -2294,4 +2540,26 @@ fn route_chosen(
     };
     input.check().map_err(|_| IntakeError::Unofferable)?;
     Ok(input)
+}
+
+#[cfg(test)]
+mod owner_mac {
+    use super::*;
+
+    /// The bytes a commitment is made over keep the order and the owner apart: moving a character from one to the other
+    /// makes other bytes, since each is length-prefixed.
+    // verifies: REQ-ORD-24, REQ-AUD-6
+    #[test]
+    fn the_bytes_of_a_commitment_keep_the_order_and_the_owner_apart() {
+        let id = |text: &str| Id::new(text).unwrap();
+        assert_ne!(
+            owner_mac_input(&id("ab"), &id("c")),
+            owner_mac_input(&id("a"), &id("bc"))
+        );
+        // The domain is part of them, so no other purpose's bytes are these.
+        assert!(
+            owner_mac_input(&id("a"), &id("b"))
+                .starts_with(&[0, 0, 0, 27, b'r', b'u', b't', b'e', b'n', b't'])
+        );
+    }
 }

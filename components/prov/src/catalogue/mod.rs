@@ -58,7 +58,7 @@ pub use declaration::{
     RecordOutcome,
 };
 pub use grant::{Endpoint, Grant, GrantError, GrantTerms, Instant, Standing, TupleKey, tuples_of};
-pub use nodes::{HoldingAccount, HoldingSource, NodeBook, NodeError};
+pub use nodes::{HoldingAccount, HoldingSource, NodeBook, NodeError, canonical_address};
 pub use publisher::{Publisher, PublisherError, PublisherIndex};
 pub use reversal::{
     Bond, Observation, Owed, OwedError, OwedReversals, ReversalCapacity, ReversalError,
@@ -364,14 +364,34 @@ impl Catalogue {
 
     /// Registers a public node's holding account, by default a plain wallet, as a module outside the core
     /// (`REQ-CAT-23`). `reference` must be a module the operator publishes ([`Self::publish_operator_module`]):
-    /// a provider's module is never a node's holding account (`T-016-04`).
+    /// a provider's module is never a node's holding account (`T-016-04`). `address` is the account's address on the
+    /// node's network, which Core names to the network's reader (`T-031-09`): one without it, or with an address
+    /// another public node's account holds, is refused.
     pub fn register_public_holding(
         &mut self,
         node: &str,
         reference: &str,
+        address: &str,
     ) -> Result<(), NodeError> {
         let operators = self.publishers.published_by_operator(reference);
-        self.nodes.hold_public(node, reference, operators)
+        self.nodes.hold_public(node, reference, address, operators)
+    }
+
+    /// Registers a public node's holding account as `owner`'s own, a reserve provider's account at `address` on the
+    /// node's network (`REQ-CAT-23`, F-020 Shape A). Only the operator's reviewed register calls this. No module is
+    /// published for it, so no wallet is ever lent over it, and only the owner's tuples start at the node
+    /// ([`LeftOutReason::NotTheHoldersTuple`]). An owner that isn't a provider of this catalogue, a node off the public
+    /// list, no address and an address another account holds are refused.
+    pub fn register_reserve_holding(
+        &mut self,
+        node: &str,
+        owner: &str,
+        address: &str,
+        asset: &str,
+    ) -> Result<(), NodeError> {
+        let publisher = self.publishers.publisher_of_provider(owner);
+        self.nodes
+            .hold_reserve(node, owner, publisher, address, asset)
     }
 
     /// Records the way a private node's publisher gave the operator to its holding account (`REQ-CAT-23`).
@@ -384,6 +404,54 @@ impl Catalogue {
         let recorded = self.publishers.publisher_of_node(node);
         self.nodes
             .hold_private(node, recorded, publisher, interface)
+    }
+
+    /// The holding account of `node` as it stands in force: an operator's or a publisher's as registered, and a
+    /// reserve-owned one only while its owner's accepted advertisement declares its exact `(node, address, asset)` and no
+    /// other provider's declares its address (`REQ-CAT-6`, F7). The register's raw entry stays whatever the owner
+    /// declares (`nodes().holding`); whoever acts on the account (Core's closing, its gate, its reversals) reads it
+    /// through this, so a dropped, reassigned or contested declaration never leaves a reserve as holder of value it
+    /// doesn't have.
+    #[must_use]
+    pub fn holding_in_force(&self, node: &str) -> Option<&HoldingAccount> {
+        let account = self.nodes.holding(node)?;
+        if let HoldingSource::Reserve { owner, asset, .. } = &account.source
+            && self
+                .check_reserve_entry(node, owner, asset, account.address.as_deref())
+                .is_err()
+        {
+            return None;
+        }
+        Some(account)
+    }
+
+    /// Whether a deposit from `from` into `to` could close, by the shape of the route alone (`REQ-ORD-33`): a deposit into a
+    /// rail a publisher declares private closes on the public movement into it, which only a deposit from a public node
+    /// makes (an outer node no publisher declares private, or an inner node the operator holds a public account for); a
+    /// deposit to any other outer node closes on that network's own public record, whose reader is the snapshot's and the
+    /// guard's to ask; an inner node is no destination. The one rule the snapshot keeps unclosable deposits out of the
+    /// router's reach by, and the route guard refuses by.
+    pub fn deposit_could_close(&self, from: &Endpoint, to: &Endpoint) -> bool {
+        match to {
+            Endpoint::Outer(network) if self.is_private_node(network) => self.is_public_end(from),
+            Endpoint::Outer(_) => true,
+            Endpoint::Inner(_) => false,
+        }
+    }
+
+    /// Whether `name` is a node some publisher declares private: a rail with no public record of its own (`REQ-ORD-33`,
+    /// `REQ-CAT-22`). The one test of it the snapshot and the route guard both use.
+    pub fn is_private_node(&self, name: &str) -> bool {
+        self.publishers.publisher_of_node(name).is_some()
+    }
+
+    /// Whether `end` is public: an inner node on the operator's public list, or an outer node no publisher declares
+    /// private (and named). The one test of it the snapshot and the route guard both use.
+    pub fn is_public_end(&self, end: &Endpoint) -> bool {
+        match end {
+            Endpoint::Inner(node) => self.nodes.is_public(node),
+            Endpoint::Outer(origin) => !origin.is_empty() && !self.is_private_node(origin),
+        }
     }
 
     /// The public nodes and every node's holding account.
@@ -405,6 +473,11 @@ impl Catalogue {
     /// Records the version of the admitted module behind a provider, which its figures' origin names.
     pub fn set_module_version(&mut self, provider: &str, version: Version) {
         self.modules.insert(provider.to_owned(), version);
+    }
+
+    /// The module version in force for `provider`, if one is admitted.
+    pub fn module_version(&self, provider: &str) -> Option<&Version> {
+        self.modules.get(provider)
     }
 
     /// The reserve declarations.

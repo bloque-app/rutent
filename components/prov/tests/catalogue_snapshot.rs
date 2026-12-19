@@ -64,6 +64,59 @@ fn node_neither_public_nor_declared_private_cannot_be_on_a_route() {
     assert_eq!(built.left_out.len(), 2);
 }
 
+/// A public INNER end is held to the reader lists like an outer one (`REQ-CAT-22`, one rule): the evidence of a segment
+/// at a public node is read from the network of the node's own name, so a tuple at a public node whose network no
+/// listing names, or whose reader didn't start, is left out and quoted by no route that would wait on a reader that
+/// isn't there.
+// verifies: REQ-CAT-22
+#[test]
+fn a_public_inner_end_is_held_to_the_reader_lists_like_an_outer_one() {
+    let mut catalogue = Catalogue::new();
+    catalogue.add_public_node("polygon").unwrap();
+    catalogue.publish_operator_module("wallet-module").unwrap();
+    catalogue
+        .register_public_holding("polygon", "wallet-module", "polygon-holding")
+        .unwrap();
+    let ad = exchange_advertisement();
+    let keys = tuples_of(&ad);
+    catalogue
+        .grant(grant("g-1", &ad.provider, keys.clone(), 100_000))
+        .unwrap();
+    join(&mut catalogue, &ad, JOINED_AT).unwrap();
+    catalogue.set_module_version(
+        &ad.provider,
+        rutent_contracts::router_api::Version::new("1").unwrap(),
+    );
+    for key in &keys {
+        catalogue.set_evidence_floor(key.clone(), EvidenceGrade::Statement);
+    }
+    let routed = |c: &Catalogue| c.snapshot("snap-1", NOW).unwrap().snapshot.figures.len();
+
+    // Public, with a holding account, but no listing names a network of its name: no reader, so no route.
+    assert_eq!(routed(&catalogue), 0);
+    assert_eq!(
+        left_out_reasons(&catalogue),
+        vec![LeftOutReason::NetworkNotListed("polygon".into()); keys.len()]
+    );
+
+    // Listed, its reader not started: withheld.
+    catalogue
+        .list_public_network("polygon", true, false)
+        .unwrap();
+    assert_eq!(routed(&catalogue), 0);
+    assert_eq!(
+        left_out_reasons(&catalogue),
+        vec![LeftOutReason::NetworkNotStarted("polygon".into()); keys.len()]
+    );
+
+    // Listed and started: routed.
+    catalogue
+        .list_public_network("polygon", true, true)
+        .unwrap();
+    assert!(left_out_reasons(&catalogue).is_empty());
+    assert_eq!(routed(&catalogue), keys.len());
+}
+
 // verifies: REQ-CAT-22
 #[test]
 fn private_node_a_provider_declares_is_listed_without_the_operators_public_list() {
@@ -177,9 +230,13 @@ fn provider_below_the_tuples_evidence_floor_is_left_out_of_the_snapshot() {
 fn tuple_with_no_evidence_floor_is_left_out_of_the_snapshot() {
     let mut catalogue = Catalogue::new();
     catalogue.add_public_node("polygon").unwrap();
+    // A public inner node is read at the network of its own name: listed and started (`REQ-CAT-22`).
+    catalogue
+        .list_public_network("polygon", true, true)
+        .unwrap();
     catalogue.publish_operator_module("wallet").unwrap();
     catalogue
-        .register_public_holding("polygon", "wallet")
+        .register_public_holding("polygon", "wallet", "polygon-holding")
         .unwrap();
     let ad = exchange_advertisement();
     catalogue
@@ -289,6 +346,10 @@ fn acme_catalogue_ads() -> rutent_contracts::provider_role::Advertisement {
 fn node_without_a_holding_account_cannot_be_on_a_route() {
     let mut catalogue = Catalogue::new();
     catalogue.add_public_node("polygon").unwrap();
+    // A public inner node is read at the network of its own name: listed and started (`REQ-CAT-22`).
+    catalogue
+        .list_public_network("polygon", true, true)
+        .unwrap();
     let ad = ramp_advertisement();
     let keys = tuples_of(&ad);
     catalogue
@@ -313,7 +374,7 @@ fn node_without_a_holding_account_cannot_be_on_a_route() {
 
     catalogue.publish_operator_module("wallet").unwrap();
     catalogue
-        .register_public_holding("polygon", "wallet")
+        .register_public_holding("polygon", "wallet", "polygon-holding")
         .unwrap();
     assert_eq!(left_out_reasons(&catalogue).len(), 2);
 
@@ -332,7 +393,7 @@ fn public_nodes_holding_account_is_only_a_module_the_operator_publishes() {
     // A provider's module, and a module no one has published, are never a public node's holding account.
     for reference in ["bridge-pay", "unpublished-wallet"] {
         assert_eq!(
-            catalogue.register_public_holding("ethereum", reference),
+            catalogue.register_public_holding("ethereum", reference, "ethereum-holding"),
             Err(NodeError::NotOperatorModule(reference.into())),
             "{reference}"
         );
@@ -344,11 +405,110 @@ fn public_nodes_holding_account_is_only_a_module_the_operator_publishes() {
         .publish_operator_module("unpublished-wallet")
         .unwrap();
     catalogue
-        .register_public_holding("ethereum", "unpublished-wallet")
+        .register_public_holding("ethereum", "unpublished-wallet", "ethereum-holding")
         .unwrap();
     let account = catalogue.nodes().holding("ethereum").unwrap();
     assert_eq!(account.reference, "unpublished-wallet");
     assert_eq!(account.source, HoldingSource::Operator);
+}
+
+/// A holding account registered at a public node names its address on the node's network, which Core names to the
+/// network's reader as the address a segment's movement reaches or leaves (`T-031-09`): one without it is refused, and
+/// so is one naming an address another public node's account holds, since the catalogue doesn't record a network's
+/// chain and holds an address once across the public list (the milestone reviewer, 2026-12-03). The account
+/// registered keeps its address, and a private node's, its publisher's word, has none.
+// verifies: REQ-CAT-23
+#[test]
+fn holding_account_registered_at_a_public_node_without_its_address_is_refused() {
+    let mut catalogue = acme_catalogue(&[ramp_advertisement()]);
+    catalogue.add_public_node("ethereum").unwrap();
+    catalogue.publish_operator_module("wallet-e").unwrap();
+    for blank in ["", "  "] {
+        assert_eq!(
+            catalogue.register_public_holding("ethereum", "wallet-e", blank),
+            Err(NodeError::NoAddress("ethereum".into())),
+            "{blank:?}"
+        );
+    }
+    assert!(catalogue.nodes().holding("ethereum").is_none());
+    catalogue
+        .register_public_holding(
+            "ethereum",
+            "wallet-e",
+            "0x00000000000000000000000000000000000000e1",
+        )
+        .unwrap();
+    assert_eq!(
+        catalogue
+            .nodes()
+            .holding("ethereum")
+            .unwrap()
+            .address
+            .as_deref(),
+        Some("0x00000000000000000000000000000000000000e1")
+    );
+
+    // Another public node's account can't hold the same address; its own, registered again, can.
+    catalogue.add_public_node("arbitrum").unwrap();
+    catalogue.publish_operator_module("wallet-a").unwrap();
+    assert_eq!(
+        catalogue.register_public_holding(
+            "arbitrum",
+            "wallet-a",
+            "0x00000000000000000000000000000000000000e1"
+        ),
+        Err(NodeError::AddressTaken {
+            address: "0x00000000000000000000000000000000000000e1".into(),
+            node: "ethereum".into(),
+        })
+    );
+    assert!(catalogue.nodes().holding("arbitrum").is_none());
+    catalogue
+        .register_public_holding(
+            "ethereum",
+            "wallet-e",
+            "0x00000000000000000000000000000000000000e1",
+        )
+        .unwrap();
+    catalogue
+        .register_private_holding("acme-ledger", "acme", "record-interface")
+        .unwrap();
+    assert_eq!(
+        catalogue.nodes().holding("acme-ledger").unwrap().address,
+        None
+    );
+
+    // An EVM address is held in lower case, as a reader answers it, whatever casing its checksum gave it: so the same
+    // address in another casing is the one already held (the row review of #379, L1).
+    catalogue.add_public_node("base").unwrap();
+    catalogue.publish_operator_module("wallet-b").unwrap();
+    catalogue
+        .register_public_holding(
+            "base",
+            "wallet-b",
+            "0x52908400098527886E0F7030069857D2E4169EE7",
+        )
+        .unwrap();
+    assert_eq!(
+        catalogue
+            .nodes()
+            .holding("base")
+            .unwrap()
+            .address
+            .as_deref(),
+        Some("0x52908400098527886e0f7030069857d2e4169ee7")
+    );
+    assert_eq!(
+        catalogue.register_public_holding(
+            "arbitrum",
+            "wallet-a",
+            "0x52908400098527886e0f7030069857d2e4169ee7"
+        ),
+        Err(NodeError::AddressTaken {
+            address: "0x52908400098527886e0f7030069857d2e4169ee7".into(),
+            node: "base".into(),
+        })
+    );
 }
 
 // verifies: REQ-CAT-23
@@ -368,7 +528,7 @@ fn holding_account_of_a_private_node_comes_from_its_publisher() {
         Err(NodeError::NotDeclaredPrivate("nowhere".into()))
     );
     assert_eq!(
-        catalogue.register_public_holding("acme-ledger", "x"),
+        catalogue.register_public_holding("acme-ledger", "x", "acme-ledger-holding"),
         Err(NodeError::NotPublic("acme-ledger".into()))
     );
     assert_eq!(
@@ -679,4 +839,116 @@ fn private_claim_of_a_node_is_joined_only_once_the_operator_unlisted_it() {
         Some(ad.publisher.as_str())
     );
     assert!(!catalogue.remove_public_node("acme-ledger"), "off already");
+}
+
+/// A reserve between its private rail `bank` and its ledger `ledger`, of `provider` and `publisher`, made from the contract's
+/// valid reserve advertisement: the same tuples under its own names, declaring `private` of its nodes private.
+fn reserve_between(
+    provider: &str,
+    publisher: &str,
+    bank: &str,
+    ledger: &str,
+    private: &[&str],
+) -> rutent_contracts::provider_role::Advertisement {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../contracts/provider-role/fixtures/valid/advertisement-provider-under-several-categories.json");
+    let text = std::fs::read_to_string(path)
+        .expect("the fixture")
+        .replace("co-bank-transfer", bank)
+        .replace("acme-ledger", ledger);
+    let mut statement: Value = serde_json::from_str(&text).expect("JSON");
+    let ad = &mut statement["statement"];
+    ad["provider"] = provider.into();
+    ad["publisher"] = publisher.into();
+    ad["private_nodes"] = serde_json::json!(private);
+    let offers = ad["offers"].as_object_mut().expect("offers");
+    offers.retain(|kind, _| kind == "reserve");
+    offers["reserve"]["declaration"]["maker"] = provider.into();
+    serde_json::from_value(statement["statement"].clone()).expect("an advertisement")
+}
+
+// verifies: REQ-ORD-33
+#[test]
+fn of_two_reserves_to_one_rail_family_only_the_one_whose_deposit_can_close_is_a_candidate() {
+    // `unclosable`: a private ledger the deposit leaves, which is no public node. `closable`: its ledger the operator's
+    // public node, held by a wallet module; each deposits into a rail its publisher declares private.
+    let unclosable = reserve_between(
+        "res-a",
+        "pub-a",
+        "rail-a",
+        "ledger-a",
+        &["ledger-a", "rail-a"],
+    );
+    let closable = reserve_between("res-b", "pub-b", "rail-b", "ledger-b", &["rail-b"]);
+    let mut catalogue = Catalogue::new();
+    catalogue.publish_operator_module("wallet-module").unwrap();
+    catalogue.add_public_node("ledger-b").unwrap();
+    catalogue
+        .register_public_holding("ledger-b", "wallet-module", "ledger-b-holding")
+        .unwrap();
+    // A public inner node is read at the network of its own name: listed and started (`REQ-CAT-22`).
+    catalogue
+        .list_public_network("ledger-b", true, true)
+        .unwrap();
+    for ad in [&unclosable, &closable] {
+        let keys = tuples_of(ad);
+        catalogue
+            .grant(grant(
+                &format!("g-{}", ad.provider),
+                &ad.provider,
+                keys.clone(),
+                100_000,
+            ))
+            .unwrap();
+        join(&mut catalogue, ad, JOINED_AT).unwrap();
+        catalogue.set_module_version(
+            &ad.provider,
+            rutent_contracts::router_api::Version::new("1.0.0").unwrap(),
+        );
+        for key in keys {
+            catalogue.set_evidence_floor(key, EvidenceGrade::Statement);
+        }
+    }
+    catalogue
+        .register_private_holding("ledger-a", "pub-a", "record-interface")
+        .unwrap();
+    let built = catalogue.snapshot("snap-1", NOW).unwrap();
+    let deposits_of = |provider: &str| {
+        built
+            .snapshot
+            .figures
+            .iter()
+            .filter(|f| f.origin.provider().is_some_and(|p| p.as_str() == provider))
+            .filter(|f| {
+                matches!(&f.value, FigureValue::ReserveTuple { tuple }
+                    if matches!(tuple.origin, NodeRef::Inner(_)))
+            })
+            .count()
+    };
+    assert_eq!(
+        deposits_of("res-b"),
+        1,
+        "the closable reserve's deposit is a candidate"
+    );
+    assert_eq!(
+        deposits_of("res-a"),
+        0,
+        "the unclosable one's never is: {:?}",
+        built.left_out
+    );
+    assert!(
+        built.left_out.iter().any(|left| left.provider == "res-a"
+            && matches!(&left.reason, LeftOutReason::NotClosable { from, into }
+                if from == "ledger-a" && into == "rail-a")),
+        "{:?}",
+        built.left_out
+    );
+    // Both reserves' withdrawals stay: only the deposit nothing could close is out.
+    let withdrawals = built
+        .snapshot
+        .figures
+        .iter()
+        .filter(|f| matches!(&f.value, FigureValue::ReserveTuple { tuple } if matches!(tuple.origin, NodeRef::Outer(_))))
+        .count();
+    assert_eq!(withdrawals, 2);
 }

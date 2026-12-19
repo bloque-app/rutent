@@ -1,5 +1,14 @@
 # state-machine changelog
 
+## 5.0.0
+- Breaking, forced by router-api 6.0.0, itself forced by module-interface 7.0.0 (`T-031-11`; the contract guard's major rule): its schemas reference, and its Rust module uses, `crate::router_api`, so its shapes changed with router-api's major. No shape, type or rule of its own changed. `VERSION` is `5.0.0`. (DEC-4, DEC-20, T-031-11)
+
+## 4.0.0
+- Breaking, forced by provider-role 5.0.0 / reader 2.0.0 (`T-031-09`; the contract guard's major rule; the milestone
+  reviewer, 2026-12-03): its schemas name provider-role's URNs and its Rust module uses `crate::provider_role`, so its
+  shapes changed with provider-role's major. No shape, type or rule of its own changed. `VERSION` is `4.0.0`. (DEC-4,
+  T-031-09)
+
 ## 3.0.0
 - Following provider-role 4.0.0 (`T-020-45`, finding 9 of `M3`'s milestone review of 2026-11-24): this contract's
   schemas name provider-role's URNs (`order.schema.json`'s nodes and amounts) and its Rust re-exports provider-role's

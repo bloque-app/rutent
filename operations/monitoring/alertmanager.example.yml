@@ -1,0 +1,22 @@
+# Alertmanager's route for rutent's alerts (T-033-04): everything labelled `route: incident` goes to one receiver, the
+# incident contact (../README.md), and nothing goes to a person's own address. The address is a placeholder: the real
+# one is the operator's, written in the operator's private repository, not here.
+#
+# Acknowledgement and the next on the rotation are the paging service's own settings, not Alertmanager's: set its
+# escalation policy to move an unacknowledged alert to the next on the rotation after `acknowledge_within` (15
+# minutes, ../README.md), and on to the owner. `repeat_interval` below sends the alert to the receiver again at the
+# same bound while it still fires, so it is never left to be found on a dashboard.
+route:
+  receiver: incident
+  group_by: [alertname]
+  repeat_interval: 15m
+  routes:
+    - matchers:
+        - route = "incident"
+      receiver: incident
+
+receivers:
+  - name: incident
+    webhook_configs:
+      # The paging service's inbound address for the incident contact.
+      - url: https://incident-contact.invalid/replace-with-the-operators-own

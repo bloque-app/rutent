@@ -124,6 +124,9 @@ fn settled(
             reference: format!("{provider}-{kind}-{transaction}"),
             by: provider.to_owned(),
         }],
+        // The holding account's own record of a landing or a release, not a provider's segment Core grades against a
+        // public record (`T-031-09`): it names no public transaction.
+        public_transaction: None,
     })
 }
 

@@ -33,7 +33,8 @@
             "holding_balance",
             "status_query",
             "hold",
-            "inner_segments_query"
+            "inner_segments_query",
+            "hand_on_start"
           ]
         }
       },
@@ -216,6 +217,21 @@
           },
           "then": {
             "$ref": "#/$defs/inner_segments_query_result"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "hand_on_start"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/hand_on_start_result"
           }
         }
       ]
@@ -837,6 +853,10 @@
         },
         "evidence": {
           "$ref": "#/$defs/outcome_evidence"
+        },
+        "public_transaction": {
+          "description": "The on-chain transaction that brought the value back, where the segment's origin is a public node (5.0.0, T-031-09): the value reaches the node's holding account, so a reversal back at a node its advertisement doesn't declare private names it, or its provider fails certification.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/public_transaction"
         }
       }
     },
@@ -960,6 +980,10 @@
         },
         "evidence": {
           "$ref": "#/$defs/outcome_evidence"
+        },
+        "public_transaction": {
+          "description": "The on-chain transaction at the segment's public end, where it moved value on a public network (5.0.0, T-031-09). A segment that reaches the route's destination or a holding account on a public network names it, or its provider fails certification.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/public_transaction"
         }
       }
     },
@@ -994,6 +1018,10 @@
         },
         "evidence": {
           "$ref": "#/$defs/outcome_evidence"
+        },
+        "public_transaction": {
+          "description": "The on-chain transaction at the segment's public end, where it moved value on a public network (5.0.0, T-031-09). A segment that reaches the route's destination or a holding account on a public network names it, or its provider fails certification.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/public_transaction"
         }
       }
     },
@@ -1996,6 +2024,307 @@
       "properties": {
         "status": {
           "const": "not_known"
+        }
+      }
+    },
+    "hand_on_start_result": {
+      "description": "A reserve's answer to a hand-on start request (REQ-ORD-16; provider-role 5.0.0): the request's transaction, and the reserve's own signed record of the start or a refusal.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "transaction",
+        "outcome"
+      ],
+      "properties": {
+        "kind": {
+          "const": "hand_on_start"
+        },
+        "transaction": {
+          "description": "The transaction this result answers: the request's.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "outcome": {
+          "$ref": "#/$defs/hand_on_start_outcome"
+        }
+      }
+    },
+    "hand_on_start_outcome": {
+      "description": "The reserve's record of the start, whole, or a refusal: nothing started.",
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "started",
+            "refused"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "started"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/hand_on_started"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "refused"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/hand_on_start_refused"
+          }
+        }
+      ]
+    },
+    "hand_on_started": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "record"
+      ],
+      "properties": {
+        "status": {
+          "const": "started"
+        },
+        "record": {
+          "description": "The reserve's own signed record of the start, whole, made by the answer's maker.",
+          "$ref": "urn:rutent:provider-role:reserve-record"
+        }
+      }
+    },
+    "hand_on_start_refused": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "refusal"
+      ],
+      "properties": {
+        "status": {
+          "const": "refused"
+        },
+        "refusal": {
+          "$ref": "#/$defs/start_refusal"
+        }
+      }
+    },
+    "start_refusal": {
+      "description": "Why the reserve refused a hand-on start: one of the classes every refusal has, or one of this question's four: it holds no such value (not_held), holds another amount (another_amount), that value already stands for another order (already_started), or not now (not_now: asked again only through a new decision).",
+      "type": "object",
+      "required": [
+        "class"
+      ],
+      "properties": {
+        "class": {
+          "enum": [
+            "lifts_at_known_time",
+            "waits_on_person",
+            "final",
+            "not_held",
+            "another_amount",
+            "already_started",
+            "not_now"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "class"
+            ],
+            "properties": {
+              "class": {
+                "const": "lifts_at_known_time"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/refusal_lifts_at_known_time"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "class"
+            ],
+            "properties": {
+              "class": {
+                "const": "waits_on_person"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/start_refusal_waits_on_person"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "class"
+            ],
+            "properties": {
+              "class": {
+                "const": "final"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/start_refusal_final"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "class"
+            ],
+            "properties": {
+              "class": {
+                "const": "not_held"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/start_refusal_not_held"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "class"
+            ],
+            "properties": {
+              "class": {
+                "const": "another_amount"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/start_refusal_another_amount"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "class"
+            ],
+            "properties": {
+              "class": {
+                "const": "already_started"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/start_refusal_already_started"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "class"
+            ],
+            "properties": {
+              "class": {
+                "const": "not_now"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/start_refusal_not_now"
+          }
+        }
+      ]
+    },
+    "start_refusal_waits_on_person": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "class"
+      ],
+      "properties": {
+        "class": {
+          "const": "waits_on_person"
+        }
+      }
+    },
+    "start_refusal_final": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "class"
+      ],
+      "properties": {
+        "class": {
+          "const": "final"
+        }
+      }
+    },
+    "start_refusal_not_held": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "class"
+      ],
+      "properties": {
+        "class": {
+          "const": "not_held"
+        }
+      }
+    },
+    "start_refusal_another_amount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "class"
+      ],
+      "properties": {
+        "class": {
+          "const": "another_amount"
+        }
+      }
+    },
+    "start_refusal_already_started": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "class"
+      ],
+      "properties": {
+        "class": {
+          "const": "already_started"
+        }
+      }
+    },
+    "start_refusal_not_now": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "class"
+      ],
+      "properties": {
+        "class": {
+          "const": "not_now"
         }
       }
     }

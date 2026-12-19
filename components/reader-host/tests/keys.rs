@@ -110,6 +110,7 @@ fn reader_never_holds_its_statement_key() {
                 resolver: Arc::new(StubResolver::default()),
                 connector: honest_pool(),
                 dialer: Arc::new(MappedDialer::default()),
+                mapped: Vec::new(),
             },
             records: Arc::new(MemoryRecords::new()),
         },

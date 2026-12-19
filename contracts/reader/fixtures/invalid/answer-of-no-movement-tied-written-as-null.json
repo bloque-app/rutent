@@ -3,7 +3,7 @@
     "name": "rutent-test",
     "operator_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
   },
-  "protocol_version": "4.0.0",
+  "protocol_version": "5.0.0",
   "shape": "urn:rutent:reader:answer",
   "maker": "kreivo-reader",
   "made_at": "2026-11-27T10:00:01Z",
@@ -18,7 +18,14 @@
     "version": "0.1.0",
     "asked": {
       "question": "movement_of",
-      "transaction": "tx-seg-2"
+      "transaction": "tx-seg-2",
+      "asset": "dusd",
+      "amount": "1000000",
+      "to": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
+      "reported": {
+        "hash": "0x4b1e0c9d7a2f3e8b6c5d4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d",
+        "log_position": 0
+      }
     },
     "answer": {
       "answer": "movement_of",

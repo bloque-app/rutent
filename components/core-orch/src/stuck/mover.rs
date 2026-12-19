@@ -55,6 +55,14 @@ use rutent_prov::holding::wallet::{
 };
 use rutent_prov::module::types::Events;
 
+mod reserve;
+
+pub use reserve::{
+    Facts, Guard, HandOnStartAsk, Held, Holder, Kind, LiveEntry, RefusalClass, ReserveHanding,
+    ReserveReads, ReserveStartError, ReserveStarted, ReserveStarts, Reserved, ShowStart,
+    owns_private, private_to,
+};
+
 use super::handing::{AcceptedRoute, HandingOn};
 use super::is_receipt_of;
 use super::journal::{Step, built};
@@ -128,6 +136,8 @@ enum Kept {
     Flight(Box<Flight>),
     /// A hand-on's withdrawal from the holding account.
     Hand(Box<HandFlight>),
+    /// A hand-on's start by the reserve's own record, with no withdrawal.
+    Reserve(Box<reserve::ReserveFlight>),
 }
 
 /// One hand-on's withdrawal, from its route held to the records until its outcome is answered (`T-020-17`).
@@ -192,10 +202,58 @@ pub struct Withdrawn<'a> {
 /// (`F-030`).
 #[derive(Debug, Clone, Default)]
 pub struct Mover {
+    /// The hand-ons it refused because the linked order's ends differ, until [`Mover::take_refusals`] hands them on
+    /// to the journal.
+    refused: std::sync::Arc<std::sync::Mutex<Vec<HandOnRefusal>>>,
     kept: BTreeMap<String, Kept>,
     /// Each statement taken as evidence ([`Delivering::statement`]), built once however often it is tried: its bytes
     /// are kept in the evidence store when its entry is built.
     statements: BTreeMap<(String, Vec<u8>), Step>,
+}
+
+/// A hand-on the mover refused before the holding account was asked anything, because the linked order's ends are not
+/// the stuck order's (`INV-10`, `REQ-ORD-43`): what the journal names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandOnRefusal {
+    /// The stuck order.
+    pub order: Id,
+    /// Its part.
+    pub part: Id,
+    /// The linked order.
+    pub linked: Id,
+    /// How the linked order's ends differ.
+    pub reason: crate::hand_on::EndsDiffer,
+}
+
+impl Mover {
+    /// The refusals not yet handed on, oldest first; the list is emptied.
+    pub fn take_refusals(&self) -> Vec<HandOnRefusal> {
+        self.refused
+            .lock()
+            .map(|mut queue| std::mem::take(&mut *queue))
+            .unwrap_or_default()
+    }
+
+    /// Names a refusal for the journal, once while it waits there.
+    pub(crate) fn refuse_hand_on(
+        &self,
+        order: &Id,
+        part: &Id,
+        linked: &Id,
+        reason: crate::hand_on::EndsDiffer,
+    ) {
+        let refusal = HandOnRefusal {
+            order: order.clone(),
+            part: part.clone(),
+            linked: linked.clone(),
+            reason,
+        };
+        if let Ok(mut queue) = self.refused.lock()
+            && !queue.contains(&refusal)
+        {
+            queue.push(refusal);
+        }
+    }
 }
 
 /// A provider's statement, taken as evidence of a move's outcome. Only Core's own readers make one
@@ -289,6 +347,7 @@ impl Mover {
             mover: self,
             ports,
             hand: None,
+            reserve: None,
         }
     }
 
@@ -324,6 +383,7 @@ pub struct Delivering<'a> {
     mover: &'a mut Mover,
     ports: Ports<'a>,
     hand: Option<HandingOn<'a>>,
+    reserve: Option<reserve::ReserveHanding<'a>>,
 }
 
 impl<'a> Delivering<'a> {
@@ -331,6 +391,13 @@ impl<'a> Delivering<'a> {
     /// them every hand-on fails, with nothing handed over.
     pub fn handing_on(mut self, hand: HandingOn<'a>) -> Self {
         self.hand = Some(hand);
+        self
+    }
+
+    /// Gives the mover what the reserve arm of a hand-on needs. Without it every hand-on the reserve arm would carry
+    /// out fails, with the reserve asked nothing (G1).
+    pub fn reserving(mut self, reserve: reserve::ReserveHanding<'a>) -> Self {
+        self.reserve = Some(reserve);
         self
     }
 }
@@ -348,6 +415,7 @@ fn nothing_passed_out(refusal: PlatformRefusal) -> bool {
             | PlatformRefusal::VersionExploited
             | PlatformRefusal::StatementKeyUnavailable
             | PlatformRefusal::StatementKeyMisconfigured
+            | PlatformRefusal::NotPermitted
     )
 }
 
@@ -448,6 +516,7 @@ impl Delivering<'_> {
         let flight = match self.mover.kept.get(&key(effect)) {
             Some(Kept::Flight(flight)) => flight,
             Some(Kept::Hand(_)) => return self.hand_statement(parts, carrying, effect, bytes),
+            Some(Kept::Reserve(_)) => return self.reserve_statement(parts, effect, bytes),
             _ => return Err(NotTaken::NoMove),
         };
         let (provider, transaction) = (flight.provider.clone(), flight.transaction.clone());
@@ -706,6 +775,7 @@ impl Resolutions for Delivering<'_> {
         match self.mover.kept.get(&key(effect)) {
             Some(Kept::Flight(flight)) => flight.carried,
             Some(Kept::Hand(flight)) => flight.asked,
+            Some(Kept::Reserve(flight)) => flight.asked,
             Some(Kept::Refused) => false,
             Some(Kept::Lost) | None => true,
         }
@@ -740,7 +810,7 @@ impl Resolutions for Delivering<'_> {
                 self.mover.kept.insert(at, Kept::Refused);
                 Ok(Resolved::Failed)
             }
-            Kept::Lost | Kept::Hand(_) => {
+            Kept::Lost | Kept::Hand(_) | Kept::Reserve(_) => {
                 self.mover.kept.insert(at, Kept::Lost);
                 Ok(Resolved::Unknown)
             }
@@ -983,9 +1053,13 @@ impl Delivering<'_> {
             // Acted on already, and this mover knows nothing of it: the wallet may have been handed the
             // withdrawal, so it is never handed over again, and the outcome is unknown.
             None if carrying.again => Kept::Lost,
-            None => match self.plan_hand(parts, carrying, effect) {
-                Some(flight) => Kept::Hand(Box::new(flight)),
-                None => Kept::Refused,
+            None => match self.plan_reserve(parts, carrying, effect) {
+                // The value rests at a reserve's own holding account: the reserve arm, and only it (G5, G6).
+                Some(flight) => Kept::Reserve(Box::new(flight)),
+                None => match self.plan_hand(parts, carrying, effect) {
+                    Some(flight) => Kept::Hand(Box::new(flight)),
+                    None => Kept::Refused,
+                },
             },
         };
         match kept {
@@ -993,6 +1067,7 @@ impl Delivering<'_> {
                 self.mover.kept.insert(at, Kept::Refused);
                 Ok(Resolved::Failed)
             }
+            Kept::Reserve(flight) => self.resolve_reserve(parts, carrying, effect, flight),
             Kept::Hand(mut flight) => {
                 let result = self.withdraw(parts, carrying, effect, &mut flight);
                 self.mover.kept.insert(at, Kept::Hand(flight));
@@ -1069,6 +1144,28 @@ impl Delivering<'_> {
             &route.plan,
         )
         .ok()?;
+        // And its ends are the stuck order's own: the operator never chooses where the money goes (`INV-10`).
+        let linked = crate::hand_on::acceptance_of(&entries, &route.acceptance)?;
+        if let Err(reason) = crate::hand_on::linked_keeps_ends(
+            &entries,
+            carrying.order,
+            carrying.part,
+            linked_order,
+            linked.authorisation,
+        ) {
+            // Named for the journal, which the refusal's `Failed` result doesn't carry.
+            self.mover
+                .refuse_hand_on(carrying.order, carrying.part, linked_order, reason);
+            return None;
+        }
+        // A node the into-segment's closing kept as a reserve's lends no wallet, whatever the register names there now:
+        // the value leaves only by its owner's own tuples (F2).
+        if parts
+            .segments
+            .holds_kept_reserve(carrying.order.as_str(), node)
+        {
+            return None;
+        }
         // The holder is the node's registered holding account, and no other provider: the decision names it, the
         // route's first provider runs the first move, and the account's own record proves the start (`REQ-ORD-40`).
         if hand.withdrawals.holder(node).as_deref() != Some(by.as_str()) {
@@ -1599,6 +1696,8 @@ mod tests {
     #[test]
     fn only_a_refusal_proving_nothing_passed_out_is_read_as_nothing_moved() {
         assert!(nothing_passed_out(PlatformRefusal::Unavailable));
+        // The platform was never asked: nothing was sent (`INV-7`).
+        assert!(nothing_passed_out(PlatformRefusal::NotPermitted));
         assert!(!nothing_passed_out(PlatformRefusal::DuplicateTransaction));
         assert!(!nothing_passed_out(PlatformRefusal::OutcomeUnknown));
     }

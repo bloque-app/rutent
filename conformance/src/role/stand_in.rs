@@ -15,16 +15,17 @@ use rutent_contracts::provider_role::{
     BoundedAvailability, BoundedSlippage, Confirmed, ConversionOutcome, ConversionQuote,
     ConversionResult, ConversionSettlement, Declarations, Denomination, DepositDestination,
     EndUnits, Evidence, EvidenceGrade, EvidencePiece, ExchangeOffer, ExchangeTuple, Failure, Fee,
-    HoldOutcome, HoldResult, HoldingBalanceOutcome, HoldingBalanceResult, InnerSegmentsOutcome,
-    InnerSegmentsQueryResult, Inputs, JUDGEMENT_SHAPE, Judged, Judgement, JudgementAnswer,
-    JudgementOutcome, JudgementResult, KeyPurpose, LiftsAt, MovementSettlement, NoDetail, NodeRef,
-    Offers, Operation, OuterNode, PublicKey, RESULT_SHAPE, REVERSAL_CONFIRMATION_SHAPE, RampOffer,
-    RampTuple, Refusal, Refused, Reporting, ReserveDeclaration, ReserveDryRunAnswer,
-    ReserveMovementOutcome, ReserveMovementResult, ReserveOffer, ReserveTuple, ResultBody,
-    Reversal, ReversalConfirmation, ReversalConfirmationOutcome, ReversalConfirmationResult,
-    ReversalOutcome, ReversalResult, ReversalSettlement, SafeInteger, Signature, SignatureScheme,
-    SigningKey, Slippage, Statement, StatusOutcome, StatusQueryResult, Terms, Tracking,
-    TransferOutcome, TransferQuote, TransferResult, Unbounded, Unknown, VerifierOffer, VoidedBy,
+    HandOnStartOutcome, HandOnStartRefused, HandOnStartResult, HoldOutcome, HoldResult,
+    HoldingBalanceOutcome, HoldingBalanceResult, InnerSegmentsOutcome, InnerSegmentsQueryResult,
+    Inputs, JUDGEMENT_SHAPE, Judged, Judgement, JudgementAnswer, JudgementOutcome, JudgementResult,
+    KeyPurpose, LiftsAt, MovementSettlement, NoDetail, NodeRef, Offers, Operation, OuterNode,
+    PublicKey, PublicTransaction, RESULT_SHAPE, REVERSAL_CONFIRMATION_SHAPE, RampOffer, RampTuple,
+    Refusal, Refused, Reporting, ReserveDeclaration, ReserveDryRunAnswer, ReserveMovementOutcome,
+    ReserveMovementResult, ReserveOffer, ReserveTuple, ResultBody, Reversal, ReversalConfirmation,
+    ReversalConfirmationOutcome, ReversalConfirmationResult, ReversalOutcome, ReversalResult,
+    ReversalSettlement, SafeInteger, Signature, SignatureScheme, SigningKey, Slippage,
+    StartRefusal, Statement, StatusOutcome, StatusQueryResult, Terms, Tracking, TransferOutcome,
+    TransferQuote, TransferResult, Unbounded, Unknown, VerifierOffer, VoidedBy,
 };
 
 use super::{
@@ -163,6 +164,8 @@ enum Fault {
     AnswersInAnySession,
     RestatesACreditWithAnotherAmount,
     GivesEachNoticeANewReference,
+    OmitsItsPublicTransaction,
+    SpellsItsPublicTransactionInUpperCase,
 }
 
 /// Signs statements as one maker, with placeholder signatures: its advertisements with its advertising key, and
@@ -297,6 +300,31 @@ fn lifting_refusal() -> Refused {
     }
 }
 
+/// The on-chain transaction a stand-in names at a segment's public end (`T-031-09`), in its one canonical spelling:
+/// [`transaction_hash`] of the operation's transaction, as the simulated world names the movements it makes.
+fn public_transaction(_by: &str, transaction: &str) -> PublicTransaction {
+    PublicTransaction {
+        hash: transaction_hash(transaction),
+        log_position: None,
+    }
+}
+
+/// A stand-in network's hash of `text`, in the canonical spelling a public transaction's hash takes (`T-031-09`): `0x`
+/// and 64 lower-case hexadecimal characters, the same for the same text. Four FNV-1a passes, each seeded apart: a
+/// simulation's name for a transaction, not a cryptographic digest.
+pub fn transaction_hash(text: &str) -> String {
+    let mut out = String::from("0x");
+    for seed in 0..4u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        for b in text.bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        out.push_str(&format!("{h:016x}"));
+    }
+    out
+}
+
 fn evidence(grade: EvidenceGrade, by: &str, transaction: &str) -> Vec<EvidencePiece> {
     vec![EvidencePiece {
         grade,
@@ -376,6 +404,10 @@ pub struct Shape {
     /// For a reserve that holds quotes: holds each for at most this many seconds from when it was asked, less than
     /// the validity asked where that is later (`T-020-57`): a hold the signer signs, valid no later than asked.
     pub holds_for: Option<u64>,
+    /// A reserve that starts a linked order's route from the value it holds for a stuck order, when the operator asks it
+    /// to (provider-role 5.0.0, Shape A): its simulated provider answers `hand_on_start` with its own record. Any other
+    /// reserve refuses the question as `not_held`.
+    pub starts: bool,
     /// A reserve that declares no status query beside its safe repeat (`REQ-CAT-10`, `T-020-63`): where its outcome is
     /// left unknown, the only way to ask where it stands is to carry its operation out again.
     pub untracked: bool,
@@ -453,6 +485,17 @@ fn refuse_outside_role(operation: &Operation, refused: Refused) -> ResultBody {
                 outcome: InnerSegmentsOutcome::Refused(refused),
             })
         }
+        // A reserve that holds no value for the stuck order says so: no start rests on a refusal (Shape A).
+        Operation::HandOnStart(q) => ResultBody::HandOnStart(HandOnStartResult {
+            transaction: q.transaction.clone(),
+            outcome: HandOnStartOutcome::Refused(HandOnStartRefused {
+                refusal: match refused.refusal {
+                    Refusal::LiftsAtKnownTime(lifts) => StartRefusal::LiftsAtKnownTime(lifts),
+                    Refusal::WaitsOnPerson(none) => StartRefusal::WaitsOnPerson(none),
+                    Refusal::Final(none) => StartRefusal::Final(none),
+                },
+            }),
+        }),
     }
 }
 
@@ -637,6 +680,7 @@ impl Reserve {
                         can_require_user_initiated_withdrawal: true,
                         starts_routes_on_automatic_deposits: automatic_deposits,
                         answers_hold_requests: None,
+                        holding_accounts: None,
                         maker: identity.provider.clone(),
                         declared_in_version: "0.1.0".to_owned(),
                     },
@@ -731,6 +775,21 @@ impl Reserve {
         }
         self.advertisement = self.signer.sign(ADVERTISEMENT_SHAPE, advertisement);
         self.shape = shape.clone();
+        self
+    }
+
+    /// Breaks `T-031-09`'s rule (provider-role 5.0.0): the reserve's deposit, which delivers value onto a public
+    /// network, doesn't name its public transaction, so no reader can single out its movement.
+    pub fn omitting_its_public_transaction(mut self) -> Self {
+        self.faults.insert(Fault::OmitsItsPublicTransaction);
+        self
+    }
+
+    /// Breaks `T-031-09`'s rule (provider-role 5.0.0): the reserve names its deposit's public transaction in upper
+    /// case, another spelling of the same transaction.
+    pub fn spelling_its_public_transaction_in_upper_case(mut self) -> Self {
+        self.faults
+            .insert(Fault::SpellsItsPublicTransactionInUpperCase);
         self
     }
 
@@ -962,6 +1021,16 @@ impl Reserve {
             NodeRef::Inner(_) => *balance += value,
         }
         self.movements.push(transaction.to_owned());
+        // A deposit delivers value onto its destination's network, and a withdrawal takes it in from the customer's: each
+        // names the transaction there (`T-031-09`).
+        let public_transaction = (!self.breaks(Fault::OmitsItsPublicTransaction))
+            .then(|| public_transaction(&self.name, transaction))
+            .map(|mut named| {
+                if self.breaks(Fault::SpellsItsPublicTransactionInUpperCase) {
+                    named.hash = format!("0x{}", named.hash[2..].to_uppercase());
+                }
+                named
+            });
         let settled = ReserveMovementOutcome::Succeeded(MovementSettlement {
             amount_in: stated.to_owned(),
             amount_out: out_of(taken),
@@ -971,6 +1040,7 @@ impl Reserve {
                 &self.name,
                 transaction,
             ),
+            public_transaction,
         });
         if std::mem::take(&mut self.unknown_next) {
             // The movement happened, but the reserve can't tell yet; its status query tells later.
@@ -1095,6 +1165,7 @@ impl Typed for Reserve {
                             &self.name,
                             &t.transaction,
                         ),
+                        public_transaction: Some(public_transaction(&self.name, &t.transaction)),
                     }),
                 })
             }
@@ -1201,6 +1272,11 @@ impl Typed for Reserve {
 impl RoleHarness for Reserve {
     fn open_session(&mut self, session: &str) -> bool {
         self.sessions.insert(session.to_owned());
+        true
+    }
+
+    fn close_session(&mut self, session: &str) -> bool {
+        self.sessions.remove(session);
         true
     }
 
@@ -1562,6 +1638,8 @@ impl Exchange {
             rate,
             fee,
             evidence: evidence(self.grade(), self.by(), &c.transaction),
+            // A conversion at a public node moves value on its network (`T-031-09`).
+            public_transaction: Some(public_transaction(self.by(), &c.transaction)),
         })
     }
 
@@ -1588,6 +1666,8 @@ impl Exchange {
                         "polygon",
                         &reversal.transaction,
                     ),
+                    // The value back at its origin node reaches that node's account on its network (`T-031-09`).
+                    public_transaction: Some(public_transaction("polygon", &reversal.transaction)),
                 })
             }
             _ => ReversalOutcome::Refused(self.refusal()),
@@ -1788,6 +1868,13 @@ impl Ramp {
     /// Breaks `REQ-ORD-1`: the ramp's status query keeps answering outcome unknown.
     pub fn leaving_its_status_unknown(mut self) -> Self {
         self.faults.insert(Fault::LeavesItsStatusUnknown);
+        self
+    }
+
+    /// Breaks `T-031-09`'s rule (provider-role 5.0.0): the ramp's reversal, which brings the value back to its origin
+    /// node, doesn't name the transaction that did, so no reader can single out the value back.
+    pub fn omitting_its_public_transaction_on_reversals(mut self) -> Self {
+        self.faults.insert(Fault::OmitsItsPublicTransaction);
         self
     }
 
@@ -2026,6 +2113,7 @@ impl Ramp {
             amount_out: given_out,
             fee,
             evidence: evidence(self.grade(), &t.destination, &t.transaction),
+            public_transaction: Some(public_transaction(&t.destination, &t.transaction)),
         });
         if std::mem::take(&mut self.unknown_next) {
             let settled = match settled {
@@ -2062,6 +2150,9 @@ impl Ramp {
                     asset: reversal.asset.clone(),
                     amount: reversal.amount.clone(),
                     evidence: evidence(self.grade(), &reversal.node, &reversal.transaction),
+                    // The value back at its origin node reaches that node's account on its network (`T-031-09`).
+                    public_transaction: (!self.breaks(Fault::OmitsItsPublicTransaction))
+                        .then(|| public_transaction(&reversal.node, &reversal.transaction)),
                 })
             }
             _ => ReversalOutcome::Refused(final_refusal()),
@@ -2323,5 +2414,6 @@ fn transaction_of(body: &ResultBody) -> Option<String> {
         ResultBody::StatusQuery(r) => Some(r.transaction.clone()),
         ResultBody::Hold(r) => Some(r.transaction.clone()),
         ResultBody::InnerSegmentsQuery(r) => Some(r.transaction.clone()),
+        ResultBody::HandOnStart(r) => Some(r.transaction.clone()),
     }
 }

@@ -28,6 +28,7 @@ It is format-neutral and language-neutral (`DEC-4`): nothing here assumes a modu
 | `urn:rutent:provider-role:reversal-confirmation` | `schemas/reversal-confirmation.schema.json` | A reserve's confirmation that one reversed credit arrived, in its own envelope (ADR-0008) |
 | `urn:rutent:provider-role:terms` | `schemas/terms.schema.json` | A provider's terms for one of its tuples, in the envelope: the tuple by provider and both ends, its fee formula, and its slippage regime where the tuple sets a rate (3.1.0, `REQ-QTE-5`, `REQ-QTE-6`) |
 | `urn:rutent:provider-role:hold` | `schemas/hold.schema.json` | A reserve's hold of a quote, in the envelope: the choice record by id and digest, the candidate, the order or session it is for, its validity (3.1.0, `REQ-QTE-15`) |
+| `urn:rutent:provider-role:reserve-record` | `schemas/reserve-record.schema.json` | A reserve's own record that it holds value for a stuck order and starts a linked order's route from it, in the envelope: every field of the hand-on start request it answers but `first_segment`, and its own reference (5.0.0, `REQ-ORD-16`, `REQ-ORD-40`) |
 | `urn:rutent:provider-role:arrival-notice` | `schemas/arrival-notice.schema.json` | A reserve's notice of value arriving, in the envelope: the transaction it gives the credit, its per-credit reference, the outer node, the asset with its unit, the amount, the account and its holder (3.1.0, `REQ-ORD-14`, `REQ-ORD-23`) |
 | `urn:rutent:provider-role:arrival-question` | `schemas/arrival-question.schema.json` | The operator's question to a reserve of what arrived at an account, in the envelope: its own transaction, the reserve asked, the holder's session, the account, the outer node and the asset (3.1.0, `REQ-ORD-1`, `REQ-ORD-23`) |
 | `urn:rutent:provider-role:arrival-answer` | `schemas/arrival-answer.schema.json` | A reserve's answer to that question, in the envelope: the question's transaction, and the reserve's arrival notice of each credit whole, or that nothing arrived, or a refusal that never says when it lifts (3.1.0, `REQ-ORD-1`, `REQ-ORD-23`) |
@@ -318,6 +319,21 @@ terms back in a dry-run answer's optional `terms` (4.0.0), and a reserve its hol
   or `refused`. `check_hold_answer(request, answer)` takes both signed statements and holds the answer to the
   request: made by the reserve asked (`OfAnotherReserve`), its transaction (`AnswersAnotherRequest`), the quote asked
   (`HoldsAnotherQuote`) and the validity asked (`PastTheValidityAsked`).
+- **The hand-on start request and its answer** (5.0.0, Shape A). `Operation::HandOnStart` (`hand_on_start`) is the
+  operator's request that the reserve holding a stuck order's value start a linked order's route from it: Core's
+  transaction, the reserve, the node, the asset, the amount, the stuck order, `into` (the transaction of the operation
+  Core signed for the segment that brought the value to the node), the linked order, its first segment and, at a public
+  node whose holding account is the reserve's own, the account's address. Every field comes from Core's own records,
+  none from the operator's caller. It is never a dry run, and it moves no value out of the reserve's books. The reserve
+  answers with `ResultBody::HandOnStart`: `started` carrying its own `ReserveRecord` whole (shape
+  `urn:rutent:provider-role:reserve-record`, signed with its statements key), or `refused` with a class: the three
+  every refusal has, and `not_held`, `another_amount`, `already_started` and `not_now`.
+  `check_hand_on_start_answer(question, answer)` holds the answer to the question, and finds exactly these:
+  `NotAHandOnStart`, `OfAnotherReserve` (the answer's maker), `RecordOfAnotherProvider` (the record's maker),
+  `RecordOutOfContext` (the record's deployment, protocol version or shape is not the answer's), `AnswersAnotherQuestion`
+  (the answer's or the record's transaction), `RecordsAnotherStart` (any other field of the record) and `NoReference`.
+  The record's signature is not checked by this pure function: the platform verifies it under the reserve's statements
+  key in force at the question's time, and a record that doesn't verify is `Unknown`.
 - **Who answers hold requests** (4.0.0, `T-020-56`). A reserve's declaration says it with `answers_hold_requests`,
   optional: `true` where it answers them, and absent or `false` where it doesn't, so the operator asks it for none
   (`ReserveDeclaration::answers_hold_requests`). It is the reserve's own word at publishing, as its other two answers

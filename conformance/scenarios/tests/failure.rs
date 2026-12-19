@@ -624,6 +624,11 @@ fn stuck_by_silence() -> (
     );
     core.world()
         .script_for(RESERVE, "deposit", Behaviour::late());
+    // Silent to Core's status question too: an answer that the deposit settled would settle it (#634).
+    for _ in 0..64 {
+        core.world()
+            .script_for(RESERVE, "status_query", Behaviour::act(Act::Refuse));
+    }
     let ran = core.ran_on_tick(&order).expect("the order ran");
     let segments = segments_of(&ran);
     assert!(matches!(
@@ -732,9 +737,10 @@ fn provider_silent_past_twice_its_p99_makes_the_order_stuck_and_a_late_delivery_
     use rutent_core_orch::stuck::HISTORY;
 
     let (mut core, order, deposit) = stuck_by_silence();
-    // The provider's answer comes late: Core's own status question, asked when the segment was left unknown, brought the
-    // provider's result of it, kept once as its maker's statement, so the late answer is that result held and adds no
-    // second result statement (`T-020-47`). Nothing is recorded: no input, no effect, no change of state, no value moved.
+    // The provider's answer comes late: Core's own status question went unanswered (an answer that the deposit settled
+    // would have settled it, #634), so the late answer is kept once as its maker's statement, and the second time it is
+    // that statement held, adding no second one (`T-020-47`). Nothing else is recorded: no input, no effect, no change of
+    // state, no value moved.
     let late = core
         .provider_again(&order, &deposit)
         .expect("the provider answers again, as it did");
@@ -747,13 +753,18 @@ fn provider_silent_past_twice_its_p99_makes_the_order_stuck_and_a_late_delivery_
     let kept = core
         .late_delivery(&order, &deposit, &late)
         .expect("a late delivery is kept");
+    assert_eq!(
+        core.log().entries().len(),
+        log_before + 1,
+        "its maker's statement, kept once"
+    );
     let twice = core
         .late_delivery(&order, &deposit, &late)
         .expect("kept once");
     assert_eq!(kept, twice, "the same entry the second time");
     assert_eq!(
         core.log().entries().len(),
-        log_before,
+        log_before + 1,
         "the one statement, held"
     );
     assert_eq!(

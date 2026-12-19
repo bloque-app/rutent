@@ -123,6 +123,10 @@ impl Action {
                 if let Err(violation) = listing.trust.check() {
                     broke(violation.0)?;
                 }
+                // Each spelling is one the network's reader takes, by the network's kind.
+                if let Err(violation) = listing.check_spellings() {
+                    broke(violation.0)?;
+                }
             }
             // A provider's own cadence is the status question's alone (`T-020-49`).
             if let Some(OperatorSetting::Cadence {
@@ -319,10 +323,42 @@ impl HoldingReading {
 }
 
 impl OrderInputs {
-    /// Checks that the inputs name at least one input, as the schema does: an order with none states none.
+    /// Checks that the statement names at least one input or need, as the schema does: an order with neither states
+    /// nothing (`T-030-15`).
     pub fn check(&self) -> Result<(), Violation> {
-        if self.inputs.is_empty() {
-            broke("an order's inputs name at least one input")?;
+        if self.inputs.is_empty() && self.needs.is_empty() {
+            broke("an order's inputs name at least one input or need")?;
+        }
+        Ok(())
+    }
+}
+
+impl GrantTerms {
+    /// Checks its categories and ceiling ([`GrantTerms::check_terms`]) and the effects it is the terms of (at least one,
+    /// each once).
+    pub fn check(&self) -> Result<(), Violation> {
+        self.check_terms()?;
+        listed(
+            &self.effects,
+            "a grant's terms name the effects of the grant they are for, at least one, each once",
+        )
+    }
+
+    /// Checks what the operator states of a grant before it is made: its categories (at least one, each once) and its
+    /// ceiling within its bond (`DEC-11`). Its effects are Core's, named once the grant is made.
+    pub fn check_terms(&self) -> Result<(), Violation> {
+        let mut seen = alloc::vec::Vec::new();
+        for category in &self.categories {
+            if seen.contains(&category) {
+                broke("a grant's terms name at least one category, each once")?;
+            }
+            seen.push(category);
+        }
+        if seen.is_empty() {
+            broke("a grant's terms name at least one category, each once")?;
+        }
+        if self.reversal_capacity.ceiling.get() > self.reversal_capacity.bond.amount.get() {
+            broke("a grant's reversal ceiling is never above its bond")?;
         }
         Ok(())
     }
@@ -367,6 +403,11 @@ impl HandedOver {
                     broke("a proxy use names its operation exactly when it asked for a secret")?;
                 }
             }
+            HandedOver::StateRead {
+                found: true,
+                refused: Some(_),
+                ..
+            } => broke("a state read the store refused found nothing")?,
             _ => {}
         }
         Ok(())
@@ -413,6 +454,13 @@ impl Raise {
         {
             broke("a charge marked as having no formula names a maximum of nothing")?;
         }
+        if let Difference::AmbiguousMovement { candidates, .. } = &self.difference
+            && candidates.check().is_err()
+        {
+            broke(
+                "an ambiguous movement names its candidates as a reader's ambiguous answer does: two or more, at most its number, each once",
+            )?;
+        }
         let same = match &self.difference {
             Difference::Reports { sent, received, .. } => sent == received,
             Difference::ReportsNotComparable { sent, received, .. } => sent.asset == received.asset,
@@ -428,7 +476,12 @@ impl Raise {
             Difference::Holding { .. }
             | Difference::PairNotBuilt { .. }
             | Difference::HoldingNotRead { .. }
-            | Difference::ReaderNotStarted { .. } => false,
+            | Difference::ReaderNotStarted { .. }
+            | Difference::ReaderStarted { .. }
+            | Difference::ReserveHolding { .. }
+            | Difference::AmbiguousMovement { .. }
+            | Difference::UnlistedNetwork { .. }
+            | Difference::SegmentNotRead { .. } => false,
             Difference::PublicEnd {
                 found,
                 moved,
@@ -466,9 +519,13 @@ impl What {
                 Outcome::Permitted {} | Outcome::Refused { .. } | Outcome::NotKnown { .. }
             ),
             What::Effect { .. } => matches!(outcome, Outcome::ToTakeEffect {}),
+            // `failed_for` is a result's alone (`T-030-16`).
             What::Result { .. } => matches!(
                 outcome,
-                Outcome::Done {} | Outcome::Failed {} | Outcome::Unanswered {}
+                Outcome::Done {}
+                    | Outcome::Failed {}
+                    | Outcome::FailedFor { .. }
+                    | Outcome::Unanswered {}
             ),
             What::Raise { .. } | What::Command { .. } | What::Erasure { .. } => {
                 matches!(outcome, Outcome::Done {} | Outcome::Failed {})
@@ -493,13 +550,17 @@ impl What {
             | What::Reliance { .. }
             | What::Refiling { .. }
             | What::HoldingWithdrawal { .. }
+            | What::ReserveStart { .. }
             | What::ReversalCarrier { .. }
             | What::InputNotTaken { .. }
             | What::NoticeSummary { .. }
             | What::PublicMismatch { .. }
             | What::PartEvidence { .. }
             | What::WaitEnded { .. }
-            | What::OrderOpened { .. } => matches!(outcome, Outcome::Observed {}),
+            | What::OrderOpened { .. }
+            | What::Revocations { .. }
+            | What::RevokedCall { .. }
+            | What::OrderHeld { .. } => matches!(outcome, Outcome::Observed {}),
         }
     }
 
@@ -710,9 +771,24 @@ impl What {
             | What::DeclineOutcome { .. }
             | What::NoticeSummary { .. }
             | What::HoldingWithdrawal { .. }
+            | What::ReserveStart { .. }
             | What::InputNotTaken { .. }
             | What::WaitEnded { .. }
-            | What::OrderOpened { .. } => Ok(()),
+            | What::OrderOpened { .. }
+            | What::RevokedCall { .. }
+            | What::OrderHeld { .. } => Ok(()),
+            What::Revocations { added, removed, .. } => {
+                let mut seen = alloc::collections::BTreeSet::new();
+                if added
+                    .iter()
+                    .chain(removed)
+                    .all(|login| seen.insert(login.as_str()))
+                {
+                    Ok(())
+                } else {
+                    broke("a revocation list's change names each login once, added or removed")
+                }
+            }
             What::ReversalCarrier {
                 carrier,
                 showing,
@@ -775,17 +851,21 @@ impl VerifiedEntry {
                     "a provider's permitted read is of a segment, never an order, its state or the trail",
                 )?;
             }
-            // The operator reads an order's state and age without a permission (`REQ-ORD-5`), and its own
-            // evidence; anything else it reads rests on a permission.
+            // The operator reads an order's state and age without a permission (`REQ-ORD-5`), its own evidence, and the
+            // protocol versions providers advertise (`REQ-PRT-4`, `T-030-08`); anything else it reads rests on a
+            // permission.
             if check.reader.role == Role::Operator
                 && check.permission.is_none()
                 && !matches!(
                     check.reads,
-                    Reads::OrderState { .. } | Reads::FiledOrder { .. } | Reads::Evidence { .. }
+                    Reads::OrderState { .. }
+                        | Reads::FiledOrder { .. }
+                        | Reads::Evidence { .. }
+                        | Reads::AdvertisedVersions {}
                 )
             {
                 broke(
-                    "an operator's permitted read without a permission is of an order's state, a filed order's or its own evidence",
+                    "an operator's permitted read without a permission is of an order's state, a filed order's, its own evidence or the advertised versions",
                 )?;
             }
             if check.reader.role == Role::Customer && matches!(check.reads, Reads::Trail {}) {
@@ -905,6 +985,7 @@ checked_serde!(
     ReportPair,
     HoldingReading,
     OrderInputs,
+    GrantTerms,
     MeasureRecord,
     HandedOver,
     Raise,

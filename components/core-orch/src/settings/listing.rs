@@ -21,12 +21,12 @@
 //!   Core's start-up check, which the reopening runs once the catalogue is rebuilt (`closing::readers::Readers::start`):
 //!   a catalogue rebuilt by this alone routes nothing over a public network.
 //! - **Any other `done` catalogue change** but the ones the platform or the settings hold (a setting, a release's
-//!   acceptance or confirmation) refuses the reopening: a catalogue rebuilt without it would grant what the log
+//!   admission, acceptance or confirmation) refuses the reopening: a catalogue rebuilt without it would grant what the log
 //!   revoked.
 //!
 //! An advertisement the deployment installed that the log committed to in none of its stated entries is no
 //! advertisement this Core ever recorded, tampered with or never received: the reopening is refused (`REQ-AUD-2`).
-//! Every cutover the log holds stands at the end, in the catalogue and the platform.
+//! Every cutover the log holds stands at the end, in the catalogue, whose copy the platform judges a release by.
 //!
 //! **A live Core lists by the same rule** ([`advertise`], the review of #355's round 2, M2): an advertisement a provider
 //! sends is kept, stated in the log as its maker's claim, and joined into the catalogue only where the log's key register
@@ -49,7 +49,7 @@ use rutent_contracts::provider_role::{ADVERTISEMENT_SHAPE, Advertisement, Statem
 use rutent_contracts::router_api::{Id, Timestamp};
 use rutent_prov::catalogue::{Catalogue, Grant, GrantTerms, Instant, TupleKey, tuples_of};
 
-use super::{Cutovers, Settings, Targets};
+use super::{Settings, Targets};
 
 /// What the deployment hands Core to rebuild its catalogue that the log doesn't hold.
 pub struct Relisting<'a> {
@@ -67,6 +67,10 @@ pub struct Relisting<'a> {
     /// What the deployment sets on its catalogue once an advertisement, its bytes, is joined: the module's version and
     /// paths, its tuples' evidence floors, its private nodes' holdings.
     pub joined: &'a mut dyn FnMut(&mut Catalogue, &[u8]),
+    /// Whether the deployment's platform holds which release stands in force (`T-030-16`, the review of #454, M1): its
+    /// record is read again at start and names the version in the catalogue, so a `done` promotion or roll-back needs
+    /// no replay here. Where it is not, such a change refuses the reopening rather than leave the catalogue short of it.
+    pub lifecycle_held: bool,
 }
 
 /// Why the catalogue wasn't rebuilt.
@@ -88,15 +92,15 @@ pub enum RelistRefused {
 }
 
 /// Rebuilds `catalogue` from `history`, the log's entries in order, with what the deployment hands in `relisting`;
-/// every cutover the log holds put in force in the catalogue and `platform` at the end.
+/// every cutover the log holds put in force in the catalogue at the end (the one copy: the module platform judges a
+/// release assertion by the catalogue's, `T-030-08`).
 ///
 /// # Errors
 ///
 /// As [`RelistRefused`] names; the catalogue is left as far as it was rebuilt.
-pub fn relist<'c>(
+pub fn relist(
     history: &[(Receipt, Entry)],
-    catalogue: &'c mut Catalogue,
-    platform: Option<&'c mut (dyn Cutovers + 'c)>,
+    catalogue: &mut Catalogue,
     relisting: &mut Relisting<'_>,
 ) -> Result<(), RelistRefused> {
     let done: Vec<&Receipt> = history
@@ -148,7 +152,7 @@ pub fn relist<'c>(
                 else {
                     continue;
                 };
-                if !done.contains(&receipt) || skipped(*change) {
+                if !done.contains(&receipt) || skipped(*change, relisting.lifecycle_held) {
                     continue;
                 }
                 if change.is_about_a_public_network() {
@@ -209,7 +213,6 @@ pub fn relist<'c>(
     }
     Settings::reopened(history).apply_cutovers(&mut Targets {
         catalogue: Some(catalogue),
-        platform,
         ..Targets::default()
     });
     Ok(())
@@ -394,13 +397,29 @@ fn regrant(
 }
 
 /// The catalogue changes the log holds that Core's catalogue lists nothing for: a setting (rebuilt by
-/// [`Settings::reopened`]) and a release accepted or confirmed (the platform's record holds it).
-fn skipped(change: CatalogueChange) -> bool {
+/// [`Settings::reopened`]) and a release admitted, accepted or confirmed (the platform's record holds it; a release's
+/// admission is re-admitted by the host that keeps its bytes, `T-030-16`).
+fn skipped(change: CatalogueChange, lifecycle_held: bool) -> bool {
+    // A release promoted, or taken back out (`T-030-16`, the review of #454, M1): where the platform's record holds which
+    // version stands in force, the host's re-admission at start restores it and names it in the catalogue
+    // (`module_in_force`), and the catalogue holds nothing of either to rebuild. Refusing the reopening there would
+    // leave the core host down after its first promotion and any restart.
+    if lifecycle_held && matches!(change, CatalogueChange::Promote | CatalogueChange::RollBack) {
+        return true;
+    }
     matches!(
         change,
         CatalogueChange::SetSetting
+            | CatalogueChange::AdmitRelease
             | CatalogueChange::ConfirmReleases
             | CatalogueChange::AcceptModule
+            // A release ended (`T-030-16`, part 4a): withdrawn while it waited, revoked, or declared exploited. The
+            // platform's record holds it ended, the deployment never admits it again (the core host's `releases`), and
+            // the catalogue holds nothing of it to rebuild: refusing the reopening would leave the core host unable to
+            // start on any log that ever ended a release.
+            | CatalogueChange::WithdrawRelease
+            | CatalogueChange::RevokeRelease
+            | CatalogueChange::DeclareExploited
     )
 }
 
@@ -433,4 +452,125 @@ fn decider_of(history: &[(Receipt, Entry)], decision: &Id) -> Option<Id> {
 /// `at` on the catalogue's clock: whole seconds since the epoch.
 fn instant(at: &Timestamp) -> Instant {
     Instant(u64::try_from(at.unix_nanos().div_euclid(1_000_000_000)).unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RelistRefused, Relisting, relist};
+    use rutent_contracts::core_internal::{Entry, Receipt};
+    use rutent_contracts::router_api::Id;
+    use rutent_prov::catalogue::Catalogue;
+    use serde_json::{Value, json};
+
+    fn fixture(name: &str) -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../contracts/core-internal/fixtures/valid")
+            .join(format!("{name}.json"));
+        serde_json::from_slice(&std::fs::read(path).expect("the fixture")).expect("JSON")
+    }
+
+    fn receipt(index: u64) -> Receipt {
+        serde_json::from_value(json!({
+            "log": "log-main",
+            "index": index,
+            "entry": { "algorithm": "sha-256", "value": format!("{index:064x}") },
+        }))
+        .expect("a receipt")
+    }
+
+    /// A release's admission (`T-030-16`) is the platform's to hold, admitted again by the host that keeps its bytes:
+    /// a log holding a `done` admission rebuilds the catalogue, listing nothing for it, rather than refusing the
+    /// reopening as a change it doesn't replay.
+    // verifies: NFR-6
+    #[test]
+    fn log_holding_a_done_admission_relists() {
+        let mut effect = fixture("verified-entry-of-an-effect");
+        effect["what"]["action"] = json!({
+            "kind": "change_catalogue", "change": "admit_release", "provider": "acme-co", "version": "1.0.0",
+        });
+        let mut result = fixture("verified-entry-of-a-result-unanswered");
+        result["what"]["effect"] = serde_json::to_value(receipt(0)).expect("JSON");
+        result["outcome"] = json!({ "status": "done" });
+        let history: Vec<(Receipt, Entry)> = vec![
+            (
+                receipt(0),
+                serde_json::from_value(effect).expect("an effect"),
+            ),
+            (
+                receipt(1),
+                serde_json::from_value(result).expect("a result"),
+            ),
+        ];
+        let mut catalogue = Catalogue::new();
+        let relisted = relist(
+            &history,
+            &mut catalogue,
+            &mut Relisting {
+                kept: &mut |_| None,
+                accepted: &|_| None,
+                installed: &[],
+                terms: &|_, _, _| None,
+                tuple_id: &|_, _| Id::new("tuple").expect("an id"),
+                joined: &mut |_, _| {},
+                lifecycle_held: false,
+            },
+        );
+        assert_eq!(relisted, Ok(()));
+    }
+
+    /// A release ended (`T-030-16`, part 4a), withdrawn, revoked or declared exploited, is the platform's to hold
+    /// ended: a log holding such a `done` change rebuilds the catalogue, listing nothing for it, rather than refusing the
+    /// reopening. A promotion or a roll-back is skipped only where the platform holds the release in force
+    /// (`lifecycle_held`, the review of #454, M1); elsewhere it still refuses it.
+    // verifies: NFR-6, THR-85
+    #[test]
+    fn log_holding_an_ended_release_relists() {
+        let relisted = |change: &str, held: bool| {
+            let mut effect = fixture("verified-entry-of-an-effect");
+            effect["what"]["action"] = json!({
+                "kind": "change_catalogue", "change": change, "provider": "acme-co", "version": "1.0.0",
+            });
+            let mut result = fixture("verified-entry-of-a-result-unanswered");
+            result["what"]["effect"] = serde_json::to_value(receipt(0)).expect("JSON");
+            result["outcome"] = json!({ "status": "done" });
+            let history: Vec<(Receipt, Entry)> = vec![
+                (
+                    receipt(0),
+                    serde_json::from_value(effect).expect("an effect"),
+                ),
+                (
+                    receipt(1),
+                    serde_json::from_value(result).expect("a result"),
+                ),
+            ];
+            relist(
+                &history,
+                &mut Catalogue::new(),
+                &mut Relisting {
+                    kept: &mut |_| None,
+                    accepted: &|_| None,
+                    installed: &[],
+                    terms: &|_, _, _| None,
+                    tuple_id: &|_, _| Id::new("tuple").expect("an id"),
+                    joined: &mut |_, _| {},
+                    lifecycle_held: held,
+                },
+            )
+        };
+        for change in ["withdraw_release", "revoke_release", "declare_exploited"] {
+            assert_eq!(relisted(change, false), Ok(()), "{change}");
+        }
+        // A promotion or a roll-back is the platform's to hold in force only where the deployment's platform holds it
+        // (`lifecycle_held`): the core host's. Elsewhere it refuses the reopening, as a change the rebuild doesn't replay.
+        for change in ["promote", "roll_back"] {
+            assert_eq!(relisted(change, true), Ok(()), "{change}, held");
+            assert!(
+                matches!(
+                    relisted(change, false),
+                    Err(RelistRefused::NotReplayed { .. })
+                ),
+                "{change}, not held"
+            );
+        }
+    }
 }

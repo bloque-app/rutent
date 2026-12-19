@@ -1,8 +1,9 @@
 //! Tests of the boundary check.
 
 use rutent_boundary_check::{
-    Dep, Graph, OUTER, PROV_CONFINE, PROV_KEYS, PROV_KEYS_FACADE, PROV_KEYS_WITHHELD, READER_HOST,
-    SourceFinding, Why, defined_in, holds_its_reexports, load, members, parse_manifest,
+    CORE_HOST, Dep, Graph, OUTER, PROV_CONFINE, PROV_KEYS, PROV_KEYS_FACADE, PROV_KEYS_WITHHELD,
+    READER_HOST, SourceFinding, Why, defined_in, holds_its_reexports, is_test_only_crate, load,
+    members, parse_manifest, production_assembly_findings, production_assembly_findings_in,
     public_items_naming_any, sources_naming_core_internal, test_only_features_enabled,
     test_only_features_outside_tests, violations,
 };
@@ -1603,4 +1604,221 @@ fn contracts_rule_switches_are_enabled_only_from_dev_dependencies() {
         vec!["features.default".to_owned()],
         "nor the contracts' own default"
     );
+}
+
+/// The production assembly's manifest as the real crate writes it, with `deps` and `dev_deps` added.
+fn core_host(deps: &str, dev_deps: &str) -> String {
+    manifest(
+        CORE_HOST,
+        &format!(
+            "rutent-contracts = {{ path = \"../../contracts\" }}\n\
+             rutent-core-orch = {{ path = \"../core-orch\" }}\n\
+             rutent-core-authz = {{ path = \"../core-authz\" }}\n\
+             rutent-core-audit = {{ path = \"../core-audit\" }}\n\
+             rutent-prov = {{ path = \"../prov\" }}\n\
+             rutent-stm = {{ path = \"../stm\", features = [\"purpose-built-store\"] }}\n{deps}"
+        ),
+        dev_deps,
+    )
+}
+
+/// The crates the production assembly's build reaches, each depending on the contracts alone, but Core's orchestration
+/// whose dependencies are `orch_deps`.
+fn reached(orch_deps: &str) -> Vec<String> {
+    let mut all = vec![manifest("rutent-contracts", "", "")];
+    for name in [
+        "rutent-core-authz",
+        "rutent-core-audit",
+        "rutent-prov",
+        "rutent-stm",
+        "rutent-router",
+        "rutent-evidence",
+    ] {
+        all.push(manifest(
+            name,
+            "rutent-contracts = { path = \"../../contracts\" }",
+            "",
+        ));
+    }
+    all.push(manifest(
+        "rutent-core-orch",
+        &format!("rutent-contracts = {{ path = \"../../contracts\" }}\n{orch_deps}"),
+        "",
+    ));
+    all
+}
+
+fn findings_of(host: &str, orch_deps: &str, more: &[&str]) -> Vec<String> {
+    let mut texts = reached(orch_deps);
+    texts.push(host.to_owned());
+    texts.extend(more.iter().map(|m| (*m).to_owned()));
+    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    production_assembly_findings(&refs).expect("the fixture's manifests read")
+}
+
+/// The production assembly (`T-030-01`) reaches Core and the libraries, and nothing test-only: no test-only crate of
+/// ours in any of its tables, its dev-dependencies included, and no test-only feature turned on in any of them or by
+/// any crate its build reaches; and nothing of ours depends on it. The real workspace holds to it, and the check speaks
+/// on each fixture that breaks it, the core host depending on `rutent-scenarios` first among them.
+// verifies: REQ-OPS-4, DEC-2
+#[test]
+fn production_assembly_depends_on_no_test_only_crate_or_feature() {
+    let root: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let real = workspace();
+    assert!(real.contains_key(CORE_HOST), "the core host is a member");
+    assert_eq!(
+        production_assembly_findings_in(&root).expect("the manifests read"),
+        Vec::<String>::new(),
+        "the real workspace holds the production assembly's rule"
+    );
+    let all: Vec<&str> = real.keys().map(String::as_str).collect();
+    assert_eq!(violations(&real, &all), vec![]);
+
+    // The clean fixture passes, so each case below fails for its own reason.
+    assert_eq!(
+        findings_of(&core_host("", ""), "", &[]),
+        Vec::<String>::new()
+    );
+
+    let scenarios = manifest(
+        "rutent-scenarios",
+        "rutent-contracts = { path = \"../contracts\" }",
+        "",
+    );
+    let cases: [(String, &str, Vec<&str>, &str); 9] = [
+        (
+            core_host(
+                "rutent-scenarios = { path = \"../../conformance/scenarios\" }",
+                "",
+            ),
+            "",
+            vec![&scenarios],
+            "rutent-core-host: depends on rutent-scenarios",
+        ),
+        (
+            core_host(
+                "",
+                "rutent-scenarios = { path = \"../../conformance/scenarios\" }",
+            ),
+            "",
+            vec![&scenarios],
+            "rutent-core-host: depends on rutent-scenarios",
+        ),
+        (
+            core_host("", "rutent-conformance = { path = \"../../conformance\" }"),
+            "",
+            vec![],
+            "rutent-core-host: depends on rutent-conformance",
+        ),
+        (
+            core_host(
+                "rutent-wasm-standin = { path = \"../prov/module-guests/standin\" }",
+                "",
+            ),
+            "",
+            vec![],
+            "rutent-core-host: depends on rutent-wasm-standin",
+        ),
+        (
+            core_host(
+                "",
+                "rutent-core-orch = { path = \"../core-orch\", features = [\"reader-test-hooks\"] }",
+            ),
+            "",
+            vec![],
+            "rutent-core-host: turns on rutent-core-orch/reader-test-hooks at dev-dependencies.rutent-core-orch",
+        ),
+        (
+            core_host(
+                "rutent-contracts = { path = \"../../contracts\", features = [\"rule-switches\"] }",
+                "",
+            )
+            .replacen("rutent-contracts = { path = \"../../contracts\" }\n", "", 1),
+            "",
+            vec![],
+            "rutent-core-host: turns on rutent-contracts/rule-switches at dependencies.rutent-contracts",
+        ),
+        (
+            format!(
+                "{}\n[features]\nprobe = [\"rutent-prov/jail-layers\"]\n",
+                core_host("", "")
+            ),
+            "",
+            vec![],
+            "rutent-core-host: turns on rutent-prov/jail-layers at features.probe",
+        ),
+        (
+            core_host("", ""),
+            "rutent-prov = { path = \"../prov\", features = [\"test-support\"] }",
+            vec![],
+            "rutent-core-orch: turns on rutent-prov/test-support at dependencies.rutent-prov, in rutent-core-host's build",
+        ),
+        (
+            core_host("", ""),
+            "",
+            vec![
+                "[package]\nname = \"rutent-scenarios\"\n\n[dev-dependencies]\nrutent-core-host = { path = \"../../components/core-host\" }\n",
+            ],
+            "rutent-scenarios: depends on rutent-core-host",
+        ),
+    ];
+    for (host, orch_deps, more, expected) in &cases {
+        let found = findings_of(host, orch_deps, more);
+        assert!(
+            found.iter().any(|f| f == expected),
+            "the fixture must break the rule as `{expected}`: {found:?}"
+        );
+    }
+}
+
+/// Nothing of ours depends on the production assembly, of any kind of edge, the scenario assembly and Core included
+/// (`T-030-01`); and a test-only crate is told by its name before it is listed.
+// verifies: REQ-MOD-1, REQ-MOD-3
+#[test]
+fn nothing_of_ours_depends_on_the_production_assembly() {
+    let host = core_host("", "");
+    for (krate, table) in [
+        ("rutent-scenarios", "dependencies"),
+        ("rutent-scenarios", "dev-dependencies"),
+        ("rutent-core-orch", "dev-dependencies"),
+        ("rutent-records", "build-dependencies"),
+    ] {
+        let leaning = format!(
+            "[package]\nname = \"{krate}\"\n\n[{table}]\nrutent-core-host = {{ path = \"../x\" }}\n"
+        );
+        let graph = fixture(&[&leaning, &host]);
+        assert_eq!(
+            violations(&graph, &[krate])
+                .into_iter()
+                .map(|v| (v.krate, v.dep))
+                .collect::<Vec<_>>(),
+            vec![(krate.to_owned(), CORE_HOST.to_owned())],
+            "{krate}'s {table} on the core host"
+        );
+    }
+    assert!(
+        workspace()
+            .values()
+            .all(|deps| deps.iter().all(|d| d.name != CORE_HOST))
+    );
+    for name in [
+        "rutent-scenarios",
+        "rutent-scenarios-vos",
+        "rutent-conformance",
+        "rutent-wasm-standin",
+        "rutent-wasm-role-standin",
+        "rutent-sim-provider",
+        "rutent-sim-readers",
+        "rutent-reader-stand-in",
+    ] {
+        assert!(is_test_only_crate(name), "{name} is test-only");
+    }
+    for name in [
+        "rutent-core-orch",
+        "rutent-prov",
+        "rutent-reader-host",
+        "rutent-stm",
+    ] {
+        assert!(!is_test_only_crate(name), "{name} is shipped");
+    }
 }

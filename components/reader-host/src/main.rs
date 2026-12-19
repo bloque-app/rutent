@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! rutent-reader-host <config.json> --listen <address:port> --operator-ca <ca.pem> --cert <chain.pem>
-//!     --key <key.pem> --core-name <Core's subject name> --rpc-roots <roots.pem> --key-store <keys.json>
+//!     --key <key.pem> --core-name <Core's subject name> --rpc-roots <roots.pem> --key-store <keys.json> [--log-links]
 //! ```
 //!
 //! It reads its configuration ([`rutent_reader_host::HostConfig::read`]) at each start, resolves the readers' keys as
@@ -10,7 +10,8 @@
 //! ([`rutent_prov::keys::KeyStoreSettings`]: the store and its keys' path, and no `secrets` path, which is refused),
 //! through [`rutent_prov::keys::StatementKeys`], read with the token the deployment delivers in
 //! `RUTENT_READER_KEY_STORE_TOKEN`; writes each call's record to its standard error as a JSON line; and serves Core
-//! over mTLS until it is stopped.
+//! over mTLS until it is stopped. `--log-links` also writes a line to standard error for each link from Core it
+//! accepts; without it the host writes only the records.
 
 use std::collections::BTreeMap;
 use std::net::TcpListener;
@@ -20,7 +21,7 @@ use std::sync::Arc;
 
 use rutent_prov::keys::{KeyStoreSettings, StatementKeys};
 use rutent_reader_host::egress::Network;
-use rutent_reader_host::link::{Link, LinkTls};
+use rutent_reader_host::link::{Link, LinkLimits, LinkTls};
 use rutent_reader_host::records::StderrRecords;
 use rutent_reader_host::{Host, HostConfig, Services, jail};
 
@@ -52,7 +53,12 @@ fn run() -> Result<(), String> {
             .ok_or("usage: rutent-reader-host <config.json> --listen ...")?,
     );
     let mut flags = BTreeMap::new();
+    let mut log_links = false;
     while let Some(flag) = args.next() {
+        if flag == "--log-links" {
+            log_links = true;
+            continue;
+        }
         if !FLAGS.contains(&flag.as_str()) {
             return Err(format!("unknown flag {flag}"));
         }
@@ -75,9 +81,25 @@ fn run() -> Result<(), String> {
         &read("--cert")?,
         &read("--key")?,
         &flag("--core-name")?,
+        &config.operator_ca_intermediates,
     )
     .map_err(|e| e.to_string())?;
-    let network = Network::production(&read("--rpc-roots")?).map_err(|e| e.to_string())?;
+    let mut network = Network::production(&read("--rpc-roots")?).map_err(|e| e.to_string())?;
+    // A test profile's mapped peers (`T-030-02`): the line names every address mapped, and a production host has
+    // refused them already, in `HostConfig::check`.
+    if let Some(line) = config
+        .profile
+        .sim_line("rutent-reader-host", &config.powers())
+    {
+        eprintln!("{line}");
+    }
+    // Only a test profile maps anything (the check refused it under production already; this holds it here too).
+    if config.profile == rutent_prov::profile::Profile::Test && !config.sim_dial.is_empty() {
+        network.dialer = Arc::new(rutent_reader_host::egress::MappedDialer::new(
+            config.sim_dial.clone(),
+        ));
+        network.mapped = config.sim_dial.iter().map(|d| d.address).collect();
+    }
     let store: KeyStoreSettings = serde_json::from_slice(&read("--key-store")?).map_err(|_| {
         "--key-store is not a key store's settings (its keys' path, and no secrets path)".to_owned()
     })?;
@@ -98,7 +120,16 @@ fn run() -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     let listener = TcpListener::bind(flag("--listen")?).map_err(|e| e.to_string())?;
-    let _link = Link::serve(listener, tls, Arc::new(host)).map_err(|e| e.to_string())?;
+    let _link = Link::serve_with(
+        listener,
+        tls,
+        Arc::new(host),
+        LinkLimits {
+            log_links,
+            ..LinkLimits::default()
+        },
+    )
+    .map_err(|e| e.to_string())?;
     loop {
         std::thread::park();
     }

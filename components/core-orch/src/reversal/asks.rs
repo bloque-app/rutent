@@ -262,6 +262,7 @@ impl Reversals {
         moving: &mut Moving<'_>,
         at: At<'_>,
     ) -> Result<CarriedReversal, ReversalError> {
+        self.refuse_closed(at)?;
         let at_key = key(at.order, at.segment);
         let (provider, sent) = {
             let reversal = self.reversals.get(&at_key).ok_or(ReversalError::Unknown)?;
@@ -521,6 +522,7 @@ impl Reversals {
                                 order,
                                 segment,
                                 provider,
+                                ..
                             },
                         ..
                     } => {

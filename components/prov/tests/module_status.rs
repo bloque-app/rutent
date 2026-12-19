@@ -18,7 +18,7 @@ use rutent_contracts::provider_role::{ResultBody, StatusOutcome};
 use rutent_prov::module::lifecycle::Staging;
 use rutent_prov::module::record::MemoryRecord;
 use rutent_prov::module::types::{Admitted, Handled};
-use signed::{RESERVE, Signed, release};
+use signed::{AT, RESERVE, Signed, release};
 
 /// Admits `provider`'s release of `version`, handling `handles`, whose sandboxed part is the reserve's role
 /// stand-in, and gives it its acceptance.
@@ -357,4 +357,253 @@ fn question_of_a_private_nodes_record_is_handed_to_a_module_that_handles_it_and_
         Handled::Refused(PlatformRefusal::NotHandled)
     );
     assert_eq!(other.platform.operations_run(RESERVE), run);
+}
+
+/// A segment in flight on `1.0.0`, which handles `withdrawal` and, if `first_handles_status`, `status_query` too, a
+/// withdrawal carried out in it, and then `2.0.0`, handling `later` as well, put in force beside it.
+fn segment_on_a_version_with_a_newer_one_in_force(
+    first: &[&str],
+    later: &[&str],
+) -> (
+    Signed,
+    rutent_contracts::provider_role::Statement<rutent_contracts::provider_role::Operation>,
+) {
+    let mut s = Signed::new();
+    admit(&mut s, RESERVE, "1.0.0", first);
+    let about = withdrawal(RESERVE, 1);
+    let about_tx = id(&format!("tx-{RESERVE}-1"));
+    assert_eq!(
+        s.platform.begin_segment(RESERVE, &about_tx).as_deref(),
+        Ok("1.0.0")
+    );
+    assert!(matches!(
+        s.platform.handle(RESERVE, &about),
+        Handled::Answered(_)
+    ));
+    admit(&mut s, RESERVE, "2.0.0", later);
+    assert_eq!(s.platform.active_version(RESERVE).as_deref(), Some("2.0.0"));
+    // The segment stays on the release it began on.
+    assert_eq!(
+        s.platform
+            .lifecycle()
+            .segment(about_tx.as_str())
+            .map(|segment| segment.runs_on.as_str()),
+        Some("1.0.0")
+    );
+    (s, about)
+}
+
+// verifies: REQ-ORD-1, T-013-11
+#[test]
+fn a_status_question_about_a_segment_whose_version_handles_none_goes_to_the_version_in_force_that_does()
+ {
+    let record = MemoryRecord::new();
+    let mut s = Signed::on(Box::new(record.clone()), TestWorld::default());
+    admit(&mut s, RESERVE, "1.0.0", &["withdrawal"]);
+    let about = withdrawal(RESERVE, 1);
+    let about_tx = id(&format!("tx-{RESERVE}-1"));
+    s.platform
+        .begin_segment(RESERVE, &about_tx)
+        .expect("a segment");
+    assert!(matches!(
+        s.platform.handle(RESERVE, &about),
+        Handled::Answered(_)
+    ));
+    admit(&mut s, RESERVE, "2.0.0", &["withdrawal", "status_query"]);
+    assert_eq!(s.platform.active_version(RESERVE).as_deref(), Some("2.0.0"));
+    let asking = id("status-question-1");
+
+    let handled = s.platform.status(RESERVE, &asking, &about);
+
+    let Handled::Answered(answer) = handled else {
+        panic!("the question was refused, not asked of the version in force: {handled:?}");
+    };
+    assert!(matches!(answer.statement, ResultBody::StatusQuery(_)));
+    // Which version answered is the platform's own record: the version in force ran it, the one the segment runs
+    // on did not.
+    assert_eq!(s.platform.operations_run_on(RESERVE, "2.0.0"), 1);
+    assert_eq!(
+        s.platform.operations_run_on(RESERVE, "1.0.0"),
+        1,
+        "its withdrawal only"
+    );
+    assert!(
+        record
+            .lines()
+            .iter()
+            .any(|line| line.contains(r#""entry":"ran""#) && line.contains(r#""version":"2.0.0""#)),
+        "the record names the version that answered: {:?}",
+        record.lines()
+    );
+    // It moved nothing: the segment is where it was, on the version it began on.
+    assert!(s.platform.carries(about_tx.as_str()));
+    assert!(!s.platform.carries(asking.as_str()));
+    assert_eq!(
+        s.platform
+            .lifecycle()
+            .segment(about_tx.as_str())
+            .map(|s| s.runs_on.clone()),
+        Some("1.0.0".to_owned())
+    );
+}
+
+// verifies: REQ-ORD-1, T-013-11
+#[test]
+fn a_status_question_is_not_handled_where_neither_the_segments_version_nor_the_one_in_force_handles_it()
+ {
+    let (mut s, about) =
+        segment_on_a_version_with_a_newer_one_in_force(&["withdrawal"], &["withdrawal"]);
+    let run = (
+        s.platform.operations_run_on(RESERVE, "1.0.0"),
+        s.platform.operations_run_on(RESERVE, "2.0.0"),
+    );
+    assert_eq!(
+        s.platform.status(RESERVE, &id("status-question-1"), &about),
+        Handled::Refused(PlatformRefusal::NotHandled)
+    );
+    assert_eq!(
+        (
+            s.platform.operations_run_on(RESERVE, "1.0.0"),
+            s.platform.operations_run_on(RESERVE, "2.0.0")
+        ),
+        run,
+        "no module was run"
+    );
+}
+
+// verifies: REQ-ORD-1, T-013-11
+#[test]
+fn a_status_question_goes_to_the_segments_own_version_where_it_handles_it_whatever_is_in_force() {
+    for later in [&["withdrawal"][..], &["withdrawal", "status_query"][..]] {
+        let (mut s, about) =
+            segment_on_a_version_with_a_newer_one_in_force(&["withdrawal", "status_query"], later);
+        assert!(matches!(
+            s.platform.status(RESERVE, &id("status-question-1"), &about),
+            Handled::Answered(_)
+        ));
+        assert_eq!(s.platform.operations_run_on(RESERVE, "1.0.0"), 2);
+        assert_eq!(s.platform.operations_run_on(RESERVE, "2.0.0"), 0);
+    }
+}
+
+// verifies: REQ-ORD-1, T-013-11
+#[test]
+fn the_fallback_changes_no_other_refusal_of_a_status_question() {
+    let (mut s, about) = segment_on_a_version_with_a_newer_one_in_force(
+        &["withdrawal"],
+        &["withdrawal", "status_query"],
+    );
+    let about_tx = id(&format!("tx-{RESERVE}-1"));
+    // Nothing carried out under the transaction asked about: nothing is asked of any version.
+    let never = withdrawal(RESERVE, 99);
+    assert_eq!(
+        s.platform.status(RESERVE, &id("status-question-1"), &never),
+        Handled::Refused(PlatformRefusal::Unavailable)
+    );
+    // A question needs a transaction of its own.
+    assert_eq!(
+        s.platform.status(RESERVE, &about_tx, &about),
+        Handled::Refused(PlatformRefusal::DuplicateTransaction)
+    );
+    // A segment's version declared exploited answers nothing, and the version in force is not put in its place.
+    s.platform
+        .declare_exploited(RESERVE, "1.0.0", "test-operator", AT)
+        .expect("declared");
+    let run = s.platform.operations_run_on(RESERVE, "2.0.0");
+    assert_eq!(
+        s.platform.status(RESERVE, &id("status-question-2"), &about),
+        Handled::Refused(PlatformRefusal::VersionExploited)
+    );
+    assert_eq!(s.platform.operations_run_on(RESERVE, "2.0.0"), run);
+}
+
+// verifies: REQ-ORD-1, T-013-11
+#[test]
+fn a_status_question_never_repeats_the_operation_to_settle_it() {
+    // Where no version handles status, the withdrawal is not run again to find out: nothing but a refusal.
+    let (mut s, about) =
+        segment_on_a_version_with_a_newer_one_in_force(&["withdrawal"], &["withdrawal"]);
+    let before = s.platform.operations_run(RESERVE);
+    let _ = s.platform.status(RESERVE, &id("status-question-1"), &about);
+    assert_eq!(s.platform.operations_run(RESERVE), before);
+}
+
+// verifies: REQ-ORD-1, INV-8
+#[test]
+fn a_status_question_about_an_unsegmented_transaction_whose_version_handles_none_goes_to_the_version_in_force()
+ {
+    let mut s = Signed::new();
+    admit(&mut s, RESERVE, "1.0.0", &["withdrawal"]);
+    let about = withdrawal(RESERVE, 1);
+    assert!(matches!(
+        s.platform.handle(RESERVE, &about),
+        Handled::Answered(_)
+    ));
+    admit(&mut s, RESERVE, "2.0.0", &["withdrawal", "status_query"]);
+    assert!(matches!(
+        s.platform.status(RESERVE, &id("status-question-1"), &about),
+        Handled::Answered(_)
+    ));
+    assert_eq!(s.platform.operations_run_on(RESERVE, "2.0.0"), 1);
+}
+
+// verifies: REQ-ORD-1, T-013-11
+#[test]
+fn an_exploited_version_that_carried_out_an_unsegmented_transaction_is_not_put_aside_for_the_one_in_force()
+ {
+    let mut s = Signed::new();
+    admit(&mut s, RESERVE, "1.0.0", &["withdrawal"]);
+    let about = withdrawal(RESERVE, 1);
+    assert!(matches!(
+        s.platform.handle(RESERVE, &about),
+        Handled::Answered(_)
+    ));
+    admit(&mut s, RESERVE, "2.0.0", &["withdrawal", "status_query"]);
+    assert_eq!(s.platform.active_version(RESERVE).as_deref(), Some("2.0.0"));
+    s.platform
+        .declare_exploited(RESERVE, "1.0.0", "test-operator", AT)
+        .expect("declared");
+    let run = s.platform.operations_run_on(RESERVE, "2.0.0");
+    assert_eq!(
+        s.platform.status(RESERVE, &id("status-question-1"), &about),
+        Handled::Refused(PlatformRefusal::VersionExploited)
+    );
+    assert_eq!(
+        s.platform.operations_run_on(RESERVE, "2.0.0"),
+        run,
+        "nothing was run on the version in force"
+    );
+}
+
+// verifies: REQ-ORD-1, INV-8
+#[test]
+fn a_fallback_answer_stands_in_the_record_after_the_platform_reopens() {
+    let record = MemoryRecord::new();
+    let mut s = Signed::on(Box::new(record.clone()), TestWorld::default());
+    admit(&mut s, RESERVE, "1.0.0", &["withdrawal"]);
+    let about = withdrawal(RESERVE, 1);
+    assert!(matches!(
+        s.platform.handle(RESERVE, &about),
+        Handled::Answered(_)
+    ));
+    admit(&mut s, RESERVE, "2.0.0", &["withdrawal", "status_query"]);
+    assert!(matches!(
+        s.platform.status(RESERVE, &id("status-question-1"), &about),
+        Handled::Answered(_)
+    ));
+    assert_eq!(s.platform.operations_run_on(RESERVE, "2.0.0"), 1);
+
+    // The host and its platform restart on the same record.
+    let world = std::mem::take(&mut s.platform.world);
+    drop(s);
+    let mut s = Signed::on(Box::new(record), world);
+    admit(&mut s, RESERVE, "1.0.0", &["withdrawal"]);
+    admit(&mut s, RESERVE, "2.0.0", &["withdrawal", "status_query"]);
+    assert_eq!(
+        s.platform.operations_run_on(RESERVE, "2.0.0"),
+        1,
+        "the answer the version in force gave is still counted"
+    );
+    assert_eq!(s.platform.operations_run_on(RESERVE, "1.0.0"), 1);
+    assert!(!s.platform.carries("status-question-1"));
 }

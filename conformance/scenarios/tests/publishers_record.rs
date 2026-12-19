@@ -241,7 +241,10 @@ fn publishers_emitted_record_is_read_by_the_assemblys_books() {
         .world()
         .network(CHAIN)
         .expect("the public node's network")
-        .status(&MovementId::new(tx_ramp.as_str()).expect("an id"));
+        .status(
+            &MovementId::new(rutent_conformance::sim::movement_id(tx_ramp.as_str(), 0))
+                .expect("an id"),
+        );
     let Status::Final(movement) = movement else {
         panic!("the movement out is final: {movement:?}");
     };
@@ -283,14 +286,16 @@ fn replayed(
     let nodes = [node(core, first), node(core, second)];
     let exit = transaction(&second.1[1]);
     let net = core.world().network(network).expect("a network").clone();
-    let Status::Final(movement) = net.status(&MovementId::new(exit.as_str()).expect("an id"))
-    else {
+    let Status::Final(movement) = net.status(
+        &MovementId::new(rutent_conformance::sim::movement_id(exit.as_str(), 0)).expect("an id"),
+    ) else {
         panic!("the exit is on the network, final");
     };
     replay_route(
         &nodes,
         &RouteEnd::Public(PublicExit {
-            movement: MovementId::new(exit.as_str()).expect("an id"),
+            movement: MovementId::new(rutent_conformance::sim::movement_id(exit.as_str(), 0))
+                .expect("an id"),
             network: network.to_owned(),
             destination: movement.destination,
             stated: Stated {
@@ -849,7 +854,11 @@ fn a_waiting_segments_record_survives_another_orders_read_of_the_same_node() {
         .network_mut(&format!("{RESERVE}-bank"))
         .expect("the bank's network")
         .record(
-            rutent_evidence::MovementId::new(deposit.as_str()).expect("an id"),
+            rutent_evidence::MovementId::new(rutent_conformance::sim::movement_id(
+                deposit.as_str(),
+                0,
+            ))
+            .expect("an id"),
             rutent_evidence::Movement {
                 destination: OTHER.to_owned(),
                 asset: "COP".to_owned(),
@@ -900,7 +909,11 @@ fn put_on_the_banks_record(core: &mut Core, deposit: &Id) {
         .network_mut(&format!("{RESERVE}-bank"))
         .expect("the bank's network")
         .record(
-            rutent_evidence::MovementId::new(deposit.as_str()).expect("an id"),
+            rutent_evidence::MovementId::new(rutent_conformance::sim::movement_id(
+                deposit.as_str(),
+                0,
+            ))
+            .expect("an id"),
             rutent_evidence::Movement {
                 destination: OTHER.to_owned(),
                 asset: "COP".to_owned(),
@@ -1022,29 +1035,203 @@ fn production_platform_answers_the_question_of_a_private_nodes_record() {
         provider,
         node,
         about,
+        transaction,
         ..
     } = &effect.action
     else {
         unreachable!()
     };
+    // The question goes under the transaction its effect names: another one is not what the effect permits.
+    let transaction = transaction.as_str().to_owned();
     let (provider, node) = (provider.as_str().to_owned(), node.as_str().to_owned());
     let about: Vec<String> = about.iter().map(|t| t.as_str().to_owned()).collect();
-    let Answered::Bytes(bytes) = core.ask_record_of_the_platform(
-        &effect,
-        &provider,
-        &node,
-        "tx-production-question",
-        &about,
-    ) else {
+    let Answered::Bytes(bytes) =
+        core.ask_record_of_the_platform(&effect, &provider, &node, &transaction, &about)
+    else {
         panic!("the production platform didn't answer");
     };
     let answer: Statement<ResultBody> = serde_json::from_slice(&bytes).expect("a result");
     let ResultBody::InnerSegmentsQuery(result) = answer.statement else {
         panic!("not an answer to the question of a record");
     };
-    assert_eq!(result.transaction, "tx-production-question");
+    assert_eq!(result.transaction, transaction);
     assert_eq!(result.node, node);
     assert!(matches!(result.outcome, InnerSegmentsOutcome::Answered(_)));
+}
+
+/// The production platform refuses each call that is not the one its effect permits, before it reaches a module: the
+/// late status question, the question of a private node's record, the holding balance, a repeat and the read of the
+/// recorded answer, each under another provider or another transaction than its effect names. Each answers
+/// `NotPermitted`, and the platform saw nothing and the provider's journal is as it was (`INV-7`, `REQ-AUZ-1`). Deleting
+/// the check from any one of the five turns its case red.
+// verifies: INV-7, REQ-AUZ-1
+#[test]
+fn production_platform_refuses_each_call_that_is_not_the_one_its_effect_permits() {
+    use rutent_contracts::core_internal::{Action, Effect, Entry};
+    use rutent_contracts::module_interface::PlatformRefusal;
+    use rutent_core_orch::segments::Answered;
+    let (mut core, session) = core_over(&[IN, EXCHANGE, QUICK, OUT, RESERVE]);
+    joined(&mut core, &session);
+    // An effect Core recorded on a permit of policy's, for the read of the node's record: its decision and receipt are
+    // the permits' own, and each case below puts another action on them.
+    let read = core
+        .log()
+        .entries()
+        .iter()
+        .find_map(|(receipt, entry)| match entry {
+            Entry::Verified(v) => match &v.what {
+                rutent_contracts::core_internal::What::Effect {
+                    action: action @ Action::ReadNodeRecord { provider, .. },
+                    decision,
+                } if provider.as_str() == IN => Some((
+                    Effect {
+                        action: action.clone(),
+                        decision: decision.clone(),
+                        receipt: receipt.clone(),
+                    },
+                    action.clone(),
+                )),
+                _ => None,
+            },
+            Entry::Stated(_) => None,
+        })
+        .expect("closing recorded a read");
+    let (
+        effect,
+        Action::ReadNodeRecord {
+            order,
+            segment,
+            node,
+            provider,
+            transaction,
+            about,
+            by,
+        },
+    ) = read
+    else {
+        unreachable!()
+    };
+    let of = |action| Effect {
+        action,
+        ..effect.clone()
+    };
+    let other_provider = Id::new(EXCHANGE).expect("an id");
+    let other_transaction = Id::new("tx-another-one").expect("an id");
+    let about: Vec<String> = about.iter().map(|t| t.as_str().to_owned()).collect();
+    let question = |core: &mut Core, under: &Id| {
+        core.record_question(provider.as_str(), node.as_str(), under.as_str(), &about)
+            .expect("a question")
+    };
+    let asked_under_another = question(&mut core, &other_transaction);
+    let asked = question(&mut core, &transaction);
+    let refused =
+        |answer: Answered| matches!(answer, Answered::Refused(PlatformRefusal::NotPermitted));
+    // Nothing the platform has seen before the calls, and the journals of the providers the calls name.
+    let _ = core.modules().take_events();
+    let journals = |core: &mut Core| {
+        (
+            core.world().journal(provider.as_str()).len(),
+            core.world().journal(other_provider.as_str()).len(),
+        )
+    };
+    let before = journals(&mut core);
+
+    // The late status question: another provider, then another transaction than its effect names.
+    let status = of(Action::AskStatus {
+        order: order.clone(),
+        segment: segment.clone(),
+        provider: provider.clone(),
+        transaction: transaction.clone(),
+    });
+    assert!(refused(core.modules().status(
+        &status,
+        &other_provider,
+        &transaction,
+        &asked
+    )));
+    assert!(refused(core.modules().status(
+        &status,
+        &provider,
+        &other_transaction,
+        &asked
+    )));
+    // The question of a node's record: another provider, then the question under another transaction.
+    let record = of(Action::ReadNodeRecord {
+        order: order.clone(),
+        segment: segment.clone(),
+        node: node.clone(),
+        provider: provider.clone(),
+        transaction: transaction.clone(),
+        about: vec![transaction.clone()],
+        by,
+    });
+    assert!(refused(core.modules().ask_for_record(
+        &record,
+        &other_provider,
+        &asked
+    )));
+    assert!(refused(core.modules().ask_for_record(
+        &record,
+        &provider,
+        &asked_under_another
+    )));
+    // The holding balance: another provider, then a question that is not under the transaction its effect names.
+    let balance = of(Action::ReadHoldingBalance {
+        node: node.clone(),
+        provider: provider.clone(),
+        asset: Id::new("COP").expect("an id"),
+        transaction: transaction.clone(),
+    });
+    assert!(refused(core.modules().ask_for_balance(
+        &balance,
+        &other_provider,
+        &asked
+    )));
+    assert!(refused(core.modules().ask_for_balance(
+        &balance,
+        &provider,
+        &asked_under_another
+    )));
+    // A repeat and the read of the recorded answer: another provider, then another transaction.
+    let repeat = of(Action::RepeatOperation {
+        order: order.clone(),
+        segment: segment.clone(),
+        provider: provider.clone(),
+        transaction: transaction.clone(),
+    });
+    assert!(refused(core.modules().repeat_operation(
+        &repeat,
+        &other_provider,
+        &transaction
+    )));
+    assert!(refused(core.modules().repeat_operation(
+        &repeat,
+        &provider,
+        &other_transaction
+    )));
+    let recorded = of(Action::ReadRecordedAnswer {
+        order,
+        segment,
+        provider: provider.clone(),
+        transaction: transaction.clone(),
+    });
+    assert!(refused(core.modules().recorded_answer(
+        &recorded,
+        &other_provider,
+        &transaction
+    )));
+    assert!(refused(core.modules().recorded_answer(
+        &recorded,
+        &provider,
+        &other_transaction
+    )));
+
+    assert_eq!(
+        core.modules().take_events(),
+        rutent_prov::module::types::Events::default(),
+        "the platform saw nothing"
+    );
+    assert_eq!(journals(&mut core), before, "no provider was asked");
 }
 
 /// A provider that answers the question with a record it can't stand behind is not taken as the node's record, however

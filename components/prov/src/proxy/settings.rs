@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 use super::kv::{KvConfig, KvResolver, Server, Token};
 use super::resolver::{plain_path, plain_segment};
+use super::state_files::StateSettings;
 use super::transport::Transport;
 
 /// The credential proxy's deployment settings, read from the deployment, never from a module.
@@ -50,6 +51,10 @@ pub struct ProxySettings {
     pub roles: BTreeMap<String, RoleSettings>,
     /// Each provider's process role, by provider identifier.
     pub providers: BTreeMap<String, String>,
+    /// The directory of the providers' read-only state files, where the deployment seeds the simulated providers'
+    /// scripts (`T-032-05` (d)): see [`StateSettings`]. None, the default, is no state at all.
+    #[serde(default)]
+    pub state: Option<StateSettings>,
 }
 
 /// One process role's vault bucket.

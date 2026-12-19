@@ -70,6 +70,12 @@ pub fn secret_of(reader: &str) -> SecretValue {
     SecretValue::new(base64url(&key_of(reader).to_bytes())).expect("a secret")
 }
 
+/// The private half of a reader's sealing key, another key than its statement key: the seed `key_of` gives for the
+/// reader's name with `/seal` after it.
+pub fn seal_secret_of(reader: &str) -> SecretValue {
+    SecretValue::new(base64url(&key_of(&format!("{reader}/seal")).to_bytes())).expect("a secret")
+}
+
 /// The public half: the reader's listed statement key.
 pub fn listed_key(reader: &str) -> PublicKey {
     public_key(&key_of(reader))
@@ -201,6 +207,7 @@ pub fn limits() -> ReaderLimits {
         start_within_ms: 20_000,
         restart_after_ms: 100,
         egress_give_up_after_ms: 2_000,
+        stop_within_ms: 300,
         pending: 4,
         ..ReaderLimits::default()
     }
@@ -238,6 +245,8 @@ pub fn rpc_reader(name: &str, hostile: &[&str]) -> ReaderConfig {
         program: standin(),
         args,
         statement_key: listed_key(name),
+        state_seal_key: None,
+        state_dir: None,
         light_client: None,
         limits: limits(),
     }
@@ -271,6 +280,8 @@ pub fn light_reader(
         program: standin(),
         args,
         statement_key: listed_key(name),
+        state_seal_key: None,
+        state_dir: None,
         light_client: Some(rule),
         limits: limits(),
     }
@@ -295,10 +306,22 @@ pub fn kreivo_rule(cap: u32) -> LightClientRule {
 
 /// A host's configuration of `readers`.
 pub fn host_config(readers: Vec<ReaderConfig>) -> HostConfig {
+    // Room for every reader at its bound, and the host's own share (`T-030-07` (3)).
+    let host_bytes = 512 << 20;
+    let task_bytes =
+        host_bytes + readers.len().max(1) as u64 * rutent_reader_host::config::READER_BOUND;
     HostConfig {
         deployment: deployment(),
         protocol_version: ProtocolVersion::new(PROTOCOL).expect("a protocol version"),
         readers,
+        memory: rutent_reader_host::config::TaskMemory {
+            task_bytes,
+            host_bytes,
+        },
+        profile: rutent_prov::profile::Profile::Production,
+        sim_dial: Vec::new(),
+        // Any intermediate fingerprint: a test that builds a link passes its own list to `LinkTls`.
+        operator_ca_intermediates: vec!["0".repeat(64)],
     }
 }
 
@@ -331,6 +354,12 @@ pub fn keys_of(readers: &[ReaderConfig]) -> Arc<MemoryKeys> {
             ),
             secret_of(reader.name.as_str()),
         );
+        if let Some(seal) = &reader.state_seal_key {
+            keys.keys.lock().unwrap().insert(
+                (reader.name.as_str().to_owned(), seal.clone()),
+                seal_secret_of(reader.name.as_str()),
+            );
+        }
     }
     Arc::new(keys)
 }
@@ -461,31 +490,61 @@ pub fn failing() -> Answerer {
     })
 }
 
-/// Maps each public address a test uses to the loopback peer standing for it.
+/// Maps each public address a test uses to the loopback peer standing for it. It can be slow, as a far or dead peer is:
+/// `unmapped_delay` is how long a connection to an address no peer stands for takes to fail, `mapped_delay` how long one
+/// to a peer takes to be made. It counts its connections, and how many were being made at once at most.
 #[derive(Default)]
 pub struct MappedDialer {
     pub map: Mutex<BTreeMap<IpAddr, SocketAddr>>,
+    pub unmapped_delay: Mutex<Option<Duration>>,
+    pub mapped_delay: Mutex<Option<Duration>>,
+    /// Whether a connection to an address no peer stands for panics, as a dialer with a fault does.
+    pub panic_unmapped: std::sync::atomic::AtomicBool,
+    pub calls: AtomicUsize,
+    pub active: AtomicUsize,
+    pub peak: AtomicUsize,
 }
 
 impl Dialer for MappedDialer {
     fn connect(&self, to: SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let now = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(now, Ordering::SeqCst);
         let mapped = self.map.lock().unwrap().get(&to.ip()).copied();
-        match mapped {
+        let delay = match mapped {
+            Some(_) => *self.mapped_delay.lock().unwrap(),
+            None => *self.unmapped_delay.lock().unwrap(),
+        };
+        if let Some(delay) = delay {
+            std::thread::sleep(delay);
+        }
+        if mapped.is_none() && self.panic_unmapped.load(Ordering::SeqCst) {
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            panic!("the dialer's fault");
+        }
+        let made = match mapped {
             Some(at) => TcpStream::connect_timeout(&at, timeout),
             None => Err(io::Error::new(
                 io::ErrorKind::ConnectionRefused,
                 "no peer stands there",
             )),
-        }
+        };
+        self.active.fetch_sub(1, Ordering::SeqCst);
+        made
     }
 }
 
 /// A stand-in light-client peer on a loopback port: it answers `genesis` with its genesis once it is open, and
-/// `not-yet` before, `status <id>` with the movement final, and `wait` never.
+/// `not-yet` before, `status <id>` with the movement final, `wait` never, and `subscribe` with three lines, each
+/// written on its own a tenth of a second apart, as a peer that pushes what a light client subscribed to.
 pub struct Peer {
     pub address: SocketAddr,
     pub open: Arc<AtomicBool>,
     pub accepted: Arc<AtomicUsize>,
+    /// How many of the connections it accepted have ended, from its side.
+    pub ended: Arc<AtomicUsize>,
+    /// How many `wait` lines it has read, on all its connections.
+    pub waits: Arc<AtomicUsize>,
 }
 
 impl Peer {
@@ -494,18 +553,33 @@ impl Peer {
         let address = listener.local_addr().expect("its address");
         let open = Arc::new(AtomicBool::new(open));
         let accepted = Arc::new(AtomicUsize::new(0));
+        let ended = Arc::new(AtomicUsize::new(0));
+        let waits = Arc::new(AtomicUsize::new(0));
         let (gate, count) = (open.clone(), accepted.clone());
+        let (over, waited) = (ended.clone(), waits.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
                 count.fetch_add(1, Ordering::SeqCst);
                 let gate = gate.clone();
+                let (over, waited) = (over.clone(), waited.clone());
                 std::thread::spawn(move || {
                     let mut writer = stream.try_clone().expect("a stream");
+                    let _end = Ended(over);
                     for line in BufReader::new(stream).lines() {
                         let Ok(line) = line else { return };
                         // `wait` is never answered: a peer that keeps a light client waiting.
                         if line == "wait" {
+                            waited.fetch_add(1, Ordering::SeqCst);
+                            continue;
+                        }
+                        if line == "subscribe" {
+                            for n in 1..=3 {
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                                if writer.write_all(format!("tick {n}\n").as_bytes()).is_err() {
+                                    return;
+                                }
+                            }
                             continue;
                         }
                         let reply = match line.split_once(' ').map_or((line.as_str(), ""), |(a, b)| (a, b)) {
@@ -529,7 +603,18 @@ impl Peer {
             address,
             open,
             accepted,
+            ended,
+            waits,
         }
+    }
+}
+
+/// Counts a peer's connection as ended when its thread is done with it, however it leaves.
+struct Ended(Arc<AtomicUsize>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -549,9 +634,50 @@ impl Rig {
         connector: Arc<StubConnector>,
         peers: &[(&str, &Peer)],
     ) -> Rig {
+        Rig::start_slow(readers, connector, peers, None, None)
+    }
+
+    /// As [`Rig::start`], with a dialer that is slow from the first connection: `unmapped` is how long a connection to
+    /// an address no peer stands for takes to fail, `mapped` how long one to a peer takes to be made.
+    pub fn start_slow(
+        readers: Vec<ReaderConfig>,
+        connector: Arc<StubConnector>,
+        peers: &[(&str, &Peer)],
+        unmapped: Option<Duration>,
+        mapped: Option<Duration>,
+    ) -> Rig {
+        let dialer = Arc::new(MappedDialer {
+            unmapped_delay: Mutex::new(unmapped),
+            mapped_delay: Mutex::new(mapped),
+            ..MappedDialer::default()
+        });
+        Rig::start_dialer(readers, connector, peers, dialer)
+    }
+
+    /// As [`Rig::start`], with a dialer whose connection to an address no peer stands for panics after `delay`, from
+    /// the first connection.
+    pub fn start_faulty(
+        readers: Vec<ReaderConfig>,
+        connector: Arc<StubConnector>,
+        peers: &[(&str, &Peer)],
+        delay: Duration,
+    ) -> Rig {
+        let dialer = Arc::new(MappedDialer {
+            unmapped_delay: Mutex::new(Some(delay)),
+            panic_unmapped: std::sync::atomic::AtomicBool::new(true),
+            ..MappedDialer::default()
+        });
+        Rig::start_dialer(readers, connector, peers, dialer)
+    }
+
+    fn start_dialer(
+        readers: Vec<ReaderConfig>,
+        connector: Arc<StubConnector>,
+        peers: &[(&str, &Peer)],
+        dialer: Arc<MappedDialer>,
+    ) -> Rig {
         let records = Arc::new(MemoryRecords::new());
         let resolver = Arc::new(StubResolver::default());
-        let dialer = Arc::new(MappedDialer::default());
         for (name, peer) in peers {
             dialer
                 .map
@@ -568,6 +694,7 @@ impl Rig {
                     resolver: resolver.clone(),
                     connector: connector.clone(),
                     dialer: dialer.clone(),
+                    mapped: Vec::new(),
                 },
                 records: records.clone(),
             },

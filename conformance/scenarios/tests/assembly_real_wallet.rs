@@ -17,9 +17,10 @@ use rutent_scenarios::on_tick::OnTick;
 use std::collections::BTreeMap;
 
 use execution_support::*;
+use rutent_contracts::core_internal::calls::Authorisations;
 use rutent_contracts::core_internal::{
-    About, Action, Actor, ActorKind, Answer, Attribution, Decided, Entry, Receipt, Resolution,
-    Role, What,
+    About, Action, Actor, ActorKind, Answer, Attribution, Decided, Entry, Outcome, Receipt,
+    Resolution, Role, What,
 };
 use rutent_contracts::provider_role::{BalanceVerification, Denomination, Operation};
 use rutent_contracts::router_api::{Id, PositiveAmount, Request};
@@ -1008,6 +1009,88 @@ fn stuck_order_of_the_assembled_core_is_handed_on_through_the_real_plain_wallet(
     // settled has every entry of the move admitted.
 }
 
+/// The guard inside the hand-on, tripped late: the move was done while the linked order kept the stuck order's ends, and
+/// the customer then moved the destination. The tick's hand-on is refused with the typed reason, which the round names
+/// for the host's journal (`Runs::hand_on_refused`), and nothing is handed on. Dropping the schedule's naming of it
+/// (`schedule/run.rs`, after the lent hand-on) fails this test.
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn a_hand_on_whose_destination_the_customer_moved_after_the_move_is_named_for_the_journal_by_the_tick()
+ {
+    let mut stuck = stuck_at_the_public_node();
+    let wallet = stuck.wallet.clone();
+    let linked = stuck
+        .core
+        .accept_linked(&linked_order(&stuck))
+        .expect("the linked order is accepted");
+    let (bob, decision) = operator_decides(&mut stuck, &linked, &wallet.provider);
+    let decision = decision.expect("asked");
+    let carries_out = Decided {
+        request: decision.request.clone(),
+        decision: decision.decision.clone(),
+    };
+    let moved = stuck
+        .core
+        .move_stuck_in_core(&stuck.order, &carries_out, &bob)
+        .expect("moved");
+    let Moved::CarriedOut {
+        resolved: Resolved::Done,
+        ..
+    } = moved
+    else {
+        panic!("the move is done: {moved:?}")
+    };
+    // The customer gives a later authorisation for the part, ending at another account.
+    let mut later = recorded(&stuck.core)
+        .into_iter()
+        .find_map(|(_, e)| match e {
+            Entry::Verified(v) if matches!(v.outcome, Outcome::Permitted {}) => match v.what {
+                What::Authorise {
+                    authorisation: a, ..
+                } if a.order == stuck.order => Some(a),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the order's authorisation");
+    later.authorisation = id("auth-moved");
+    later.destination.account = id("acct-moved");
+    later.parts = Some(vec![stuck.part.clone()]);
+    later.given_by = kit::customer();
+    stuck.core.registers().accounts.insert(
+        "acct-moved".to_owned(),
+        kit::customer().party.as_str().to_owned(),
+    );
+    let decided = stuck.core.policy().authorise(&later).expect("asked");
+    assert!(decided.permit().is_some(), "{decided:?}");
+
+    let round = stuck.core.tick();
+    let handed = round
+        .runs
+        .handed_on(&stuck.order)
+        .cloned()
+        .expect("the tick tried the hand-on");
+    let why = handed.expect_err("the linked order's ends are no longer the stuck order's");
+    assert!(why.contains("EndsDiffer(BeneficiaryAccount)"), "{why}");
+    assert_eq!(
+        round.runs.hand_on_refused,
+        vec![rutent_core_orch::stuck::HandOnRefusal {
+            order: stuck.order.clone(),
+            part: stuck.part.clone(),
+            linked: linked.order.clone(),
+            reason: rutent_core_orch::hand_on::EndsDiffer::BeneficiaryAccount,
+        }]
+    );
+    assert!(
+        !stuck
+            .core
+            .verified_whats()
+            .iter()
+            .any(|w| matches!(w, What::HoldingWithdrawal { order, .. } if *order == linked.order)),
+        "nothing started the linked order"
+    );
+}
+
 /// Whether the wallet itself answers that it holds the base amount for `order`: its own word, asked outside any
 /// move, never the host's attribution.
 fn wallet_holds(core: &mut Core, wallet: &InstalledWallet, order: &str, asking: &str) -> bool {
@@ -1620,6 +1703,103 @@ fn holdings_and_accepted_routes_of_a_reopened_order_are_rebuilt_from_the_log() {
     );
 }
 
+/// A WALLET hand-on cut short by a crash right after the first order's `handed_on` reached the log, before the
+/// linked order's `route_chosen` and the holding account's record of the start. The reopened Core holds no
+/// mover's record of the withdrawal, and the log holds the wallet's own answer to Core's question about the linked
+/// order: the hand-on, asked again, writes the holding account's record of the start (`T-020-46`'s path) and no
+/// `reserve_start`, which rests on a reserve's own `hand_on_start` answer the wallet never gave.
+// verifies: REQ-ORD-43, REQ-ORD-40, INV-5
+#[test]
+fn a_wallet_hand_on_cut_after_its_handed_on_is_started_by_the_holding_record_not_a_reserve_start() {
+    let names = [CHAIN_IN, RAMP_B, OUT_B];
+    let mut stuck = stuck_at_the_public_node();
+    let wallet = stuck.wallet.clone();
+    let linked = stuck
+        .core
+        .accept_linked(&linked_order(&stuck))
+        .expect("the linked order is accepted");
+    let (bob, decision) = operator_decides(&mut stuck, &linked, &wallet.provider);
+    let decision = decision.expect("asked");
+    let decided = Decided {
+        request: decision.request.clone(),
+        decision: decision.decision.clone(),
+    };
+    let moved = stuck
+        .core
+        .move_stuck_in_core(&stuck.order, &decided, &bob)
+        .expect("moved");
+    let Moved::CarriedOut {
+        effect: _,
+        resolved: Resolved::Done,
+        ..
+    } = moved
+    else {
+        panic!("the move is done: {moved:?}")
+    };
+    // The hand-on records the first order's `handed_on` (the first input), then the linked order's `route_chosen`: the
+    // crash falls right after the first. (Once both are in the log the part is handed on, and a hand-on job is
+    // refused as `NotWaiting`: the window where the job can run again is this one.)
+    rutent_scenarios::harness::plant(
+        &mut stuck.core,
+        &rutent_scenarios::harness::Fault::CrashAfterRecord {
+            call: "input",
+            nth: 0,
+        },
+    );
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stuck.core.handed_on_on_tick(&stuck.order)
+    }));
+    assert!(crashed.is_err(), "the crash stopped Core");
+    stuck.core =
+        Scenario::new("execution", "AC-6", given(&names)).reopen(stuck.core, 1, &mut Reference);
+    let handed_on = |o: &rutent_contracts::state_machine::Observed| {
+        matches!(
+            o,
+            rutent_contracts::state_machine::Observed::HandedOn { .. }
+        )
+    };
+    let chosen = |o: &rutent_contracts::state_machine::Observed| {
+        matches!(
+            o,
+            rutent_contracts::state_machine::Observed::RouteChosen { .. }
+        )
+    };
+    assert_eq!(inputs_of(&stuck.core, &stuck.order, handed_on), 1);
+    assert_eq!(
+        inputs_of(&stuck.core, &linked.order, chosen),
+        0,
+        "the linked route_chosen is not in the log yet"
+    );
+    let starts_of = |core: &Core| {
+        core.verified_whats()
+            .iter()
+            .filter(
+                |w| matches!(w, What::HoldingWithdrawal { order, .. } if *order == linked.order),
+            )
+            .count()
+    };
+    assert_eq!(starts_of(&stuck.core), 0, "no start before the reopen");
+    stuck
+        .core
+        .handed_on_on_tick(&stuck.order)
+        .expect("the hand-on, rebuilt from the log, completes");
+    assert_eq!(
+        starts_of(&stuck.core),
+        1,
+        "the holding account's record starts the linked order once"
+    );
+    assert_eq!(
+        stuck
+            .core
+            .verified_whats()
+            .iter()
+            .filter(|w| matches!(w, What::ReserveStart { .. }))
+            .count(),
+        0,
+        "no reserve_start rests on a wallet's answer"
+    );
+}
+
 /// What the real wallet answers a withdrawal is its own signed statement, which the platform passes on and the host
 /// keeps re-serialised as the holder's stated entry (`T-020-26`): the bytes kept still verify under the key the
 /// wallet's release publishes, are the wallet's by that key for the operator's party once the log accepted the
@@ -2149,6 +2329,68 @@ fn reversal_back_into_a_held_public_node_is_confirmed_from_the_networks_reader()
         .core
         .world()
         .seed_state(&wallet.provider, &format!("reading/{tx}"), &planted);
+
+    // The node's network listed again without a spelling of the segment's asset: Core asks its reader nothing of the
+    // movement back and the wallet nothing, and the reversal waits, its reason naming the network and the asset, which
+    // the core host writes as `by=reversal outcome=waits reason=no_spelling` (the clean review of #639, finding 1).
+    let listed = stuck
+        .core
+        .public_networks()
+        .into_iter()
+        .find(|n| n.network.as_str() == NODE)
+        .expect("the node's network is listed");
+    let mut unspelled = listed.clone();
+    unspelled
+        .listing
+        .as_mut()
+        .expect("a listing")
+        .assets
+        .clear();
+    stuck
+        .core
+        .list_public_network(unspelled, "list-node-without-spellings")
+        .expect("listed without spellings");
+    let asked_before = stuck.core.confirmations_asked(&linked.order, &segment);
+    let answer = stuck
+        .core
+        .confirmed_on_tick(&linked.order, &segment)
+        .expect("the reversal is judged");
+    let no_spelling = NotCounted::NoSpelling {
+        network: NODE.to_owned(),
+        asset: "USDC".to_owned(),
+    };
+    assert_eq!(
+        answer,
+        Confirmation::NotCompleted {
+            statement: None,
+            why: no_spelling.clone(),
+        },
+        "no spelling, nothing asked"
+    );
+    assert_eq!(
+        stuck.core.confirmations_asked(&linked.order, &segment),
+        asked_before,
+        "the holding account isn't asked"
+    );
+    let line = rutent_core_orch::segments::GradingOutcome::of_not_counted(&no_spelling);
+    assert_eq!(
+        (
+            line.outcome,
+            line.reason,
+            line.network.as_deref(),
+            line.asset.as_deref()
+        ),
+        ("waits", "no_spelling", Some(NODE), Some("USDC"))
+    );
+    assert!(
+        stuck.core.owed_reversal(&linked.order, &segment).is_ok(),
+        "the reversal stays owed"
+    );
+    stuck
+        .core
+        .list_public_network(listed, "list-node-spelled-again")
+        .expect("listed with its spellings again");
+
     let answer = stuck
         .core
         .confirmed_on_tick(&linked.order, &segment)
@@ -2260,7 +2502,10 @@ fn reversal_back_into_a_held_public_node_is_confirmed_from_the_networks_reader()
     assert_ne!(under.as_str(), tx, "never the forward segment's");
     assert_eq!(
         (movement.network.as_str(), movement.id.as_str()),
-        (NODE, under.as_str()),
+        (
+            NODE,
+            rutent_conformance::sim::movement_id(under.as_str(), 0).as_str()
+        ),
         "the movement back into the holding account, on the node's network, under the reversal's own transaction"
     );
     assert_eq!(
@@ -3014,5 +3259,536 @@ fn return_landed_before_a_restart_is_not_landed_again_before_its_recalculation()
         stuck.core.holdings().attributions(),
         [(NODE.to_owned(), Vec::new())],
         "released once the value left the node: the account holds nothing for any order"
+    );
+}
+
+// --- The customer's `accept_linked` call (#635) ------------------------------------------------------------------------
+
+/// The customer's `accept_linked` call for the stuck order: from the node where the value rests, in the wallet's
+/// account, to the original order's end, in the customer's session, with the inputs the route needs and its floor. It
+/// names no amount: Core's records give it.
+fn linked_call(stuck: &Stuck) -> rutent_scenarios::assembly::linked::LinkedCall {
+    rutent_scenarios::assembly::linked::LinkedCall {
+        from: stuck.order.clone(),
+        holder: id(&stuck.wallet.provider),
+        session: stuck.session.clone(),
+        start: serde_json::from_value(inner(NODE, "USDC")).expect("an endpoint"),
+        to: serde_json::from_value(outer("sim-chain-e", "USDC")).expect("an endpoint"),
+        objective: serde_json::from_value(json!({ "kind": "lowest_total_cost" }))
+            .expect("an objective"),
+        inputs: BTreeMap::from([
+            ("payer.bank_account".to_owned(), "acct-1".to_owned()),
+            ("beneficiary.address".to_owned(), ADDRESS.to_owned()),
+        ]),
+        floor: PositiveAmount::new("1").expect("a floor"),
+    }
+}
+
+/// How many linked orders the log holds accepted: acceptances of orders intake never opened.
+fn linked_acceptances(core: &Core) -> Vec<Id> {
+    let whats = core.verified_whats();
+    let opened: Vec<Id> = whats
+        .iter()
+        .filter_map(|w| match w {
+            What::OrderOpened { order, .. } => Some(order.clone()),
+            _ => None,
+        })
+        .collect();
+    whats
+        .iter()
+        .filter_map(|w| match w {
+            What::Acceptance { order, .. } if !opened.contains(order) => Some(order.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The amount the linked order's route was chosen for, as the decision record the log holds says.
+fn linked_amount(core: &mut Core, linked: &AcceptedLinked) -> String {
+    use rutent_core_orch::schedule::Ports as _;
+    let history = core.log().entries().to_vec();
+    let mut ports = core.ports();
+    let record = rutent_core_orch::intake::held_record(
+        &history,
+        &mut |c| ports.kept(c),
+        &linked.route.decision_record,
+    )
+    .expect("the linked route's decision record");
+    record.request.amount.amount().as_str().to_owned()
+}
+
+/// End to end through the customer's call (#635): an order whose part went stuck after its middle segment, the ramp's,
+/// its value resting in the node's holding account. The customer, the original order's requester, calls
+/// `accept_linked` in its open session; the operator's decider hands the part on to the linked order (`decide_stuck`,
+/// `HandOn`) and another desk moves it (`move_stuck`); Core's ticks hand the value on and run the linked order to
+/// complete. Its route was chosen for exactly the value resting there, and both orders' records point at each other.
+// verifies: REQ-ORD-43, REQ-AUZ-4
+#[test]
+fn customers_accept_linked_call_hands_a_stuck_part_on_and_the_linked_order_completes() {
+    let mut stuck = stuck_at_the_public_node();
+    let wallet = stuck.wallet.clone();
+    let linked = stuck
+        .core
+        .accept_linked_call(&kit::customer(), &linked_call(&stuck))
+        .expect("the customer's call accepts the linked order");
+    assert_eq!(
+        linked_amount(&mut stuck.core, &linked),
+        AMOUNT,
+        "the linked order's input is the stuck value, Core's"
+    );
+    assert!(
+        stuck.core.followed(&linked.order).is_none(),
+        "the call starts nothing"
+    );
+    let (bob, decision) = operator_decides(&mut stuck, &linked, &wallet.provider);
+    let decision = decision.expect("asked");
+    assert_eq!(decision.outcome, Answer::Permit {}, "{decision:?}");
+    let carries_out = Decided {
+        request: decision.request.clone(),
+        decision: decision.decision.clone(),
+    };
+    let moved = stuck
+        .core
+        .move_stuck_in_core(&stuck.order, &carries_out, &bob)
+        .expect("moved");
+    assert!(
+        matches!(
+            moved,
+            Moved::CarriedOut {
+                resolved: Resolved::Done,
+                ..
+            }
+        ),
+        "{moved:?}"
+    );
+    stuck.core.tick();
+    stuck.core.tick();
+    let state = stuck
+        .core
+        .followed(&linked.order)
+        .expect("the linked order runs")
+        .state;
+    assert_eq!(
+        state,
+        rutent_contracts::state_machine::OrderState::Complete,
+        "the linked order completes"
+    );
+    let inputs = stuck.core.inputs();
+    assert!(inputs.iter().any(|i| i.subject.order.as_str() == stuck.order.as_str()
+        && matches!(&i.observed, rutent_contracts::state_machine::Observed::HandedOn { linked_order, .. }
+            if linked_order.as_str() == linked.order.as_str())), "the original points at the linked order");
+    assert!(inputs.iter().any(|i| i.subject.order.as_str() == linked.order.as_str()
+        && matches!(&i.observed, rutent_contracts::state_machine::Observed::RouteChosen { handed_on_from: Some(from), .. }
+            if from.as_str() == stuck.order.as_str())), "the linked order points at the original");
+    // The original order is told handed on, naming its linked order, so a customer whose answer was lost finds the
+    // order its value went to after the hand-on (the review of #641, L1).
+    let original = stuck
+        .core
+        .followed(&stuck.order)
+        .expect("the original order is followed")
+        .state;
+    let told =
+        rutent_core_orch::intake::standing(&stuck.order, original, stuck.core.log().entries());
+    assert!(
+        matches!(&told, Some(rutent_contracts::intake::Status::HandedOn { linked_orders })
+            if linked_orders == &vec![linked.order.clone()]),
+        "the original order's status names its linked order: {told:?}"
+    );
+    assert_eq!(
+        stuck
+            .core
+            .verified_whats()
+            .iter()
+            .filter(
+                |w| matches!(w, What::HoldingWithdrawal { order, .. } if *order == linked.order)
+            )
+            .count(),
+        1,
+        "handed on once"
+    );
+}
+
+/// One hand-on per stuck part (#635): a second call for the same stuck part opens no second linked order. It is told
+/// the one the part has, and the log holds one; so it is after Core reopens.
+// verifies: REQ-ORD-43, NFR-6
+#[test]
+fn second_accept_linked_call_for_the_same_stuck_part_opens_no_second_linked_order() {
+    let names = [CHAIN_IN, RAMP_B, OUT_B];
+    let scenario = || Scenario::new("execution", "AC-6", given(&names));
+    let mut stuck = stuck_at_the_public_node();
+    let call = linked_call(&stuck);
+    let first = stuck
+        .core
+        .accept_linked_call(&kit::customer(), &call)
+        .expect("the first call accepts");
+    let before = stuck.core.log().entries().len();
+    let again = stuck.core.accept_linked_call(&kit::customer(), &call);
+    assert_eq!(
+        again.err(),
+        Some(
+            rutent_scenarios::assembly::linked::LinkedCallError::AlreadyLinked {
+                order: first.order.clone()
+            }
+        ),
+        "the same call again is told the part's linked order"
+    );
+    let mut other = call.clone();
+    other.floor = PositiveAmount::new("2").expect("a floor");
+    assert_eq!(
+        stuck
+            .core
+            .accept_linked_call(&kit::customer(), &other)
+            .err(),
+        Some(
+            rutent_scenarios::assembly::linked::LinkedCallError::AlreadyLinked {
+                order: first.order.clone()
+            }
+        ),
+        "another body for the part too"
+    );
+    assert_eq!(stuck.core.log().entries().len(), before, "nothing recorded");
+    stuck.core = scenario().reopen(stuck.core, 1, &mut Reference);
+    assert_eq!(
+        stuck.core.accept_linked_call(&kit::customer(), &call).err(),
+        Some(
+            rutent_scenarios::assembly::linked::LinkedCallError::AlreadyLinked {
+                order: first.order.clone()
+            }
+        ),
+        "after a reopen, the log still holds the part's one linked order"
+    );
+    assert_eq!(linked_acceptances(&stuck.core), vec![first.order]);
+}
+
+/// The caller is the one authentication established, held to the original order's requester (#635): a call naming the
+/// right order, made by another customer, in a session of its own, is refused with nothing recorded.
+// verifies: REQ-AUZ-1, REQ-ORD-43
+#[test]
+fn accept_linked_call_from_another_customer_is_refused() {
+    let mut stuck = stuck_at_the_public_node();
+    let other = Actor {
+        party: id("customer-two"),
+        acts: id("carol"),
+        role: Role::Customer,
+        kind: ActorKind::Person,
+    };
+    stuck.core.registers().list(&other);
+    let before = stuck.core.log().entries().len();
+    for caller in [
+        other.clone(),
+        Actor {
+            role: Role::Operator,
+            ..kit::customer()
+        },
+    ] {
+        assert_eq!(
+            stuck
+                .core
+                .accept_linked_call(&caller, &linked_call(&stuck))
+                .err(),
+            Some(rutent_scenarios::assembly::linked::LinkedCallError::NotTheRequester),
+            "{caller:?}"
+        );
+    }
+    assert_eq!(stuck.core.log().entries().len(), before, "nothing recorded");
+    assert!(linked_acceptances(&stuck.core).is_empty());
+
+    // Once the part has its linked order, another caller is refused as before: told neither the linked order nor that
+    // the original exists, and nothing recorded (the review of #641, L3).
+    let linked = stuck
+        .core
+        .accept_linked_call(&kit::customer(), &linked_call(&stuck))
+        .expect("the requester's call accepts");
+    let after = stuck.core.log().entries().len();
+    let mut unknown = linked_call(&stuck);
+    unknown.from = id("ord-nobody-filed");
+    for (caller, call) in [
+        (other.clone(), linked_call(&stuck)),
+        (other, unknown),
+        (
+            Actor {
+                role: Role::Operator,
+                ..kit::customer()
+            },
+            linked_call(&stuck),
+        ),
+    ] {
+        assert_eq!(
+            stuck.core.accept_linked_call(&caller, &call).err(),
+            Some(rutent_scenarios::assembly::linked::LinkedCallError::NotTheRequester),
+            "{caller:?}"
+        );
+    }
+    assert_eq!(stuck.core.log().entries().len(), after, "nothing recorded");
+    assert_eq!(linked_acceptances(&stuck.core), vec![linked.order]);
+}
+
+/// What the call is refused for, each with nothing recorded (#635): a session never opened; a holder that isn't the
+/// account where the part's value rests; a route that doesn't start where it rests, or ends elsewhere than the
+/// original order's end; and an order with no stuck part.
+// verifies: REQ-ORD-43, REQ-ORD-32
+#[test]
+fn accept_linked_call_is_refused_off_a_stuck_part_at_its_holder() {
+    use rutent_scenarios::assembly::linked::LinkedCallError;
+    let mut stuck = stuck_at_the_public_node();
+    let before = stuck.core.log().entries().len();
+    let mut closed = linked_call(&stuck);
+    closed.session = id("session-never-opened");
+    let mut elsewhere = linked_call(&stuck);
+    elsewhere.holder = id(OUT_B);
+    let mut ramp = linked_call(&stuck);
+    ramp.holder = id(RAMP_B);
+    let mut start = linked_call(&stuck);
+    start.start = serde_json::from_value(inner("sim-chain-c", "USDC")).expect("an endpoint");
+    let mut end = linked_call(&stuck);
+    end.to = serde_json::from_value(outer("sim-chain-a", "USDC")).expect("an endpoint");
+    for (call, why) in [
+        (closed, LinkedCallError::SessionNotOpen),
+        (elsewhere, LinkedCallError::NotStuckThere),
+        (ramp, LinkedCallError::NotStuckThere),
+        (start, LinkedCallError::NotFromWhereItRests),
+        (end, LinkedCallError::ElsewhereThanItsEnd),
+    ] {
+        assert_eq!(
+            stuck.core.accept_linked_call(&kit::customer(), &call).err(),
+            Some(why.clone()),
+            "{why:?}"
+        );
+    }
+    assert_eq!(stuck.core.log().entries().len(), before, "nothing recorded");
+
+    // An order whose value passed through the node and completed has no stuck part.
+    let (mut core, session) = core_with("AC-6", &[CHAIN_IN, RAMP_B, OUT_B]);
+    core.registers().accounts.insert(
+        ADDRESS.to_owned(),
+        kit::customer().party.as_str().to_owned(),
+    );
+    let wallet = core
+        .install_wallet(NODE, "USDC")
+        .expect("the wallet is installed");
+    let asked = request(
+        "req-through",
+        &session,
+        AMOUNT,
+        CHAIN_IN,
+        outer("sim-chain-a", "USDC"),
+        outer("sim-chain-e", "USDC"),
+        OUT_B,
+        ADDRESS,
+        "lowest_total_cost",
+    );
+    let order = accepted(&mut core, asked);
+    core.ran_on_tick(&order).expect("the order runs");
+    let mut call = linked_call(&stuck);
+    call.from = order;
+    call.holder = id(&wallet.provider);
+    call.session = session;
+    assert_eq!(
+        core.accept_linked_call(&kit::customer(), &call).err(),
+        Some(LinkedCallError::NotStuckThere)
+    );
+}
+
+/// Core reopens between the customer's acceptance and the hand-on (#635): the linked route and the acceptance are
+/// rebuilt from the log, the operator's hand-on carries out on them once, and the linked order completes.
+// verifies: NFR-6, REQ-ORD-43
+#[test]
+fn accept_linked_call_then_a_reopen_then_the_hand_on_carries_out_once() {
+    let names = [CHAIN_IN, RAMP_B, OUT_B];
+    let scenario = || Scenario::new("execution", "AC-6", given(&names));
+    let mut stuck = stuck_at_the_public_node();
+    let wallet = stuck.wallet.clone();
+    let linked = stuck
+        .core
+        .accept_linked_call(&kit::customer(), &linked_call(&stuck))
+        .expect("accepted");
+    stuck.core = scenario().reopen(stuck.core, 1, &mut Reference);
+    let (bob, decision) = operator_decides(&mut stuck, &linked, &wallet.provider);
+    let decision = decision.expect("asked");
+    let decided = Decided {
+        request: decision.request.clone(),
+        decision: decision.decision.clone(),
+    };
+    handed_on_once(&mut stuck, &linked, &bob, &decided);
+    stuck.core.tick();
+    assert_eq!(
+        stuck
+            .core
+            .followed(&linked.order)
+            .expect("the linked order runs")
+            .state,
+        rutent_contracts::state_machine::OrderState::Complete,
+        "the linked order completes"
+    );
+    assert_eq!(linked_acceptances(&stuck.core), vec![linked.order]);
+}
+
+/// How many linked routes Core's own register holds, as the mover reads it.
+fn linked_routes_held(core: &mut Core) -> usize {
+    use rutent_core_orch::schedule::Ports as _;
+    let mut held = None;
+    core.ports()
+        .with_linked(&mut |linked| held = Some(linked.len()));
+    held.expect("the register is lent")
+}
+
+/// Policy refuses the linked order's authorisation (the review of #641, M1): the customer is told `not_authorised` and
+/// Core records nothing of the linked order (no route, inputs, quote or acceptance; policy's own refusal alone), so
+/// its register holds no linked route, and a reopened Core rebuilds none. Asked again once policy permits, the call
+/// links the part exactly once.
+// verifies: REQ-ORD-34, REQ-ORD-43, NFR-6
+#[test]
+fn accept_linked_call_policy_refuses_records_nothing_and_an_authorised_retry_links_once() {
+    use rutent_contracts::core_internal::{Outcome, RefusalClass};
+    use rutent_scenarios::assembly::linked::{LinkedCallError, LinkedError};
+    let names = [CHAIN_IN, RAMP_B, OUT_B];
+    let scenario = || Scenario::new("execution", "AC-6", given(&names));
+    let mut stuck = stuck_at_the_public_node();
+    let call = linked_call(&stuck);
+    let before = stuck.core.log().entries().len();
+    stuck.core.refuse(Some(RefusalClass::NotPermitted));
+    assert_eq!(
+        stuck.core.accept_linked_call(&kit::customer(), &call).err(),
+        Some(LinkedCallError::Linked(LinkedError::NotAuthorised)),
+        "policy refuses the authorisation"
+    );
+    stuck.core.refuse(None);
+    let recorded = stuck.core.log().entries()[before..].to_vec();
+    assert!(
+        recorded.iter().all(|(_, e)| matches!(e,
+            Entry::Verified(v) if matches!(v.what, What::Authorise { .. })
+                && !matches!(v.outcome, Outcome::Permitted {}))),
+        "policy's refusal alone is recorded: {recorded:?}"
+    );
+    assert!(linked_acceptances(&stuck.core).is_empty(), "no acceptance");
+    assert_eq!(linked_routes_held(&mut stuck.core), 0, "no linked route");
+
+    stuck.core = scenario().reopen(stuck.core, 1, &mut Reference);
+    assert_eq!(
+        linked_routes_held(&mut stuck.core),
+        0,
+        "a reopened Core rebuilds no linked route from the refused call"
+    );
+
+    let linked = stuck
+        .core
+        .accept_linked_call(&kit::customer(), &call)
+        .expect("asked again, policy permitting, the call links the part");
+    assert_eq!(
+        stuck.core.accept_linked_call(&kit::customer(), &call).err(),
+        Some(LinkedCallError::AlreadyLinked {
+            order: linked.order.clone()
+        }),
+        "and once only"
+    );
+    assert_eq!(linked_acceptances(&stuck.core), vec![linked.order.clone()]);
+    assert_eq!(linked_routes_held(&mut stuck.core), 1);
+}
+
+/// The authorisation `order` moves under, from the log.
+fn authorisation_of(core: &Core, order: &Id) -> rutent_contracts::core_internal::Authorisation {
+    core.verified_whats()
+        .into_iter()
+        .find_map(|w| match w {
+            What::Authorise { authorisation, .. } if &authorisation.order == order => {
+                Some(authorisation)
+            }
+            _ => None,
+        })
+        .expect("the order's authorisation")
+}
+
+/// How many `move_value` effects the log holds for `order`.
+fn moves_for(core: &Core, order: &Id) -> usize {
+    core.verified_whats()
+        .iter()
+        .filter(|w| {
+            matches!(w, What::Effect { action: rutent_contracts::core_internal::Action::MoveValue { order: o, .. }, .. } if o == order)
+        })
+        .count()
+}
+
+/// A linked order, whose value was handed on from a stuck order, is confirmed against the destination its authorisation
+/// names (the handed-on order's own: a linked order delivers to the same destination) before its last segment moves
+/// value (`REQ-ORD-24`, `REQ-ORD-43`): the owner of that account changed while the order was stuck, so its last segment is
+/// held; the owner back again, it goes on.
+// verifies: REQ-ORD-24, REQ-ORD-43
+#[test]
+fn a_linked_orders_last_segment_is_held_when_its_destinations_owner_changed() {
+    use rutent_contracts::core_internal::DestinationOutcome;
+    let mut stuck = stuck_before_the_second_ramp();
+    // The key kept for commitments to an owner has been asked for by now for the stuck order's own customer acceptance,
+    // which legitimately commits: everything after this is the linked order's, and none of it may read the key.
+    let macs_before = stuck.core.owner_macs_made();
+    let wallet = stuck.wallet.clone();
+    let asked = linked_on_the_second_ramp(&stuck);
+    let linked = stuck
+        .core
+        .accept_linked(&asked)
+        .expect("the linked order is accepted");
+    let (bob, decision) = operator_decides(&mut stuck, &linked, &wallet.provider);
+    let decision = decision.expect("asked");
+    let carries_out = Decided {
+        request: decision.request.clone(),
+        decision: decision.decision.clone(),
+    };
+    handed_on_once(&mut stuck, &linked, &bob, &carries_out);
+    // The linked order's authorisation names the handed-on order's destination.
+    assert_eq!(
+        authorisation_of(&stuck.core, &linked.order).destination,
+        authorisation_of(&stuck.core, &stuck.order).destination,
+        "a linked order delivers to the destination of the order it was handed on from"
+    );
+    let owner = kit::customer().party.as_str().to_owned();
+    stuck
+        .core
+        .registers()
+        .accounts
+        .insert(ADDRESS.to_owned(), "someone-else".to_owned());
+    for _ in 0..4 {
+        stuck.core.tick();
+    }
+    let held = moves_for(&stuck.core, &linked.order);
+    assert!(
+        stuck.core.verified_whats().iter().any(|w| matches!(w, What::DestinationCheck { order, outcome: DestinationOutcome::OwnerChanged, .. } if order == &linked.order)),
+        "the owner that changed was found for the linked order"
+    );
+    stuck
+        .core
+        .registers()
+        .accounts
+        .insert(ADDRESS.to_owned(), owner);
+    for _ in 0..4 {
+        stuck.core.tick();
+    }
+    assert!(
+        moves_for(&stuck.core, &linked.order) > held,
+        "the owner back, the last segment goes on"
+    );
+    // A linked order's owner is read from the log, not committed to: no check of it carries a commitment, and the key kept
+    // for commitments was not read for it (`REQ-ORD-24`, `REQ-ORD-43`).
+    let checks: Vec<_> = stuck
+        .core
+        .verified_whats()
+        .into_iter()
+        .filter_map(|w| match w {
+            What::DestinationCheck {
+                order,
+                accepted_owner,
+                segment,
+                ..
+            } if order == linked.order => Some((accepted_owner, segment)),
+            _ => None,
+        })
+        .collect();
+    assert!(checks.iter().any(|(_, segment)| segment.is_some()));
+    assert!(
+        checks.iter().all(|(committed, _)| committed.is_none()),
+        "no commitment on any check of a linked order: {checks:?}"
+    );
+    assert_eq!(
+        stuck.core.owner_macs_made(),
+        macs_before,
+        "the key was not read for the linked order"
     );
 }

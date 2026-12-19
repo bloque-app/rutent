@@ -12,7 +12,7 @@ use super::envelope::{
 };
 use super::inner::InnerSegments;
 use super::operation::Operation;
-use super::stated::{Hold, TupleTerms};
+use super::stated::{Hold, RESERVE_RECORD_SHAPE, ReserveRecord, TupleTerms};
 use super::types::{EvidenceGrade, SafeInteger};
 use super::validate::made_after;
 
@@ -44,6 +44,8 @@ pub enum ResultBody {
     Hold(HoldResult),
     /// A provider's answer to the question of a private node's record (4.0.0).
     InnerSegmentsQuery(InnerSegmentsQueryResult),
+    /// A reserve's answer to a hand-on start question (5.0.0).
+    HandOnStart(HandOnStartResult),
 }
 
 impl ResultBody {
@@ -61,6 +63,7 @@ impl ResultBody {
             Self::StatusQuery(r) => Some(&r.transaction),
             Self::Hold(r) => Some(&r.transaction),
             Self::InnerSegmentsQuery(r) => Some(&r.transaction),
+            Self::HandOnStart(r) => Some(&r.transaction),
         }
     }
 
@@ -113,6 +116,10 @@ impl StatementShape for ResultBody {
                 outcome: InnerSegmentsOutcome::Answered(answered),
                 ..
             }) => answered.record.check_shape(),
+            Self::HandOnStart(HandOnStartResult {
+                outcome: HandOnStartOutcome::Started(started),
+                ..
+            }) => started.record.check_shape(),
             _ => self.terms().map_or(Ok(()), Statement::check_shape),
         }
     }
@@ -150,6 +157,12 @@ impl StatementShape for ResultBody {
                 outcome: InnerSegmentsOutcome::Answered(answered),
                 ..
             }) => answered
+                .record
+                .check_as_nested(maker, deployment, versions, at),
+            Self::HandOnStart(HandOnStartResult {
+                outcome: HandOnStartOutcome::Started(started),
+                ..
+            }) => started
                 .record
                 .check_as_nested(maker, deployment, versions, at),
             _ => self.terms().map_or(Ok(()), |terms| {
@@ -363,6 +376,15 @@ pub struct ReversalSettlement {
     pub amount: String,
     /// The evidence for the outcome: at least one piece.
     pub evidence: Vec<EvidencePiece>,
+    /// The on-chain transaction that brought the value back, where the segment's origin is a public node (5.0.0,
+    /// `T-031-09`): the value reaches the node's holding account, so a reversal back at a node its advertisement
+    /// doesn't declare private names it, or its provider fails certification.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub public_transaction: Option<PublicTransaction>,
 }
 
 /// A confirmed credit, carried whole.
@@ -402,6 +424,16 @@ pub struct MovementSettlement {
     pub fee: Fee,
     /// The evidence for the outcome: at least one piece.
     pub evidence: Vec<EvidencePiece>,
+    /// The on-chain transaction at the segment's public end, where it moved value on a public network (`DEC-13`;
+    /// 5.0.0, `T-031-09`): what Core asks the network's reader to verify. A segment that reaches the route's
+    /// destination or a holding account on a public network names it, or its provider fails certification. Absent
+    /// where the segment moved nothing on a public network.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub public_transaction: Option<PublicTransaction>,
 }
 
 /// A succeeded conversion.
@@ -418,6 +450,16 @@ pub struct ConversionSettlement {
     pub fee: Fee,
     /// The evidence for the outcome: at least one piece.
     pub evidence: Vec<EvidencePiece>,
+    /// The on-chain transaction at the segment's public end, where it moved value on a public network (`DEC-13`;
+    /// 5.0.0, `T-031-09`): what Core asks the network's reader to verify. A segment that reaches the route's
+    /// destination or a holding account on a public network names it, or its provider fails certification. Absent
+    /// where the segment moved nothing on a public network.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub public_transaction: Option<PublicTransaction>,
 }
 
 /// A failed segment, on stated evidence.
@@ -739,6 +781,37 @@ pub struct Fee {
     pub billed_separately: Option<bool>,
 }
 
+/// The on-chain transaction at a segment's public end, as its provider reports it (`DEC-13`; 5.0.0, `T-031-09`): the
+/// transaction's hash on its network and, where it holds more than one transfer, the transfer's position among the
+/// transaction's own logs. The reader verifies the transaction itself; a provider's word on it proves nothing.
+/// Schema: `urn:rutent:provider-role:common#/$defs/public_transaction`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicTransaction {
+    /// The transaction's hash, in its network's own spelling.
+    pub hash: String,
+    /// The transfer's position among the transaction's own logs, counted from zero; absent where the provider
+    /// doesn't say, and the reader takes the one transfer in it that matches, or answers it ambiguous.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub log_position: Option<u32>,
+}
+
+impl PublicTransaction {
+    /// Whether its hash is in its one canonical spelling, as the schema's pattern states it: `0x` and 64 lower-case
+    /// hexadecimal characters. Another spelling of one transaction would be two to whatever keys by it (the review
+    /// agent's review of `T-031-03`, M1).
+    pub fn is_canonical(&self) -> bool {
+        let Some(hex) = self.hash.strip_prefix("0x") else {
+            return false;
+        };
+        hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    }
+}
+
 /// One piece of evidence for an outcome, graded, naming whose it is (`REQ-ORD-33`, `REQ-ORD-39`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -860,7 +933,10 @@ pub fn check_status_answer(
         let result = &carried.result.statement;
         if matches!(
             result,
-            ResultBody::StatusQuery(_) | ResultBody::Hold(_) | ResultBody::InnerSegmentsQuery(_)
+            ResultBody::StatusQuery(_)
+                | ResultBody::Hold(_)
+                | ResultBody::InnerSegmentsQuery(_)
+                | ResultBody::HandOnStart(_)
         ) {
             out.push(StatusMismatch::CarriesNoOperationsResult);
         } else if result.transaction() != Some(asked.about.as_str()) {
@@ -1027,6 +1103,137 @@ pub fn check_inner_segments_answer(
             .any(|s| !asked.about.contains(&s.transaction))
     }) {
         out.push(InnerSegmentsMismatch::SegmentNotAsked);
+    }
+    if out.is_empty() { Ok(()) } else { Err(out) }
+}
+
+/// A reserve's answer to a hand-on start question (`REQ-ORD-16`; 5.0.0): the question's transaction, and the reserve's
+/// own signed record of the start, or a refusal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandOnStartResult {
+    /// The transaction this answers: the question's own.
+    pub transaction: String,
+    /// The record, or a refusal.
+    pub outcome: HandOnStartOutcome,
+}
+
+/// A hand-on start question's outcome, by `status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum HandOnStartOutcome {
+    /// The reserve's own signed record of the start, whole.
+    Started(HandOnStarted),
+    /// The reserve refused, with its class: nothing started.
+    Refused(HandOnStartRefused),
+}
+
+/// A start, carried whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandOnStarted {
+    /// The reserve's own enveloped record, made by the answer's maker.
+    pub record: Box<Statement<ReserveRecord>>,
+}
+
+/// A refused hand-on start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandOnStartRefused {
+    /// Why, by class.
+    pub refusal: StartRefusal,
+}
+
+/// Why a reserve refused a hand-on start: the classes every refusal has (`REQ-CAT-18`) and the four of this question.
+/// Each is a failure of the question and never of a start: the question moves no value, so no start rests on a refusal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "class", rename_all = "snake_case")]
+pub enum StartRefusal {
+    /// It lifts at a known time.
+    LiftsAtKnownTime(LiftsAt),
+    /// It waits on the person.
+    WaitsOnPerson(NoDetail),
+    /// It is final.
+    Final(NoDetail),
+    /// The reserve holds no value of `from_order`, brought by `into`, at the node.
+    NotHeld(NoDetail),
+    /// The reserve holds another amount of it.
+    AnotherAmount(NoDetail),
+    /// That value already stands for another order.
+    AlreadyStarted(NoDetail),
+    /// Not now: asked again only through a new decision.
+    NotNow(NoDetail),
+}
+
+/// How a hand-on start answer differs from the question it answers (section 8.4.1 of the design note).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandOnStartMismatch {
+    /// The question isn't a hand-on start question, or the answer isn't an answer to one.
+    NotAHandOnStart,
+    /// The answer was made by another reserve than the one asked.
+    OfAnotherReserve,
+    /// The record it carries was made by another provider than the one asked: not the answering reserve's own word.
+    RecordOfAnotherProvider,
+    /// The record it carries is of another deployment, protocol version or shape than the answer's.
+    RecordOutOfContext,
+    /// It, or the record it carries, names another question's transaction.
+    AnswersAnotherQuestion,
+    /// A field of the record is not the question's.
+    RecordsAnotherStart,
+    /// The record carries no reference of the reserve's own.
+    NoReference,
+}
+
+/// Holds a reserve's answer to the hand-on start question it answers: both signed statements, so the answer is the
+/// reserve asked's own, and, where it started, its record is too. This is the pure check. That the record's signature
+/// verifies under the reserve's statements key in force at the question's time is outside it, which the caller does.
+pub fn check_hand_on_start_answer(
+    question: &Statement<Operation>,
+    answer: &Statement<ResultBody>,
+) -> Result<(), Vec<HandOnStartMismatch>> {
+    let (Operation::HandOnStart(asked), ResultBody::HandOnStart(answered)) =
+        (&question.statement, &answer.statement)
+    else {
+        return Err(alloc::vec![HandOnStartMismatch::NotAHandOnStart]);
+    };
+    let mut out = Vec::new();
+    if answer.maker != asked.provider {
+        out.push(HandOnStartMismatch::OfAnotherReserve);
+    }
+    let carried = match &answered.outcome {
+        HandOnStartOutcome::Started(started) => Some(&started.record),
+        HandOnStartOutcome::Refused(_) => None,
+    };
+    if answered.transaction != asked.transaction
+        || carried.is_some_and(|r| r.statement.transaction != asked.transaction)
+    {
+        out.push(HandOnStartMismatch::AnswersAnotherQuestion);
+    }
+    if let Some(record) = carried {
+        if record.maker != asked.provider {
+            out.push(HandOnStartMismatch::RecordOfAnotherProvider);
+        }
+        if record.deployment != answer.deployment
+            || record.protocol_version != answer.protocol_version
+            || record.shape != RESERVE_RECORD_SHAPE
+        {
+            out.push(HandOnStartMismatch::RecordOutOfContext);
+        }
+        let held = &record.statement;
+        if held.provider != asked.provider
+            || held.node != asked.node
+            || held.asset != asked.asset
+            || held.amount != asked.amount
+            || held.from_order != asked.from_order
+            || held.into != asked.into
+            || held.to_order != asked.to_order
+            || held.account != asked.account
+        {
+            out.push(HandOnStartMismatch::RecordsAnotherStart);
+        }
+        if held.reference.is_empty() {
+            out.push(HandOnStartMismatch::NoReference);
+        }
     }
     if out.is_empty() { Ok(()) } else { Err(out) }
 }

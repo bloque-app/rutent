@@ -249,6 +249,44 @@ impl Core {
 }
 
 impl Core {
+    /// Confirms the outcome, failed or done, a mover reported for the unknown `segment` of `order`, as Core does
+    /// ([`rutent_core_orch::schedule::confirm_reported_outcome`], `AC-6`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Core::confirm_reported_failure`], and [`super::StepError::NotNow`] where the confirmer is the segment's
+    /// own provider.
+    pub fn confirm_reported_outcome(
+        &mut self,
+        order: &Id,
+        segment: &Id,
+        confirmer: &Actor,
+        report: rutent_core_orch::schedule::ReportNamed<'_>,
+        other: &[u8],
+    ) -> Result<rutent_core_orch::stuck::Moved, super::StepError> {
+        let confirmed = rutent_core_orch::schedule::confirm_reported_outcome(
+            &mut Due(self),
+            order,
+            segment,
+            confirmer,
+            report,
+            other,
+        );
+        self.feed()?;
+        confirmed.map_err(|why| match why {
+            rutent_core_orch::schedule::NotConfirmed::Refused(why) => {
+                super::StepError::Resolve(why)
+            }
+            rutent_core_orch::schedule::NotConfirmed::NotStarted => {
+                super::StepError::NotNow("the order started")
+            }
+            rutent_core_orch::schedule::NotConfirmed::ConfirmerIsProvider => {
+                super::StepError::NotNow("the confirmer is not the segment's provider")
+            }
+            _ => super::StepError::NotNow("the statement is taken as evidence"),
+        })
+    }
+
     /// Reads the records of the private node `node` about the transactions `about`, of each provider of its publisher that
     /// declares it, by Core's own read ([`rutent_core_orch::segments::Segments::read_node_record`]): decided by policy,
     /// recorded as an effect, put through the platform, and each answer taken as a record only as
@@ -301,6 +339,34 @@ impl Core {
                 publishers::taken(&self.catalogue, at, &question.statement, &bytes).ok()
             })
             .collect()
+    }
+
+    /// The production platform, as the segments reach it ([`rutent_core_orch::segments::Modules`]), for a test of what
+    /// it refuses before it moves anything.
+    pub fn modules(&mut self) -> &mut dyn rutent_core_orch::segments::Modules {
+        self.fleet.platform.world.set_clock(self.clock.instant());
+        &mut self.fleet.platform
+    }
+
+    /// The question of `provider`'s record of `node` under `transaction`, signed as the operator would sign it, for a
+    /// test to hand the production platform.
+    pub fn record_question(
+        &mut self,
+        provider: &str,
+        node: &str,
+        transaction: &str,
+        about: &[String],
+    ) -> Option<
+        rutent_contracts::provider_role::Statement<rutent_contracts::provider_role::Operation>,
+    > {
+        let made_at = self.clock.now().timestamp()?;
+        let mut key = RealKey::assembly();
+        let bounds = self.bounds.clone();
+        let signs = OperatorSigns::new(&mut key, &bounds, kit::operator().acts, made_at);
+        Some(rutent_prov::holding::wallet::Operator::statement(
+            &signs,
+            rutent_core_orch::closing::publishers::question(provider, node, transaction, about),
+        ))
     }
 
     /// Puts the question of `provider`'s record of `node` to the production platform, as the permitted `effect` lets,
@@ -376,6 +442,10 @@ impl Ports for Due<'_> {
         }
     }
 
+    fn recheck_readers(&mut self) -> Vec<rutent_core_orch::closing::readers::Rechecked> {
+        self.0.recheck_readers()
+    }
+
     fn history(&self) -> Vec<(Receipt, Entry)> {
         self.0.log.borrow().entries().to_vec()
     }
@@ -423,10 +493,14 @@ impl Ports for Due<'_> {
 
     fn with_authorisations(
         &mut self,
-        with: &mut dyn FnMut(&mut dyn rutent_contracts::core_internal::calls::Authorisations),
+        with: &mut dyn FnMut(
+            &mut dyn rutent_contracts::core_internal::calls::Authorisations,
+            &mut dyn rutent_core_orch::arrival::FiledOrders,
+        ),
     ) {
         let mut policy = self.0.policy.clone();
-        with(&mut policy);
+        let mut filed = super::arrivals::FiledOn(self.0.sources.opened_orders());
+        with(&mut policy, &mut filed);
     }
 
     fn with_linked(&mut self, with: &mut dyn FnMut(&mut rutent_core_orch::stuck::Linked)) {
@@ -541,7 +615,7 @@ impl Ports for Due<'_> {
         with(
             &mut core.stuck,
             &mut parts,
-            &mut policy as &mut dyn StuckOrders,
+            &mut policy as &mut dyn rutent_core_orch::schedule::StuckPolicy,
             &mut delivering,
         );
     }
@@ -802,6 +876,64 @@ impl Ports for Due<'_> {
             &mut parts,
             &mut policy as &mut dyn StuckOrders,
             &mut channel as &mut dyn Operator,
+        );
+    }
+
+    fn with_settling(
+        &mut self,
+        live: &rutent_core_orch::segments::Live<'_>,
+        with: &mut rutent_core_orch::schedule::SettlingLent<'_>,
+    ) {
+        // The stand-in holder answers what Core's orders rest now (a test aid, `Core::set_stand_in_ledger`).
+        self.0.set_stand_in_ledger();
+        let core = &mut *self.0;
+        let booked = core.booked.clone();
+        let mut running = Running {
+            platform: &mut core.fleet.platform,
+            clock: &core.clock,
+            faults: &mut core.faults,
+            feed: &mut core.feed,
+            log: &core.log,
+            swap_to: core.swap_to.as_deref_mut(),
+            booked: &booked,
+        };
+        let mut grading = rutent_core_orch::closing::Evidenced {
+            catalogue: &core.catalogue,
+            records: rutent_core_orch::closing::Public::of(&core.readers),
+            books: &booked,
+            closing: &mut core.closing,
+        };
+        let mut decisions = core.policy.clone();
+        let mut policy = core.policy.clone();
+        let mut channel = Channel {
+            notices: &mut core.notices,
+            key: &mut core.notice_signer,
+            transport: &mut core.wire,
+        };
+        let mut parts = StuckParts {
+            clock: &core.clock,
+            log: &mut core.general,
+            fresh: &mut core.fresh,
+            issued: &core.issued,
+            segments: &mut core.segments,
+            exposures: &mut core.exposures,
+        };
+        let mut settling = rutent_core_orch::stuck::Settling {
+            catalogue: &core.catalogue,
+            evidence: &mut core.keeper,
+            decisions: &mut decisions,
+            modules: &mut running,
+            uses: &mut NoProxy,
+            grading: &mut grading,
+            operator_key: &mut core.signer,
+            channel: &mut channel,
+            live,
+        };
+        with(
+            &mut core.stuck,
+            &mut parts,
+            &mut policy as &mut dyn StuckOrders,
+            &mut settling,
         );
     }
 

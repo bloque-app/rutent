@@ -34,13 +34,19 @@
         "scheme": "http",
         "host": "api.bridge-pay.example",
         "port": 443,
-        "addresses": "public"
+        "addresses": "public",
+        "response_cap_bytes": 1048576
       }
     ],
     "secrets": [
       "bridge.api_key"
     ],
     "calls": [],
-    "statement_key": "xMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-Dh4uM"
+    "statement_key": "xMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-Dh4uM",
+    "sensitive_response_headers": [],
+    "state": {
+      "max_keys": 0,
+      "max_bytes": 0
+    }
   }
 }

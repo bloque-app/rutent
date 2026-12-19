@@ -43,14 +43,29 @@ impl NoticeKey for NoticeSigner {
 }
 
 /// The assembly's transport: it takes every notice, and keeps each one with its receiver, in order.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Wire {
     /// Every notice sent, sealed.
     pub sent: Vec<(Receiver, Vec<u8>)>,
+    /// While set, the transport takes nothing: a fault the scenarios plant ([`Core::operator_unreachable`]).
+    refusing: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl Wire {
+    /// A wire that takes nothing while `refusing` is set.
+    pub(super) fn refusing_while(refusing: std::rc::Rc<std::cell::Cell<bool>>) -> Self {
+        Self {
+            sent: Vec::new(),
+            refusing,
+        }
+    }
 }
 
 impl Transport for Wire {
     fn send(&mut self, to: &Receiver, notice: &[u8]) -> bool {
+        if self.refusing.get() {
+            return false;
+        }
         self.sent.push((to.clone(), notice.to_vec()));
         true
     }

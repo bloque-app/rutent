@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use rutent_contracts::reader::{Answered, NetworkIdentity, Standing};
 use rutent_contracts::router_api::Version;
-use rutent_reader_host::{Host, HostConfig, ReaderState, Services};
+use rutent_reader_host::{Host, HostConfig, ReaderConfig, ReaderState, Services};
 
 const READY: Duration = Duration::from_secs(30);
 
@@ -167,12 +167,18 @@ fn reader_that_keeps_talking_or_stops_reading_is_stopped_at_its_bound_and_the_ot
     }
     let mut results = asked.into_iter().map(|h| h.join().unwrap());
     let (flooded, took) = results.next().unwrap();
-    // Each large reply waits for a reader that doesn't read: stopped by the bound on what waits to be written to it,
-    // well before its own frames reach the bound on what waits for the host.
-    assert_eq!(
+    // Each large reply waits for a reader that doesn't read, and each request waits for the host. Two bounds hold it:
+    // the one on what waits to be written to it (`reader_stopped_reading`) and the one on its frames waiting for the
+    // host (`reader_hit_a_limit`). Which trips first depends on how fast this machine drains the frames (a loaded
+    // runner lets 64 queue up before the replies fill the write side), so both are right, and the test asks for
+    // either: any other reason, or none, is still a failure.
+    assert!(
+        matches!(
+            unreadable(&flooded),
+            Some("reader_stopped_reading" | "reader_hit_a_limit")
+        ),
+        "{:?} {:?}",
         unreadable(&flooded),
-        Some("reader_stopped_reading"),
-        "{:?}",
         rig.host.log(&flooder.name)
     );
     assert!(
@@ -495,7 +501,14 @@ fn restarted_reader_host_answers_nothing_until_each_readers_checks_pass_again() 
         );
     }
     let peer = Peer::serve(GENESIS, true);
-    let base = rpc_reader("base", &[]);
+    // Read back from the file the binary reads, so its pool is whole: two endpoints, a quorum of two (`A-M3`).
+    let mut base = rpc_reader("base", &[]);
+    if let rutent_contracts::reader::TrustRule::RpcPool { endpoints, .. } = &mut base.trust {
+        endpoints.truncate(2);
+    }
+    // Base is read at its floor in the file the binary reads.
+    base.args
+        .extend(["--confirmations".to_owned(), "200".to_owned()]);
     let kreivo = light_reader(
         "kreivo",
         &["peer-a.kreivo.example:p2p:30333"],
@@ -529,6 +542,7 @@ fn restarted_reader_host_answers_nothing_until_each_readers_checks_pass_again() 
                     resolver,
                     connector: connector.clone(),
                     dialer,
+                    mapped: Vec::new(),
                 },
                 records,
             },
@@ -698,4 +712,552 @@ fn reader_host_refuses_more_questions_waiting_than_its_cap() {
     reader.limits.pending = MAX_PENDING + 1;
     let refused = host_config(vec![reader]).check().unwrap_err();
     assert!(refused.0.contains("MAX_PENDING"), "{refused}");
+}
+
+// verifies: DEC-28, NFR-3
+#[test]
+fn light_clients_background_traffic_is_held_to_its_own_budget_and_never_stops_a_question_at_its_cap()
+ {
+    // `T-031-02` part 7. The light client sends its peers ten lines on each question, its own traffic, and then asks its
+    // one question's worth. A question's cap of two counts none of the ten: every question is answered.
+    let peer = Peer::serve(GENESIS, true);
+    let mut quiet_cap = light_reader(
+        "kreivo",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(2),
+        &["chatty"],
+    );
+    quiet_cap.limits.calls_per_question = 2;
+    // And one whose background budget is smaller than what it sends in a window: held to it, stopped as a limit hit.
+    let mut over_budget = light_reader(
+        "kreivo-b",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(2),
+        &["chatty"],
+    );
+    over_budget.limits.background_calls_per_window = 15;
+    over_budget.limits.background_window_ms = 600_000;
+    let rig = Rig::start(
+        vec![quiet_cap.clone(), over_budget.clone()],
+        Arc::new(StubConnector::default()),
+        &[("peer-a.kreivo.example", &peer)],
+    );
+    for reader in [&quiet_cap, &over_budget] {
+        assert!(
+            rig.host.wait_ready(&reader.name, READY),
+            "{}: {:?}",
+            reader.name,
+            rig.host.log(&reader.name)
+        );
+    }
+    for _ in 0..3 {
+        let answer = ask(&rig.host, &quiet_cap, status_of("0xmove"));
+        assert!(
+            is_final_to(&answer, "dest-1"),
+            "a question's cap counts only its own calls: {answer:?} {:?}",
+            rig.host.log(&quiet_cap.name)
+        );
+    }
+    assert_eq!(rig.host.starts(&quiet_cap.name), 1, "never stopped");
+    // Its checks took two sends (genesis and the open), each question eleven more: the budget of fifteen is passed on
+    // the second question.
+    let first = ask(&rig.host, &over_budget, status_of("0xmove"));
+    assert!(is_final_to(&first, "dest-1"), "{first:?}");
+    let second = ask(&rig.host, &over_budget, status_of("0xmove"));
+    assert_eq!(
+        unreadable(&second),
+        Some("reader_hit_a_limit"),
+        "{:?}",
+        rig.host.log(&over_budget.name)
+    );
+    assert!(
+        rig.host
+            .log(&over_budget.name)
+            .iter()
+            .any(|l| l.contains("background traffic went over its budget")),
+        "{:?}",
+        rig.host.log(&over_budget.name)
+    );
+}
+
+// verifies: DEC-28, REQ-MDL-6
+#[test]
+fn host_seals_a_light_clients_saved_state_with_a_key_the_reader_never_holds() {
+    // `T-031-02` part 4, the host's half. The reader has its saved state's digest sealed by the host, with a key the
+    // host resolves from the store under the reader's name, and checks it: the seal holds for that digest alone, and a
+    // seal changed by one character holds for none. Every frame the reader reads is logged (`inspect`): the key is in
+    // none of them.
+    let peer = Peer::serve(GENESIS, true);
+    let mut sealed = light_reader(
+        "kreivo",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(2),
+        &["seal", "inspect"],
+    );
+    sealed.state_seal_key = Some("state-seal".to_owned());
+    // One with no sealing key: its state is never sealed, so it never resumes from one.
+    let unsealed = light_reader(
+        "kreivo-b",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(2),
+        &["seal"],
+    );
+    let rig = Rig::start(
+        vec![sealed.clone(), unsealed.clone()],
+        Arc::new(StubConnector::default()),
+        &[("peer-a.kreivo.example", &peer)],
+    );
+    for reader in [&sealed, &unsealed] {
+        assert!(
+            rig.host.wait_ready(&reader.name, READY),
+            "{:?}",
+            rig.host.log(&reader.name)
+        );
+    }
+    let seen = |reader: &ReaderConfig, what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let log = rig.host.log(&reader.name);
+            if let Some(line) = log.iter().find(|l| l.starts_with("seal: ")) {
+                return line.clone();
+            }
+            assert!(Instant::now() < deadline, "{what}: {log:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    assert_eq!(
+        seen(&sealed, "sealed"),
+        "seal: holds=true other_digest=false tampered=false"
+    );
+    assert_eq!(seen(&unsealed, "unsealed"), "seal: refused no_seal_key");
+    let key = seal_secret_of("kreivo");
+    let log = rig.host.log(&sealed.name);
+    assert!(
+        log.iter().any(|l| l.starts_with("frame "))
+            && !log.iter().any(|l| l.contains(key.as_str())),
+        "no frame the reader read carries its sealing key"
+    );
+
+    // A configuration that names the statement key as the sealing key, or seals an RPC pool's reader, is refused.
+    let mut across = sealed.clone();
+    across.state_seal_key = Some(across.statement_key.as_str().to_owned());
+    assert!(host_config(vec![across]).check().is_err());
+    let mut pool = rpc_reader("base", &[]);
+    pool.state_seal_key = Some("state-seal".to_owned());
+    assert!(host_config(vec![pool]).check().is_err());
+}
+
+// verifies: DEC-28, REQ-MDL-7
+#[test]
+fn light_client_reader_runs_with_threads_sleeps_and_its_own_state_directory_and_no_more() {
+    // `T-031-02` part 5: a light client's jail role. In its jail (on Linux, the empty root with its state directory
+    // bound in, held by the host's check before it is served anything), it may start a thread, sleep, and keep a file
+    // in its state directory across a restart; it may start no process, and write nothing outside that directory. On
+    // Linux it may make nothing but regular files in it (no directory, link or FIFO) and no socket, refused by
+    // `seccomp` (`EPERM`), and Landlock refuses it the root's listing (`EACCES`), which nothing else in its jail
+    // refuses: Landlock's rule is reached, not only the read-only root.
+    let dir = std::env::temp_dir().join(format!("rutent-light-state-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let peer = Peer::serve(GENESIS, true);
+    let mut reader = light_reader(
+        "kreivo",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(2),
+        &["light-jail", "crash"],
+    );
+    reader.state_dir = Some(dir.clone());
+    let rig = Rig::start(
+        vec![reader.clone()],
+        Arc::new(StubConnector::default()),
+        &[("peer-a.kreivo.example", &peer)],
+    );
+    let jailed = |before: u32| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut wanted = format!(
+            "light-jail: thread=true sleep=true saved=true before={before} fork_denied=true outside_denied=true"
+        );
+        // On Linux the whole line. On macOS its profile lets the reader make what it likes beneath its state directory,
+        // and holds its network at the connection, not the socket, so what it made there isn't checked.
+        if cfg!(target_os = "linux") {
+            wanted.push_str(" dir=EPERM link=EPERM fifo=EPERM socket=EPERM root_listing=EACCES");
+        }
+        let held = |line: &String| {
+            if cfg!(target_os = "linux") {
+                *line == wanted
+            } else {
+                line.strip_prefix(wanted.as_str())
+                    .is_some_and(|rest| rest.starts_with(" dir="))
+            }
+        };
+        loop {
+            let log = rig.host.log(&reader.name);
+            if log.iter().any(held) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{wanted}: {log:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    assert!(
+        rig.host.wait_ready(&reader.name, READY),
+        "{:?}",
+        rig.host.log(&reader.name)
+    );
+    jailed(0);
+    // A question makes it crash; the host starts it again, in the same state directory, which it kept.
+    let _ = ask(&rig.host, &reader, status_of("0xmove"));
+    jailed(1);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("starts")).unwrap().trim(),
+        "2",
+        "the state directory holds what each start saved, and the host removed none of it"
+    );
+    assert!(!dir.parent().unwrap().join("escaped").exists());
+
+    // A state directory another user could write, or a link standing for one, is refused.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let open = std::env::temp_dir().join(format!("rutent-light-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&open);
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(rutent_reader_host::jail::state_dir(&open).is_err());
+        let link = std::env::temp_dir().join(format!("rutent-light-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(rutent_reader_host::jail::state_dir(&link).is_err());
+        let _ = std::fs::remove_dir_all(&open);
+        let _ = std::fs::remove_file(&link);
+    }
+    drop(rig);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A new state directory of mode 0700, which the host takes as a light client's.
+fn state_directory(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("rutent-stop-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    dir
+}
+
+/// A light-client stand-in with `hostile` behaviours, a sealing key and a state directory, run by a host that is then
+/// dropped (a clean shutdown): how long the drop took.
+fn stopped_by_shutdown(
+    tag: &str,
+    hostile: &[&str],
+    stop_within: Duration,
+) -> (Duration, std::path::PathBuf) {
+    let dir = state_directory(tag);
+    let peer = Peer::serve(GENESIS, true);
+    let mut reader = light_reader(
+        "kreivo",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(2),
+        hostile,
+    );
+    reader.state_seal_key = Some("state-seal".to_owned());
+    reader.state_dir = Some(dir.clone());
+    reader.limits.stop_within_ms = u64::try_from(stop_within.as_millis()).unwrap();
+    let rig = Rig::start(
+        vec![reader.clone()],
+        Arc::new(StubConnector::default()),
+        &[("peer-a.kreivo.example", &peer)],
+    );
+    assert!(
+        rig.host.wait_ready(&reader.name, READY),
+        "{:?}",
+        rig.host.log(&reader.name)
+    );
+    let before = Instant::now();
+    drop(rig);
+    (before.elapsed(), dir)
+}
+
+// verifies: DEC-28, REQ-MDL-6
+#[test]
+fn host_tells_a_ready_reader_to_stop_and_serves_its_seal_before_it_exits() {
+    // `T-031-02`: on a clean shutdown the host sends `Stop` to a reader that is ready and held to its jail, and serves
+    // the calls it makes until it exits: a light client seals and saves its state. The file is left only if the host's
+    // seal came back, so it shows the seal was served after the stop.
+    let (took, dir) = stopped_by_shutdown("seal", &["stop-seal"], Duration::from_secs(20));
+    assert!(
+        dir.join("stopped-sealed").exists(),
+        "the reader's seal, asked for after the stop frame, was served"
+    );
+    // Its bound is 20 s: ending well below it means it exited on its own, and was not waited out.
+    assert!(
+        took < Duration::from_secs(10),
+        "it exited on its own and was not waited for: {took:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// verifies: REQ-MDL-11
+#[test]
+fn host_kills_a_reader_that_ignores_the_stop_frame_at_its_bound() {
+    // A reader that doesn't know the frame, or never exits on it, is waited for `stop_within_ms` (300 ms here) and
+    // killed, as every reader was before the frame: the shutdown still ends.
+    let (took, dir) = stopped_by_shutdown("ignore", &["ignore-stop"], Duration::from_millis(300));
+    assert!(
+        took >= Duration::from_millis(250),
+        "the host waited for it: {took:?}"
+    );
+    assert!(
+        took < Duration::from_secs(10),
+        "and then killed it: {took:?}"
+    );
+    assert!(!dir.join("stopped-sealed").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// verifies: REQ-MDL-11
+#[test]
+fn host_does_not_wait_for_a_reader_that_exits_on_the_stop_frame() {
+    let (took, dir) = stopped_by_shutdown("plain", &[], Duration::from_secs(20));
+    // Its bound is 20 s: a reader that exits at once ends the shutdown far below it, with a margin a loaded runner
+    // doesn't eat.
+    assert!(
+        took < Duration::from_secs(10),
+        "a reader that exits at once is not waited for: {took:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// verifies: REQ-MDL-11
+#[test]
+fn the_configuration_file_refuses_a_pool_whose_quorum_is_not_its_size() {
+    // The rigs' pool is three endpoints with a quorum of two: the host runs it to test agreement, the file is refused.
+    let reader = rpc_reader("base", &[]);
+    let config = host_config(vec![reader.clone()]);
+    assert!(config.check().is_ok());
+    let refused = config.check_quorums_are_whole().unwrap_err();
+    assert!(refused.0.contains("quorum is its size"), "{refused}");
+    // A pool of two with a quorum of two is whole; so is a light client's reader (not in this host's pool rule).
+    let mut whole = reader;
+    if let rutent_contracts::reader::TrustRule::RpcPool { endpoints, .. } = &mut whole.trust {
+        endpoints.truncate(2);
+    }
+    assert!(host_config(vec![whole]).check_quorums_are_whole().is_ok());
+    // The file the binary reads takes the same refusal.
+    let dir = std::env::temp_dir().join(format!("reader-host-quorum-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a directory");
+    let path = dir.join("config.json");
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&host_config(vec![rpc_reader("base", &[])])).expect("the configuration"),
+    )
+    .expect("the file");
+    let read = rutent_reader_host::config::HostConfig::read(&path).unwrap_err();
+    assert!(read.0.contains("quorum is its size"), "{read}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// verifies: T-015-04
+#[test]
+fn a_host_configured_with_no_reader_says_so_at_start() {
+    let notes = host_config(Vec::new()).start_notes();
+    assert_eq!(
+        notes,
+        vec!["rutent-reader-host: the configuration names no reader: nothing to start".to_owned()]
+    );
+}
+
+// verifies: T-015-04
+#[test]
+fn a_host_says_each_reader_it_starts_and_warns_of_a_program_that_is_not_there() {
+    let present = rpc_reader("present", &[]);
+    let mut missing = rpc_reader("missing", &[]);
+    missing.program = "/nonexistent/rutent-reader".into();
+    let notes = host_config(vec![present.clone(), missing]).start_notes();
+    let program = present.program.display();
+    assert!(
+        notes.contains(&format!(
+            "rutent-reader-host: reader present will run {program}"
+        )),
+        "{notes:?}"
+    );
+    let warning = notes
+        .iter()
+        .find(|n| n.contains("missing") && n.contains("warning"))
+        .unwrap_or_else(|| panic!("a warning names the reader: {notes:?}"));
+    assert!(warning.contains("/nonexistent/rutent-reader"), "{warning}");
+    assert!(warning.contains("No such file"), "{warning}");
+}
+
+// verifies: T-015-04
+#[test]
+fn a_reader_that_could_not_start_is_logged_with_its_name_program_and_os_error() {
+    let mut reader = rpc_reader("gone", &[]);
+    reader.program = "/nonexistent/rutent-reader".into();
+    let error = std::process::Command::new(&reader.program)
+        .spawn()
+        .unwrap_err();
+    let line = rutent_reader_host::config::did_not_start_line(&reader, &error);
+    assert!(line.contains("reader gone"), "{line}");
+    assert!(line.contains("/nonexistent/rutent-reader"), "{line}");
+    assert!(line.contains("No such file or directory"), "{line}");
+}
+
+// verifies: T-015-04
+#[test]
+fn a_reader_that_exits_at_once_is_logged_as_down_with_its_reason_and_status() {
+    let mut reader = rpc_reader("exits", &[]);
+    reader.program = "/usr/bin/false".into();
+    reader.limits.restart_after_ms = 50;
+    let rig = Rig::start(vec![reader.clone()], honest_pool(), &[]);
+    let until = Instant::now() + READY;
+    while rig.host.starts(&reader.name) < 2 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let log = rig.host.log(&reader.name).join("\n");
+    assert!(
+        log.contains("reader exits is down: reader_crashed"),
+        "{log}"
+    );
+    assert!(log.contains("exit status: 1"), "{log}");
+    assert!(log.contains("it starts again in"), "{log}");
+}
+
+/// The configuration file's refusal of an EVM reader below its chain's confirmation floor: Base (8453) is
+/// read at 200 blocks or more and Polygon (137) at 20 or more, and an EVM reader on either with no depth is refused too.
+// verifies: REQ-ORD-39, DEC-13
+#[test]
+fn the_configuration_file_refuses_an_evm_reader_below_its_chains_confirmation_floor() {
+    let dir = std::env::temp_dir().join(format!("reader-host-floor-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a directory");
+    let path = dir.join("config.json");
+    // A reader of the EVM program on `chain`, as `args` give its depth, over a two-endpoint pool (a whole quorum).
+    let read = |chain: &str, program: &str, args: &[&str]| {
+        let mut reader = rpc_reader("evm", &[]);
+        reader.identity = NetworkIdentity::ChainId {
+            id: rutent_contracts::reader::ChainId::new(chain).expect("a chain id"),
+        };
+        reader.program = std::path::PathBuf::from(program);
+        reader.args = args.iter().map(|a| (*a).to_owned()).collect();
+        if let rutent_contracts::reader::TrustRule::RpcPool { endpoints, .. } = &mut reader.trust {
+            endpoints.truncate(2);
+        }
+        if let rutent_contracts::reader::TrustRule::RpcPool { quorum, .. } = &mut reader.trust {
+            *quorum = 2;
+        }
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&host_config(vec![reader])).expect("the configuration"),
+        )
+        .expect("the file");
+        HostConfig::read(&path)
+    };
+    let evm = "/opt/rutent/bin/rutent-evm-reader";
+    let depth = |n: &str| ["--confirmations".to_owned(), n.to_owned()];
+    let at = |chain, n: &str| {
+        let d = depth(n);
+        read(chain, evm, &[d[0].as_str(), d[1].as_str()])
+    };
+    // Below the floor, or no depth at all, is refused, naming the reader and the floor.
+    for (chain, n) in [("8453", "199"), ("137", "19"), ("8453", "2"), ("137", "1")] {
+        let refused = at(chain, n).unwrap_err();
+        assert!(
+            refused.0.contains("reader evm") && refused.0.contains("floor"),
+            "{chain} at {n}: {refused}"
+        );
+    }
+    for chain in ["8453", "137"] {
+        let refused = read(chain, evm, &[]).unwrap_err();
+        assert!(
+            refused.0.contains("floor"),
+            "{chain} with no depth: {refused}"
+        );
+        // The depth is the one the reader reads (the first `--confirmations`, never the `=N` spelling, which it refuses),
+        // and a spelling of the program's path does not skip the floor.
+        let spelled = "/opt/rutent/../rutent/bin/rutent-evm-reader";
+        let refused = read(chain, spelled, &["--confirmations=1000"]).unwrap_err();
+        assert!(
+            refused.0.contains("floor"),
+            "{chain} as --confirmations=1000: {refused}"
+        );
+        let refused = read(
+            chain,
+            spelled,
+            &["--confirmations", "1", "--confirmations", "1000"],
+        )
+        .unwrap_err();
+        assert!(
+            refused.0.contains("floor"),
+            "{chain} given twice: {refused}"
+        );
+    }
+    // At the floor, or above, the file reads.
+    for (chain, n) in [
+        ("8453", "200"),
+        ("8453", "250"),
+        ("137", "20"),
+        ("137", "21"),
+    ] {
+        assert!(at(chain, n).is_ok(), "{chain} at {n}");
+    }
+    // A reader on a pinned chain is held to the floor whatever its program is called. (A chain with no floor is the
+    // next test's: refused under the production profile, which this file's configuration has, and not under test.)
+    let refused = read("8453", "/opt/rutent/bin/other-reader", &[]).unwrap_err();
+    assert!(refused.0.contains("floor"), "{refused}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A reader on a chain the deployment pins no floor for is refused by the host under the production profile, whoever
+/// wrote its configuration (not only `make`'s list check), and runs as before under the test profile.
+// verifies: REQ-ORD-39, DEC-13
+#[test]
+fn the_configuration_file_refuses_an_evm_reader_on_a_chain_with_no_floor_under_production_only() {
+    let dir = std::env::temp_dir().join(format!("reader-host-nofloor-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a directory");
+    let path = dir.join("config.json");
+    let read = |chain: &str, profile: rutent_prov::profile::Profile| {
+        let mut reader = rpc_reader("evm", &[]);
+        reader.identity = NetworkIdentity::ChainId {
+            id: rutent_contracts::reader::ChainId::new(chain).expect("a chain id"),
+        };
+        reader.program = std::path::PathBuf::from("/opt/rutent/bin/rutent-evm-reader");
+        reader.args = vec!["--confirmations".to_owned(), "1".to_owned()];
+        if let rutent_contracts::reader::TrustRule::RpcPool { endpoints, quorum } =
+            &mut reader.trust
+        {
+            endpoints.truncate(2);
+            *quorum = 2;
+        }
+        let mut config = host_config(vec![reader]);
+        config.profile = profile;
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&config).expect("the configuration"),
+        )
+        .expect("the file");
+        HostConfig::read(&path)
+    };
+    use rutent_prov::profile::Profile;
+    // Production: chain 10 has no floor, so the host refuses it, naming the reader.
+    let refused = read("10", Profile::Production).unwrap_err();
+    assert!(
+        refused.0.contains("reader evm") && refused.0.contains("no floor"),
+        "{refused}"
+    );
+    // Test: today's behaviour, any depth of at least one on a chain with no floor.
+    assert!(read("10", Profile::Test).is_ok());
+    assert!(read("424242", Profile::Test).is_ok());
+    // A chain with a floor is held to it under either profile.
+    for profile in [Profile::Production, Profile::Test] {
+        assert!(read("8453", profile).unwrap_err().0.contains("floor"));
+    }
+    std::fs::remove_dir_all(&dir).ok();
 }

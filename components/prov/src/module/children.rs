@@ -413,6 +413,9 @@ pub enum Received {
 pub struct ProviderProcess {
     child: Child,
     _workdir: Workdir,
+    /// Its cgroup, where the host has a subtree (`T-030-10`): removed once the process has ended, which dropping it
+    /// after [`ProviderProcess::kill`] ensures.
+    _cgroup: Option<crate::module::cgroup::Child>,
     to: Sender<Vec<u8>>,
     from: Receiver<Option<Vec<u8>>>,
     /// How long it took from spawning to both parts started.
@@ -458,10 +461,53 @@ impl ProviderProcess {
         stderrs: &Stderrs,
         within: Duration,
     ) -> Result<Self, String> {
+        Self::spawn_in(
+            paths, workdir, label, machine, admitted, stderrs, within, None,
+        )
+    }
+
+    /// [`ProviderProcess::spawn`], the process in a cgroup of its own under `cgroups` where there is one
+    /// (`T-030-10` (1)): it joins it before its program runs, and a process whose cgroup can't be made or joined
+    /// isn't started.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_in(
+        paths: &Paths,
+        workdir: &Path,
+        label: &str,
+        machine: &Machine,
+        admitted: [&str; 2],
+        stderrs: &Stderrs,
+        within: Duration,
+        cgroups: Option<&crate::module::cgroup::Cgroups>,
+    ) -> Result<Self, String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_CGROUP: AtomicU64 = AtomicU64::new(0);
         let started = Instant::now();
         let own = Workdir::new(workdir)?;
-        let mut child = isolated(&paths.provider, &[], &own.0, Limits::PROVIDER)
-            .and_then(|mut c| c.spawn())
+        let cgroup = cgroups
+            .map(|c| {
+                c.child(&format!(
+                    "provider-{}-{}",
+                    std::process::id(),
+                    NEXT_CGROUP.fetch_add(1, Ordering::Relaxed)
+                ))
+            })
+            .transpose()
+            .map_err(|e| format!("the provider's process's cgroup wasn't made: {e}"))?;
+        let mut command = isolated(&paths.provider, &[], &own.0, Limits::PROVIDER)
+            .map_err(|e| format!("the provider's process didn't start: {e}"))?;
+        #[cfg(unix)]
+        if let Some(cgroup) = &cgroup {
+            use std::os::unix::process::CommandExt as _;
+            let procs = cgroup.procs().clone();
+            // SAFETY: the closure runs in the forked child before `exec`, after the launcher's own, and calls only
+            // `join`'s async-signal-safe system calls on a path made before the fork.
+            unsafe {
+                command.pre_exec(move || crate::module::cgroup::join(&procs));
+            }
+        }
+        let mut child = command
+            .spawn()
             .map_err(|e| format!("the provider's process didn't start: {e}"))?;
         capture(
             child.stderr.take(),
@@ -490,6 +536,7 @@ impl ProviderProcess {
         let mut process = Self {
             child,
             _workdir: own,
+            _cgroup: cgroup,
             to,
             from,
             took: Duration::ZERO,

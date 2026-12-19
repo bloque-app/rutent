@@ -54,12 +54,12 @@ pub use settlement::{
     AmountMismatch, Remainder, charge_in_out_unit, check_amounts, less_the_charge,
 };
 pub use stated::{
-    DigestAlgorithm, FeeFormula, HOLD_SHAPE, HeldFor, HeldRecord, Hold, Proportion, RecordDigest,
-    RedemptionRefused, TERMS_SHAPE, TermsTuple, TermsViolation, TupleEnd, TupleTerms,
-    check_redemption, check_terms,
+    DigestAlgorithm, FeeFormula, HOLD_SHAPE, HeldFor, HeldRecord, Hold, Proportion,
+    RESERVE_RECORD_SHAPE, RecordDigest, RedemptionRefused, ReserveRecord, TERMS_SHAPE, TermsTuple,
+    TermsViolation, TupleEnd, TupleTerms, check_redemption, check_terms,
 };
 pub use types::*;
 pub use validate::{RuleViolation, validate, validate_statement, validate_successor};
 
 /// The contract's version: the first heading of `contracts/provider-role/CHANGELOG.md`.
-pub const VERSION: &str = "4.0.0";
+pub const VERSION: &str = "5.0.0";

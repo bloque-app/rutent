@@ -165,6 +165,9 @@ pub trait Log {
     ///   log's [`KeptStatements`], [`StatementKeys`] and [`Signatures`], `verified` only where the kept bytes bear
     ///   the claim out, and refuses one whose bytes the evidence store doesn't keep. The receipt is of the entry
     ///   recorded, not the one handed in.
+    /// - It records a stated entry's `received_at` from its own clock at the append, in place of the writer's, before it
+    ///   attributes it, so no writer states a statement as received before a revocation it came after (`THR-3`,
+    ///   `T-022-12`, which builds it; until then the log records the writer's). No field changes for it.
     /// - It refuses any entry that [`admit_entry`](super::admit_entry) doesn't admit over the log's history, on the
     ///   general path ([`Through::General`](super::Through::General)), which refuses a decision kind as well: an
     ///   `effect` only on an unused permit for a permitting entry of this log that decided the same action (a stuck

@@ -6,6 +6,7 @@
 //! it; a `none other` row when one does. `contracts/core-internal/README.md` lists the same table, and
 //! `tests/core-internal.rs` holds an admitted and a refused case for every row and every matched field.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use super::Violation;
@@ -16,7 +17,9 @@ use crate::router_api::Id;
 use crate::state_machine::Observed;
 
 mod closing;
+mod index;
 pub use closing::CLOSING_RELATIONS;
+pub use index::{HistoryIndex, Index, Places, order_of};
 
 /// Whether a row asks for an earlier entry that answers it, or for none that does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +38,9 @@ pub struct Cite {
     pub receipt: Option<Receipt>,
     /// Which citation of the entry this is.
     pub index: usize,
+    /// Where the log's index says every entry that could answer it sits, where it can say, in the history's order: the
+    /// rows that find the answering entry by its fields read only these, and walk the history only where this is `None`.
+    pub within: Option<Places>,
 }
 
 /// How an earlier entry answers a citation: the relation table's own answer, not policy's [`Answer`](super::Answer).
@@ -73,14 +79,67 @@ pub struct DeploymentOperator {
 
 /// A verified entry as the rows of [`RELATIONS`] read it: with the deployment's operator, by the maker it signs its
 /// own statements as, so a row can tell the operator's own statements from a module's it publishes, and by its
-/// party, so a row can tell the operator's people from anyone stating the operator's role. It reads as the entry
-/// itself.
+/// party, so a row can tell the operator's people from anyone stating the operator's role; and with what the log's
+/// index answers about it, so a row reads that and doesn't walk the history for it. It reads as the entry itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedCiting {
     /// The verified entry.
     pub entry: VerifiedEntry,
     /// The deployment's operator.
     pub operator: DeploymentOperator,
+    /// What the log's index answers about the entry ([`Index`]), read once for it before any row.
+    pub index: IndexRead,
+}
+
+/// What the log's [`Index`] answers about an entry it is asked to admit: read once for it, before any row, so no row
+/// walks the history for it (`REQ-OPS-1`, `T-020-69`). Only an input is asked about; any other entry reads as the
+/// default, nothing named and no order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IndexRead {
+    /// Whether an input already in the log names the record id this input carries: the end and dispute rows' `once`.
+    pub record_named: bool,
+    /// Where in the history the latest decision, effect or input of this input's order sits ([`order_of`]): the end
+    /// row's `latest`.
+    pub latest_of_order: Option<usize>,
+    /// For an effect: where the effects on the same permit sit, where the index can say (`permit-backs-one-effect`).
+    pub on_permit: Option<Places>,
+    /// For a `ask_status` effect: where the entries that name its transaction sit, where the index can say
+    /// (`status-is-asked-under-a-fresh-transaction`).
+    pub naming_transaction: Option<Places>,
+    /// For a result: where the results of the same effect sit, where the index can say (`effect-has-one-result`).
+    pub of_effect: Option<Places>,
+    /// For an entry that rests on statements: where the entries that begin, carry out or end an erasure sit, where the
+    /// index can say (`nothing-cites-an-erased-statement`).
+    pub erasing: Option<Places>,
+}
+
+impl IndexRead {
+    /// What `index` answers about `entry`: for an input, whether its record id is named, and where its order's
+    /// latest decision, effect or input sits; for anything else, nothing.
+    fn of(index: &dyn Index, entry: &VerifiedEntry) -> Self {
+        let mut read = match input(entry) {
+            Some(i) => IndexRead {
+                record_named: index.input_named(i.record_id.as_str()),
+                latest_of_order: index.latest_of_order(i.subject.order.as_str()),
+                ..IndexRead::default()
+            },
+            None => IndexRead::default(),
+        };
+        match &entry.what {
+            What::Effect { action, decision } => {
+                read.on_permit = index.effects_on_permit(decision);
+                if let Action::AskStatus { transaction, .. } = action {
+                    read.naming_transaction = index.naming_transaction(transaction.as_str());
+                }
+            }
+            What::Result { effect } => read.of_effect = index.results_of(effect),
+            _ => {}
+        }
+        if rests_on_statements(entry) {
+            read.erasing = index.erasing();
+        }
+        read
+    }
 }
 
 impl core::ops::Deref for VerifiedCiting {
@@ -143,13 +202,20 @@ fn by_receipt(receipt: &Receipt, index: usize) -> Cite {
     Cite {
         receipt: Some(receipt.clone()),
         index,
+        within: None,
     }
 }
 
 fn by_fields(index: usize) -> Vec<Cite> {
+    by_fields_in(index, None)
+}
+
+/// [`by_fields`], where the log's index names the entries that could answer (`within`).
+fn by_fields_in(index: usize, within: Option<Places>) -> Vec<Cite> {
     alloc::vec![Cite {
         receipt: None,
         index,
+        within,
     }]
 }
 
@@ -320,6 +386,111 @@ fn move_without_outcome(order: &Id, segment: &Id, history: &History) -> bool {
             })
             && !settled(e, history)
     })
+}
+
+/// Whether `settled`, an earlier input, settles the move of the `move_value` effect at `effect` on its own provider's
+/// answer to Core's status question (`unknown-outcome-settles-on-its-confirmation`, #634), in this order in the log:
+/// the move's `unanswered` result; then Core's `ask_status` of its segment, to its provider; then a verified result
+/// that provider made about the order and segment, and the question's `done` result; then, from the evidence resting on
+/// that result, `settled` itself: a `segment_settled` of the move's order and segment, of a part this log holds no
+/// `stuck_declared` of. Grading that answer against the tuple's floor is `CMP-EVIDENCE`'s, before the settlement; the
+/// log holds a commitment to the answer's bytes, not the bytes. One pass over the history before `settled`.
+fn settled_on_its_status_answer(effect: &Receipt, settled: &Entry, history: &History) -> bool {
+    let Some(i) = verified(settled).and_then(input) else {
+        return false;
+    };
+    let Observed::SegmentSettled { evidence } = &i.observed else {
+        return false;
+    };
+    // `settled` is the history's own entry, so where it stands is where it was appended.
+    let Some(at) = history.iter().position(|(_, x)| core::ptr::eq(x, settled)) else {
+        return false;
+    };
+    let before = &history[..at];
+    let Some((order, segment, provider)) = before.iter().find_map(|(r, e)| {
+        match effect_action(verified(e).filter(|_| r == effect)?)? {
+            (
+                Action::MoveValue {
+                    order,
+                    segment,
+                    provider,
+                    ..
+                },
+                _,
+            ) => Some((order, segment, provider)),
+            _ => None,
+        }
+    }) else {
+        return false;
+    };
+    if i.subject.order.as_str() != order.as_str()
+        || i.subject.segment.as_ref().map(|s| s.as_str()) != Some(segment.as_str())
+    {
+        return false;
+    }
+    let declared_stuck = history.iter().any(|(_, e)| {
+        verified(e).and_then(input).is_some_and(|d| {
+            matches!(d.observed, Observed::StuckDeclared { .. })
+                && d.subject.order == i.subject.order
+                && d.subject.part == i.subject.part
+        })
+    });
+    if declared_stuck {
+        return false;
+    }
+    // Read in the log's order: each step counts only after the one before it.
+    let mut unanswered = false;
+    let mut asked: Vec<&Receipt> = Vec::new();
+    let mut answered = false;
+    let mut answers: Vec<&Receipt> = Vec::new();
+    let mut rests_on: Vec<&Receipt> = Vec::new();
+    for (r, e) in before {
+        match e {
+            Entry::Verified(v) => match &v.what {
+                What::Result { effect: of }
+                    if of == effect && v.outcome == (Outcome::Unanswered {}) =>
+                {
+                    unanswered = true;
+                }
+                What::Result { effect: of }
+                    if v.outcome == (Outcome::Done {}) && asked.contains(&of) =>
+                {
+                    answered = true;
+                }
+                What::Evidence {
+                    evidence: id,
+                    order: o,
+                    segment: s,
+                    rests_on: on,
+                    ..
+                } if answered && id.as_str() == evidence.as_str() && o == order && s == segment => {
+                    rests_on.extend(on.iter());
+                }
+                _ if unanswered
+                    && effect_action(v).is_some_and(|(action, _)| {
+                        matches!(action, Action::AskStatus { order: o, segment: s, provider: p, .. }
+                            if o == order && s == segment && p == provider)
+                    }) =>
+                {
+                    asked.push(r);
+                }
+                _ => {}
+            },
+            Entry::Stated(s)
+                if !asked.is_empty()
+                    && matches!(s.attribution, Attribution::Verified { .. })
+                    && s.what.statement.as_str() == crate::provider_role::RESULT_SHAPE
+                    && maker_provider(s) == provider
+                    && s.about.as_ref().is_some_and(|a| {
+                        a.order.as_ref() == Some(order) && a.segment.as_ref() == Some(segment)
+                    }) =>
+            {
+                answers.push(r);
+            }
+            Entry::Stated(_) => {}
+        }
+    }
+    answered && rests_on.iter().any(|on| answers.contains(on))
 }
 
 /// Whether `history` holds an `ask_reversal` effect of `segment` of `order` with no final result: its outcome unknown, so
@@ -534,7 +705,7 @@ fn statement_about(
 }
 
 /// The citation table, in the order the engine reads it. `contracts/core-internal/README.md` lists it.
-pub static RELATIONS: [Relation; 125] = [
+pub static RELATIONS: [Relation; 132] = [
     Relation {
         name: "effect-permits-a-decided-action",
         spec: &["REQ-AUZ-1"],
@@ -637,7 +808,9 @@ pub static RELATIONS: [Relation; 125] = [
         quantifier: Quantifier::NoneOther,
         refusal: "a permit backs one effect only",
         fields: &[],
-        cites: |e, _| effect_action(e).map_or_else(none, |_| by_fields(0)),
+        cites: |e, _| {
+            effect_action(e).map_or_else(none, |_| by_fields_in(0, e.index.on_permit.clone()))
+        },
         answers: |e, _, t, _| {
             let (Some((_, permit)), Some(t)) = (effect_action(e), verified(t)) else {
                 return Match::NotTarget;
@@ -762,6 +935,51 @@ pub static RELATIONS: [Relation; 125] = [
                                     if n.as_str() == node.as_str())
                             }),
                             plan.is_some_and(|s| s.provider.as_str() == provider.as_str()),
+                        ],
+                    )
+                }
+                // A reserve start proves the start where the value rests in the reserve's own books: the reserve is
+                // the one the operator's hand-on named, the move starts from the node it names, and the move is run
+                // by the reserve itself, which is also the provider the linked route's own plan names for it: one
+                // party's word covers the start and the first move (`REQ-ORD-40`, `INV-5`).
+                Some(What::ReserveStart {
+                    order: o,
+                    handed_on_from,
+                    reserve,
+                    node,
+                    ..
+                }) => {
+                    let plan = h.iter().find_map(|(_, x)| {
+                        verified(x)
+                            .and_then(input)
+                            .filter(|i| i.subject.order.as_str() == order.as_str())
+                            .and_then(|i| planned(i, segment.as_str()))
+                    });
+                    let named = h.iter().any(|(_, x)| {
+                        matches!(
+                            verified(x).and_then(effect_action),
+                            Some((
+                                Action::ResolveStuck {
+                                    order: from,
+                                    resolution: Resolution::HandOn { by, linked_order, .. },
+                                    ..
+                                },
+                                _,
+                            )) if from == handed_on_from && linked_order == order && by == reserve
+                        )
+                    });
+                    judge(
+                        o == order
+                            && handed_on_from_of(order.as_str(), h)
+                                == Some(handed_on_from.as_str()),
+                        &[
+                            named,
+                            plan.is_some_and(|s| {
+                                matches!(&s.from.node, crate::provider_role::NodeRef::Inner(n)
+                                    if n.as_str() == node.as_str())
+                            }),
+                            reserve == provider
+                                && plan.is_some_and(|s| s.provider.as_str() == provider.as_str()),
                         ],
                     )
                 }
@@ -1385,7 +1603,7 @@ pub static RELATIONS: [Relation; 125] = [
         refusal: "an effect has one result",
         fields: &[],
         cites: |e, _| match &e.what {
-            What::Result { .. } => by_fields(0),
+            What::Result { .. } => by_fields_in(0, e.index.of_effect.clone()),
             _ => none(),
         },
         // One exception: a move whose outcome was unknown, `unanswered`, takes one final result, which settles only
@@ -1414,7 +1632,10 @@ pub static RELATIONS: [Relation; 125] = [
             "a move whose outcome was unknown settles on the outcome its confirmation names",
         )],
         // Its first result `unanswered`, its final one follows policy's permitted confirmation, on two actors'
-        // word (`outcome-confirmation-rests-on-its-move`).
+        // word (`outcome-confirmation-rests-on-its-move`). Or, for a `move_value` of a part not declared stuck, a
+        // final `done` follows, in the log's order, Core's `ask_status` of the segment, its provider's result about
+        // the segment and the question's `done`, then the segment's `segment_settled` on evidence resting on that
+        // result (#634): Core took its own question's graded answer as the settlement.
         cites: |e, h| match (&e.what, &e.outcome) {
             (What::Result { effect }, Outcome::Done {} | Outcome::Failed {})
                 if h.iter().any(|(_, x)| {
@@ -1428,8 +1649,17 @@ pub static RELATIONS: [Relation; 125] = [
             }
             _ => none(),
         },
-        answers: |e, _, t, _| {
-            let (What::Result { effect }, Some(t)) = (&e.what, permitted(t)) else {
+        answers: |e, _, t, h| {
+            let What::Result { effect } = &e.what else {
+                return Match::NotTarget;
+            };
+            if verified(t).and_then(input).is_some() {
+                return judge(
+                    settled_on_its_status_answer(effect, t, h),
+                    &[e.outcome == (Outcome::Done {})],
+                );
+            }
+            let Some(t) = permitted(t) else {
                 return Match::NotTarget;
             };
             match &t.what {
@@ -2280,10 +2510,16 @@ pub static RELATIONS: [Relation; 125] = [
         spec: &["REQ-ORD-43", "REQ-ORD-18"],
         quantifier: Quantifier::Exists,
         refusal: "a hand-on is taken back only on the linked order's refusal in this log",
-        fields: &[(
-            "unopened",
-            "a hand-on is taken back only while its linked order never opened",
-        )],
+        fields: &[
+            (
+                "unopened",
+                "a hand-on is taken back only while its linked order never opened",
+            ),
+            (
+                "unstarted",
+                "a hand-on is taken back only while no reserve has stated that it started the linked order's route: its word ties the value to that order",
+            ),
+        ],
         cites: |e, _| match input(e).map(|i| &i.observed) {
             Some(Observed::HandOnTakenBack { .. }) => by_fields(0),
             _ => none(),
@@ -2296,7 +2532,10 @@ pub static RELATIONS: [Relation; 125] = [
             match verified(t).map(|t| &t.what) {
                 Some(What::OrderRefusal { order: Some(o), .. }) => judge(
                     o.as_str() == linked_order.as_str(),
-                    &[!opened(linked_order.as_str(), h)],
+                    &[
+                        !opened(linked_order.as_str(), h),
+                        !reserve_started(linked_order.as_str(), h),
+                    ],
                 ),
                 _ => Match::NotTarget,
             }
@@ -2549,6 +2788,7 @@ pub static RELATIONS: [Relation; 125] = [
                     order,
                     segment,
                     provider,
+                    ..
                 },
                 _,
             )) if !(segment_provider(order, segment, h) == Some(provider)
@@ -2666,7 +2906,9 @@ pub static RELATIONS: [Relation; 125] = [
         // `about` or a verified entry's transaction ([`transactions_named`]), but for its own permitting decision, the
         // one at its permit's receipt deciding the same action. The same effect retried is no other.
         cites: |e, _| match effect_action(e) {
-            Some((Action::AskStatus { .. }, _)) => by_fields(0),
+            Some((Action::AskStatus { .. }, _)) => {
+                by_fields_in(0, e.index.naming_transaction.clone())
+            }
             _ => none(),
         },
         answers: |e, _, t, h| {
@@ -3015,11 +3257,18 @@ pub static RELATIONS: [Relation; 125] = [
                 "once",
                 "an end_order decision is the request of one end, and no other input names it",
             ),
+            (
+                "latest",
+                "an order ends in the same decided step as its permit: nothing of the order decided, carried out or observed between",
+            ),
         ],
         // An `end_requested` input is Core's record of the end policy permitted (`Action::EndOrder`), which policy
         // appends on its own handle before Core records the end (`T-020-68`, the third security pass's L10). It is bound
         // to its own decision: the input's record id is the decision's request id, and no earlier input names it, so a
-        // permit an end that didn't go ahead left behind is never another end's (the review of #359).
+        // permit an end that didn't go ahead left behind is never another end's (the review of #359). And it is bound
+        // to it by position (R-STALE-END, `T-020-69`): the permit is the latest decision, effect or input of the order
+        // in the log (`order_of`), so a permit left from before the order moved on, which a deployment's own id source
+        // could hand back, admits nothing. Both are read from the log's index, not by walking the history.
         cites: |e, _| match ended_on_request(e) {
             Some(_) => by_fields(0),
             None => none(),
@@ -3039,7 +3288,11 @@ pub static RELATIONS: [Relation; 125] = [
                         o.as_str() == order && request.request.as_str() == record,
                         &[
                             v.outcome == (Outcome::Permitted {}),
-                            !record_named_before(record, h),
+                            !e.index.record_named,
+                            e.index
+                                .latest_of_order
+                                .and_then(|at| h.get(at))
+                                .is_some_and(|(_, latest)| core::ptr::eq(latest, t)),
                         ],
                     ),
                     _ => Match::NotTarget,
@@ -3070,7 +3323,8 @@ pub static RELATIONS: [Relation; 125] = [
         // A `stuck_declared` input of `dispute` is Core's record of the dispute policy permitted
         // (`Action::DisputeFault`), about a segment of the part it declares stuck, which policy appends on its own handle
         // before Core declares it (`T-020-68`, the third security pass's L10). It is bound to its own decision as an end
-        // is: the input's record id is the decision's request id, named by no earlier input (the review of #359).
+        // is: the input's record id is the decision's request id, named by no earlier input (the review of #359), which
+        // the log's index answers. It isn't held to position, as an end is: see `F-020`'s notes, `T-020-69`.
         cites: |e, _| match disputed_part(e) {
             Some(_) => by_fields(0),
             None => none(),
@@ -3091,7 +3345,7 @@ pub static RELATIONS: [Relation; 125] = [
                         &[
                             part_of_segment(order, segment.as_str(), h) == Some(part),
                             v.outcome == (Outcome::Permitted {}),
-                            !record_named_before(record, h),
+                            !e.index.record_named,
                         ],
                     ),
                     _ => Match::NotTarget,
@@ -3282,10 +3536,12 @@ pub static RELATIONS: [Relation; 125] = [
                 Cite {
                     receipt: None,
                     index: 0,
+                    within: None,
                 },
                 Cite {
                     receipt: None,
                     index: 1,
+                    within: None,
                 },
             ],
             _ => none(),
@@ -3979,6 +4235,53 @@ pub static RELATIONS: [Relation; 125] = [
         },
     },
     Relation {
+        name: "raise-of-a-reader-started-cites-its-listing",
+        spec: &["REQ-CAT-22"],
+        quantifier: Quantifier::Exists,
+        refusal: "a network raised as started again cites only a listing of that network in this log",
+        fields: &[(
+            "network",
+            "a network started again cites a listing of its own network",
+        )],
+        // A network whose reader passed Core's start-up check again is raised on the listing its reader passed against
+        // (`T-030-17b`): each receipt it cites is a decided `list_public_network` effect naming that very network, so
+        // a raise can't rest on another network's listing or on an entry that lists nothing.
+        cites: |e, _| match &e.what {
+            What::Raise { raise }
+                if matches!(raise.difference, Difference::ReaderStarted { .. }) =>
+            {
+                raise
+                    .cites
+                    .iter()
+                    .enumerate()
+                    .map(|(i, receipt)| by_receipt(receipt, i))
+                    .collect()
+            }
+            _ => none(),
+        },
+        answers: |e, _, t, _| {
+            let (What::Raise { raise }, Some(v)) = (&e.what, verified(t)) else {
+                return Match::NotTarget;
+            };
+            let Difference::ReaderStarted { network, .. } = &raise.difference else {
+                return Match::NotTarget;
+            };
+            let What::Effect {
+                action:
+                    Action::ChangeCatalogue {
+                        change: CatalogueChange::ListPublicNetwork,
+                        public_network: Some(listed),
+                        ..
+                    },
+                ..
+            } = &v.what
+            else {
+                return Match::NotTarget;
+            };
+            judge(true, &[listed.network == *network])
+        },
+    },
+    Relation {
         name: "charge-raise-rests-on-its-result",
         spec: &["REQ-QTE-5", "REQ-AUD-2", "AC-14"],
         quantifier: Quantifier::Exists,
@@ -4159,7 +4462,7 @@ pub static RELATIONS: [Relation; 125] = [
         fields: &[],
         cites: |e, _| {
             if rests_on_statements(e) {
-                by_fields(0)
+                by_fields_in(0, e.index.erasing.clone())
             } else {
                 none()
             }
@@ -5591,29 +5894,346 @@ pub static RELATIONS: [Relation; 125] = [
         name: "one-start-per-linked-order",
         spec: &["REQ-ORD-40", "INV-5", "INV-4"],
         quantifier: Quantifier::NoneOther,
-        refusal: "a handed-on order starts once: no other holding record, of another withdrawal, starts the same order",
+        refusal: "a handed-on order starts once: no other holding record or reserve start, of another start, starts the same order",
         fields: &[],
         // One start per record is `one-start-per-holding-record`'s; this is one per linked order: another record of
         // another transaction for the same order is a second start. The same record again, or the same entry, is the
-        // first row's and a retry's. A record naming no transaction proves no start, so it conflicts with none.
+        // first row's and a retry's. A record naming no transaction proves no start, so it conflicts with none. A
+        // holding record and a reserve start of one linked order, in either order, are two starts, whatever their
+        // records.
         cites: |e, _| match &e.what {
-            What::HoldingWithdrawal { .. } => by_fields(0),
+            What::HoldingWithdrawal { .. } | What::ReserveStart { .. } => by_fields(0),
+            _ => none(),
+        },
+        answers: |e, _, t, h| {
+            let (Some(ours), Some(theirs)) = (
+                start_of(&e.what, h),
+                verified(t).and_then(|t| start_of(&t.what, h)),
+            ) else {
+                return Match::NotTarget;
+            };
+            judge(
+                ours.order == theirs.order
+                    && if ours.is_reserve == theirs.is_reserve {
+                        ours.transaction.is_some()
+                            && theirs.transaction.is_some()
+                            && ours.transaction != theirs.transaction
+                    } else {
+                        true
+                    },
+                &[],
+            )
+        },
+    },
+    Relation {
+        name: "reserve-start-rests-on-its-record",
+        spec: &["REQ-ORD-40", "REQ-AUD-2", "INV-5"],
+        quantifier: Quantifier::Exists,
+        refusal: "a reserve start rests on its reserve's own record, a stated entry of this log",
+        fields: &[
+            (
+                "verified",
+                "a reserve's start record is a verified statement",
+            ),
+            (
+                "result",
+                "a reserve's start record is its provider's result",
+            ),
+            (
+                "maker",
+                "a reserve's start record is made by the reserve the start names",
+            ),
+            (
+                "order",
+                "a reserve's start record is about the linked order whose route it starts",
+            ),
+            (
+                "transaction",
+                "a reserve's start record names the transaction the operator's question bound to the linked order, after its hand-on's effect and before that effect's result",
+            ),
+            (
+                "publisher",
+                "a reserve's start record states for the publisher the start labels it with",
+            ),
+        ],
+        cites: |e, _| match &e.what {
+            What::ReserveStart { record, .. } => alloc::vec![by_receipt(record, 0)],
+            _ => none(),
+        },
+        answers: |e, _, t, h| match (&e.what, stated(t)) {
+            (
+                What::ReserveStart {
+                    order,
+                    reserve,
+                    effect,
+                    publisher,
+                    ..
+                },
+                Some(s),
+            ) => judge(
+                true,
+                &[
+                    matches!(s.attribution, Attribution::Verified { .. }),
+                    s.what.statement.as_str() == crate::provider_role::RESULT_SHAPE,
+                    maker_provider(s) == reserve,
+                    s.about.as_ref().and_then(|a| a.order.as_ref()) == Some(order),
+                    about_the_linked_order(
+                        &Evidence {
+                            statement: s,
+                            effect,
+                            operator: &e.operator.maker,
+                        },
+                        order,
+                        h,
+                    ),
+                    &s.attribution.maker().party == publisher,
+                ],
+            ),
+            _ => Match::NotTarget,
+        },
+    },
+    Relation {
+        name: "reserve-start-follows-its-done-hand-on",
+        spec: &["REQ-ORD-43", "REQ-ORD-40", "REQ-AUZ-4"],
+        quantifier: Quantifier::Exists,
+        refusal: "a reserve start follows a hand-on effect of this log whose result is done",
+        fields: &[
+            (
+                "order",
+                "a reserve start's hand-on is of the stuck order the route was handed on from",
+            ),
+            (
+                "by",
+                "a reserve start's hand-on is by the reserve the start names",
+            ),
+            (
+                "linked_order",
+                "a reserve start's hand-on is to the linked order the start starts",
+            ),
+            (
+                "done",
+                "a reserve start's hand-on has a done result, never a failed or unknown one",
+            ),
+        ],
+        cites: |e, _| match &e.what {
+            What::ReserveStart { effect, .. } => alloc::vec![by_receipt(effect, 0)],
+            _ => none(),
+        },
+        answers: |e, _, t, h| {
+            let What::ReserveStart {
+                order,
+                handed_on_from,
+                reserve,
+                effect,
+                ..
+            } = &e.what
+            else {
+                return Match::NotTarget;
+            };
+            match verified(t).and_then(effect_action) {
+                Some((
+                    Action::ResolveStuck {
+                        order: from,
+                        resolution:
+                            Resolution::HandOn {
+                                by, linked_order, ..
+                            },
+                        ..
+                    },
+                    _,
+                )) => judge(
+                    true,
+                    &[
+                        from == handed_on_from,
+                        by == reserve,
+                        linked_order == order,
+                        h.iter().any(|(_, x)| {
+                            verified(x).is_some_and(|r| {
+                                r.outcome == (Outcome::Done {})
+                                    && matches!(&r.what, What::Result { effect: of } if of == effect)
+                            })
+                        }),
+                    ],
+                ),
+                _ => Match::NotTarget,
+            }
+        },
+    },
+    Relation {
+        name: "reserve-start-rests-on-its-settled-into-segment",
+        spec: &["REQ-ORD-40", "INV-5"],
+        quantifier: Quantifier::Exists,
+        refusal: "a reserve start rests on a settled segment of the stuck order's part in this log, the one that brought the value to the node",
+        fields: &[
+            (
+                "order",
+                "a reserve start's into segment is of the stuck order's part the route was handed on from",
+            ),
+            (
+                "node",
+                "a reserve start's into segment went into the node the start names",
+            ),
+            (
+                "later",
+                "no later input of the part settled or began a segment after a reserve start's into segment",
+            ),
+        ],
+        cites: |e, _| match &e.what {
+            What::ReserveStart { into, .. } => alloc::vec![by_receipt(into, 0)],
+            _ => none(),
+        },
+        answers: |e, _, t, h| {
+            let What::ReserveStart {
+                handed_on_from,
+                part,
+                node,
+                ..
+            } = &e.what
+            else {
+                return Match::NotTarget;
+            };
+            let Some(settled) = verified(t)
+                .and_then(input)
+                .filter(|i| matches!(i.observed, Observed::SegmentSettled { .. }))
+            else {
+                return Match::NotTarget;
+            };
+            let at = position(t, h);
+            let went_into = settled.subject.segment.as_ref().is_some_and(|segment| {
+                h.iter().any(|(_, x)| {
+                    verified(x)
+                        .and_then(input)
+                        .filter(|i| i.subject.order == settled.subject.order)
+                        .and_then(|i| planned(i, segment.as_str()))
+                        .is_some_and(|plan| {
+                            matches!(&plan.to.node, crate::provider_role::NodeRef::Inner(n)
+                                if n.as_str() == node.as_str())
+                        })
+                })
+            });
+            judge(
+                true,
+                &[
+                    settled.subject.order.as_str() == handed_on_from.as_str()
+                        && settled.subject.part.as_ref().map(|p| p.as_str()) == Some(part.as_str()),
+                    went_into,
+                    at.is_some_and(|at| {
+                        !h.iter().skip(at + 1).any(|(_, x)| {
+                            verified(x).and_then(input).is_some_and(|i| {
+                                i.subject.order == settled.subject.order
+                                    && i.subject.part == settled.subject.part
+                                    && matches!(
+                                        i.observed,
+                                        Observed::ProviderBound {}
+                                            | Observed::SegmentSettled { .. }
+                                            | Observed::ReversalCompleted { .. }
+                                    )
+                            })
+                        })
+                    }),
+                ],
+            )
+        },
+    },
+    Relation {
+        name: "reserve-start-starts-a-handed-on-route",
+        spec: &["REQ-ORD-40", "REQ-ORD-43"],
+        quantifier: Quantifier::Exists,
+        refusal: "a reserve start starts a route handed on in this log, from the order it names",
+        fields: &[
+            (
+                "node",
+                "a reserve start names the node every part of the route handed on starts at",
+            ),
+            (
+                "provider",
+                "a reserve start's route handed on starts, in every part, with the reserve's own segment",
+            ),
+        ],
+        cites: |e, _| match &e.what {
+            What::ReserveStart { .. } => by_fields(0),
+            _ => none(),
+        },
+        answers: |e, _, t, _| {
+            let What::ReserveStart {
+                order,
+                handed_on_from,
+                reserve,
+                node,
+                ..
+            } = &e.what
+            else {
+                return Match::NotTarget;
+            };
+            match verified(t).and_then(input) {
+                Some(i) => match &i.observed {
+                    Observed::RouteChosen {
+                        handed_on_from: Some(from),
+                        parts,
+                        ..
+                    } => judge(
+                        i.subject.order.as_str() == order.as_str()
+                            && from.as_str() == handed_on_from.as_str(),
+                        &[
+                            !parts.is_empty()
+                                && parts.iter().all(|p| {
+                                    p.segments.first().is_some_and(|s| {
+                                    matches!(&s.from.node, crate::provider_role::NodeRef::Inner(n)
+                                            if n.as_str() == node.as_str())
+                                })
+                                }),
+                            parts.iter().all(|p| {
+                                p.segments
+                                    .first()
+                                    .is_some_and(|s| s.provider.as_str() == reserve.as_str())
+                            }),
+                        ],
+                    ),
+                    _ => Match::NotTarget,
+                },
+                None => Match::NotTarget,
+            }
+        },
+    },
+    Relation {
+        name: "one-reserve-start-per-record",
+        spec: &["REQ-ORD-40", "INV-5"],
+        quantifier: Quantifier::NoneOther,
+        refusal: "a reserve's record proves one start: no other reserve start is of its transaction",
+        fields: &[],
+        // Keyed by the transaction the record names, not the record's receipt, which the same record kept again would
+        // change; the same entry again is a retry.
+        cites: |e, _| match &e.what {
+            What::ReserveStart { .. } => by_fields(0),
             _ => none(),
         },
         answers: |e, _, t, h| match (&e.what, verified(t).map(|t| &t.what)) {
             (
-                What::HoldingWithdrawal { order, record, .. },
-                Some(What::HoldingWithdrawal {
-                    order: other_order,
-                    record: r,
-                    ..
-                }),
-            ) => {
-                let (ours, theirs) = (record_transaction(record, h), record_transaction(r, h));
-                judge(
-                    order == other_order && ours.is_some() && theirs.is_some() && ours != theirs,
-                    &[],
-                )
+                What::ReserveStart { record, .. },
+                Some(other @ What::ReserveStart { record: r, .. }),
+            ) => judge(
+                record_transaction(record, h).is_some_and(|x| record_transaction(r, h) == Some(x))
+                    && other != &e.what,
+                &[],
+            ),
+            _ => Match::NotTarget,
+        },
+    },
+    Relation {
+        name: "one-start-per-resting-value",
+        spec: &["REQ-ORD-40", "INV-5", "INV-4"],
+        quantifier: Quantifier::NoneOther,
+        refusal: "a settlement into a node starts at most one linked route: no other reserve start rests on the same into segment",
+        fields: &[],
+        // Keyed by the settled into segment's receipt: the value that one settlement placed at the node stands for
+        // one linked order. The same entry again is a retry.
+        cites: |e, _| match &e.what {
+            What::ReserveStart { .. } => by_fields(0),
+            _ => none(),
+        },
+        answers: |e, _, t, _| match (&e.what, verified(t).map(|t| &t.what)) {
+            (What::ReserveStart { into, .. }, Some(other @ What::ReserveStart { into: i, .. })) => {
+                judge(into == i && other != &e.what, &[])
             }
             _ => Match::NotTarget,
         },
@@ -6091,6 +6711,72 @@ fn first_segment_of(order: &str, segment: &str, history: &History) -> bool {
     })
 }
 
+/// A start a holding record or a reserve start gives a linked order: the order, which of the two kinds it is, and the
+/// transaction its record names, where it names one.
+struct Start<'a> {
+    order: &'a Id,
+    /// Whether it is a reserve start, rather than a holding record: the two kinds are two starts.
+    is_reserve: bool,
+    transaction: Option<&'a Id>,
+}
+
+/// The start `what` is, where it is a holding record or a reserve start.
+fn start_of<'a>(what: &'a What, history: &'a History) -> Option<Start<'a>> {
+    match what {
+        What::HoldingWithdrawal { order, record, .. } => Some(Start {
+            order,
+            is_reserve: false,
+            transaction: record_transaction(record, history),
+        }),
+        What::ReserveStart { order, record, .. } => Some(Start {
+            order,
+            is_reserve: true,
+            transaction: record_transaction(record, history),
+        }),
+        _ => None,
+    }
+}
+
+/// Whether a reserve has stated that it started the route of `linked` in `history`: a reserve start of it is kept, or the
+/// reserve a hand-on effect onto it names has answered the operator's question about it, a stated result of its own
+/// under the transaction that question bound to `linked`, after the effect. Its word then ties the value to `linked`,
+/// and no hand-on is taken back (`REQ-ORD-43`).
+fn reserve_started(linked: &str, history: &History) -> bool {
+    history.iter().any(|(_, e)| {
+        matches!(verified(e).map(|v| &v.what), Some(What::ReserveStart { order, .. }) if order.as_str() == linked)
+    }) || history.iter().enumerate().any(|(at, (_, e))| {
+        let Some((
+            Action::ResolveStuck {
+                resolution:
+                    Resolution::HandOn {
+                        by, linked_order, ..
+                    },
+                ..
+            },
+            _,
+        )) = verified(e).and_then(effect_action)
+        else {
+            return false;
+        };
+        linked_order.as_str() == linked
+            && history.iter().skip(at + 1).any(|(_, x)| {
+                stated(x).is_some_and(|s| {
+                    s.what.statement.as_str() == crate::provider_role::RESULT_SHAPE
+                        && maker_provider(s) == by
+                        && s.about.as_ref().is_some_and(|a| {
+                            a.order.as_ref().map(|o| o.as_str()) == Some(linked)
+                                && a.segment.is_none()
+                                && a.transaction.as_ref().is_some_and(|t| {
+                                    binding_of(t, history).is_some_and(|(o, seg)| {
+                                        o.as_str() == linked && seg.is_none()
+                                    })
+                                })
+                        })
+                })
+            })
+    })
+}
+
 /// The transaction the stated record at `record` names, where it names one.
 fn record_transaction<'a>(record: &Receipt, history: &'a History) -> Option<&'a Id> {
     entry_at(record, history)
@@ -6362,6 +7048,11 @@ fn linked_orders<'a>(order: &'a str, history: &'a History) -> Vec<&'a str> {
                     order,
                     handed_on_from,
                     ..
+                }
+                | What::ReserveStart {
+                    order,
+                    handed_on_from,
+                    ..
                 } => out.push((handed_on_from.as_str(), order.as_str())),
                 What::Effect {
                     action:
@@ -6515,6 +7206,13 @@ fn party_to_the_order(statement: &StatedEntry, order: &Id, history: &History) ->
                 (ours(o) || ours(handed_on_from))
                     && (holder == maker || publisher.as_ref() == Some(party))
             }
+            What::ReserveStart {
+                order: o,
+                handed_on_from,
+                reserve,
+                publisher,
+                ..
+            } => (ours(o) || ours(handed_on_from)) && (reserve == maker || publisher == party),
             _ => false,
         }
     });
@@ -6691,19 +7389,6 @@ fn standing_at(
     }
 }
 
-/// The part `entry` would move value from where it sits, where it is one that waits for value in motion: a
-/// `route_recalculated`, `destination_changed`, `waiting_at_floor` or `handed_on` of the part, a stuck decision
-/// for it, or its resolution's effect.
-/// Whether an input of `history` already names `record` as its record id: a decision's request id an earlier end or
-/// dispute was bound to.
-fn record_named_before(record: &str, history: &History) -> bool {
-    history.iter().any(|(_, e)| {
-        verified(e)
-            .and_then(input)
-            .is_some_and(|i| i.record_id.as_str() == record)
-    })
-}
-
 /// The order and part a `stuck_declared` input of `dispute` declares stuck, where `entry` is one.
 fn disputed_part(entry: &VerifiedEntry) -> Option<(&str, &str)> {
     input(entry)
@@ -6746,6 +7431,9 @@ fn order_parts<'a>(order: &str, history: &'a History) -> Vec<&'a str> {
     parts
 }
 
+/// The part `entry` would move value from where it sits, where it is one that waits for value in motion: a
+/// `route_recalculated`, `destination_changed`, `waiting_at_floor` or `handed_on` of the part, a stuck decision
+/// for it, or its resolution's effect.
 fn motion_subject<'a>(
     entry: &'a VerifiedEntry,
     history: &'a History,
@@ -7200,6 +7888,12 @@ fn reserve_at_from<'a>(order: &str, segment: &str, history: &'a History) -> Opti
                 node: at,
                 ..
             }) if o.as_str() == order && at.as_str() == node.as_str() => Some(holder.as_str()),
+            Some(What::ReserveStart {
+                order: o,
+                reserve,
+                node: at,
+                ..
+            }) if o.as_str() == order && at.as_str() == node.as_str() => Some(reserve.as_str()),
             _ => None,
         })
 }
@@ -7285,7 +7979,17 @@ pub static STATED_RELATIONS: [Relation<StatedCiting>; 3] = [
                 &[
                     matches!(t.attribution, Attribution::Verified { .. }),
                     maker_provider(t) == &citing.operator,
-                    asked.order.is_some() && order.is_none_or(|o| asked.order.as_ref() == Some(o)),
+                    // A question about an order is answered about that order or none; an `operation` about its
+                    // transaction alone (the price refresh's, `T-030-16`, the engineer's ruling item 12) only by a
+                    // result about none. An arrival question names its order, always (the row review of #397, Low).
+                    match &asked.order {
+                        Some(asked) => order.is_none_or(|o| asked == o),
+                        None => {
+                            order.is_none()
+                                && t.what.statement.as_str()
+                                    == crate::provider_role::OPERATION_SHAPE
+                        }
+                    },
                 ],
             )
         },
@@ -7353,14 +8057,47 @@ pub static STATED_RELATIONS: [Relation<StatedCiting>; 3] = [
 /// refused even where its type was got round. Before that, the entry is held to its own shape's rules
 /// ([`Entry::check`]): one built in memory field by field, which no deserialisation checked, is refused as one read
 /// from the wire would be.
+///
+/// It builds `history`'s index in one walk ([`HistoryIndex::of`]) and admits over it ([`admit_indexed`]); the log,
+/// which keeps its index as it goes, calls [`admit_indexed`] itself.
 pub fn admit_entry(
     history: &[(Receipt, Entry)],
     entry: &Entry,
     through: Through,
     operator: &DeploymentOperator,
 ) -> Result<(), Violation> {
+    admit_indexed(
+        history,
+        &HistoryIndex::of(history),
+        entry,
+        through,
+        operator,
+    )
+}
+
+/// The refusal to admit over an index of another history: it indexes another number of entries than the history
+/// holds.
+pub const INDEX_OF_ANOTHER_HISTORY: &str =
+    "the log admits over the index of its own history, which indexes every entry of it";
+
+/// [`admit_entry`] over `history` with `index`, the log's index of it ([`Index`]), which the rows read where they
+/// would otherwise walk the history for each entry they weigh: the log keeps its index as it takes each entry
+/// ([`HistoryIndex::take`]), so an admission reads it and builds nothing (`REQ-OPS-1`, `T-020-69`). An index that
+/// indexes another number of entries than `history` holds is of another history, and nothing is admitted over it
+/// ([`INDEX_OF_ANOTHER_HISTORY`]). What it answers is the rows' answer, so it must answer as [`HistoryIndex::of`]
+/// `history` would.
+pub fn admit_indexed(
+    history: &[(Receipt, Entry)],
+    index: &dyn Index,
+    entry: &Entry,
+    through: Through,
+    operator: &DeploymentOperator,
+) -> Result<(), Violation> {
     // An entry built in memory is held to its shape's rules, as one read from the wire is when it deserialises.
     entry.check()?;
+    if index.len() != history.len() {
+        return Err(Violation(INDEX_OF_ANOTHER_HISTORY));
+    }
     let decision = matches!(entry, Entry::Verified(v) if super::calls::is_decision(&v.what));
     match (through, decision) {
         (Through::General, true) => {
@@ -7376,6 +8113,7 @@ pub fn admit_entry(
             let citing = VerifiedCiting {
                 entry: entry.clone(),
                 operator: operator.clone(),
+                index: IndexRead::of(index, entry),
             };
             admit_under(&RELATIONS, &citing, history)?;
             admit_under(&CLOSING_RELATIONS, &citing, history)
@@ -7390,6 +8128,66 @@ pub fn admit_entry(
     }
 }
 
+/// The entries of `history` a citation names: where it names no receipt, those the index says could answer it, or all
+/// of them where it says nothing; else the one entry the receipt names. A receipt carries its entry's position, so
+/// that entry is read where the position says, one step and not the history's length; only a receipt that doesn't
+/// match the entry held there is looked for by a walk, as before.
+fn cited<'h>(
+    history: &'h [(Receipt, Entry)],
+    cite: &'h Cite,
+) -> Box<dyn Iterator<Item = &'h (Receipt, Entry)> + 'h> {
+    let Some(receipt) = cite.receipt.as_ref() else {
+        return match &cite.within {
+            Some(within) => {
+                weighed(within.len());
+                Box::new(within.iter().filter_map(move |at| history.get(*at)))
+            }
+            None => {
+                weighed(history.len());
+                Box::new(history.iter())
+            }
+        };
+    };
+    let there = usize::try_from(u64::from(receipt.index))
+        .ok()
+        .and_then(|at| history.get(at))
+        .filter(|(r, _)| r == receipt);
+    match there {
+        Some(found) => {
+            weighed(1);
+            Box::new(core::iter::once(found))
+        }
+        None => {
+            weighed(history.len());
+            Box::new(history.iter().filter(move |(r, _)| r == receipt))
+        }
+    }
+}
+
+/// How many entries admission has weighed as candidates for a citation, in this process, since it began: the walk's
+/// length where a row walks the history, the posting list's where the index names the entries, one where a receipt
+/// names it. It is a counter for tests, which read it before and after an append and so measure the work admission
+/// did, in entries and not in seconds. It is shared by every thread of the process, so a test that reads it runs
+/// alone. Only where the target has atomics: elsewhere it counts nothing and reads 0.
+#[cfg(target_has_atomic = "ptr")]
+static WALKED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(target_has_atomic = "ptr")]
+fn weighed(n: usize) {
+    WALKED.fetch_add(n, core::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(not(target_has_atomic = "ptr"))]
+fn weighed(_: usize) {}
+
+/// The value of the process-wide count of entries admission has weighed (see `WALKED`).
+pub fn entries_weighed() -> usize {
+    #[cfg(target_has_atomic = "ptr")]
+    return WALKED.load(core::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(target_has_atomic = "ptr"))]
+    0
+}
+
 /// Holds `entry` to every row of `rows` over `history`, refusing on the first it breaks.
 fn admit_under<C>(
     rows: &[Relation<C>],
@@ -7398,10 +8196,8 @@ fn admit_under<C>(
 ) -> Result<(), Violation> {
     for row in rows {
         for cite in (row.cites)(entry, history) {
-            let candidates = history
-                .iter()
-                .filter(|(r, _)| cite.receipt.as_ref().is_none_or(|c| c == r))
-                .map(|(_, e)| (row.answers)(entry, &cite, e, history));
+            let candidates =
+                cited(history, &cite).map(|(_, e)| (row.answers)(entry, &cite, e, history));
             match row.quantifier {
                 Quantifier::Exists => {
                     let mut closest: Option<usize> = None;

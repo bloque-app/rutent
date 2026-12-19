@@ -144,6 +144,14 @@ impl Catalogue {
         self.older.insert(version.to_owned(), cutover.to_owned());
     }
 
+    /// Each older protocol version the operator's setting put in force, with its cutover date, in version order.
+    pub fn older_versions(&self) -> Vec<(String, String)> {
+        self.older
+            .iter()
+            .map(|(version, cutover)| (version.clone(), cutover.clone()))
+            .collect()
+    }
+
     /// The protocol versions in force: the one the catalogue serves, and each older one before its cutover date.
     pub fn protocol_versions(&self) -> Option<rutent_contracts::provider_role::ProtocolVersions> {
         let (_, current) = self.context.as_ref()?;
@@ -216,6 +224,17 @@ impl Catalogue {
             .get(provider)
             .and_then(|history| history.last())
             .map(|a| &a.statement)
+    }
+
+    /// Each provider's last accepted advertisement, by provider, in the providers' order (`T-030-08`).
+    pub fn accepted_advertisements(
+        &self,
+    ) -> impl Iterator<Item = (&str, &Statement<Advertisement>)> {
+        self.ads.iter().filter_map(|(provider, history)| {
+            history
+                .last()
+                .map(|accepted| (provider.as_str(), &accepted.statement))
+        })
     }
 
     /// Every advertisement accepted for a provider, oldest first: the key history.

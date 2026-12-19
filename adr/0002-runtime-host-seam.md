@@ -1,5 +1,5 @@
 ---
-status: Accepted (Pablo, 2026-11-06, decision-form item `runtime-host-seam`); amended by EXP-1 (Pablo, 2026-11-08, item `exp1-adopt-runtime`)
+status: Accepted (Pablo, 2026-11-06, ruling `runtime-host-seam`); amended by EXP-1 (Pablo, 2026-11-08, ruling `exp1-adopt-runtime`)
 decision_item: runtime-host-seam, exp1-adopt-runtime
 supersedes: adopts and reframes suggestions/ADR-001-durable-runtime.md
 ---
@@ -35,7 +35,7 @@ in-flight orders") are both expressible against an abstract durable-store/host c
 2. **Write `CMP-STM` host-agnostic now**, against a small contract (durable transition storage; recorded-input
    delivery, exactly-once to the state machine; environment-swap without losing in-flight orders), and treat
    *which* runtime implements that contract — VOS, or a purpose-built store — as a milestone-1 experiment
-   (`REQ-CHN-12`'s "first milestone" framing, Narthex's `experiments/` mechanism) rather than a STEP-2 commitment.
+   (`REQ-CHN-12`'s "first milestone" framing, the `experiments/` mechanism) rather than a STEP-2 commitment.
 3. **Build a purpose-built runtime now**, skipping VOS entirely. Discards real, already-gathered evidence (VOS's
    gaps are specific and fixable in principle) before anyone has tried to close them; premature given `SPEC.md`
    itself left this choice open.
@@ -63,13 +63,13 @@ become an adoption decision, not before the experiment can run. (The counsel ste
   longer deferred to counsel: it is the owner's decision in `licences/RECORD` (`DEC-6`, `counsel-licences`; see the
   amendment below).
 - A milestone-1 experiment (VOS vs. a purpose-built store, fault-injected against the gap list `research/2026-11-02-vos.md`
-  names) produces its own one-page outcome (adopt/adapt/drop, per Narthex's experiment convention) and amends
+  names) produces its own one-page outcome (adopt/adapt/drop, per the experiment convention) and amends
   this ADR; it does not reopen `runtime-host-seam` itself.
 
 ## Amendment: EXP-1's outcome (2026-11-08)
 
 Accepted by the owner on 2026-11-08 (item `exp1-adopt-runtime`: "VOS as the whole runtime, three replicas"), and
-promoted from `EXP-1`'s draft (Narthex `REQ-EXP-5`). It decides the runtime the Decision above left to the
+promoted from `EXP-1`'s draft (`REQ-EXP-5`). It decides the runtime the Decision above left to the
 experiment, and does not reopen `runtime-host-seam` (`DEC-6`). The experiment's record stays under
 [`experiments/2026-11-06-runtime-host/`](../experiments/2026-11-06-runtime-host/).
 

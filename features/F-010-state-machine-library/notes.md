@@ -628,6 +628,40 @@ being allowed to fail. On one node the last submit wrote bytes 40582..46840 of `
   and three replicas repair it. `T-010-07`'s sealing hid it only when the order's last input sealed the journal (the
   `not reproduced` cell); with the order still running the record sits in the live tail and the cut takes it.
 
+#### After the cut was fixed (public PR 705, run 50410771923 at `b23fb5be`, branch `m4-damaged-frame-cut`; recorded 2026-12-18)
+
+The torn cut had cut just after the id's first place, which could leave the batch the record needs, so some runs read
+`not reproduced`. The test now cuts one byte into the bytes the last submit wrote (`begin + 1`), so no whole copy of
+the id survives; `not reproduced` is gone from this run. **G-54 now measures.** What is recorded, with the JIT, on
+Linux x86_64:
+
+| Damage | One node, last input ends the order | One node, order running | Leader of three, order ends | Leader of three, order running |
+|---|---|---|---|---|
+| Byte flipped in the id | refused (`ChecksumMismatch`) | refused | refused | refused |
+| The submit's last byte | recovered, 7 of 7 | recovered, 6 of 6 | undetermined, whole once the others joined (the lone node answered `Rejected(Behind)`; with the others up its replica held all 7) | undetermined, whole once the others joined (the lone node answered `Rejected(Behind)`; with the others up its replica held all 6) |
+| Journal cut one byte into the submit (the torn tail) | **cut silently**: 6 of 7, no log line names the damage | **cut silently**: 5 of 6, no log line | **cut and repaired by replication**: 6 of 7, then caught up | **cut and repaired by replication**: 5 of 6, then caught up |
+
+- **Test result line:** `test result: FAILED. 7 passed; 4 failed`. The seven that passed are the seven `unit_*`
+  helper tests; they also pass in the gating step "G-54's helper unit tests" (`7 passed; 0 failed; 4 filtered out`).
+  All four cluster cases failed, because each asserts that no damage is cut silently or repaired
+  only by replication, and the torn-tail row is one or the other in all four.
+- **The leader-of-three "submit's last byte" results differ between runs.** In run 50396263907 at `c78826c9`, "order
+  ends" logged `cut and repaired by replication (JIT)` (node 2 of 3, `6 then 6 of 7 records, and caught up from the
+  others`). In run 50410771923 at `b23fb5be`, both leader cases logged `undetermined, whole once the others joined
+  (JIT)` (node 3 of 3, the lone node answered `Rejected(Behind)`). This is a measurement of two runs, not a fix.
+- **The `G-54` step does not gate the job.** It is `continue-on-error: true` (`stm-vos.yml`), so the job was green
+  with four failed cluster tests. The result is a measurement, not a pass. The test's verdict logic was not changed to
+  make it pass.
+- **What the torn tail shows:** on one node an acknowledged record is lost with nothing logged (6 of 7 held, and 5 of
+  6); on the leader of three the node loses it too and the others give it back. This is the same residual the owner's
+  item below names, now shown with a cut that is certain to take the record.
+- **The tear is the minimal one.** The cut keeps one byte of the submit, fewer than a batch header, so it exercises
+  fjall's short-read branch only; a tear inside a batch's keys or values, or a missing trailer, is not run.
+- **Cause of the old miss:** the public `EXP-1` record (`experiments/2026-11-06-runtime-host/runs/EXP-1-vos-20261107-1.md`,
+  row `G-54`; `outcome.md:95-100`) says which batch holds an acknowledged append depends on the unsynced commit-index
+  and apply batches after it, so a submit's range holds several batches; that the old cut hit an earlier one is a
+  hypothesis, the old run's bytes were not read.
+
 ### Owner's item: `vos-g54-silent-tail-cut` (torn tail shown in run 42758365383 and again at the head in run 42814589946)
 
 Evidence: torn tail, **shown** in run 42758365383 at `20567be` and again at the head, in run 42814589946 at `878fc04`
@@ -645,7 +679,7 @@ Damage with frames behind it is refused (shown). Choose:
 3. Other (in notes).
 
 Reversible default: option 1 (the recommendation), asked upstream while `M2` goes on with option 2's residual in
-force. The item waits on the form; nothing else of F-010 waits on it.
+force. The item waits on the owner's ruling; nothing else of F-010 waits on it.
 
 
 ## T-010-07: journal growth bounded (`G-33`)
@@ -738,3 +772,30 @@ force. The item waits on the form; nothing else of F-010 waits on it.
   are charged `INDEX_PUT` (48 bytes) instead of a flat 128. The native test fails with the ended charge removed
   (cost 1240 bytes against a 32 KiB row). No gated test was added for this: building ended orders whose last rows
   are nearly full needs the packed length, which a node test cannot steer.
+
+## T-030-06 (part 3): format 3 and the cold store (`F-030`'s row, edits here)
+
+`T-030-06` (`F-030`) edits this feature's VOS program and its client for the deployment's cold store; F-030's notes hold
+the row's account, and this section what changed in `F-010`'s code. The milestone reviewer's rulings of 2026-12-04 are
+in `agents/builder-c/T-030-06-RULING.md`: (a) format 2 to 3, with the input digests; (b) every row of an ended order
+goes cold; (c) 80% by `statvfs` as the volume signal's default.
+
+- **The program, format 3** (`components/stm/vos-program/src/lib.rs`). Three new tables: each record's input digest, by
+  record id (`digests`); each order's latest state, by place (`latest`); and each cold row's digest (`cold`). A repeat
+  is held to the input digest, never the row: an equal input in a cold row answers `Submitted::AlreadyCold`, and the
+  client reads the record from the cold store. A read that reaches a cold row answers `Refused::Cold {order, place,
+  chunk, first, digest, seq, index}`. `droppable_from` lists an ended order's rows still held, a page at a time, and
+  `drop_archived(order, chunk, digest)` drops one only where its digest is the one named, keeping the digest, and is
+  refused while the host is halted or importing. A format-2 instance is refused by the format check, as format 1 was.
+- **The digest is BLAKE2b-256**, not the SHA-256 ruling (a) named. The milestone reviewer kept it on 2026-12-04: the
+  same strength, already in the no_std program's lock through `vos-sdk`, and internal to the program and its client,
+  never a contract value (`agents/builder-c/T-030-06-RULING.md`, "Digest function"). The locks gain only the edge.
+- **The client** (`components/stm/vos-program/client/src/cold.rs`, `host.rs`). `ColdStore` keeps each row at
+  `<order in hex>/<chunk>.rsa1`. `VosHost::sweep_cold` moves at most `COLD_PAGE` (64) rows a sweep: each is read,
+  written, synced with its directory, read back and compared, and only then dropped on its digest. A cursor carries
+  the next sweep on from where the last stopped, and a sweep that finds nothing past it looks again from the first place
+  (the row reviews of #406, L1, and #413). `journal`, the halted export and a repeat's record read a cold row from the
+  store, and check it against the program's digest before using it.
+- **Tests** (`client/tests/journal_bounded.rs`, on three VOS nodes in `stm-vos.yml`):
+  `archive_row_is_dropped_only_after_the_cold_store_holds_it`, `archived_order_replays_from_the_cold_store` and
+  `cold_sweep_moves_one_page_at_a_time_and_carries_on_from_its_cursor`.

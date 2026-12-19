@@ -196,6 +196,17 @@ pub enum Source {
     /// The record of an order: whether the reserve the input names is its origin reserve, the provider of its first
     /// withdrawal or the holding account's on a route handed on (`REQ-AUZ-9`).
     OrderOrigin(Id),
+    /// The log's record of an order Core may end for want of a route: whether it holds, for the order the input names,
+    /// an `order_refusal` whose first is older than the wait (the shown quote's validity, else fifteen minutes) at
+    /// `decided_at`, the time the end is decided at, and no `move_value` effect of the order ever (`REQ-ORD-12`,
+    /// `REQ-ORD-4`, `REQ-ORD-1`). The reading is the contract's ([`rutent_contracts::core_internal::refused_and_unmoved_past_its_wait`]).
+    /// It answers no, not nothing, for an order the log holds none of.
+    RefusedUnmoved {
+        /// The order.
+        order: Id,
+        /// When the end is decided, as the request states it and the decision's entry records it.
+        decided_at: Timestamp,
+    },
     /// The deployment's register of actors: whether the actor `acts`, as external authentication established it,
     /// acts for the accountable party `party` its request states, as the kind of actor `kind` it states, in the role
     /// `role` it states. External authentication says who acts and nothing more (`REQ-AUZ-1`), so a party, a kind and
@@ -628,6 +639,7 @@ fn missing(from: &Source) -> RefusalClass {
         | Source::OrderParties(_)
         | Source::SegmentOrder(_)
         | Source::Showing { .. }
+        | Source::RefusedUnmoved { .. }
         | Source::SegmentProvider { .. } => RefusalClass::NotPermitted,
         _ => RefusalClass::MissingInput,
     }
@@ -1197,6 +1209,7 @@ mod tests {
             CatalogueChange::Grant,
             CatalogueChange::RevokeGrant,
             CatalogueChange::AcceptModule,
+            CatalogueChange::AdmitRelease,
             CatalogueChange::RevokeRelease,
             CatalogueChange::MarkStale,
             CatalogueChange::DeclareExploited,
@@ -1213,6 +1226,7 @@ mod tests {
                 CatalogueChange::Grant
                 | CatalogueChange::RevokeGrant
                 | CatalogueChange::AcceptModule
+                | CatalogueChange::AdmitRelease
                 | CatalogueChange::RevokeRelease
                 | CatalogueChange::MarkStale
                 | CatalogueChange::DeclareExploited
@@ -1280,6 +1294,8 @@ mod tests {
             order: id("ord-17"),
             segment: id("seg-2"),
             provider: id("bridge-pay"),
+            transaction: None,
+            amount: None,
         });
         // And asking it for its late status (`T-021-09`).
         actions.push(Action::AskStatus {
@@ -1307,6 +1323,10 @@ mod tests {
                 | Action::ChangeCatalogue { .. } => {}
                 // A decided action too (`REQ-AUD-13`), in policy's tables since `T-021-10`: the operator's permission.
                 Action::EraseStatement { .. } => {}
+                // In policy's tables since `T-030-06`: the deployment operator's permission alone.
+                Action::ReleaseHeld { .. } => {}
+                // In policy's tables since `T-031-11`: the deployment operator's permission alone.
+                Action::Takeover { .. } => {}
                 Action::AskReversal { .. } => {}
                 // In policy's tables since `T-021-09`: asked as a reversal is.
                 Action::AskStatus { .. } => {}
@@ -1372,6 +1392,17 @@ mod tests {
     #[test]
     fn scan_rule_four_finds_function_pointers_and_unchecked_permits() {
         entry_points::pointers_and_unchecked_permits_are_found();
+    }
+
+    /// A dispute is declared only through Core's decided path (`T-020-69`, the milestone reviewer's check of
+    /// `T-020-68`): the stuck orders' declaration is visible in core-orch alone, rule 4's carrier, and the one public
+    /// function reaching it, `Reversals::dispute`, asks policy and takes the permit first. The log refuses an undecided
+    /// dispute besides (`dispute-rests-on-a-permitted-dispute`); this holds that no caller outside core-orch can hand
+    /// the declaration an id of its own.
+    // verifies: REQ-AUZ-1, INV-4
+    #[test]
+    fn dispute_is_reached_only_through_cores_decided_path() {
+        entry_points::dispute_is_reached_only_through_the_decided_path();
     }
 
     /// Each lifecycle action on a release, `accept`, `withdraw`, `revoke`, `declare_exploited` and `mark_stale`, is
@@ -1593,7 +1624,7 @@ mod tests {
     fn every_value_moving_action_is_refused_when_policy_denies() {
         let denies = || Service::ruling(Reply::Given(Ruling::Refuse(RefusalClass::NotPermitted)));
         let actions = every_decided_action();
-        assert_eq!(actions.len(), 31);
+        assert_eq!(actions.len(), 32);
         let requests: Vec<DecisionRequest> = actions.iter().cloned().map(request).collect();
         let mut policy = Engine::with_policy(
             Guarded::with_a_decision_record(),
@@ -1732,7 +1763,7 @@ mod tests {
         }
         assert_eq!(
             callers.len(),
-            3 * 31 + 2 * 3 + 3 + 3 + 3 + 3 + 3,
+            3 * 32 + 2 * 3 + 3 + 3 + 3 + 3 + 3,
             "the operator on every action, the user and Core on a move, Core on a reversal, a status, a read of a node's record, a balance read or a repeat asked"
         );
         let seen: Vec<Actor> = policy

@@ -39,7 +39,7 @@ use super::world::SimWorld;
 /// as the role asks. A hold request among them (`T-020-56`): only a reserve whose declaration says it answers them holds
 /// the quote asked, and Core asks no other; and the question of a private node's record (`T-020-58`): only a provider
 /// that serves in the node answers it.
-pub const KINDS: [&str; 11] = [
+pub const KINDS: [&str; 12] = [
     "withdrawal",
     "deposit",
     "transfer",
@@ -51,6 +51,7 @@ pub const KINDS: [&str; 11] = [
     "status_query",
     "hold",
     "inner_segments_query",
+    "hand_on_start",
 ];
 
 /// The clock the admissions are judged at: 2026-11-07T00:00:00Z.
@@ -161,6 +162,19 @@ impl InstalledWallet {
 /// The simulated public networks a provider's tuples are on (`Spec::networks`).
 pub(crate) fn networks_of(spec: &Spec) -> Vec<String> {
     spec.networks()
+}
+
+/// The simulated public networks a provider's tuples need a started reader for: the networks its movements land on
+/// ([`networks_of`]) and each public node its tuples are at, which is read at the network of its own name (`REQ-CAT-22`,
+/// one rule for an inner and an outer end).
+pub(crate) fn listed_of(spec: &Spec) -> Vec<String> {
+    let mut networks = networks_of(spec);
+    for node in spec.public_nodes() {
+        if !networks.contains(&node) {
+            networks.push(node);
+        }
+    }
+    networks
 }
 
 /// The clock every scenario platform's operations run on (`T-013-08`): it stands still, so that whether a quote's or
@@ -478,7 +492,7 @@ impl Fleet {
         let networks: BTreeSet<String> = self
             .installed
             .values()
-            .flat_map(|one| networks_of(&one.spec))
+            .flat_map(|one| listed_of(&one.spec))
             .collect();
         networks
             .iter()
@@ -586,6 +600,16 @@ impl Fleet {
             DEPLOYMENT_KEY,
             &serde_json::to_string(&self.context.deployment).expect("a deployment is JSON"),
         );
+        // The holder's register names its session, the suite's: the world names sessions, so a reserve answers in no
+        // other, as the role suite's probe of another session expects (`T-030-16`, the engineer's ruling item 11: only
+        // where the world names none does a reserve take a withdrawal's own session).
+        if spec.role == rutent_conformance::sim::Role::Reserve {
+            self.platform.world.seed_state(
+                &spec.provider,
+                rutent_conformance::sim::SESSIONS_KEY,
+                &serde_json::to_string(&[&self.context.session]).expect("sessions are JSON"),
+            );
+        }
         // A holdout fleet's providers sign under the version it speaks, and take the versions it names as older.
         if self.context.protocol_version != rutent_contracts::provider_role::VERSION {
             self.platform.world.seed_state(
@@ -606,7 +630,7 @@ impl Fleet {
             );
         }
         let networks = networks_of(&spec);
-        for network in &networks {
+        for network in &listed_of(&spec) {
             if self.platform.world.network(network).is_none() {
                 let rules = if network == "polygon" || network == "bsc" {
                     NetworkRules {
@@ -696,6 +720,7 @@ impl Fleet {
                 "destinations": [],
                 "secrets": [],
                 "calls": [],
+                "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
                 "statement_key": public_key(&statements),
             },
         });
@@ -748,7 +773,8 @@ impl Fleet {
             .world
             .record_movement(&rutent_conformance::sim::Movement {
                 network: network.to_owned(),
-                id: segment.to_owned(),
+                // Under the reversal's own transaction, as the failed provider's result names it (`T-031-09`).
+                id: rutent_conformance::sim::movement_id(segment, 0),
                 destination: holder.to_owned(),
                 asset: asset.to_owned(),
                 amount: amount.to_owned(),
@@ -872,7 +898,7 @@ impl Fleet {
                     "scheme": "https",
                     "host": "audit-sink.example",
                     "port": 443,
-                    "addresses": "public",
+                    "response_cap_bytes": 1048576, "addresses": "public",
                 }));
         }
         let declaration: Declaration =
@@ -949,7 +975,7 @@ pub fn declaration(
         "scheme": "https",
         "host": rail_host(&spec.provider),
         "port": 443,
-        "addresses": "public",
+        "response_cap_bytes": 1048576, "addresses": "public",
     })];
     let mut chains = Vec::new();
     for network in networks {
@@ -959,7 +985,7 @@ pub fn declaration(
             "scheme": "https",
             "host": chain_host(network),
             "port": 443,
-            "addresses": "public",
+            "response_cap_bytes": 1048576, "addresses": "public",
         }));
         chains.push(name);
     }
@@ -978,6 +1004,7 @@ pub fn declaration(
             "destinations": destinations,
             "secrets": [CREDENTIAL],
             "calls": [],
+            "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
             "statement_key": statement_key,
         },
     }))

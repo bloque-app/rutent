@@ -238,6 +238,8 @@ pub enum On {
     Start,
     /// A provider's reliance on a judgement (`T-020-23`).
     Reliance,
+    /// The result of any effect.
+    EffectResult,
 }
 
 impl On {
@@ -247,6 +249,7 @@ impl On {
             (On::EffectOf(segment), Entry::Verified(v)) => matches!(&v.what,
                 What::Effect { action: rutent_contracts::core_internal::Action::MoveValue { segment: s, .. }, .. }
                     if s.as_str() == segment),
+            (On::EffectResult, Entry::Verified(v)) => matches!(v.what, What::Result { .. }),
             (On::HandOver, Entry::Verified(v)) => matches!(v.what, What::HandOver { .. }),
             (On::Record, Entry::Verified(v)) => matches!(
                 v.what,
@@ -574,6 +577,16 @@ pub fn reopen_segments_reading(
     records: Vec<DecisionRecord>,
 ) {
     let history = handing::recorded_with_receipts(core);
+    reopen_segments_over(core, catalogue, records, &history);
+}
+
+/// [`reopen_segments_reading`], over `history` as the log it reads back.
+pub fn reopen_segments_over(
+    core: &mut Core,
+    catalogue: &Catalogue,
+    records: Vec<DecisionRecord>,
+    history: &[(Receipt, Entry)],
+) {
     let mut reading = Reopened {
         records,
         store: &core.store,
@@ -582,7 +595,7 @@ pub fn reopen_segments_reading(
     core.segments = Segments::reopened(
         &*core.clock,
         catalogue,
-        &history,
+        history,
         &mut reading,
         &mut exposures,
     );
@@ -1753,6 +1766,18 @@ fn seed_chosen(
 /// the reserve's signed yes for its one part from the reserve's ledger, the acceptance `requester` gave, and its
 /// decision record, under `decision_record`. Its `route_chosen`, naming `handed_on_from`, is the hand-on's to record.
 pub fn seed_linked(core: &mut Core, named: &Named, requester: &Actor, decision_record: &Id) {
+    seed_linked_ending(core, named, requester, decision_record, |_| {});
+}
+
+/// [`seed_linked`], `ends` run on the linked order's authorisation before policy is asked: an order whose ends are
+/// not the stuck order's (`INV-10`).
+pub fn seed_linked_ending(
+    core: &mut Core,
+    named: &Named,
+    requester: &Actor,
+    decision_record: &Id,
+    ends: impl FnOnce(&mut Authorisation),
+) {
     // A route handed on starts with the kit's route's deposit, from where the value rests: its last reserve's
     // (`T-020-39`), which says yes to it and stands as its origin reserve; the kit's own reserve where it runs alone.
     let (order, authorisation) = (id(&named.order), id(&named.authorisation()));
@@ -1850,6 +1875,10 @@ pub fn seed_linked(core: &mut Core, named: &Named, requester: &Actor, decision_r
     if requester.party != customer().party {
         authorisation.origin_account = None;
     }
+    // As intake's `accept_linked` gives it: a linked order names no origin account of its own, the value starting at
+    // the holding account where it rests, and the operator's hand-on holds it so (`INV-10`, `REQ-ORD-43`).
+    authorisation.origin_account = None;
+    ends(&mut authorisation);
     let authorised = core.policy.authorise(&authorisation).unwrap();
     assert!(
         authorised.permit().is_some(),
@@ -2531,6 +2560,10 @@ impl<'a> Watched<'a> {
 }
 
 impl Modules for Watched<'_> {
+    fn releases_held(&self, provider: &Id) -> bool {
+        Modules::releases_held(&*self.platform, provider)
+    }
+
     fn begin_segment(
         &mut self,
         provider: &Id,
@@ -2600,6 +2633,7 @@ impl Modules for Watched<'_> {
                     transaction: String::new(),
                     key: "book".into(),
                     found: true,
+                    refused: None,
                 });
         }
         self.drained.push(events.clone());
@@ -2626,6 +2660,141 @@ impl Modules for Watched<'_> {
         at: Instant,
     ) -> Result<String, LifecycleRefusal> {
         Modules::promote(&mut *self.platform, effect, provider, by, at)
+    }
+}
+
+/// The platform a test's [`Watched`] holds, shared: the mover's calls to the modules and a reserve's answer to the
+/// operator's question go to the one platform, one call at a time, as the core host's do (`Shared`). `balances` counts
+/// the balance questions put to a holding account's module, which a reserve hand-on never asks.
+pub struct Sharing<'a, 'p> {
+    pub watched: &'a RefCell<Watched<'p>>,
+    pub balances: std::cell::Cell<usize>,
+}
+
+impl<'a, 'p> Sharing<'a, 'p> {
+    pub fn new(watched: &'a RefCell<Watched<'p>>) -> Self {
+        Self {
+            watched,
+            balances: std::cell::Cell::new(0),
+        }
+    }
+}
+
+impl Modules for Sharing<'_, '_> {
+    fn releases_held(&self, provider: &Id) -> bool {
+        self.watched.borrow().releases_held(provider)
+    }
+
+    fn begin_segment(
+        &mut self,
+        provider: &Id,
+        transaction: &Identifier,
+    ) -> Result<String, PlatformRefusal> {
+        Modules::begin_segment(&mut *self.watched.borrow_mut(), provider, transaction)
+    }
+
+    fn name_calls(
+        &mut self,
+        transaction: &Identifier,
+        record: &DecisionRecord,
+        at: (usize, usize),
+        segment: &Identifier,
+    ) -> Result<usize, RouteNotNamed> {
+        Modules::name_calls(
+            &mut *self.watched.borrow_mut(),
+            transaction,
+            record,
+            at,
+            segment,
+        )
+    }
+
+    fn carry_out(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        operation: &Statement<ProviderOperation>,
+    ) -> Answered {
+        Modules::carry_out(&mut *self.watched.borrow_mut(), effect, provider, operation)
+    }
+
+    fn status(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        asking: &Id,
+        about: &Statement<ProviderOperation>,
+    ) -> Answered {
+        Modules::status(
+            &mut *self.watched.borrow_mut(),
+            effect,
+            provider,
+            asking,
+            about,
+        )
+    }
+
+    fn ask_for_record(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        question: &Statement<ProviderOperation>,
+    ) -> Answered {
+        Modules::ask_for_record(&mut *self.watched.borrow_mut(), effect, provider, question)
+    }
+
+    fn ask_for_balance(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        question: &Statement<ProviderOperation>,
+    ) -> Answered {
+        self.balances.set(self.balances.get() + 1);
+        Modules::ask_for_balance(&mut *self.watched.borrow_mut(), effect, provider, question)
+    }
+
+    fn repeat_operation(&mut self, effect: &Effect, provider: &Id, transaction: &Id) -> Answered {
+        Modules::repeat_operation(
+            &mut *self.watched.borrow_mut(),
+            effect,
+            provider,
+            transaction,
+        )
+    }
+
+    fn recorded_answer(&mut self, effect: &Effect, provider: &Id, transaction: &Id) -> Answered {
+        Modules::recorded_answer(
+            &mut *self.watched.borrow_mut(),
+            effect,
+            provider,
+            transaction,
+        )
+    }
+
+    fn take_events(&mut self) -> Events {
+        Modules::take_events(&mut *self.watched.borrow_mut())
+    }
+
+    fn end_segment(&mut self, transaction: &Identifier) -> Option<SegmentRecord> {
+        Modules::end_segment(&mut *self.watched.borrow_mut(), transaction)
+    }
+
+    fn end_calls(&mut self, transaction: &Identifier) {
+        Modules::end_calls(&mut *self.watched.borrow_mut(), transaction)
+    }
+
+    fn staged(&self, provider: &Id) -> Option<String> {
+        Modules::staged(&*self.watched.borrow(), provider)
+    }
+
+    fn promote(
+        &mut self,
+        effect: &Effect,
+        provider: &Id,
+        by: &Id,
+        at: Instant,
+    ) -> Result<String, LifecycleRefusal> {
+        Modules::promote(&mut *self.watched.borrow_mut(), effect, provider, by, at)
     }
 }
 
@@ -2676,6 +2845,7 @@ impl Grading for Recorded {
                 )
                 .expect("a version"),
             },
+            held: None,
         };
         Graded::Settles {
             cites: settled.evidence.clone(),

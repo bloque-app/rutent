@@ -223,6 +223,12 @@ impl SimWorld {
             .insert((provider.to_owned(), key.to_owned()), value.to_owned());
     }
 
+    /// Forgets the entry of `provider`'s own state under `key` that [`SimWorld::seed_state`] seeded: the world names
+    /// nothing there, as a production world, which holds no such state, names nothing (`T-030-16`).
+    pub fn forget_state(&mut self, provider: &str, key: &str) {
+        self.seeded.remove(&(provider.to_owned(), key.to_owned()));
+    }
+
     /// Keeps `text` under `provider`'s own state `key`, as the deployment keeps Core's reading of a movement into a held
     /// public node's holding account for the account's module (`T-020-60` (6)): the assembly's answer to Core's
     /// [`rutent_core_orch::rounds::Providers::keep_reading`], and nothing else's.

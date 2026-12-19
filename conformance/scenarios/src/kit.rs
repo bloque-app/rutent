@@ -360,6 +360,7 @@ pub fn priced(tuple: TupleKey, fee: u128, seconds: u64) -> Price {
         .expect("a fee formula"),
         rate: None,
         settlement_seconds: SafeInteger::try_from(seconds).expect("a safe integer"),
+        valid_until: None,
     }
 }
 
@@ -546,7 +547,11 @@ pub fn joined(
     for node in spec.public_nodes() {
         let _ = catalogue.publish_operator_module(OPERATOR_WALLET);
         let _ = catalogue.add_public_node(&node);
-        let _ = catalogue.register_public_holding(&node, OPERATOR_WALLET);
+        let _ = catalogue.register_public_holding(
+            &node,
+            OPERATOR_WALLET,
+            &rutent_conformance::sim::holding_address(&node),
+        );
     }
 }
 
@@ -590,6 +595,12 @@ pub fn list(catalogue: &mut Catalogue, installed: &Installed) {
         for end in [&key.origin, &key.destination] {
             if let rutent_prov::catalogue::Endpoint::Outer(network) = end {
                 let _ = catalogue.list_public_network(network, true, true);
+            }
+            // A public inner node is read at the network of its own name (`REQ-CAT-22`).
+            if let rutent_prov::catalogue::Endpoint::Inner(node) = end
+                && catalogue.nodes().is_public(node)
+            {
+                let _ = catalogue.list_public_network(node, true, true);
             }
         }
     }

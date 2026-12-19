@@ -1,5 +1,58 @@
 # provider-role changelog
 
+## 5.0.0
+- A reserve starts a linked order's route from value it holds for a stuck order, on a transport call of its own
+  (`REQ-ORD-16`, `REQ-ORD-40`; Shape A, lane A3). Part of the unreleased 5.0.0, so no major is added. Ignorable: no, since
+  `Operation`, `ResultBody` and the refusal are closed.
+  - `Operation::HandOnStart(HandOnStart {transaction, provider, node, asset, amount, from_order, into, to_order,
+    first_segment, account?})` (`hand_on_start`): the operator's request that the reserve holding the value start the
+    linked order's route from it. Never a dry run, and it moves no value out of the reserve's books. `account` is the
+    registered account's address at a public node whose holding account is the reserve's own, and absent otherwise.
+  - `ResultBody::HandOnStart(HandOnStartResult {transaction, outcome})`: `started`, carrying the reserve's own
+    `Statement<ReserveRecord>` (a new shape, `urn:rutent:provider-role:reserve-record`, `reserve-record.schema.json`,
+    `RESERVE_RECORD_SHAPE`: every field of the request but `first_segment` and the reserve's own `reference`), or `refused` with a
+    `StartRefusal`: the three classes every refusal has, and `not_held`, `another_amount`, `already_started` and
+    `not_now`.
+  - `check_hand_on_start_answer(question, answer)` returns a `Vec<HandOnStartMismatch>`: `NotAHandOnStart`,
+    `OfAnotherReserve`, `RecordOfAnotherProvider`, `RecordOutOfContext`, `AnswersAnotherQuestion`,
+    `RecordsAnotherStart` and `NoReference`. The record's signature is verified outside this pure check.
+  - Valid fixtures: the request at a private node and at a reserve-owned public node, the record at each, the started
+    answer, each refusal class, and three answered bundles. Invalid fixtures: nine that break a schema rule and six
+    answered bundles that break one rule of the check; the check's own test holds the other mismatches.
+  (DEC-4, DEC-20, REQ-ORD-16, REQ-ORD-40)
+- A reserve declaration may list the holding accounts it owns (`REQ-CAT-6`, `REQ-CAT-23`; Shape A, lane A3):
+  `holding_accounts` is a new optional list of `{node, address, asset}` in `ReserveDeclaration`
+  (`reserve-declaration.schema.json`, `DeclaredHoldingAccount`), each the account of one public node that the reserve
+  says is its own. It is recorded once and attributable, and a change is a new declaration. Core's catalogue matches the
+  operator's own register against it and never creates an entry from it, so a declaration with no register entry is
+  inert. The list holds no entry twice (a Rust rule, `ReserveDeclaresAHoldingAccountTwice`, which the schema leaves to it), and an entry carries no field beyond the three. Absent, the reserve
+  declares none. This is part of the unreleased 5.0.0, so no major is added. One valid fixture declares an account,
+  and four invalid ones break its shape (null, no address, an entry twice, an extra field). Ignorable: yes, since the
+  declaration's schema admits a later version's optional field (4.0.0). (DEC-4, DEC-20, REQ-PRT-2, REQ-CAT-6)
+- Breaking: a succeeded movement or conversion names the on-chain transaction at its public end (`T-031-09`, the
+  milestone reviewer's rulings of 2026-12-02 and 2026-12-03). The only link a reader had from a segment to its movement
+  was `EvidencePiece.reference`, which is free text, and at a public node every order shares one holding wallet that
+  anyone can send to, so the address alone never singles out a segment's transfer (the review of plan PR #375, H1).
+  - `public_transaction` is a new optional field of `MovementSettlement`, `ConversionSettlement` and
+    `ReversalSettlement` (`movement_succeeded`, `conversion_succeeded`, `reversal_succeeded`), typed as
+    `PublicTransaction {hash, log_position}` (`common.schema.json`'s `public_transaction`). The hash is in one canonical
+    spelling, `0x` and 64 lower-case hexadecimal characters (the schema's pattern, `PublicTransaction::is_canonical`),
+    so a provider's casing slip fails certification, not a live segment (the review agent's review of `T-031-03`, M1;
+    the milestone reviewer, 2026-12-03). `log_position` is the transfer's position among its transaction's own logs,
+    counted from zero, and is optional.
+  - A segment that reaches the route's destination or a holding account on a public network names it, or its provider
+    fails certification. So does a reversal back at a public node, since the value reaches the node's holding account
+    (the milestone reviewer, 2026-12-03).
+  - Core passes the field to the network's reader, which verifies the transaction itself, so a provider's word on it
+    proves nothing.
+  - One valid fixture names it, and three invalid ones break its shape: one without its hash, one in upper case (refused
+    by the schema; Rust holds the hash as a string), and one with a negative log position.
+  - `VERSION` is `5.0.0`. Every contract that references this one takes its major (module-interface 6.0.0, router-api
+    5.0.0, state-machine 4.0.0 and core-internal 3.0.0), and so does reader 2.0.0. The test that a statement under the
+    older version is taken only while that version is in force now names 4.0.0 and 5.0.0.
+  - Ignorable: no. Both objects are closed, so an older reader refuses the field. (DEC-4, DEC-13, DEC-20, REQ-PRT-2,
+    T-031-09)
+
 ## 4.0.0
 - A reserve declaration admits the optional fields a later version adds (`T-020-54`, the milestone reviewer's Low of
   2026-11-26): `reserve-declaration.schema.json` no longer closes the object, and `ReserveDeclaration` no longer denies

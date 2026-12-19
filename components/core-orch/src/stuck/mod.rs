@@ -65,7 +65,10 @@
 //! decided. A move confirmed done is taken only through [`Stuck::confirm_segment_done`]: the provider's late result,
 //! which the segments took ([`Segments::late_statement`]), is graded through `CMP-EVIDENCE` as any settlement is
 //! before anything is asked of policy, and only then do the segments record the final result and the segment's
-//! input ([`Segments::confirmed_done`]); a done that grades to nothing waits, held, and nothing is recorded.
+//! input ([`Segments::confirmed_done`]); a done that grades to nothing waits, held, and nothing is recorded. Before
+//! the part is declared stuck, the move's own provider's answer to Core's status question that says it settled, and
+//! grades at or above its tuple's floor, settles it by Core alone, on the same path
+//! ([`Segments::answer_settles`], #634); once stuck, only the report and the confirmation do.
 //!
 //! **A report that is wrong** (`T-020-20`). A move's outcome is reported once and its report stands until another
 //! actor of another party and login confirms it ([`Stuck::confirm_outcome`]) or declines it
@@ -80,8 +83,10 @@
 //! The order Core follows takes each part's `stuck_resolved` ([`Segments::observe`]), and a part its resolution
 //! ended is never handed over or timed again.
 //!
-//! **A dispute** (`T-020-12`'s seam): [`Stuck::dispute`] records a part declared stuck in a dispute over who carries
-//! a reversal (`REQ-ORD-11`), as [`Stuck::no_route`] records a part left no route, so it is resolved as any stuck part.
+//! **A dispute** (`T-020-12`'s seam): `Stuck::declare_dispute` records a part declared stuck in a dispute over who
+//! carries a reversal (`REQ-ORD-11`), as [`Stuck::no_route`] records a part left no route, so it is resolved as any
+//! stuck part. It is visible in this crate alone, reached only through [`crate::reversal::Reversals::dispute`], which
+//! asks policy and takes the permit first (`T-020-69`).
 //!
 //! **The production mover** (`T-020-16`): [`Mover`] carries a decided `deliver` out on the platform, in place of
 //! [`Unbuilt`], which fails every resolution. It runs only on an effect the log admitted on a stuck move's permit; see
@@ -133,14 +138,21 @@ use crate::segments::{
 };
 use crate::snapshot::{Clock, Exposures, HoldError, OrchestrationLog, Reading};
 
-pub use command::{decide_stuck, move_stuck};
+pub use command::{
+    ConfirmedReport, confirm_stuck_outcome, decide_stuck, decline_stuck_outcome, move_stuck,
+    report_stuck_outcome,
+};
 pub use handing::{
     AcceptedRoute, HandingOn, Linked, LinkedRoutes, LogRead, OperatorSigns, Show, Wallets,
-    Withdrawals,
+    Withdrawals, ask_the_reserve, refusal_class,
 };
 pub use journal::{APPEND_TRIES, is_receipt_of};
 use journal::{NO_TIME, Step};
-pub use mover::{Delivering, Mover, NotTaken, Ports, Stated, Withdrawn};
+pub use mover::{
+    Delivering, Facts, Guard, HandOnRefusal, HandOnStartAsk, Held, Holder, Kind, LiveEntry, Mover,
+    NotTaken, Ports, RefusalClass, ReserveHanding, ReserveReads, ReserveStartError, ReserveStarted,
+    ReserveStarts, Reserved, ShowStart, Stated, Withdrawn, owns_private, private_to,
+};
 pub use party::Recorded;
 pub use timing::{
     Change, FLOOR_SECONDS, HISTORY, History, MATERIAL_BPS, WINDOW, material, over_time, p99,
@@ -213,7 +225,8 @@ pub struct StuckCalled {
     pub basis: StuckBasis,
     /// The figure it ran on, in seconds: the p99, or the advertised time.
     pub figure_seconds: u64,
-    /// How long the funds had been held, in seconds.
+    /// How long the funds had been held, in seconds. For a segment held unread whose start can't be read it was never
+    /// measured: it is the least value over the bound (twice the figure, plus one), not an observed hold.
     pub held_seconds: u64,
     /// The receipt of the `stuck_call` entry.
     pub call: Receipt,
@@ -538,6 +551,9 @@ pub enum ResolveError {
     /// A confirmation's or decline's evidence is by the party that made the report's own: the reporter's party can't
     /// bear out, or bear down, its own word (`REQ-AUZ-4`, `confirmer-evidence-party`).
     ReportersOwnParty,
+    /// The statement named as evidence wasn't taken (`T-030-18`): not attributable, not a result, of another
+    /// transaction, or one that doesn't count. Nothing is recorded and policy is asked nothing.
+    StatementNotTaken(NotTaken),
     /// The log or policy refused or failed an append. Nothing moved; where an effect was built, it is kept, and the
     /// next call goes on from it.
     Append(AppendFailure),
@@ -930,8 +946,11 @@ impl Stuck {
     /// so the part is declared here and resolved in the two steps as any stuck part. Nothing is rolled back.
     ///
     /// `decided` is the request id of policy's permitted `dispute_fault`, which the declaration carries as its record id
-    /// so the log binds it to that decision alone (`dispute-rests-on-a-permitted-dispute`, `T-020-68`).
-    pub fn dispute(
+    /// so the log binds it to that decision alone (`dispute-rests-on-a-permitted-dispute`, `T-020-68`). Visible in this
+    /// crate alone, and reached only through Core's decided path, [`crate::reversal::Reversals::dispute`], which asks
+    /// policy and takes the permit first; the source scan's rule 4 holds that no function visible outside the crate
+    /// reaches it otherwise (`T-020-69`, the milestone reviewer's check of `T-020-68`).
+    pub(crate) fn declare_dispute(
         &mut self,
         parts: &mut Parts<'_>,
         order: &Id,
@@ -1024,8 +1043,15 @@ impl Stuck {
         let advertised = declared_times(watching.record, chosen);
         let now = parts.clock.now();
         for (place, segment) in watching.segments.iter().enumerate() {
-            let Some(since) = parts.segments.carried_since(watching.order, segment) else {
-                continue;
+            // A flight is timed from its start. A segment a reopening holds unread has no flight: it is timed from its start
+            // effect's logged time where that reads, and where even that time can't be read there is nothing to time it
+            // from (the reopening's own clock is never taken for one), so it is over its time at once (#706).
+            let since = match parts.segments.carried_since(watching.order, segment) {
+                Some(since) => Some(since),
+                None => match parts.segments.unread_since(watching.order, segment) {
+                    Some(since) => since,
+                    None => continue,
+                },
             };
             let operation = route
                 .operations
@@ -1039,7 +1065,13 @@ impl Stuck {
             // A tuple that never settles, with no history, is held to a floor window and not left untimed: an owed
             // reversal at it would never make its order stuck (`INV-3`).
             let (basis, figure) = timing::stuck_clock(self.timings.tuples.get(&tuple), declared);
-            let held = now.floor().0.saturating_sub(since.floor().0);
+            // Where there is no start to time from (an unread segment whose start can't be read), the hold was never
+            // measured: the call records the least value over the bound (twice the figure, plus one), which is all that
+            // is known of it, and is not an observed hold.
+            let held = match since {
+                Some(since) => now.floor().0.saturating_sub(since.floor().0),
+                None => figure.saturating_mul(2).saturating_add(1),
+            };
             if !over_time(figure, held) {
                 continue;
             }
@@ -1537,6 +1569,15 @@ impl Stuck {
             },
         );
         self.advance(parts, resolutions, moving.core, &at)
+    }
+
+    /// The receipt of the `resolve_stuck` effect of the move `carries_out` decided, where one was recorded and its
+    /// outcome is unknown: what the statements that report or settle it must follow (`T-030-18`).
+    pub fn unknown_move_effect(&self, carries_out: &Decided) -> Option<Receipt> {
+        self.moving
+            .get(carries_out.request.as_str())
+            .filter(|m| m.resolved == Some(Resolved::Unknown))
+            .and_then(|m| m.effect.receipt.clone())
     }
 
     /// Reports the outcome, now known, of a move whose outcome was unknown, done or failed, as its own mover for its
@@ -3198,5 +3239,115 @@ mod tests {
         );
         assert_eq!(exposures.stuck().len(), 1, "the order's stuck mark stays");
         assert!(stuck.stuck_values(&exposures, &At(10)).is_empty());
+    }
+
+    /// What the real `resolve` step writes, once all of a part's value moved, is what the reversals read as the
+    /// closure: the part's `stuck_resolved` in the log, which `Reversals::follow` finds under the same order and part,
+    /// and which closes no other part.
+    // verifies: REQ-ORD-3, REQ-AUZ-4
+    #[test]
+    fn what_resolve_writes_is_what_the_reversals_read_as_the_closure() {
+        use rutent_contracts::core_internal::calls::{AppendFailure, GeneralEntry, Log};
+        use rutent_contracts::core_internal::{Action, Decided, Entry, Receipt, Resolution};
+        use rutent_contracts::state_machine::RecordedInput;
+
+        struct Kept(Vec<(Receipt, Entry)>);
+        impl Log for Kept {
+            fn append(&mut self, entry: &GeneralEntry) -> Result<Receipt, AppendFailure> {
+                let entry = entry.entry().clone();
+                let value = rutent_prov::module::wire::sha256(
+                    &rutent_contracts::provider_role::to_canonical(&entry).expect("canonical"),
+                );
+                let receipt: Receipt = serde_json::from_value(serde_json::json!({
+                    "log": "log-1", "index": self.0.len(),
+                    "entry": { "algorithm": "sha-256", "value": value },
+                }))
+                .expect("a receipt");
+                self.0.push((receipt.clone(), entry));
+                Ok(receipt)
+            }
+        }
+        struct Ids(u32);
+        impl Fresh for Ids {
+            fn id(&mut self) -> Id {
+                self.0 += 1;
+                id(&format!("fresh-{}", self.0))
+            }
+        }
+
+        let chosen: RecordedInput = serde_json::from_str(include_str!(
+            "../../../../contracts/state-machine/fixtures/valid/recorded-input-route-chosen-three-parts.json"
+        ))
+        .expect("a route of three parts");
+        let mut declared_stuck: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../contracts/state-machine/fixtures/valid/recorded-input-stuck-declared-over-time.json"
+        ))
+        .expect("a stuck declaration");
+        declared_stuck["subject"]["part"] = "p1".into();
+        let declared_stuck: RecordedInput = serde_json::from_value(declared_stuck).unwrap();
+        let (order, part) = (id("ord-1"), id("p1"));
+        let clock = At(1_764_000_000);
+        let mut segments = Segments::new();
+        assert!(segments.follow_recorded(&clock, &[chosen, declared_stuck]));
+        let destination: rutent_contracts::core_internal::Destination =
+            serde_json::from_value(serde_json::json!({
+                "reserve": "reserve-wallet", "node": { "network": "polygon" }, "account": "0xabc",
+            }))
+            .expect("a destination");
+        let mut stuck = Stuck::new();
+        stuck.ends.insert(
+            key(&order, &part),
+            Ends {
+                destination: destination.clone(),
+                origin: None,
+            },
+        );
+        let action = Action::ResolveStuck {
+            order: order.clone(),
+            carries_out: Decided {
+                request: id("req-1"),
+                decision: id("dec-1"),
+            },
+            resolution: Resolution::Deliver {
+                by: id("reserve-wallet"),
+                to: destination,
+                asset: cop(),
+                amount: serde_json::from_value(serde_json::json!("100")).expect("an amount"),
+            },
+            transaction: id("tx-resolve"),
+        };
+        let (mut log, mut fresh) = (Kept(Vec::new()), Ids(0));
+        let (issued, mut exposures) = (Issued::default(), Exposures::new());
+        let core = Actor {
+            party: id("operator"),
+            acts: id("rutent-core"),
+            role: rutent_contracts::core_internal::Role::Core,
+            kind: rutent_contracts::core_internal::ActorKind::Component,
+        };
+        let mut parts = Parts {
+            clock: &clock,
+            log: &mut log,
+            fresh: &mut fresh,
+            issued: &issued,
+            segments: &mut segments,
+            exposures: &mut exposures,
+        };
+        stuck
+            .resolve(&mut parts, &core, (&order, &part), &action, None)
+            .expect("the resolution is recorded");
+        let written = log.0.clone();
+        let resolved: Vec<_> = written
+            .iter()
+            .filter(|(_, e)| {
+                matches!(e, Entry::Verified(v) if matches!(&v.what,
+                    What::Input { input } if matches!(input.observed, Observed::StuckResolved { .. })))
+            })
+            .collect();
+        assert_eq!(resolved.len(), 1, "one stuck_resolved: {written:?}");
+
+        let mut reversals = crate::reversal::Reversals::new();
+        reversals.follow(&order, &written);
+        assert_eq!(reversals.closed_by(&order, &part), Some(&resolved[0].0));
+        assert_eq!(reversals.closed_by(&order, &id("p2")), None);
     }
 }

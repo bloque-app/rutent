@@ -5,7 +5,7 @@
 The text below is the draft as written.
 
 **As drafted: drafts only. Nothing here was applied by this row: `ARCHITECTURE.md` and `SPEC.md` are not edited by this row.** The reading behind
-each is in `notes.md`, "T-025-04". Applying them is the owner's call, item `recheck-amendments` on the form. Statuses
+each is in `notes.md`, "T-025-04". Applying them is the owner's call, item `recheck-amendments` open for the owner's ruling. Statuses
 are as of `m3`'s `3d9b6a45`.
 
 ## A. `ARCHITECTURE.md` §6, "Threat-model revisit": the table, as it should read

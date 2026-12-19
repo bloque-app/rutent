@@ -48,14 +48,15 @@ pub fn declaration() -> Declaration {
             ],
             "destinations": [
                 { "name": "api", "scheme": "https", "host": "api.acme.example", "port": 443,
-                  "addresses": "public" },
+                  "response_cap_bytes": 1048576, "addresses": "public" },
                 { "name": "files", "scheme": "https", "host": "files.acme.example", "port": 443,
-                  "addresses": ["93.184.216.0/24"] },
+                  "response_cap_bytes": 1048576, "addresses": ["93.184.216.0/24"] },
                 { "name": "status", "scheme": "https", "host": "status.acme.example", "port": 443,
-                  "addresses": "public" },
+                  "response_cap_bytes": 1048576, "addresses": "public" },
             ],
             "secrets": ["api.key"],
             "calls": [],
+            "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
             "statement_key": placeholder_key(1),
         },
     }))

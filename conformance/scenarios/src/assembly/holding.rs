@@ -55,6 +55,10 @@ impl LogRead for LogHandle {
 pub(super) struct Shared<'a, 'b>(pub(super) &'a RefCell<Running<'b>>);
 
 impl Modules for Shared<'_, '_> {
+    fn releases_held(&self, provider: &Id) -> bool {
+        self.0.borrow().releases_held(provider)
+    }
+
     fn begin_segment(
         &mut self,
         provider: &Id,
@@ -448,6 +452,7 @@ impl Core {
                 node,
                 &wallet.provider,
                 asset,
+                &rutent_conformance::sim::holding_address(node),
             )
             .map_err(|e| AssemblyError::Listing(format!("the wallet's registration: {e:?}")))?;
         // The deployment's register of holding accounts names the wallet as the node's holder (`T-020-55`): policy reads
@@ -615,7 +620,11 @@ impl Core {
         let listing = |e| AssemblyError::Listing(format!("the node's holding account: {e:?}"));
         let _ = self.catalogue.publish_operator_module(provider);
         self.catalogue
-            .register_public_holding(node, provider)
+            .register_public_holding(
+                node,
+                provider,
+                &rutent_conformance::sim::holding_address(node),
+            )
             .map_err(listing)
     }
 
@@ -649,9 +658,21 @@ impl Core {
             .reversals
             .asked_under(&kit::id(segment))
             .expect("Core asked the segment's provider to reverse it");
+        // The node's own wallet is reached at the holding account's address on the network (`T-031-09`); another holder
+        // named stays as named, a movement back somewhere else.
+        let own = self
+            .holdings
+            .borrow()
+            .account(network)
+            .is_some_and(|account| account.provider() == holder);
+        let destination = if own {
+            rutent_conformance::sim::holding_address(network)
+        } else {
+            holder.to_owned()
+        };
         if let Some(refused) =
             self.fleet
-                .return_on_network(network, under.as_str(), holder, asset, amount)
+                .return_on_network(network, under.as_str(), &destination, asset, amount)
         {
             panic!("{network} refused the movement back: {refused:?}");
         }
