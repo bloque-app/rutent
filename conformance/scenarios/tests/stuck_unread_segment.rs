@@ -28,9 +28,14 @@ enum Unread {
     Start,
 }
 
-/// An order killed after its effect's entry and before the begin, so its segment is carried when Core restarts, then
-/// restarted with `unread` planted. Answers Core as reopened, the order and its part.
-fn reopened_with(request: &str, unread: Unread) -> (Core, Id, Id) {
+/// The seconds the clock moves on between the kill and the first restart. Timed from the reopening's clock instead of
+/// the logged start, a segment would be declared stuck this many whole seconds late.
+const BEFORE: u64 = DECLARED;
+
+/// An order killed after its effect's entry and before the begin, so its segment is carried when Core restarts, the
+/// clock advanced by [`BEFORE`] first, then restarted with `unread` planted. Answers the scenario, Core as reopened,
+/// the order and its part.
+fn reopened_with(request: &str, unread: Unread) -> (Scenario, Core, Id, Id) {
     let seed = 1;
     let scenario = Scenario::new(
         "unread segment across a restart",
@@ -74,9 +79,65 @@ fn reopened_with(request: &str, unread: Unread) -> (Core, Id, Id) {
         }
         Unread::Start => core.starts_unreadable_on_reopen(),
     }
+    core.advance(BEFORE);
     let core = scenario.restart(core, seed, &mut Reference);
     let part = core.part_of(&order).expect("a part");
-    (core, order, part)
+    (scenario, core, order, part)
+}
+
+/// Core restarted once more, the planted fault still in force on its disk.
+fn restarted_again(scenario: &Scenario, core: Core) -> Core {
+    scenario.restart(core, 1, &mut Reference)
+}
+
+/// The log's `segment_not_read` raises about `order`, each with its receipt-citing JSON, its outcome and its entry's
+/// kind: only the verified ones, as the log holds them.
+fn logged_raises(core: &Core, order: &Id) -> Vec<Value> {
+    core.log()
+        .entries()
+        .iter()
+        .map(|(_, e)| serde_json::to_value(e).expect("JSON"))
+        .filter(|e| {
+            e["kind"] == "verified"
+                && e["what"]["call"] == "raise"
+                && e["what"]["raise"]["difference"]["kind"] == "segment_not_read"
+                && e["what"]["raise"]["difference"]["order"] == order.as_str()
+        })
+        .collect()
+}
+
+/// The log holds exactly one verified `segment_not_read` raise for the segment, citing its start effect's receipt, done.
+fn assert_logged_once(core: &Core, order: &Id, part: &Id, why: &str) {
+    let raises = logged_raises(core, order);
+    assert_eq!(
+        raises.len(),
+        1,
+        "the log holds one segment_not_read raise for the segment: {raises:?}"
+    );
+    let raise = &raises[0];
+    assert_eq!(raise["outcome"]["status"], "done", "it was delivered");
+    let difference = &raise["what"]["raise"]["difference"];
+    assert_eq!(difference["part"], part.as_str());
+    assert_eq!(difference["why"], why);
+    let effect: Vec<Value> = core
+        .log()
+        .entries()
+        .iter()
+        .filter(|(_, e)| {
+            let e = serde_json::to_value(e).expect("JSON");
+            e["kind"] == "verified" && e["what"]["action"]["order"] == order.as_str()
+        })
+        .map(|(r, _)| serde_json::to_value(r).expect("JSON"))
+        .collect();
+    assert_eq!(
+        raise["what"]["raise"]["cites"].as_array().map(Vec::len),
+        Some(1),
+        "it cites one entry"
+    );
+    assert!(
+        effect.contains(&raise["what"]["raise"]["cites"][0]),
+        "it cites the segment's effect receipt"
+    );
 }
 
 /// The raises the operator was delivered about `order`'s unread segments, as the JSON the contract writes them in.
@@ -138,13 +199,17 @@ fn assert_told(core: &Core, order: &Id, part: &Id, why: &str) {
 #[test]
 fn a_segment_unread_for_its_operation_is_raised_at_the_reopening_and_timed_from_its_logged_start() {
     let bound = 2 * DECLARED;
-    let (mut core, order, part) = reopened_with("req-unread-operation", Unread::Operation);
+    let (scenario, mut core, order, part) =
+        reopened_with("req-unread-operation", Unread::Operation);
     assert_told(&core, &order, &part, "statement_not_read");
+    let told_first = told_unread(&core, &order).len();
 
     // Time before the restart counts as time after it. The effect was logged at the whole second after the clock read
     // when it was written (a log's timestamp rounds up), so `bound` seconds from that stamp are `bound + 1` seconds on
     // from here: until then the part isn't stuck, not even at exactly its bound, and one second past it, it is.
-    core.advance(bound);
+    // `BEFORE` of it passed before the restart: timed from the reopening's clock, the part would be declared stuck
+    // `BEFORE` seconds late, which this test fails by whole seconds.
+    core.advance(bound - BEFORE);
     ticked(&mut core);
     assert!(
         !core.is_stuck(&order, &part),
@@ -181,6 +246,21 @@ fn a_segment_unread_for_its_operation_is_raised_at_the_reopening_and_timed_from_
         1,
         "and the unread segment was raised once only"
     );
+
+    // A second restart: the segment is still unread, and the notice is not raised, delivered or logged again.
+    let mut core = restarted_again(&scenario, core);
+    ticked(&mut core);
+    assert_eq!(
+        told_first + told_unread(&core, &order).len(),
+        1,
+        "one notice delivered for the segment across both restarts"
+    );
+    assert_eq!(
+        declared_over_time(&core, &order),
+        1,
+        "stuck_declared is still recorded once"
+    );
+    assert_logged_once(&core, &order, &part, "statement_not_read");
 }
 
 /// A segment whose start effect's logged time can't be read either: nothing it can time the segment from, and the
@@ -189,8 +269,10 @@ fn a_segment_unread_for_its_operation_is_raised_at_the_reopening_and_timed_from_
 // verifies: REQ-ORD-29
 #[test]
 fn a_segment_unread_for_its_start_is_raised_at_the_reopening_and_declared_stuck_at_once() {
-    let (mut core, order, part) = reopened_with("req-unread-start-restart", Unread::Start);
+    let (scenario, mut core, order, part) =
+        reopened_with("req-unread-start-restart", Unread::Start);
     assert_told(&core, &order, &part, "start_not_timed");
+    let told_first = told_unread(&core, &order).len();
 
     ticked(&mut core);
     assert!(core.is_stuck(&order, &part), "stuck at once");
@@ -210,4 +292,18 @@ fn a_segment_unread_for_its_start_is_raised_at_the_reopening_and_declared_stuck_
         Some(&("stuck_declared".to_owned(), OrderState::Stuck)),
         "the operator is warned of the stuck part"
     );
+    // A second restart: the notice is not raised, delivered or logged again, and the part is not declared again.
+    let mut core = restarted_again(&scenario, core);
+    ticked(&mut core);
+    assert_eq!(
+        told_first + told_unread(&core, &order).len(),
+        1,
+        "one notice delivered for the segment across both restarts"
+    );
+    assert_eq!(
+        declared_over_time(&core, &order),
+        1,
+        "stuck_declared is still recorded once"
+    );
+    assert_logged_once(&core, &order, &part, "start_not_timed");
 }
