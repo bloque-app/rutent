@@ -7,27 +7,63 @@
 //! the storage's capacity allocates new storage and leaves the old one to the views that still read it.
 
 use alloc::boxed::Box;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::fmt;
 use core::mem::MaybeUninit;
 use core::ops::Deref;
-use core::sync::atomic::{AtomicUsize, Ordering};
+
+#[cfg(not(target_has_atomic = "ptr"))]
+use alloc::rc::Rc as Arc;
+#[cfg(target_has_atomic = "ptr")]
+use alloc::sync::Arc;
+
+/// How many slots of a store hold a value: an atomic where the target has them, so a log can move between threads, and
+/// a plain cell where it has none (a single-threaded target, whose `Rc` is the share).
+struct Filled {
+    #[cfg(target_has_atomic = "ptr")]
+    at: core::sync::atomic::AtomicUsize,
+    #[cfg(not(target_has_atomic = "ptr"))]
+    at: core::cell::Cell<usize>,
+}
+
+impl Filled {
+    fn new(n: usize) -> Self {
+        #[cfg(target_has_atomic = "ptr")]
+        let at = core::sync::atomic::AtomicUsize::new(n);
+        #[cfg(not(target_has_atomic = "ptr"))]
+        let at = core::cell::Cell::new(n);
+        Filled { at }
+    }
+    fn get(&self) -> usize {
+        #[cfg(target_has_atomic = "ptr")]
+        return self.at.load(core::sync::atomic::Ordering::Acquire);
+        #[cfg(not(target_has_atomic = "ptr"))]
+        return self.at.get();
+    }
+    fn set(&self, n: usize) {
+        #[cfg(target_has_atomic = "ptr")]
+        self.at.store(n, core::sync::atomic::Ordering::Release);
+        #[cfg(not(target_has_atomic = "ptr"))]
+        self.at.set(n);
+    }
+}
 
 /// A fixed-capacity store of values, written once each, front to back.
 struct Store<T> {
     slots: Box<[UnsafeCell<MaybeUninit<T>>]>,
     /// How many slots, from the front, hold a value.
-    filled: AtomicUsize,
+    filled: Filled,
 }
 
 // SAFETY: a slot is written once, by the one `AppendOnly` that holds the store for writing, while no view reaches it
 // (a view reaches only slots below the `filled` it saw, and `filled` is raised after the write, with release order). A
 // slot below `filled` is only ever read. So sharing the store across threads is as safe as sharing `&T`, and sending
 // it is as safe as sending `T`.
+#[cfg(target_has_atomic = "ptr")]
 unsafe impl<T: Send + Sync> Sync for Store<T> {}
 // SAFETY: see `Sync`: the store owns its values, as a `Vec<T>` does.
+#[cfg(target_has_atomic = "ptr")]
 unsafe impl<T: Send> Send for Store<T> {}
 
 impl<T> Store<T> {
@@ -36,7 +72,7 @@ impl<T> Store<T> {
             slots: (0..capacity)
                 .map(|_| UnsafeCell::new(MaybeUninit::uninit()))
                 .collect(),
-            filled: AtomicUsize::new(0),
+            filled: Filled::new(0),
         }
     }
 
@@ -46,7 +82,7 @@ impl<T> Store<T> {
 
     /// The first `len` values, `len` being no more than what a reader saw filled.
     fn first(&self, len: usize) -> &[T] {
-        debug_assert!(len <= self.filled.load(Ordering::Acquire));
+        debug_assert!(len <= self.filled.get());
         // SAFETY: slots `..len` hold values (`len <= filled`), written before `filled` reached them and never written
         // again; `UnsafeCell<MaybeUninit<T>>` has the layout of `T`, and the slots lie in one allocation.
         unsafe { core::slice::from_raw_parts(self.slots.as_ptr().cast::<T>(), len) }
@@ -54,17 +90,17 @@ impl<T> Store<T> {
 
     /// Writes `value` in the next slot. The caller is the store's one writer and has checked there is room.
     fn put(&self, value: T) {
-        let at = self.filled.load(Ordering::Relaxed);
+        let at = self.filled.get();
         assert!(at < self.capacity(), "a push past a store's capacity");
         // SAFETY: slot `at` is not filled, so no view reaches it, and the caller is the only writer.
         unsafe { (*self.slots[at].get()).write(value) };
-        self.filled.store(at + 1, Ordering::Release);
+        self.filled.set(at + 1);
     }
 }
 
 impl<T> Drop for Store<T> {
     fn drop(&mut self) {
-        let filled = *self.filled.get_mut();
+        let filled = self.filled.get();
         // SAFETY: slots `..filled` hold values nothing else owns, and no view is left (each holds the store).
         unsafe {
             let first =
@@ -108,7 +144,7 @@ impl<T: Clone> AppendOnly<T> {
                         self.len,
                     );
                 }
-                *old.filled.get_mut() = 0;
+                old.filled.set(0);
             }
             None => {
                 for value in self.store.first(self.len) {
@@ -118,7 +154,7 @@ impl<T: Clone> AppendOnly<T> {
                 return;
             }
         }
-        new.filled.store(self.len, Ordering::Release);
+        new.filled.set(self.len);
         self.store = Arc::new(new);
     }
 
