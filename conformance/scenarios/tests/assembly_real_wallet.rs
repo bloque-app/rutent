@@ -400,6 +400,78 @@ fn operator_decides(
     (bob, decision)
 }
 
+/// `accept_linked` takes the history once, for the original order's parties, and lets that view go before it asks
+/// anything that takes the history again (bloque-app/rutent#699): the count of `frozen` calls made under a live view
+/// does not move across the call. (The counter is the process's: this binary's other tests tick beside it, so the
+/// assertion is on what the call made, and a nested view anywhere in this binary would show here.)
+// verifies: REQ-OPS-1
+#[test]
+fn accept_linked_takes_its_views_of_the_history_one_at_a_time() {
+    let mut stuck = stuck_at_the_public_node();
+    let before = rutent_contracts::core_internal::frozen_while_viewed();
+    stuck
+        .core
+        .accept_linked(&linked_order(&stuck))
+        .expect("the linked order is accepted");
+    assert_eq!(
+        rutent_contracts::core_internal::frozen_while_viewed() - before,
+        0,
+        "accept_linked asked for the history while it held a view of it"
+    );
+}
+
+/// The customer's `accept_linked_call` reads the history for the requester, then hands over to `accept_linked`: the view
+/// it read with ends before `accept_linked` takes its own (bloque-app/rutent#699).
+// verifies: REQ-OPS-1
+#[test]
+fn accept_linked_call_ends_its_view_of_the_history_before_accept_linked_takes_its_own() {
+    let mut stuck = stuck_at_the_public_node();
+    let before = rutent_contracts::core_internal::frozen_while_viewed();
+    stuck
+        .core
+        .accept_linked_call(&kit::customer(), &linked_call(&stuck))
+        .expect("the customer's call accepts the linked order");
+    assert_eq!(
+        rutent_contracts::core_internal::frozen_while_viewed() - before,
+        0,
+        "accept_linked_call asked for the history while it held a view of it"
+    );
+}
+
+/// A tick's hand-ons hold one view across them (`hand_ons`, the one bounded clone path: taken only past about a tenth of
+/// the log's length in appends in one tick), and no `history()` is asked inside a hand-on while it lives: the guard
+/// does not move across the hand-on tick (bloque-app/rutent#699).
+// verifies: REQ-OPS-1
+#[test]
+fn a_hand_on_tick_asks_for_no_second_view_under_the_one_it_holds() {
+    let mut stuck = stuck_at_the_public_node();
+    let wallet = stuck.wallet.clone();
+    let linked = stuck
+        .core
+        .accept_linked(&linked_order(&stuck))
+        .expect("the linked order is accepted");
+    let (bob, decision) = operator_decides(&mut stuck, &linked, &wallet.provider);
+    let decision = decision.expect("asked");
+    let carries_out = Decided {
+        request: decision.request.clone(),
+        decision: decision.decision.clone(),
+    };
+    stuck
+        .core
+        .move_stuck_in_core(&stuck.order, &carries_out, &bob)
+        .expect("moved");
+    let before = rutent_contracts::core_internal::frozen_while_viewed();
+    stuck
+        .core
+        .handed_on_on_tick(&stuck.order)
+        .expect("handed on");
+    assert_eq!(
+        rutent_contracts::core_internal::frozen_while_viewed() - before,
+        0,
+        "a hand-on asked for the history while `hand_ons` held its view"
+    );
+}
+
 /// A linked order the customer accepts is routed from the node by the router, shown as a quote, and accepted on the
 /// yes of the provider its route starts with, in the customer's own session, which the log holds. The order isn't
 /// opened by its acceptance: it starts, at the inner node where the value rests, when the value is handed on, and

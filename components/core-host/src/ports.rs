@@ -25,7 +25,7 @@ use rutent_contracts::core_internal::calls::{
     AppendFailure, Authorisations, Comparisons, KeptStatements, Measures, Operator, StuckOrders,
 };
 use rutent_contracts::core_internal::{
-    Actor, ActorKind, Authorisation, Destination, Entry, Receipt, Role,
+    Actor, ActorKind, Authorisation, Destination, Entry, Frozen, Receipt, Role,
 };
 use rutent_contracts::module_interface::Digest;
 use rutent_contracts::router_api::{Id, PolicyBounds};
@@ -271,8 +271,14 @@ impl Ports for Due<'_> {
         }
     }
 
-    fn history(&self) -> Vec<(Receipt, Entry)> {
-        self.0.log.borrow().entries().to_vec()
+    fn history(&self) -> Frozen<(Receipt, Entry)> {
+        // Room is made first where the log can be borrowed for writing. Where a `Ref` of the log is alive (it cannot be
+        // today, but a panic here would be a new way to fail), the view is taken under a shared borrow: the same full,
+        // current history, only without the room-making.
+        match self.0.log.try_borrow_mut() {
+            Ok(mut log) => log.frozen(),
+            Err(_) => self.0.log.borrow().view(),
+        }
     }
 
     fn kept(&mut self, commitment: &Digest) -> Option<Vec<u8>> {
@@ -281,15 +287,12 @@ impl Ports for Due<'_> {
     }
 
     fn in_force(&mut self, order: &Id, authorisation: &Id) -> Option<Authorisation> {
-        let logged: Vec<Entry> = self
-            .0
-            .log
-            .borrow()
-            .entries()
-            .iter()
-            .map(|(_, e)| e.clone())
-            .collect();
-        authorised(&logged, order, authorisation)
+        let logged = self.0.log.borrow();
+        authorised(
+            logged.entries().iter().map(|(_, e)| e),
+            order,
+            authorisation,
+        )
     }
 
     fn intake(&self) -> &Intake {
@@ -426,7 +429,7 @@ impl Ports for Due<'_> {
             return Vec::new();
         };
         let now = u64::try_from(now.unix_nanos() / 1_000_000_000).unwrap_or(0);
-        let history = host.log.borrow().entries().to_vec();
+        let history = host.log.borrow_mut().frozen();
         let mut channel = Channel {
             notices: &mut host.notices,
             key: &mut host.notice_key,

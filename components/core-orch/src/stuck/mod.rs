@@ -1277,14 +1277,14 @@ impl Stuck {
     ///
     /// `recorded` is taken as the log's: this holds only where the assembly passes the log's own entries, never a
     /// caller's, until Core reads authorisations from policy's register (`T-021-04`).
-    pub fn follow(
+    pub fn follow<'a>(
         &mut self,
         segments: &Segments,
-        recorded: &[Entry],
+        recorded: impl IntoIterator<Item = &'a Entry> + Clone,
         order: &Id,
     ) -> Result<(), StuckError> {
         let followed = segments.order(order).ok_or(StuckError::Unknown)?;
-        let requester = recorded.iter().find_map(|entry| match entry {
+        let requester = recorded.clone().into_iter().find_map(|entry| match entry {
             Entry::Verified(v) => match &v.what {
                 What::Acceptance {
                     order: o, parties, ..
@@ -1298,7 +1298,7 @@ impl Stuck {
             let mut current: Option<&rutent_contracts::core_internal::Authorisation> = None;
             // Whether a later authorisation of the customer's replaced the first in force for the part.
             let mut replaced = false;
-            for entry in recorded {
+            for entry in recorded.clone() {
                 let Entry::Verified(v) = entry else { continue };
                 if !matches!(v.outcome, Outcome::Permitted {}) {
                     continue;

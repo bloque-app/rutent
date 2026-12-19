@@ -33,8 +33,8 @@ use rutent_contracts::core_internal::calls::{
     AppendFailure, Authorisations, Comparisons, Measures, Operator, OutcomeDeclines, StuckOrders,
 };
 use rutent_contracts::core_internal::{
-    Actor, Authorisation, Difference, Entry, HoldingNotRead, HoldingReading, Receipt, Role, What,
-    Word,
+    Actor, Authorisation, Difference, Entry, Frozen, HoldingNotRead, HoldingReading, Receipt, Role,
+    What, Word,
 };
 use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::{
@@ -202,8 +202,18 @@ pub trait Ports {
     fn clock(&self) -> &dyn Clock;
     /// Who Core acts as, and the operator.
     fn actors(&self) -> Actors;
-    /// The log's entries, each with its receipt, as the log holds them now.
-    fn history(&self) -> Vec<(Receipt, Entry)>;
+    /// The log's entries, each with its receipt, as the log holds them now: a frozen view that shares them with the log, so
+    /// taking it copies none, and that no later append reaches. It never fails where a shared borrow of the log is alive: the
+    /// view is then taken without making room first (a plain `view()`, which cannot clone the run, so a fallback never
+    /// copies, but it is not counted by the guard either). A job that asks
+    /// again drops its first view before it does, so that the log's room-making has no view to clone for; the count
+    /// `rutent_contracts::core_internal::frozen_while_viewed` reads (this thread's) is the guard, and the tick tests hold
+    /// it at 0. Exactly one path keeps a view across other work, and is accepted as the one bounded clone path: a tick's
+    /// hand-ons (`hand_ons`) hold one view for all of them, which the log's room-making cannot move values under, so a
+    /// tick that appends more than about a tenth of the log's length plus 512 entries after that view was taken clones
+    /// the log once when the store fills. No `history()` is asked inside a hand-on while that view lives
+    /// (bloque-app/rutent#699).
+    fn history(&self) -> Frozen<(Receipt, Entry)>;
     /// The bytes the evidence store keeps behind `commitment`, as the log's own read gives them: what Core reads its
     /// decision records back from, held to the log's digests (`T-020-61`).
     fn kept(&mut self, commitment: &Digest) -> Option<Vec<u8>>;
@@ -985,8 +995,12 @@ impl Jobs<'_> {
             .map(|(bytes, receipt)| (bytes.to_vec(), receipt.cloned()))
             .collect();
         let actors = self.ports.actors();
-        let history = self.ports.history();
-        let entry = record_entry(&history, &started.record);
+        // The first view ends with this block, before the loop asks for a second: a view still held would make the
+        // log's room-making clone the history on a tick (bloque-app/rutent#699).
+        let entry = {
+            let history = self.ports.history();
+            record_entry(&history, &started.record)
+        };
         let mut reported = Vec::new();
         for (bytes, receipt) in kept {
             let live = started.live(&one.order, &placed, &actors, entry.as_ref());
@@ -1110,8 +1124,11 @@ pub fn confirm_reported_outcome(
     if publisher.is_some_and(|party| party == confirmer.party.as_str()) {
         return Err(NotConfirmed::ConfirmerIsProvider);
     }
-    let history = ports.history();
-    let entry = record_entry(&history, &started.record);
+    // The first view ends with this block, before the second `history()` below (see `report_kept_for`).
+    let entry = {
+        let history = ports.history();
+        record_entry(&history, &started.record)
+    };
     let live = started.live(order, &placed, &actors, entry.as_ref());
     let mut late = None;
     ports.with_segments(&mut |segments, parts| {
@@ -1623,24 +1640,28 @@ impl Duties for Jobs<'_> {
                 graded: None,
             };
         };
-        let history = self.ports.history();
-        let mut asked = Err("the reversals weren't lent".to_owned());
-        self.ports.with_reversals(&mut |reversals, parts, moving| {
-            reversals.follow(&unknown.order, &history);
-            asked = match reversals.ask_unknown_status_again(
-                parts,
-                moving,
-                At {
-                    order: &unknown.order,
-                    part: &placed.part,
-                    segment: &unknown.segment,
-                },
-            ) {
-                Ok(Some(asked)) => Ok(asked),
-                Ok(None) => Err("no question was put".to_owned()),
-                Err(why) => Err(format!("{why:?}")),
-            };
-        });
+        // The view ends before `settle_on_answer` below takes its own (bloque-app/rutent#699).
+        let asked = {
+            let history = self.ports.history();
+            let mut asked = Err("the reversals weren't lent".to_owned());
+            self.ports.with_reversals(&mut |reversals, parts, moving| {
+                reversals.follow(&unknown.order, &history);
+                asked = match reversals.ask_unknown_status_again(
+                    parts,
+                    moving,
+                    At {
+                        order: &unknown.order,
+                        part: &placed.part,
+                        segment: &unknown.segment,
+                    },
+                ) {
+                    Ok(Some(asked)) => Ok(asked),
+                    Ok(None) => Err("no question was put".to_owned()),
+                    Err(why) => Err(format!("{why:?}")),
+                };
+            });
+            asked
+        };
         self.ports.fed();
         let kept = asked.as_ref().ok().and_then(|a| a.answer.clone());
         // An answer that says the move settled settles it here, where it grades and the part isn't stuck (#634).
@@ -1837,8 +1858,8 @@ mod tests {
                 operator: actor("operator"),
             }
         }
-        fn history(&self) -> Vec<(Receipt, Entry)> {
-            Vec::new()
+        fn history(&self) -> Frozen<(Receipt, Entry)> {
+            Frozen::from(Vec::new())
         }
         fn kept(&mut self, _: &Digest) -> Option<Vec<u8>> {
             None
