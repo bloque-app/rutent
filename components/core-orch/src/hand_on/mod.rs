@@ -1325,8 +1325,8 @@ impl HandOn {
             .iter()
             .find(|p| p.part_id.as_str() == handing.part.as_str())
             .ok_or(Refused::Unknown)?;
-        let entries: Vec<Entry> = handing.recorded.iter().map(|(_, e)| e.clone()).collect();
-        let requester = requester_of(&entries, handing.order).ok_or(HandOnError::Unknown)?;
+        let entries = handing.recorded.iter().map(|(_, e)| e);
+        let requester = requester_of(entries.clone(), handing.order).ok_or(HandOnError::Unknown)?;
         let (at, settled, amount) = at_rest(parts.segments, handing.order, part)?;
         // The linked order's starting reserve, the holding account's provider, from Core's records, never the
         // caller's: the reserve the customer's linked route starts at, or the provider the operator's resolution
@@ -1372,7 +1372,7 @@ impl HandOn {
             return Err(HandOnError::AlreadyOpened);
         }
         let accepted = linked_accepted(
-            &entries,
+            entries.clone(),
             requester,
             handing.linked,
             handing.decision_record,
@@ -1383,7 +1383,7 @@ impl HandOn {
         // (`INV-10`, `REQ-ORD-43`). The customer's own hand-on is held to its own checks above.
         if matches!(handing.basis, Basis::Resolution { .. }) {
             linked_keeps_ends(
-                &entries,
+                entries,
                 handing.order,
                 handing.part,
                 handing.linked,
