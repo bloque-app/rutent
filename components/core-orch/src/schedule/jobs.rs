@@ -212,8 +212,10 @@ pub trait Ports {
     /// clone path: a tick's hand-ons (`hand_ons`) hold one view for all of them, which the log's room-making cannot move
     /// values under, so a tick that appends more than about a tenth of the log's length plus 512 entries after that view
     /// was taken clones the log once when the store fills. The others (`ask_unknown`, `ask_status_again`,
-    /// `reverse_owed`, `end_refused`, `confirm_destination`) keep theirs across a `with_*` lend that appends a handful of
-    /// entries, well within the room `frozen()` made, so they cannot clone. No `history()` is asked inside a hand-on while
+    /// `reverse_owed`, `end_refused`, `confirm_destination`) keep theirs across a `with_*` lend that appends a few
+    /// entries; each of their views was taken by a `frozen()` that left at least 512 slots of room, so they cannot clone.
+    /// The residual: a view taken by the fallback `view()` makes no room, so a push under it can clone once when the
+    /// store fills. No `history()` is asked inside a hand-on while
     /// that view lives (bloque-app/rutent#699).
     fn history(&self) -> Frozen<(Receipt, Entry)>;
     /// The bytes the evidence store keeps behind `commitment`, as the log's own read gives them: what Core reads its
