@@ -515,8 +515,7 @@ pub fn accept_linked_call(
         )));
     }
     let history = ports.history();
-    let entries: Vec<Entry> = history.iter().map(|(_, e)| e.clone()).collect();
-    let requester = crate::hand_on::requester_of(&entries, &call.from)
+    let requester = crate::hand_on::requester_of(history.iter().map(|(_, e)| e), &call.from)
         .cloned()
         .ok_or(LinkedCallError::NotTheRequester)?;
     if caller.role != Role::Customer || caller.party != requester {

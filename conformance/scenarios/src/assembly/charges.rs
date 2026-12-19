@@ -125,7 +125,7 @@ impl Core {
     /// Core's register of checked charges lost and rebuilt from the log, as a restart that kept the segments would
     /// leave it (`Charges::recorded`): a raise the log holds isn't raised again.
     pub fn charges_rebuilt_from_log(&mut self) {
-        let entries = self.log.borrow().entries().to_vec();
+        let entries = self.log.borrow().view();
         self.segments.recorded_charges(&entries);
     }
 

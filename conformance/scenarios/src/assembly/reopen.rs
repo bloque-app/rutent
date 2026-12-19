@@ -105,7 +105,7 @@ impl Core {
                 self.reading.kept(commitment)
             }
         }
-        let history: Vec<(Receipt, Entry)> = self.log.borrow().entries().to_vec();
+        let history = self.log.borrow().view();
         let mut reading = Without {
             reading: Reading {
                 signed: &self.signer.records,
@@ -139,7 +139,7 @@ impl Core {
                 rutent_core_audit::receipts::store::bearing_out(&kept)
             }
         }
-        let history: Vec<(Receipt, Entry)> = self.log.borrow().entries().to_vec();
+        let history = self.log.borrow().view();
         let mut exposures = Exposures::new();
         let _ = Segments::reopened(
             &self.clock,

@@ -364,7 +364,9 @@ fn the_assemblys_other_reads_of_the_history_copy_none_of_it() {
             copiers.push(format!("{what} ({copied} bytes)"));
         }
     };
-    read("notify", &|core| drop(core.notify()));
+    read("notify", &|core| {
+        let _ = core.notify();
+    });
     read("charges_rebuilt_from_log", &|core| {
         core.charges_rebuilt_from_log()
     });

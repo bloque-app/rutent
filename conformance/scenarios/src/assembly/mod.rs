@@ -1683,7 +1683,7 @@ impl Core {
     /// moves its reader host: Core checks each listed reader again there, puts each network on or off the catalogue's
     /// public list, and raises each that didn't start (`T-020-60`; `Readers::move_host`, Core's own).
     pub fn move_reader_host(&mut self, address: std::net::SocketAddr) {
-        let history: Vec<(Receipt, Entry)> = self.log.borrow().entries().to_vec();
+        let history = self.log.borrow().view();
         let core = kit::core();
         let mut channel = rutent_core_orch::notice::Channel {
             notices: &mut self.notices,

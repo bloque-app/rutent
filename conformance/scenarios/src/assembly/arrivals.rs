@@ -59,7 +59,7 @@ impl Core {
     /// The orders open at a reserve, as Core derives them (`rutent_core_orch::arrival::open::OpenAt`): the assembly
     /// answers only which account a session speaks for, and every session it opens speaks for the conformance account.
     fn open_orders(&self) -> Vec<OpenOrder> {
-        let history = self.log.borrow().entries().to_vec();
+        let history = self.log.borrow().view();
         let account = kit::id(&context().account);
         rutent_core_orch::arrival::open::OpenAt {
             intake: &self.intake,
