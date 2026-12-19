@@ -209,10 +209,13 @@ fn copied_by_a_tick(core: &mut rutent_scenarios::assembly::Core) -> usize {
     least
 }
 
+/// (Both tests below take the lock too: their ticks would be counted by the admission test.)
+///
 /// The counter sees a copy of the history: one taken here is counted, so a count of 0 below means no copy, not a
 /// counter that counts nothing.
 #[test]
 fn the_counter_sees_a_copy_of_the_history() {
+    let _alone = alone();
     use rutent_contracts::core_internal::{Entry, Receipt};
     let (mut core, _orders) = ticking_three_unknown_orders();
     core.clock.advance(1);
@@ -233,6 +236,7 @@ fn the_counter_sees_a_copy_of_the_history() {
 // verifies: REQ-AUD-14, REQ-OPS-1
 #[test]
 fn what_a_tick_copies_of_the_history_is_flat_as_the_log_grows_at_a_fixed_number_of_open_orders() {
+    let _alone = alone();
     let (mut core, _orders) = ticking_three_unknown_orders();
     let mut asked = 0usize;
     let mut at = |core: &mut rutent_scenarios::assembly::Core, cycles: usize| {
