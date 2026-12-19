@@ -203,7 +203,9 @@ pub trait Ports {
     /// Who Core acts as, and the operator.
     fn actors(&self) -> Actors;
     /// The log's entries, each with its receipt, as the log holds them now: a frozen view that shares them with the log, so
-    /// taking it copies none, and that no later append reaches.
+    /// taking it copies none, and that no later append reaches. It never fails: where the log is borrowed already, the view
+    /// is taken without making room first. A job that asks again drops its first view before it does, so that the
+    /// log's room-making has no view to clone for (bloque-app/rutent#699).
     fn history(&self) -> Frozen<(Receipt, Entry)>;
     /// The bytes the evidence store keeps behind `commitment`, as the log's own read gives them: what Core reads its
     /// decision records back from, held to the log's digests (`T-020-61`).
@@ -986,8 +988,12 @@ impl Jobs<'_> {
             .map(|(bytes, receipt)| (bytes.to_vec(), receipt.cloned()))
             .collect();
         let actors = self.ports.actors();
-        let history = self.ports.history();
-        let entry = record_entry(&history, &started.record);
+        // The first view ends with this block, before the loop asks for a second: a view still held would make the
+        // log's room-making clone the history on a tick (bloque-app/rutent#699).
+        let entry = {
+            let history = self.ports.history();
+            record_entry(&history, &started.record)
+        };
         let mut reported = Vec::new();
         for (bytes, receipt) in kept {
             let live = started.live(&one.order, &placed, &actors, entry.as_ref());
@@ -1111,8 +1117,11 @@ pub fn confirm_reported_outcome(
     if publisher.is_some_and(|party| party == confirmer.party.as_str()) {
         return Err(NotConfirmed::ConfirmerIsProvider);
     }
-    let history = ports.history();
-    let entry = record_entry(&history, &started.record);
+    // The first view ends with this block, before the second `history()` below (see `report_kept_for`).
+    let entry = {
+        let history = ports.history();
+        record_entry(&history, &started.record)
+    };
     let live = started.live(order, &placed, &actors, entry.as_ref());
     let mut late = None;
     ports.with_segments(&mut |segments, parts| {

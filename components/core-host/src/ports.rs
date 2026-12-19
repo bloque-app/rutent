@@ -272,7 +272,13 @@ impl Ports for Due<'_> {
     }
 
     fn history(&self) -> Frozen<(Receipt, Entry)> {
-        self.0.log.borrow_mut().frozen()
+        // Room is made first where the log can be borrowed for writing. Where a `Ref` of the log is alive (it cannot be
+        // today, but a panic here would be a new way to fail), the view is taken under a shared borrow: the same full,
+        // current history, only without the room-making.
+        match self.0.log.try_borrow_mut() {
+            Ok(mut log) => log.frozen(),
+            Err(_) => self.0.log.borrow().view(),
+        }
     }
 
     fn kept(&mut self, commitment: &Digest) -> Option<Vec<u8>> {
