@@ -438,6 +438,71 @@ fn accept_linked_call_ends_its_view_of_the_history_before_accept_linked_takes_it
     );
 }
 
+/// A thread-local count of the bytes of the heap blocks this thread asks for that are big enough to be a copy of the log's
+/// history, as `tick_cost.rs`'s is (bloque-app/rutent#699, part 2).
+struct Counting;
+
+thread_local! {
+    static FROM: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn count(layout: std::alloc::Layout) {
+    let _ = FROM.try_with(|from| {
+        if from.get() > 0 && layout.size() >= from.get() {
+            let _ = COPIED.try_with(|n| n.set(n.get() + layout.size()));
+        }
+    });
+}
+
+// SAFETY: every call is passed to the system allocator unchanged; the count is beside it.
+unsafe impl std::alloc::GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        count(layout);
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        count(layout);
+        unsafe { std::alloc::System.alloc_zeroed(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        if new_size > layout.size() {
+            count(std::alloc::Layout::from_size_align(new_size, layout.align()).unwrap_or(layout));
+        }
+        unsafe { std::alloc::System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// The customer's `accept_linked_call` reads the requester out of the history in place: it copies none of its entries
+/// (it collected every one into a `Vec<Entry>` to find the requester; bloque-app/rutent#699, part 2).
+// verifies: REQ-OPS-1
+#[test]
+fn accept_linked_call_copies_none_of_the_history() {
+    use std::cell::Cell;
+    let mut stuck = stuck_at_the_public_node();
+    let linked = linked_call(&stuck);
+    let entries = stuck.core.log().entries().len();
+    let size = std::mem::size_of::<rutent_contracts::core_internal::Entry>();
+    FROM.with(|from| from.set(size * entries * 3 / 4));
+    COPIED.with(|n| n.set(0));
+    stuck
+        .core
+        .accept_linked_call(&kit::customer(), &linked)
+        .expect("the customer's call accepts the linked order");
+    FROM.with(|from| from.set(0));
+    assert_eq!(
+        COPIED.with(Cell::get),
+        0,
+        "accept_linked_call allocated in history-sized blocks with {entries} entries in the log: it copies the history"
+    );
+}
+
 /// A tick's hand-ons hold one view across them (`hand_ons`, the one bounded clone path: taken only past about a tenth of
 /// the log's length in appends in one tick), and no `history()` is asked inside a hand-on while it lives: the guard
 /// does not move across the hand-on tick (bloque-app/rutent#699).
