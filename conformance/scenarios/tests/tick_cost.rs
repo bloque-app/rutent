@@ -16,7 +16,7 @@ use std::time::Instant;
 use execution_support::*;
 use failure_support::*;
 use rutent_conformance::sim::{Act, Behaviour};
-use rutent_contracts::core_internal::{entries_weighed, frozen_while_viewed};
+use rutent_contracts::core_internal::{What, entries_weighed, frozen_while_viewed};
 use rutent_core_orch::segments::SegmentOutcome;
 use rutent_scenarios::kit::{self, id};
 
@@ -299,7 +299,7 @@ fn an_order_run_to_its_last_segment_asks_for_the_history_one_view_at_a_time() {
     let _alone = alone();
     let nested_before = frozen_while_viewed();
     let (mut core, session) = core_with("AC-5", &[IN, EXCHANGE, QUICK, OUT]);
-    let (_order, ran) = run(
+    let (order, ran) = run(
         &mut core,
         request(
             "req-confirmed",
@@ -318,15 +318,15 @@ fn an_order_run_to_its_last_segment_asks_for_the_history_one_view_at_a_time() {
         core.clock.advance(1);
         core.tick();
     }
+    // Acceptance writes a `DestinationCheck` too (`segment: None`, `intake/mod.rs`); only `confirm_destination` writes one
+    // that names the segment about to move value (`run.rs`, `segment: Some(_)`). So this holds only if `run_route` got
+    // as far as `confirm_destination` for this order.
     assert!(
-        !core.log().entries().is_empty()
-            && core
-                .log()
-                .entries()
-                .iter()
-                .any(|(_, e)| format!("{e:?}").contains("destination_check")
-                    || format!("{e:?}").contains("DestinationCheck")),
-        "the run never confirmed the destination, so it did not reach `confirm_destination`"
+        core.verified_whats().iter().any(|w| matches!(
+            w,
+            What::DestinationCheck { order: o, segment: Some(_), .. } if o == &order
+        )),
+        "the run never wrote a last-moment destination check for the order, so it did not reach `confirm_destination`"
     );
     assert_nested_views_none(nested_before);
 }

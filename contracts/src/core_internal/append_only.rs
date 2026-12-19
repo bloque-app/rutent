@@ -117,22 +117,40 @@ impl<T> Drop for Store<T> {
     }
 }
 
-/// How many times, in this process, [`AppendOnly::frozen`] was called while another view of the same store was alive (the
-/// store's share count above one at the call): a job that asks for the history a second time before it has let go of the
-/// first. Making room then would clone the run, so `frozen` skips it, which is why such a call is a defect to count and
-/// not a cost to pay. It is a counter for tests, which read it before and after a tick (or a call) and assert it did not
-/// move. It is shared by every thread of the process, so a test that reads it takes care that no other test's job runs
-/// beside it. Only where the target has atomics: elsewhere it counts nothing and reads 0.
-#[cfg(target_has_atomic = "ptr")]
+// How many times, on this thread, [`AppendOnly::frozen`] was called while another view of the same store was alive (the
+// store's share count above one at the call): a job that asks for the history a second time before it has let go of the
+// first. Making room then would clone the run, so `frozen` skips it, which is why such a call is a defect to count and
+// not a cost to pay. It is a counter for tests, which read it before and after a tick (or a call) and assert it did not
+// move. It is per thread (with the `std` feature; without it, a single process-wide count where the target has atomics,
+// else 0), so a test reads only the calls its own thread made: Core's jobs run on the thread that ticks it, so a test
+// that ticks its own Core sees its own nested views and no other test's. The count is of `frozen` only: the fallback
+// `view()` of `Ports::history` (taken under a shared borrow of the log) is not counted.
+#[cfg(feature = "std")]
+std::thread_local! {
+    static FROZEN_WHILE_VIEWED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+#[cfg(all(not(feature = "std"), target_has_atomic = "ptr"))]
 static FROZEN_WHILE_VIEWED: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
 
-/// The value of the process-wide count of `frozen` calls made while another view was alive (see `FROZEN_WHILE_VIEWED`).
+/// The value of this thread's count of `frozen` calls made while another view of the same store was alive: a job that
+/// asked for the history again before letting go of the first view. Per thread with the `std` feature (a test that ticks
+/// its own Core reads only its own calls, as Core's jobs run on the ticking thread); otherwise process-wide where the
+/// target has atomics, else 0. It counts `frozen` only, not the `view()` fallback of `Ports::history`.
 pub fn frozen_while_viewed() -> usize {
-    #[cfg(target_has_atomic = "ptr")]
+    #[cfg(feature = "std")]
+    return FROZEN_WHILE_VIEWED.with(core::cell::Cell::get);
+    #[cfg(all(not(feature = "std"), target_has_atomic = "ptr"))]
     return FROZEN_WHILE_VIEWED.load(core::sync::atomic::Ordering::Relaxed);
-    #[cfg(not(target_has_atomic = "ptr"))]
+    #[cfg(all(not(feature = "std"), not(target_has_atomic = "ptr")))]
     0
+}
+
+fn count_frozen_while_viewed() {
+    #[cfg(feature = "std")]
+    FROZEN_WHILE_VIEWED.with(|n| n.set(n.get() + 1));
+    #[cfg(all(not(feature = "std"), target_has_atomic = "ptr"))]
+    FROZEN_WHILE_VIEWED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// The room kept ahead of the run when it grows: a tenth of its length, and at least this many values.
@@ -214,9 +232,8 @@ impl<T: Clone> AppendOnly<T> {
     /// near its store's end and no view is held, so that the appends of one pass over it do not clone the run: where a
     /// view is held, making room would clone, so it is left to a later call (or to the push that fills the store).
     pub fn frozen(&mut self) -> Frozen<T> {
-        #[cfg(target_has_atomic = "ptr")]
         if Arc::strong_count(&self.store) > 1 {
-            FROZEN_WHILE_VIEWED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            count_frozen_while_viewed();
         }
         if Arc::strong_count(&self.store) == 1
             && self.store.capacity() - self.len < self.len / 10 + MIN_ROOM / 2
