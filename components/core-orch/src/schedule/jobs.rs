@@ -202,32 +202,38 @@ pub trait Ports {
     fn clock(&self) -> &dyn Clock;
     /// Who Core acts as, and the operator.
     fn actors(&self) -> Actors;
-    /// The log's entries, each with its receipt, as the log holds them now: a frozen view that shares them with the log, so
-    /// taking it copies none, and that no later append reaches. It never fails where a shared borrow of the log is alive: the
-    /// view is then taken without making room first (a plain `view()`, which cannot clone the run, so taking it copies
-    /// nothing, but it is not counted by the guard either). A job that asks again drops its first view before it does, so
-    /// that the log's room-making has no view to clone for; the count
-    /// `rutent_contracts::core_internal::frozen_while_viewed` reads (this thread's) is the guard, and the tick tests hold
-    /// it at 0. Each view was taken by a `frozen()` that left at least 512 slots of room.
+    /// The log's entries, each with its receipt, as the log holds them now: a frozen view that shares them with the
+    /// log, so taking it copies none, and that no later append reaches. It never fails where a shared borrow of the log
+    /// is alive: the view is then taken without making room first (a plain `view()`, which cannot clone the run, so
+    /// taking it copies nothing, but it is not counted by the guard either). A job that asks again drops its first view
+    /// before it does, so that the log's room-making has no view to clone for; the count
+    /// `rutent_contracts::core_internal::frozen_while_viewed` reads (this thread's) is the guard, and the tick tests
+    /// hold it at 0. Each view taken by `frozen()` left at least 512 slots of room (the fallback `view()` is the
+    /// exception).
     ///
-    /// Two paths keep a view across appends whose number grows with the deployment, and either can clone the log once
-    /// when the store fills (a bounded clone, accepted for now; part 2 of bloque-app/rutent#699 removes it):
-    /// - `hand_ons` holds one view for all the hand-ons it walks, an unbounded number of appends: a tick that appends
-    ///   more than about a tenth of the log's length plus 512 entries after that view was taken clones the log once;
-    /// - `check_holdings` holds one view across 1 to 4 appends per account it reads (the reading and the wallet reading
-    ///   each write a check, and a `raise` where the balances differ; an account not read writes one entry), so it
-    ///   could clone once only past about `(len/10 + 512) / 4` accounts, at least 128.
+    /// One path keeps a view across appends whose number grows with the deployment, and it can clone the log once when
+    /// the store fills (a bounded clone, accepted for now): `hand_ons` holds one view for all the hand-ons it walks, an
+    /// unbounded number of appends, so a tick that appends more than about a tenth of the log's length plus 512 entries
+    /// after that view was taken clones the log once. No `history()` is asked inside a hand-on while `hand_ons`' view
+    /// lives.
     ///
-    /// Every other holder of a view across a `with_*` lend appends at most a few entries under it (some none), so none can
-    /// clone: `resume`, `confirm_destination`, `reverse_owed`, `ask_unknown`, `recalculate`, `no_route` and `end_refused`
-    /// (`run.rs`); `settle_on_answer`, `report_kept_for`, `confirm_reported_outcome`, `late_answers`, `ask_status_again`
-    /// and `notify` (`jobs.rs`); `decide_stuck`, `report_stuck_outcome`, `confirm_stuck_outcome` and
+    /// `check_holdings` holds no view across an append: it takes one view per account it could not read, to see
+    /// whether the account was raised already in this spell, and ends it before the lend that writes (0 to 4 entries
+    /// per account: an account not read writes one, or none where it was raised already in its spell; a reading and the
+    /// wallet reading each write a check, and a `raise` where the balances differ). The guard test
+    /// `check_holdings_over_many_accounts_clones_no_log_and_nests_no_view` holds the nested-view count and the clone
+    /// count at 0 over more accounts than a held view could cover.
+    ///
+    /// Every other holder of a view across a `with_*` lend appends at most a few entries under it (some none), so none
+    /// can clone: `resume`, `confirm_destination`, `reverse_owed`, `ask_unknown`, `recalculate`, `no_route` and
+    /// `end_refused` (`run.rs`); `settle_on_answer`, `report_kept_for`, `confirm_reported_outcome`, `late_answers`,
+    /// `ask_status_again` and `notify` (`jobs.rs`); `decide_stuck`, `report_stuck_outcome`, `confirm_stuck_outcome` and
     /// `decline_stuck_outcome` (`stuck/command.rs`); `lent` (`reversal/command.rs`); `accept_linked`
-    /// (`intake/linked.rs`). The rest end their view before any lend (`run_route`, `accept_fault`, `accept_linked_call`,
-    /// and the first views of `report_kept_for` and `confirm_reported_outcome`). That list is exhaustive: it is every
-    /// caller of `Ports::history()` in `core-orch`, swept function by function (the table is in the pull request). The
-    /// residual: a view taken by the fallback `view()` makes no room, so a push under it can clone once when the store
-    /// fills. No `history()` is asked inside a hand-on while that view lives (bloque-app/rutent#699).
+    /// (`intake/linked.rs`, its second view). The rest end their view before any lend (`run_route`, `accept_fault`,
+    /// `accept_linked_call`, `check_holdings`, and the first views of `report_kept_for`, `confirm_reported_outcome` and
+    /// `accept_linked` (`linked.rs:138`)). That list is exhaustive: it is every caller of `Ports::history()` in
+    /// `core-orch`, swept function by function (the table is in the pull request). The residual: a view taken by the
+    /// fallback `view()` makes no room, so a push under it can clone once when the store fills (bloque-app/rutent#699).
     fn history(&self) -> Frozen<(Receipt, Entry)>;
     /// The bytes the evidence store keeps behind `commitment`, as the log's own read gives them: what Core reads its
     /// decision records back from, held to the log's digests (`T-020-61`).
@@ -1381,7 +1387,6 @@ impl Duties for Jobs<'_> {
     }
 
     fn check_holdings(&mut self, only: Option<&BTreeSet<String>>) -> Vec<HoldingChecked> {
-        let history = self.ports.history();
         let mut checked = Vec::new();
         for one in self.read_accounts(only) {
             let (reading, check, unread, wallet) = match one.reading {
@@ -1413,7 +1418,12 @@ impl Duties for Jobs<'_> {
                         id(&one.provider),
                     ) {
                         (Some(account), Some(node), Some(provider)) => {
-                            let (in_spell, last) = spell_of(&history, &account, &provider);
+                            // One view for this account's look at its spell, ended before the lend that appends, so
+                            // no view is held across an append (bloque-app/rutent#699).
+                            let (in_spell, last) = {
+                                let history = self.ports.history();
+                                spell_of(&history, &account, &provider)
+                            };
                             if in_spell {
                                 Err("raised already in this spell".to_owned())
                             } else {
