@@ -2571,11 +2571,11 @@ impl ReserveStarts for Reserves {
 
 /// The registers and the log, as the kit's world has them: the log is the kit's, and the node the part rests at is
 /// the operator's own wallet's (`wallet_holder`), the case the reserve arm never takes (G5).
-struct OperatorHeldWorld(Vec<(Receipt, Entry)>);
+struct OperatorHeldWorld(rutent_contracts::core_internal::Frozen<(Receipt, Entry)>);
 
 impl ReserveReads for OperatorHeldWorld {
     fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)> {
-        self.0.clone().into()
+        self.0.clone()
     }
     fn wallet_holder(&self, _: &str) -> Option<String> {
         Some("operator-wallet".to_owned())
@@ -2634,7 +2634,7 @@ fn a_refused_reserve_hand_on_leaves_no_question_in_the_log() {
         let before = questions_about_the_linked_order(&core);
         let starts_before = count(&core, |w| matches!(w, What::ReserveStart { .. }));
         let mut reserves = Reserves { asked: 0 };
-        let reads = OperatorHeldWorld(recorded_with_receipts(&core));
+        let reads = OperatorHeldWorld(recorded_with_receipts(&core).into());
         let (order, actor) = (id(ORDER), segments_support::core());
         let mut watched = Watched::new(&mut world.fleet.platform);
         let mut no_proxy = NoProxy;
@@ -2770,7 +2770,7 @@ fn a_hand_ons_first_resolution_with_the_reserve_lent_copies_none_of_the_history(
     let mut reserves = Reserves { asked: 0 };
     let history = recorded_with_receipts(&core);
     let entries = history.len();
-    let reads = OperatorHeldWorld(history);
+    let reads = OperatorHeldWorld(history.into());
     let (order, actor) = (id(ORDER), segments_support::core());
     let mut watched = Watched::new(&mut world.fleet.platform);
     let mut no_proxy = NoProxy;
@@ -2829,7 +2829,7 @@ fn a_refusal_whose_result_was_not_recorded_is_refused_again_by_a_fresh_mover_ask
     let mut results = Vec::new();
     for _ in 0..2 {
         let mut mover = Mover::new();
-        let reads = OperatorHeldWorld(recorded_with_receipts(&core));
+        let reads = OperatorHeldWorld(recorded_with_receipts(&core).into());
         let mut watched = Watched::new(&mut world.fleet.platform);
         let mut no_proxy = NoProxy;
         let moved = on_platform_reserving(
