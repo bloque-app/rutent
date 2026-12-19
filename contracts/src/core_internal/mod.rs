@@ -86,7 +86,7 @@ mod types;
 
 #[cfg(feature = "rule-switches")]
 pub use crate::rule_switch::without_rule;
-pub use append_only::{AppendOnly, Frozen, frozen_while_viewed};
+pub use append_only::{AppendOnly, Frozen, cloned_to_grow, frozen_while_viewed};
 pub use attribution::{
     IN_A_ROLE_ITS_MAKER_DOES_NOT_HOLD, STATED_WITHOUT_ITS_KEPT_BYTES, attribute,
     granted_advertising_keys, release_statement_keys, revoked_before_receipt,

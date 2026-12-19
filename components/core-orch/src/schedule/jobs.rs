@@ -1766,6 +1766,7 @@ mod tests {
     use crate::schedule::{Job, Schedule};
     use crate::snapshot::Reading;
     use rutent_contracts::core_internal::ActorKind;
+    use rutent_contracts::core_internal::AppendOnly;
     use rutent_contracts::core_internal::calls::AppendFailure;
     use rutent_contracts::core_internal::{MeasureRecord, PairNotBuilt, ReportPair};
     use rutent_prov::holding::HeldForOrder;
@@ -1778,11 +1779,60 @@ mod tests {
         }
     }
 
+    /// A run of entries a test's deployment and its comparisons both reach.
+    type SharedLog = std::rc::Rc<std::cell::RefCell<AppendOnly<(Receipt, Entry)>>>;
+
     /// What the log's comparisons were handed.
     #[derive(Default)]
     struct Told {
         readings: Vec<HoldingReading>,
         unread: Vec<(Id, Id, Id, HoldingNotRead, Option<Receipt>)>,
+        /// A log each comparison appends one entry to, as the real log does for each check or raise it records.
+        into: Option<SharedLog>,
+    }
+
+    impl Told {
+        fn append(&self) {
+            if let Some(log) = &self.into {
+                let at = log.borrow().len();
+                log.borrow_mut().push((receipt(at), filler(at)));
+            }
+        }
+    }
+
+    /// An entry the log holds, of no meaning to the jobs under test.
+    fn filler(n: usize) -> Entry {
+        use rutent_contracts::core_internal::{
+            Outcome, TimeSource, Token, VerifiedEntry, VerifiedKind, When,
+        };
+        Entry::Verified(VerifiedEntry {
+            kind: VerifiedKind::Verified,
+            who: Actor {
+                party: id("rutent").unwrap(),
+                acts: id("rutent").unwrap(),
+                role: Role::Core,
+                kind: ActorKind::Component,
+            },
+            what: What::RevokedCall {
+                refusal: id(&format!("refusal-{n}")).unwrap(),
+                login: id("login-a").unwrap(),
+                asked: Token::new("promote").unwrap(),
+                revocations: receipt(0),
+            },
+            when: When {
+                at: rutent_contracts::router_api::Timestamp::new("2026-01-01T00:00:00Z").unwrap(),
+                source: TimeSource::CoreClock,
+            },
+            outcome: Outcome::Observed {},
+        })
+    }
+
+    fn receipt(index: usize) -> Receipt {
+        serde_json::from_value(serde_json::json!({
+            "log": "log-1", "index": index,
+            "entry": { "algorithm": "sha-256", "value": format!("{index:064x}") },
+        }))
+        .expect("a receipt")
     }
 
     impl Comparisons for Told {
@@ -1791,6 +1841,7 @@ mod tests {
         }
         fn holding_reading(&mut self, reading: &HoldingReading) -> Result<Receipt, AppendFailure> {
             self.readings.push(reading.clone());
+            self.append();
             Err(AppendFailure::Unavailable)
         }
         fn pair_not_built(
@@ -1816,6 +1867,7 @@ mod tests {
                 why.clone(),
                 last.cloned(),
             ));
+            self.append();
             Err(AppendFailure::Unavailable)
         }
     }
@@ -1855,6 +1907,8 @@ mod tests {
         answers: Option<BTreeMap<String, Option<String>>>,
         /// The balance reads the platform was asked: the provider asked, and the node the question names.
         asked: std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>,
+        /// The log `history()` is a frozen view of, where a test wants the deployment to hold one.
+        log: Option<SharedLog>,
     }
 
     impl Ports for Bare {
@@ -1874,7 +1928,10 @@ mod tests {
             }
         }
         fn history(&self) -> Frozen<(Receipt, Entry)> {
-            Frozen::from(Vec::new())
+            match &self.log {
+                Some(log) => log.borrow_mut().frozen(),
+                None => Frozen::from(Vec::new()),
+            }
         }
         fn kept(&mut self, _: &Digest) -> Option<Vec<u8>> {
             None
@@ -2272,7 +2329,56 @@ mod tests {
             reserve: Vec::new(),
             answers: None,
             asked: std::rc::Rc::default(),
+            log: None,
         }
+    }
+
+    /// `check_holdings` takes the history one view at a time, and holds none across the entries it appends: over
+    /// enough accounts that a view held across them would be cloned when the log's store fills, the log is cloned never
+    /// and no view is taken while another lives (`#699`, part 2). Every account here is one the deployment can't read,
+    /// so each one asks for the history to see whether it was raised already, then writes one entry.
+    // verifies: REQ-AUD-15
+    #[test]
+    fn check_holdings_over_many_accounts_clones_no_log_and_nests_no_view() {
+        use rutent_contracts::core_internal::{cloned_to_grow, frozen_while_viewed};
+        // A run of 400 in a store of 1,024: 624 free, which `frozen()` leaves alone (it makes room only below
+        // `len / 10 + 512`, here 552), so a view held across more than 624 pushes is cloned when the store fills.
+        const BEFORE: usize = 400;
+        const ACCOUNTS: usize = 700;
+        let log = std::rc::Rc::new(std::cell::RefCell::new(AppendOnly::default()));
+        for n in 0..BEFORE {
+            log.borrow_mut().push((receipt(n), filler(n)));
+        }
+        let mut deployment = bare();
+        deployment.register = false;
+        deployment.log = Some(std::rc::Rc::clone(&log));
+        deployment.told.into = Some(std::rc::Rc::clone(&log));
+        deployment.reserve = (0..ACCOUNTS)
+            .map(|n| ReserveAccount {
+                node: format!("node-{n}"),
+                owner: "reserve-q".into(),
+                asset: "USDC".into(),
+                decimals: 6,
+            })
+            .collect();
+        let (nested, cloned) = (frozen_while_viewed(), cloned_to_grow());
+        let checked = Jobs::new(&mut deployment).check_holdings(None);
+        assert_eq!(checked.len(), ACCOUNTS);
+        assert_eq!(
+            log.borrow().len(),
+            BEFORE + ACCOUNTS,
+            "each unread account wrote one entry"
+        );
+        assert_eq!(
+            frozen_while_viewed() - nested,
+            0,
+            "check_holdings asked for the history while it held a view of it"
+        );
+        assert_eq!(
+            cloned_to_grow() - cloned,
+            0,
+            "check_holdings held a view across its appends, so a push cloned the log"
+        );
     }
 
     /// What the mover names as a hand-on it refused for its ends reaches the tick's round, through the run's own read of

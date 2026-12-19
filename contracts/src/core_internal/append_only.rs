@@ -153,6 +153,35 @@ fn count_frozen_while_viewed() {
     FROZEN_WHILE_VIEWED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
 }
 
+// How many times, on this thread, the run was cloned to grow (the store moved to new storage while a view still read the
+// old one): the cost [`AppendOnly::frozen`] makes room ahead to avoid. A counter for tests, like the one above, per thread
+// with the `std` feature; without it, a single process-wide count where the target has atomics, else 0.
+#[cfg(feature = "std")]
+std::thread_local! {
+    static CLONED_TO_GROW: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+#[cfg(all(not(feature = "std"), target_has_atomic = "ptr"))]
+static CLONED_TO_GROW: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// This thread's count of the times a run was cloned to make room, because a view of it was held when its store filled
+/// (per thread with the `std` feature, otherwise process-wide where the target has atomics, else 0). A test reads it
+/// before and after a job and asserts it did not move.
+pub fn cloned_to_grow() -> usize {
+    #[cfg(feature = "std")]
+    return CLONED_TO_GROW.with(core::cell::Cell::get);
+    #[cfg(all(not(feature = "std"), target_has_atomic = "ptr"))]
+    return CLONED_TO_GROW.load(core::sync::atomic::Ordering::Relaxed);
+    #[cfg(all(not(feature = "std"), not(target_has_atomic = "ptr")))]
+    0
+}
+
+fn count_cloned_to_grow() {
+    #[cfg(feature = "std")]
+    CLONED_TO_GROW.with(|n| n.set(n.get() + 1));
+    #[cfg(all(not(feature = "std"), target_has_atomic = "ptr"))]
+    CLONED_TO_GROW.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// The room kept ahead of the run when it grows: a tenth of its length, and at least this many values.
 const MIN_ROOM: usize = 1024;
 
@@ -194,6 +223,7 @@ impl<T: Clone> AppendOnly<T> {
                 old.filled.set(0);
             }
             None => {
+                count_cloned_to_grow();
                 for value in self.store.first(self.len) {
                     // SAFETY: `new` is a store built here, held by no one else, so this call is its sole writer; it has
                     // `self.len + room` slots and at most `self.len` are written.
