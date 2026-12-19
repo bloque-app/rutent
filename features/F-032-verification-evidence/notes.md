@@ -52,7 +52,7 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `assembly_intake.rs` | 8 | order | an order quoted and run end to end (`T-030-16`'s later parts, then `T-030-02`'s end-to-end order); its three intake refusals need a customer login the deployment's registers don't list |
 | `assembly_policy.rs` | 18 | internal | 15 start from an accepted order and call policy beside the engine; 3 run here partly (above) |
 | `assembly_real_wallet.rs` | 40 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `assembly_real_wallet.rs` | 7 | internal | the 7 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
+| `assembly_real_wallet.rs` | 10 | internal | the 10 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `assembly_stuck.rs` | 4 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `assembly_stuck_parties.rs` | 2 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `assembly_wiring.rs` | 11 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
@@ -130,7 +130,7 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `stuck_mover.rs` | 23 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`); `decide_stuck` and `move_stuck` need a stuck part first |
 | `stuck_mover.rs` | 4 | internal | the 4 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `stuck_unread_segment.rs` | 3 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `tick_cost.rs` | 4 | internal | Core's schedule ticked in-process on its simulated clock and timed against the log's length (and the history-sized copies a tick makes counted at two lengths): no transport equivalent; covered in-process |
+| `tick_cost.rs` | 5 | internal | Core's schedule ticked in-process on its simulated clock and timed against the log's length (and the history-sized copies a tick makes counted at two lengths, and the history views taken under a live view counted): no transport equivalent; covered in-process |
 | `verifier.rs` | 8 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 
 #### Moved to internal by `T-032-05`
@@ -140,7 +140,7 @@ tampering with Core's internals, or none of Core at all: all of `closing.rs`, `r
 `publishers_record_retry.rs`, and in the other files these, each keeping its `verifies:` tags in place:
 
 - `assembly_arrivals.rs`: `the_operators_login_files_a_differing_arrival_anew_on_the_real_log`
-- `assembly_real_wallet.rs`: `confirmation_rebuilt_as_zero_leaves_a_part_the_stuck_check_names`
+- `assembly_real_wallet.rs`: `confirmation_rebuilt_as_zero_leaves_a_part_the_stuck_check_names`, `accept_linked_takes_its_views_of_the_history_one_at_a_time`, `accept_linked_call_ends_its_view_of_the_history_before_accept_linked_takes_its_own`, `a_hand_on_tick_asks_for_no_second_view_under_the_one_it_holds`
 - `charge_check.rs`: `terms_whose_kept_statement_does_not_match_the_entrys_commitment_are_not_kept`, `each_segments_charge_is_checked_once_also_after_a_restart`, `the_assembly_no_longer_checks_charges_itself`, `terms_whose_kept_statement_names_another_commitment_are_not_kept`
 - `execution_routes.rs`: `module_with_internal_steps_leaves_the_routes_segments_unchanged`
 - `hand_on.rs`: `operators_hand_on_needs_a_resolution_of_the_whole_value`
