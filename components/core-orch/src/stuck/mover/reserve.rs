@@ -153,7 +153,8 @@ pub struct LiveEntry {
 /// Everything the reserve arm reads that isn't Core's segments or the catalogue's publishers.
 pub trait ReserveReads {
     /// The log, with its receipts: a frozen view that shares them with the log, so nothing is copied
-    /// (bloque-app/rutent#699).
+    /// (bloque-app/rutent#699). Taking it copies nothing; a push while it is held can clone the run once when the store
+    /// fills.
     fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)>;
     /// The provider whose wallet is the operator's holding account at `node` (G5).
     fn wallet_holder(&self, node: &str) -> Option<String>;
@@ -572,7 +573,7 @@ impl Delivering<'_> {
         facts.lent = true;
         let reads = reserve.reads;
         let history = reads.history();
-        let entries: Vec<Entry> = history.iter().map(|(_, e)| e.clone()).collect();
+        let entries = history.iter().map(|(_, e)| e);
         // G2: all of what the part holds, where Core's records say it rests, in the asset decided.
         let rest = resting(parts.segments, carrying.order, carrying.part);
         let mut node_id: Option<Id> = None;
@@ -695,10 +696,10 @@ impl Delivering<'_> {
             }
             _ => false,
         };
-        facts.accepted = match (&route, requester_of(&entries, carrying.order)) {
+        facts.accepted = match (&route, requester_of(entries.clone(), carrying.order)) {
             (Some(route), Some(requester)) => {
                 linked_accepted(
-                    &entries,
+                    entries.clone(),
                     requester,
                     linked_order,
                     &route.decision_record,
@@ -706,9 +707,9 @@ impl Delivering<'_> {
                     &route.plan,
                 )
                 .is_ok()
-                    && acceptance_of(&entries, &route.acceptance).is_some_and(|accepted| {
+                    && acceptance_of(entries.clone(), &route.acceptance).is_some_and(|accepted| {
                         match linked_keeps_ends(
-                            &entries,
+                            entries,
                             carrying.order,
                             carrying.part,
                             linked_order,
