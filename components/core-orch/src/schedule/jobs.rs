@@ -203,9 +203,15 @@ pub trait Ports {
     /// Who Core acts as, and the operator.
     fn actors(&self) -> Actors;
     /// The log's entries, each with its receipt, as the log holds them now: a frozen view that shares them with the log, so
-    /// taking it copies none, and that no later append reaches. It never fails: where the log is borrowed already, the view
-    /// is taken without making room first. A job that asks again drops its first view before it does, so that the
-    /// log's room-making has no view to clone for (bloque-app/rutent#699).
+    /// taking it copies none, and that no later append reaches. It never fails where a shared borrow of the log is alive: the
+    /// view is then taken without making room first. A job that asks
+    /// again drops its first view before it does, so that the log's room-making has no view to clone for; the count
+    /// `rutent_contracts::core_internal::frozen_while_viewed` reads is the guard, and the tick tests hold it at 0. One
+    /// path keeps a view across other work, and is accepted as the one bounded clone path: a tick's hand-ons
+    /// (`hand_ons`) hold one view for all of them, which the log's room-making cannot move values under, so a tick
+    /// that appends more than about a tenth of the log's length plus 512 entries after that view was taken clones the
+    /// log once when the store fills. No `history()` is asked inside a hand-on while that view lives
+    /// (bloque-app/rutent#699).
     fn history(&self) -> Frozen<(Receipt, Entry)>;
     /// The bytes the evidence store keeps behind `commitment`, as the log's own read gives them: what Core reads its
     /// decision records back from, held to the log's digests (`T-020-61`).

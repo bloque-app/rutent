@@ -536,6 +536,8 @@ pub fn accept_linked_call(
     if let Some(order) = linked_under(&history, &request) {
         return Err(LinkedCallError::AlreadyLinked { order });
     }
+    // The view ends here: `accept_linked` below takes its own (bloque-app/rutent#699).
+    drop(history);
     if call.start != at {
         return Err(LinkedCallError::NotFromWhereItRests);
     }

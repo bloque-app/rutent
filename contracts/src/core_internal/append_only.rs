@@ -60,7 +60,7 @@ struct Store<T> {
 // covers: a view covers only the slots below its own `len`, which is no more than what was filled when it was taken, and
 // a push writes the slot at `filled`, at or past every view's `len`. A slot below a view's `len` is never written again,
 // so a read of it races with nothing. A view sent to another thread is ordered after the writes it covers by the send
-// itself (the spawn, the channel or the lock that carries it); the readers never load `filled`. So sharing the store
+// itself (the spawn, the channel or the lock that carries it); the readers never load `filled` (except a `debug_assert!`). So sharing the store
 // across threads is as safe as sharing `&T`. `Send` needs no impl: the store owns its values as a `Vec<T>` does, so it
 // is `Send` when `T` is, by itself.
 #[cfg(target_has_atomic = "ptr")]
@@ -202,6 +202,8 @@ impl<T: Clone> AppendOnly<T> {
 
     /// Makes room for `room` more values, so that pushing them allocates nothing: where the store has less, it moves to
     /// one that has that much (the values move where no view reads the old store, and are cloned where one does).
+    /// Used by the tick-cost test (`conformance/scenarios/tests/tick_cost.rs`, through `AuditLog::reserve` and
+    /// `Core::give_the_log_room`), so that no tick it measures is the one where the log's storage grows.
     pub fn reserve(&mut self, room: usize) {
         if self.store.capacity() - self.len < room {
             self.grow(room);

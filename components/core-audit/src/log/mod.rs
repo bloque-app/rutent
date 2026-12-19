@@ -548,7 +548,8 @@ impl<S: Store, K: KeptStatements> AuditLog<S, K> {
         self.state.history.frozen()
     }
 
-    /// Makes room in the history's storage for `room` more entries, so that appending them allocates nothing.
+    /// Makes room in the history's storage for `room` more entries, so that appending them allocates nothing. Used by the
+    /// tick-cost test, through `Core::give_the_log_room`, so that no tick it measures grows the log's storage.
     pub fn reserve(&mut self, room: usize) {
         self.state.history.reserve(room);
     }
