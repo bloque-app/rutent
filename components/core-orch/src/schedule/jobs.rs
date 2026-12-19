@@ -204,19 +204,30 @@ pub trait Ports {
     fn actors(&self) -> Actors;
     /// The log's entries, each with its receipt, as the log holds them now: a frozen view that shares them with the log, so
     /// taking it copies none, and that no later append reaches. It never fails where a shared borrow of the log is alive: the
-    /// view is then taken without making room first (a plain `view()`, which cannot clone the run, so a fallback never
-    /// copies, but it is not counted by the guard either). A job that asks
-    /// again drops its first view before it does, so that the log's room-making has no view to clone for; the count
+    /// view is then taken without making room first (a plain `view()`, which cannot clone the run, so taking it copies
+    /// nothing, but it is not counted by the guard either). A job that asks again drops its first view before it does, so
+    /// that the log's room-making has no view to clone for; the count
     /// `rutent_contracts::core_internal::frozen_while_viewed` reads (this thread's) is the guard, and the tick tests hold
-    /// it at 0. Exactly one path keeps a view across an unbounded number of appends, and is accepted as the one bounded
-    /// clone path: a tick's hand-ons (`hand_ons`) hold one view for all of them, which the log's room-making cannot move
-    /// values under, so a tick that appends more than about a tenth of the log's length plus 512 entries after that view
-    /// was taken clones the log once when the store fills. The others (`ask_unknown`, `ask_status_again`,
-    /// `reverse_owed`, `end_refused`, `confirm_destination`) keep theirs across a `with_*` lend that appends a few
-    /// entries; each of their views was taken by a `frozen()` that left at least 512 slots of room, so they cannot clone.
-    /// The residual: a view taken by the fallback `view()` makes no room, so a push under it can clone once when the
-    /// store fills. No `history()` is asked inside a hand-on while
-    /// that view lives (bloque-app/rutent#699).
+    /// it at 0. Each view was taken by a `frozen()` that left at least 512 slots of room.
+    ///
+    /// Two paths keep a view across appends whose number grows with the deployment, and either can clone the log once
+    /// when the store fills (a bounded clone, accepted for now; part 2 of bloque-app/rutent#699 removes it):
+    /// - `hand_ons` holds one view for all the hand-ons it walks, an unbounded number of appends: a tick that appends
+    ///   more than about a tenth of the log's length plus 512 entries after that view was taken clones the log once;
+    /// - `check_holdings` holds one view across 1 to 4 appends per account it reads (the reading and the wallet reading
+    ///   each write a check, and a `raise` where the balances differ; an account not read writes one entry), so it
+    ///   could clone once only past about `(len/10 + 512) / 4` accounts, at least 128.
+    ///
+    /// Every other holder of a view across a `with_*` lend appends at most a few entries under it (some none), so none can
+    /// clone: `resume`, `confirm_destination`, `reverse_owed`, `ask_unknown`, `recalculate`, `no_route` and `end_refused`
+    /// (`run.rs`); `settle_on_answer`, `report_kept_for`, `confirm_reported_outcome`, `late_answers`, `ask_status_again`
+    /// and `notify` (`jobs.rs`); `decide_stuck`, `report_stuck_outcome`, `confirm_stuck_outcome` and
+    /// `decline_stuck_outcome` (`stuck/command.rs`); `lent` (`reversal/command.rs`); `accept_linked`
+    /// (`intake/linked.rs`). The rest end their view before any lend (`run_route`, `accept_fault`, `accept_linked_call`,
+    /// and the first views of `report_kept_for` and `confirm_reported_outcome`). That list is exhaustive: it is every
+    /// caller of `Ports::history()` in `core-orch`, swept function by function (the table is in the pull request). The
+    /// residual: a view taken by the fallback `view()` makes no room, so a push under it can clone once when the store
+    /// fills. No `history()` is asked inside a hand-on while that view lives (bloque-app/rutent#699).
     fn history(&self) -> Frozen<(Receipt, Entry)>;
     /// The bytes the evidence store keeps behind `commitment`, as the log's own read gives them: what Core reads its
     /// decision records back from, held to the log's digests (`T-020-61`).
