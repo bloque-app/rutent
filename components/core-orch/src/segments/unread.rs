@@ -8,7 +8,8 @@
 //! - **The stuck watch covers it** ([`Segments::unread_since`]): from its start effect's logged time where that reads,
 //!   so a restart still doesn't reset the clock; where even that time can't be read there is no start to time it from,
 //!   and the reopening's own clock is never taken for one, so the watch declares the part stuck at once.
-//! - **The operator is told at the reopening** ([`Segments::raise_unread`]): one raise per unread segment, delivered
+//! - **The operator is told at the reopening** ([`Segments::raise_unread`]): one raise per unread segment, once (a later
+//!   reopening finds the delivered raise in the log and raises nothing more), delivered
 //!   where the channel takes it and recorded, naming the order, the part, the segment and why it couldn't be read.
 //!
 //! Neither retries, sweeps, rolls back nor hands anything over: the segment stays held as it was, and what the log
@@ -16,8 +17,8 @@
 
 use rutent_contracts::core_internal::calls::{AppendFailure, Delivery, GeneralEntry, Log};
 use rutent_contracts::core_internal::{
-    Actor, Entry, Outcome, Raise, SegmentNotRead, TimeSource, VerifiedEntry, VerifiedKind,
-    Violation, What, When,
+    Actor, Difference, Entry, Outcome, Raise, SegmentNotRead, TimeSource, VerifiedEntry,
+    VerifiedKind, Violation, What, When,
 };
 
 use super::*;
@@ -32,8 +33,29 @@ pub(super) struct Unread {
     /// When its start effect was logged, where that reads: what the stuck watch times it from. `None` where it doesn't.
     pub(super) since: Option<Reading>,
     /// Whether the log says its value moved on (settled, or a reversal completed): nothing is then held at its provider
-    /// to time.
+    /// to time. Fixed at the reopening, from the inputs it read: a segment that settles or reverses after it is still
+    /// timed from here, because the unread map isn't updated (the stuck watch skips a part that has ended).
     pub(super) moved_on: bool,
+}
+
+/// Whether the history holds a `segment_not_read` raise of `segment` of `order` that reached the operator. A raise
+/// recorded as not delivered (`Failed`) doesn't count, nor does a raise of another kind.
+fn raised_in(history: &[(Receipt, Entry)], order: &str, segment: &str) -> bool {
+    history.iter().any(|(_, entry)| {
+        matches!(
+            entry,
+            Entry::Verified(VerifiedEntry {
+                what: What::Raise {
+                    raise: Raise {
+                        difference: Difference::SegmentNotRead { order: o, segment: s, .. },
+                        ..
+                    },
+                },
+                outcome: Outcome::Done {},
+                ..
+            }) if o.as_str() == order && s.as_str() == segment
+        )
+    })
 }
 
 /// Whether the inputs `inputs` say the value of `segment` of `order` moved on: it settled, or its reversal completed.
@@ -68,14 +90,20 @@ impl Segments {
 
     /// Raises to the operator each segment the reopening holds unread, once: a delivered notice (where the channel takes
     /// it) naming its order, part and segment and why it couldn't be read back, recorded in the log citing the segment's
-    /// start effect. Advisory: it moves nothing and changes no state (ADR-0009). Each is tried even where an earlier one
+    /// start effect. A segment `history` already holds a delivered (`Done`) raise of is not raised again at a later
+    /// reopening, as `UnlistedNetwork` isn't (`closing/public_end.rs`); a raise recorded as not delivered (`Failed`) is
+    /// raised again. Advisory: it moves nothing and changes no state (ADR-0009). Each is tried even where an earlier one
     /// couldn't be recorded: the notice is delivered before it is recorded, and the stuck watch declares the part stuck
     /// whatever became of the record.
     ///
     /// # Errors
     ///
     /// The first append the log refused or couldn't take now.
-    pub fn raise_unread(&self, desk: RaiseDesk<'_>) -> Result<Vec<Receipt>, AppendFailure> {
+    pub fn raise_unread(
+        &self,
+        desk: RaiseDesk<'_>,
+        history: &[(Receipt, Entry)],
+    ) -> Result<Vec<Receipt>, AppendFailure> {
         let RaiseDesk {
             log,
             clock,
@@ -86,11 +114,17 @@ impl Segments {
         let mut first = Ok(());
         let mut appended = Vec::new();
         for ((order, segment), unread) in &self.unread {
-            if unread.moved_on || self.retired_by_name(order, segment) {
+            if unread.moved_on
+                || self.retired_by_name(order, segment)
+                || raised_in(history, order, segment)
+            {
                 continue;
             }
             let raised = (|| {
                 let (Some(order), Some(segment)) = (Id::new(order), Id::new(segment)) else {
+                    eprintln!(
+                        "rutent-core: no notice sent for an unread segment: its order or segment is not an id"
+                    );
                     return Err(AppendFailure::Refused(Violation("an order is an id")));
                 };
                 let part = self
@@ -104,9 +138,15 @@ impl Segments {
                         })
                     })
                     .and_then(|p| Id::new(p.part_id.as_str()))
-                    .ok_or(AppendFailure::Refused(Violation(
-                        "an unread segment is in a part of an order Core follows",
-                    )))?;
+                    .ok_or_else(|| {
+                        // No part to name, so no notice can be sent for this segment; the stuck watch still times it.
+                        eprintln!(
+                            "rutent-core: no notice sent for unread segment {segment} of order {order}: its part is not one Core follows"
+                        );
+                        AppendFailure::Refused(Violation(
+                            "an unread segment is in a part of an order Core follows",
+                        ))
+                    })?;
                 let at = clock
                     .now()
                     .timestamp()

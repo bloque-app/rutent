@@ -2495,7 +2495,7 @@ pub enum Difference {
     },
     /// A segment a reopened Core holds unread (`REQ-ORD-29`, public issue #706): handed over, but its record, operation
     /// or start effect's logged time couldn't be read back, so it is held as acted on, never handed over again, and
-    /// counted in the value in flight. Raised once when the reopening finds it, naming the order, the part, the segment
+    /// counted in the value in flight. Raised once (a later reopening that finds a delivered raise of it in the log raises nothing more; a raise recorded as not delivered is raised again), naming the order, the part, the segment
     /// and why; it cites the segment's start effect. Advisory: it moves nothing and takes no input (ADR-0009). The stuck
     /// watch times the segment on from there, which is what declares the part stuck.
     SegmentNotRead {
@@ -3535,7 +3535,9 @@ pub enum What {
         basis: StuckBasis,
         /// The figure it ran on, in seconds: the p99, or the advertised time.
         figure_seconds: SafeInteger,
-        /// How long the funds had been held, in seconds.
+        /// How long the funds had been held, in seconds. Where the segment is held unread and its start can't be read,
+        /// the hold was never measured: this is the least value over the bound (twice the figure, plus one), not an
+        /// observed time.
         held_seconds: SafeInteger,
     },
     /// Something that came after the order ended, with the statement that reports it (`REQ-ORD-25`, `REQ-ORD-31`).

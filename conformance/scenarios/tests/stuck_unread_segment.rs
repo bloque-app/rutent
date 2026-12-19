@@ -36,6 +36,15 @@ const BEFORE: u64 = DECLARED;
 /// clock advanced by [`BEFORE`] first, then restarted with `unread` planted. Answers the scenario, Core as reopened,
 /// the order and its part.
 fn reopened_with(request: &str, unread: Unread) -> (Scenario, Core, Id, Id) {
+    reopened_with_operator(request, unread, true)
+}
+
+/// [`reopened_with`], the operator's channel reachable or not at the first reopening.
+fn reopened_with_operator(
+    request: &str,
+    unread: Unread,
+    reachable: bool,
+) -> (Scenario, Core, Id, Id) {
     let seed = 1;
     let scenario = Scenario::new(
         "unread segment across a restart",
@@ -80,6 +89,7 @@ fn reopened_with(request: &str, unread: Unread) -> (Scenario, Core, Id, Id) {
         Unread::Start => core.starts_unreadable_on_reopen(),
     }
     core.advance(BEFORE);
+    core.operator_unreachable(!reachable);
     let core = scenario.restart(core, seed, &mut Reference);
     let part = core.part_of(&order).expect("a part");
     (scenario, core, order, part)
@@ -103,6 +113,21 @@ fn logged_raises(core: &Core, order: &Id) -> Vec<Value> {
                 && e["what"]["raise"]["difference"]["kind"] == "segment_not_read"
                 && e["what"]["raise"]["difference"]["order"] == order.as_str()
         })
+        .collect()
+}
+
+/// The log's `stuck_call` entries about `order`'s parts.
+fn stuck_calls(core: &Core, order: &Id) -> Vec<Value> {
+    core.log()
+        .entries()
+        .iter()
+        .map(|(_, e)| serde_json::to_value(e).expect("JSON"))
+        .filter(|e| {
+            e["kind"] == "verified"
+                && e["what"]["call"] == "stuck_call"
+                && e["what"]["order"] == order.as_str()
+        })
+        .map(|e| e["what"].clone())
         .collect()
 }
 
@@ -286,6 +311,17 @@ fn a_segment_unread_for_its_start_is_raised_at_the_reopening_and_declared_stuck_
         1,
         "stuck_declared / over_time is recorded once for the part"
     );
+    // No start could be read, so the hold was never measured: the call's `held_seconds` is the stand-in the code
+    // records, the least value over the bound (twice the figure, plus one), not an observed time.
+    let calls = stuck_calls(&core, &order);
+    assert_eq!(calls.len(), 1, "one stuck_call for the part: {calls:?}");
+    let figure = calls[0]["figure_seconds"].as_u64().expect("a figure");
+    assert_eq!(figure, DECLARED, "the figure is the advertised time");
+    assert_eq!(
+        calls[0]["held_seconds"].as_u64(),
+        Some(figure * 2 + 1),
+        "held_seconds is the least value over the bound, not a measured hold"
+    );
     core.notify().expect("the notices read the log");
     assert_eq!(
         changes(&core.notices_to(&core.operator_receiver(), &order)).last(),
@@ -306,4 +342,43 @@ fn a_segment_unread_for_its_start_is_raised_at_the_reopening_and_declared_stuck_
         "stuck_declared is still recorded once"
     );
     assert_logged_once(&core, &order, &part, "start_not_timed");
+}
+
+/// A raise recorded as not delivered (the operator's channel took nothing) is raised again at the next reopening; one
+/// delivered is not raised again after that.
+// verifies: REQ-ORD-29
+#[test]
+fn a_raise_recorded_as_not_delivered_is_raised_again_at_the_next_reopening() {
+    let (scenario, core, order, part) =
+        reopened_with_operator("req-unread-undelivered", Unread::Start, false);
+    assert!(
+        told_unread(&core, &order).is_empty(),
+        "nothing reached the operator at the first reopening"
+    );
+    let raises = logged_raises(&core, &order);
+    assert_eq!(raises.len(), 1, "the raise is recorded: {raises:?}");
+    assert_eq!(
+        raises[0]["outcome"]["status"], "failed",
+        "recorded as not delivered"
+    );
+
+    // The channel is back: the next reopening raises the segment again, delivered.
+    core.operator_unreachable(false);
+    let core = restarted_again(&scenario, core);
+    assert_told(&core, &order, &part, "start_not_timed");
+    let raises = logged_raises(&core, &order);
+    assert_eq!(raises.len(), 2, "one failed and one done: {raises:?}");
+    assert_eq!(raises[1]["outcome"]["status"], "done");
+
+    // Delivered now, so a third reopening raises nothing more.
+    let core = restarted_again(&scenario, core);
+    assert!(
+        told_unread(&core, &order).is_empty(),
+        "no notice at the third reopening"
+    );
+    assert_eq!(
+        logged_raises(&core, &order).len(),
+        2,
+        "the log is as it was"
+    );
 }

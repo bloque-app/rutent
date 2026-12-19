@@ -225,7 +225,8 @@ pub struct StuckCalled {
     pub basis: StuckBasis,
     /// The figure it ran on, in seconds: the p99, or the advertised time.
     pub figure_seconds: u64,
-    /// How long the funds had been held, in seconds.
+    /// How long the funds had been held, in seconds. For a segment held unread whose start can't be read it was never
+    /// measured: it is the least value over the bound (twice the figure, plus one), not an observed hold.
     pub held_seconds: u64,
     /// The receipt of the `stuck_call` entry.
     pub call: Receipt,
@@ -1064,8 +1065,9 @@ impl Stuck {
             // A tuple that never settles, with no history, is held to a floor window and not left untimed: an owed
             // reversal at it would never make its order stuck (`INV-3`).
             let (basis, figure) = timing::stuck_clock(self.timings.tuples.get(&tuple), declared);
-            // Where there is no start to time from, the call is recorded at the least that is over the bound, which is all
-            // that is known of it.
+            // Where there is no start to time from (an unread segment whose start can't be read), the hold was never
+            // measured: the call records the least value over the bound (twice the figure, plus one), which is all that
+            // is known of it, and is not an observed hold.
             let held = match since {
                 Some(since) => now.floor().0.saturating_sub(since.floor().0),
                 None => figure.saturating_mul(2).saturating_add(1),

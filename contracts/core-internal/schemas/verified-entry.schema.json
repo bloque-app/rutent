@@ -2188,7 +2188,7 @@
           "$ref": "urn:rutent:provider-role:common#/$defs/safe_integer"
         },
         "held_seconds": {
-          "description": "How long the funds had been held, in seconds.",
+          "description": "How long the funds had been held, in seconds. Where the segment is held unread and its start can't be read, the hold was never measured: this is the least value over the bound (twice the figure, plus one), not an observed time.",
           "$ref": "urn:rutent:provider-role:common#/$defs/safe_integer"
         }
       }
