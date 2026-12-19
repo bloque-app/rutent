@@ -415,3 +415,44 @@ fn replicas_on_one_device_are_refused() {
     );
     assert!(rutent_core_host::state_journal::on_separate_devices([&a].into_iter()).is_ok());
 }
+
+// verifies: REQ-OPS-2
+#[test]
+fn the_journal_says_how_many_bytes_it_holds_since_that_is_what_each_write_re_reads() {
+    let local = Shared::default();
+    let mut journal = open(&local, &[]).unwrap();
+    let held =
+        |local: &Shared| -> u64 { local.records.borrow().iter().map(|r| r.len() as u64).sum() };
+    assert_eq!(
+        journal.bytes(),
+        held(&local),
+        "a fresh journal's own frames"
+    );
+    let before = journal.bytes();
+    assert_eq!(
+        journal.write("p", "k", "a", None, BOUNDS),
+        StateWrite::Written(1)
+    );
+    assert!(journal.bytes() > before, "a write adds its frame's bytes");
+    assert_eq!(journal.bytes(), held(&local), "the count is the store's");
+    // A value near its bound costs more than a small one: the bytes show it where the record count does not.
+    let small = journal.bytes();
+    let big = "x".repeat(60);
+    assert_eq!(
+        journal.write("p", "k", &big, Some(1), BOUNDS),
+        StateWrite::Written(2)
+    );
+    assert!(
+        journal.bytes() - small > 60,
+        "the large value's bytes count"
+    );
+    // A refused write adds none, and a reopen counts what the store holds.
+    let after = journal.bytes();
+    assert_eq!(
+        journal.write("p", "k", "c", Some(1), BOUNDS),
+        StateWrite::Conflict
+    );
+    assert_eq!(journal.bytes(), after);
+    drop(journal);
+    assert_eq!(open(&local, &[]).unwrap().bytes(), held(&local));
+}
