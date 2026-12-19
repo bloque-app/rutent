@@ -18,9 +18,12 @@
   reads as the same slice and sees no later append) are new in `core_internal`; `Ports::history` returns a `Frozen<(Receipt, Entry)>`
   instead of an owned `Vec`, and `Stuck::follow` takes the entries as an iterator. Rust only, with no change to any entry, schema,
   fixture or relation, to what the log holds or to its order, and nothing is kept across a restart that was not: the log reads its
-  history from its store as before. Ignorable: yes. Not covered: the walks a tick still makes over the history. (DEC-4, REQ-OPS-1)
+  history from its store as before. Source-breaking for a Rust implementor of `Ports` (core-orch's trait: `history` now returns the
+  `Frozen` view) and for a caller of `Stuck::follow` (it takes `impl IntoIterator<Item = &Entry> + Clone`, not a `&[Entry]`): each
+  fails to compile until changed. Nothing else changes, so for a consumer of the contracts' data it is ignorable: yes. Not covered:
+  the walks a tick still makes over the history, nor the whole-history copies off the tick's status path (bloque-app/rutent#709's body
+  lists each). (DEC-4, REQ-OPS-1)
 - Within the unreleased 4.0.0 (`REQ-OPS-1`, part of bloque-app/rutent#699): `AppendOnly` and `Frozen` share their storage with an `Arc` and an atomic count where the target has atomics, and with an `Rc` and a plain cell where it has none (the VOS guest), so the crate builds on both. Rust only, with no change to any entry, schema, fixture or relation. Ignorable: yes. (DEC-4, REQ-OPS-1)
-- Within the unreleased 4.0.0 (`REQ-OPS-1`, part of bloque-app/rutent#699): the unit tests of `AppendOnly` and `Frozen` name `REQ-OPS-1` as the requirement they verify. Tests only, with no change to any type, entry, schema, fixture or relation. Ignorable: yes. (DEC-4, REQ-OPS-1)
 - Within the unreleased 4.0.0 (`REQ-OPS-1`, `INV-7`): the position lists the four new `Index` methods return are `Places`, a shared
   `Rc<Vec<usize>>`, so an admission takes a pointer and not a copy of a list; and `entries_weighed()` is a process-wide count of the entries
   admission weighs as candidates, for tests (it reads 0 on a target without atomics). Rust only, with no change to any entry, schema,
