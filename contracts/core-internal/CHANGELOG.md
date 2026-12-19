@@ -19,6 +19,7 @@
   instead of an owned `Vec`, and `Stuck::follow` takes the entries as an iterator. Rust only, with no change to any entry, schema,
   fixture or relation, to what the log holds or to its order, and nothing is kept across a restart that was not: the log reads its
   history from its store as before. Ignorable: yes. Not covered: the walks a tick still makes over the history. (DEC-4, REQ-OPS-1)
+- Within the unreleased 4.0.0 (`REQ-OPS-1`, part of bloque-app/rutent#699): `AppendOnly` and `Frozen` share their storage with an `Arc` and an atomic count where the target has atomics, and with an `Rc` and a plain cell where it has none (the VOS guest), so the crate builds on both. Rust only, with no change to any entry, schema, fixture or relation. Ignorable: yes. (DEC-4, REQ-OPS-1)
 - Within the unreleased 4.0.0 (`REQ-OPS-1`, `INV-7`): the position lists the four new `Index` methods return are `Places`, a shared
   `Rc<Vec<usize>>`, so an admission takes a pointer and not a copy of a list; and `entries_weighed()` is a process-wide count of the entries
   admission weighs as candidates, for tests (it reads 0 on a target without atomics). Rust only, with no change to any entry, schema,
