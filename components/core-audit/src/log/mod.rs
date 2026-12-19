@@ -548,6 +548,11 @@ impl<S: Store, K: KeptStatements> AuditLog<S, K> {
         self.state.history.frozen()
     }
 
+    /// Makes room in the history's storage for `room` more entries, so that appending them allocates nothing.
+    pub fn reserve(&mut self, room: usize) {
+        self.state.history.reserve(room);
+    }
+
     /// The history as it stands, frozen without making room first: for a read that appends nothing.
     pub fn view(&self) -> Frozen<(Receipt, Entry)> {
         self.state.history.view()

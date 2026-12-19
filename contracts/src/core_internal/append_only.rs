@@ -56,15 +56,15 @@ struct Store<T> {
     filled: Filled,
 }
 
-// SAFETY: a slot is written once, by the one `AppendOnly` that holds the store for writing, while no view reaches it
-// (a view reaches only slots below the `filled` it saw, and `filled` is raised after the write, with release order). A
-// slot below `filled` is only ever read. So sharing the store across threads is as safe as sharing `&T`, and sending
-// it is as safe as sending `T`.
+// SAFETY: a slot is written once, by the one `AppendOnly` that holds the store for writing, and only a slot no view
+// covers: a view covers only the slots below its own `len`, which is no more than what was filled when it was taken, and
+// a push writes the slot at `filled`, at or past every view's `len`. A slot below a view's `len` is never written again,
+// so a read of it races with nothing. A view sent to another thread is ordered after the writes it covers by the send
+// itself (the spawn, the channel or the lock that carries it); the readers never load `filled`. So sharing the store
+// across threads is as safe as sharing `&T`. `Send` needs no impl: the store owns its values as a `Vec<T>` does, so it
+// is `Send` when `T` is, by itself.
 #[cfg(target_has_atomic = "ptr")]
 unsafe impl<T: Send + Sync> Sync for Store<T> {}
-// SAFETY: see `Sync`: the store owns its values, as a `Vec<T>` does.
-#[cfg(target_has_atomic = "ptr")]
-unsafe impl<T: Send> Send for Store<T> {}
 
 impl<T> Store<T> {
     fn with_capacity(capacity: usize) -> Self {
@@ -88,11 +88,18 @@ impl<T> Store<T> {
         unsafe { core::slice::from_raw_parts(self.slots.as_ptr().cast::<T>(), len) }
     }
 
-    /// Writes `value` in the next slot. The caller is the store's one writer and has checked there is room.
-    fn put(&self, value: T) {
+    /// Writes `value` in the next slot.
+    ///
+    /// # Safety
+    ///
+    /// The caller is the store's sole writer: no other call of `put` on this store runs at the same time, or can (the
+    /// store is held for writing by one `AppendOnly`, or is still being built and held by no one else). The caller has
+    /// also checked there is room, though a push past the capacity is caught by an `assert!` and does not write.
+    unsafe fn put(&self, value: T) {
         let at = self.filled.get();
         assert!(at < self.capacity(), "a push past a store's capacity");
-        // SAFETY: slot `at` is not filled, so no view reaches it, and the caller is the only writer.
+        // SAFETY: slot `at` is not filled, so no view reaches it (a view covers only slots below its own `len`, at or
+        // below `filled`), and the caller is the sole writer, per this function's contract.
         unsafe { (*self.slots[at].get()).write(value) };
         self.filled.set(at + 1);
     }
@@ -114,6 +121,10 @@ impl<T> Drop for Store<T> {
 const MIN_ROOM: usize = 1024;
 
 /// The writer of an append-only run: pushes in place, reads as a slice, and gives [`Frozen`] views of what it holds.
+///
+/// It must never be `Clone` (nor `Copy`): a second handle that could push would be a second writer to the same store,
+/// and `Store::put` is sound only for a sole writer. A new writer is made by moving to a new store (as `grow` does), not
+/// by copying the handle.
 pub struct AppendOnly<T> {
     store: Arc<Store<T>>,
     len: usize,
@@ -148,7 +159,9 @@ impl<T: Clone> AppendOnly<T> {
             }
             None => {
                 for value in self.store.first(self.len) {
-                    new.put(value.clone());
+                    // SAFETY: `new` is a store built here, held by no one else, so this call is its sole writer; it has
+                    // `self.len + room` slots and at most `self.len` are written.
+                    unsafe { new.put(value.clone()) };
                 }
                 self.store = Arc::new(new);
                 return;
@@ -163,14 +176,27 @@ impl<T: Clone> AppendOnly<T> {
         if self.len == self.store.capacity() {
             self.grow(self.len / 10 + MIN_ROOM);
         }
-        self.store.put(value);
+        // SAFETY: `self` is the one `AppendOnly` that holds this store for writing (it is not `Clone`, and a view
+        // writes nothing), and `&mut self` makes this the only push running; the room was checked just above.
+        unsafe { self.store.put(value) };
         self.len += 1;
     }
 
+    /// Makes room for `room` more values, so that pushing them allocates nothing: where the store has less, it moves to
+    /// one that has that much (the values move where no view reads the old store, and are cloned where one does).
+    pub fn reserve(&mut self, room: usize) {
+        if self.store.capacity() - self.len < room {
+            self.grow(room);
+        }
+    }
+
     /// A view of the values held now, which shares them and sees no later push. Room is made first where the run is
-    /// near its store's end, while no view is held, so that the appends of one pass over it do not clone the run.
+    /// near its store's end and no view is held, so that the appends of one pass over it do not clone the run: where a
+    /// view is held, making room would clone, so it is left to a later call (or to the push that fills the store).
     pub fn frozen(&mut self) -> Frozen<T> {
-        if self.store.capacity() - self.len < self.len / 10 + MIN_ROOM / 2 {
+        if Arc::strong_count(&self.store) == 1
+            && self.store.capacity() - self.len < self.len / 10 + MIN_ROOM / 2
+        {
             self.grow(self.len / 10 + MIN_ROOM);
         }
         self.view()
@@ -203,7 +229,9 @@ impl<T: Clone> From<Vec<T>> for AppendOnly<T> {
             len: 0,
         };
         for value in values {
-            run.store.put(value);
+            // SAFETY: `run` was just made and holds its store for writing, nothing else has it (no view yet), and the
+            // store has room for every value (`values.len()` plus room).
+            unsafe { run.store.put(value) };
             run.len += 1;
         }
         run
@@ -342,5 +370,180 @@ mod tests {
             Arc::ptr_eq(&first.store, &run.store),
             "a push after the second view cloned the run"
         );
+    }
+
+    use alloc::vec;
+    use core::cell::{Cell, RefCell};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    // verifies: REQ-OPS-1
+    #[test]
+    fn a_view_read_on_another_thread_while_the_writer_pushes_and_grows() {
+        let mut run: AppendOnly<String> = AppendOnly::default();
+        for n in 0..50 {
+            run.push(n.to_string());
+        }
+        let view = run.view();
+        let reader = std::thread::spawn(move || {
+            // Reads the whole view over and over while the writer pushes past the store's room (a clone, a view held).
+            for _ in 0..20 {
+                assert_eq!(view.len(), 50);
+                for (n, value) in view.iter().enumerate() {
+                    assert_eq!(*value, n.to_string());
+                }
+                std::thread::yield_now();
+            }
+            view
+        });
+        for n in 50..2500 {
+            run.push(n.to_string());
+        }
+        let view = reader.join().unwrap();
+        assert_eq!(view.len(), 50);
+        assert_eq!(run.len(), 2500);
+        assert_eq!(run[2499], "2499");
+    }
+
+    std::thread_local! {
+        static UNITS_MADE: Cell<usize> = const { Cell::new(0) };
+        static UNITS_DROPPED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A zero-sized value that counts how many were made and dropped on this thread.
+    struct Unit;
+    impl Unit {
+        fn new() -> Self {
+            UNITS_MADE.with(|n| n.set(n.get() + 1));
+            Unit
+        }
+    }
+    impl Clone for Unit {
+        fn clone(&self) -> Self {
+            Unit::new()
+        }
+    }
+    impl Drop for Unit {
+        fn drop(&mut self) {
+            UNITS_DROPPED.with(|n| n.set(n.get() + 1));
+        }
+    }
+
+    // verifies: REQ-OPS-1
+    #[test]
+    fn a_run_of_a_zero_sized_value() {
+        assert_eq!(core::mem::size_of::<Unit>(), 0);
+        let mut run: AppendOnly<Unit> = AppendOnly::default();
+        for _ in 0..1500 {
+            run.push(Unit::new());
+        }
+        let view = run.view();
+        // Past the store's room, with a view held: the clone branch of `grow`.
+        for _ in 0..1500 {
+            run.push(Unit::new());
+        }
+        assert_eq!(view.len(), 1500);
+        assert_eq!(run.len(), 3000);
+        assert_eq!(view.iter().count(), 1500);
+        assert_eq!(run.iter().count(), 3000);
+        let mut plain: AppendOnly<()> = AppendOnly::default();
+        for _ in 0..3000 {
+            plain.push(());
+        }
+        assert_eq!(plain.frozen().len(), 3000);
+        drop(run);
+        drop(view);
+        assert_eq!(
+            UNITS_MADE.with(Cell::get),
+            UNITS_DROPPED.with(Cell::get),
+            "a zero-sized value was dropped other than once"
+        );
+    }
+
+    std::thread_local! {
+        static SERIALS: Cell<usize> = const { Cell::new(0) };
+        static CLONES: Cell<usize> = const { Cell::new(0) };
+        static BLOW_AT: Cell<usize> = const { Cell::new(usize::MAX) };
+        static DROPPED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// A value with a serial of its own, whose clone panics on the `BLOW_AT`th call, and that records its drop.
+    struct Bomb(usize);
+    impl Bomb {
+        fn new() -> Self {
+            Bomb(SERIALS.with(|n| {
+                n.set(n.get() + 1);
+                n.get()
+            }))
+        }
+    }
+    impl Clone for Bomb {
+        fn clone(&self) -> Self {
+            let calls = CLONES.with(|n| {
+                n.set(n.get() + 1);
+                n.get()
+            });
+            assert!(calls != BLOW_AT.with(Cell::get), "a clone that panics");
+            Bomb::new()
+        }
+    }
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            DROPPED.with(|d| d.borrow_mut().push(self.0));
+        }
+    }
+
+    // verifies: REQ-OPS-1
+    #[test]
+    fn a_clone_that_panics_during_grow_drops_each_value_once_and_leaves_the_view_intact() {
+        let mut run: AppendOnly<Bomb> = AppendOnly::default();
+        for _ in 0..MIN_ROOM {
+            run.push(Bomb::new());
+        }
+        let seen: Vec<usize> = run.iter().map(|b| b.0).collect();
+        let view = run.view();
+        // The next push finds the store full and grows by cloning (a view is held); the 500th clone panics.
+        BLOW_AT.with(|n| n.set(500));
+        let outcome = catch_unwind(AssertUnwindSafe(|| run.push(Bomb::new())));
+        assert!(outcome.is_err(), "the clone did not panic");
+        // The 499 clones written to the new store were dropped with it, and the pushed value with the unwinding; the
+        // run and the view still hold what they held.
+        assert_eq!(DROPPED.with(|d| d.borrow().len()), 499 + 1);
+        assert_eq!(run.len(), MIN_ROOM);
+        assert_eq!(view.len(), MIN_ROOM);
+        assert_eq!(view.iter().map(|b| b.0).collect::<Vec<_>>(), seen);
+        assert_eq!(run.iter().map(|b| b.0).collect::<Vec<_>>(), seen);
+        BLOW_AT.with(|n| n.set(usize::MAX));
+        run.push(Bomb::new());
+        assert_eq!(run.len(), MIN_ROOM + 1);
+        drop(run);
+        drop(view);
+        let mut dropped = DROPPED.with(|d| d.borrow().clone());
+        dropped.sort_unstable();
+        let made = SERIALS.with(Cell::get);
+        assert_eq!(
+            dropped,
+            (1..=made).collect::<Vec<_>>(),
+            "a value was dropped other than once"
+        );
+    }
+
+    // verifies: REQ-OPS-1
+    #[test]
+    fn a_view_taken_then_the_run_dropped_then_the_view_read() {
+        let mut run: AppendOnly<String> = AppendOnly::default();
+        for n in 0..300 {
+            run.push(n.to_string());
+        }
+        let view = run.view();
+        let frozen = run.frozen();
+        drop(run);
+        assert_eq!(view.len(), 300);
+        assert_eq!(view[299], "299");
+        assert_eq!(
+            frozen.iter().map(String::len).sum::<usize>(),
+            10 + 180 + 600
+        );
+        let none: AppendOnly<String> = vec![].into();
+        assert_eq!(none.view().len(), 0);
     }
 }
