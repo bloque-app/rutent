@@ -884,6 +884,7 @@ fn peer_of(dir: &std::path::Path, n: usize) -> std::net::SocketAddr {
 
 // Issue #707: a node's port taken by something else when it starts (another test, a port the OS just handed out)
 // made the node exit, and the test fail on the environment. The start retries on that refusal alone, bounded.
+// verifies: REQ-OPS-3
 #[test]
 fn a_node_whose_port_is_held_for_a_moment_starts_once_it_is_free() {
     let base = Base::new("port-held");
@@ -902,6 +903,7 @@ fn a_node_whose_port_is_held_for_a_moment_starts_once_it_is_free() {
     );
 }
 
+// verifies: REQ-OPS-3
 #[test]
 fn a_node_whose_port_stays_held_fails_to_start_after_a_bounded_retry() {
     let base = Base::new("port-kept");
