@@ -1296,10 +1296,10 @@ impl rutent_core_orch::quote::Recorded for Unread {
 
     fn history(
         &self,
-    ) -> Vec<(
+    ) -> rutent_contracts::core_internal::Frozen<(
         rutent_contracts::core_internal::Receipt,
         rutent_contracts::core_internal::Entry,
     )> {
-        Vec::new()
+        Vec::new().into()
     }
 }

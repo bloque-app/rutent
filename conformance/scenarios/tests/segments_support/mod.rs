@@ -488,13 +488,14 @@ impl Log for General {
 
 /// The log's history, as a confirmation reads it (`T-020-49`): each entry with the receipt this log gave it.
 impl rutent_core_orch::segments::lifecycle::Journal for General {
-    fn history(&self) -> Vec<(Receipt, Entry)> {
+    fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)> {
         let log = self.0.borrow();
         log.entries
             .iter()
             .enumerate()
             .map(|(at, (entry, _))| (receipt_of(&log.attributed, at, entry), entry.clone()))
-            .collect()
+            .collect::<Vec<_>>()
+            .into()
     }
 }
 
@@ -662,11 +663,15 @@ impl rutent_core_authz::funds::Recorded for PolicyPath {
 impl rutent_core_authz::stuck::Receipted for PolicyPath {
     fn receipted(
         &mut self,
-    ) -> Result<Vec<(Receipt, Entry)>, rutent_core_authz::funds::ReadFailure> {
+    ) -> Result<
+        rutent_contracts::core_internal::Frozen<(Receipt, Entry)>,
+        rutent_core_authz::funds::ReadFailure,
+    > {
         let log = self.0.borrow();
         Ok((0..log.entries.len())
             .map(|i| (log.receipt_at(i), log.entries[i].0.clone()))
-            .collect())
+            .collect::<Vec<_>>()
+            .into())
     }
 }
 
@@ -3089,7 +3094,7 @@ impl rutent_core_orch::quote::Recorded for ReadsNothing {
         None
     }
 
-    fn history(&self) -> Vec<(Receipt, Entry)> {
-        Vec::new()
+    fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)> {
+        Vec::new().into()
     }
 }

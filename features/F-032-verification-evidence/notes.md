@@ -52,7 +52,7 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `assembly_intake.rs` | 8 | order | an order quoted and run end to end (`T-030-16`'s later parts, then `T-030-02`'s end-to-end order); its three intake refusals need a customer login the deployment's registers don't list |
 | `assembly_policy.rs` | 18 | internal | 15 start from an accepted order and call policy beside the engine; 3 run here partly (above) |
 | `assembly_real_wallet.rs` | 40 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `assembly_real_wallet.rs` | 10 | internal | the 10 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
+| `assembly_real_wallet.rs` | 13 | internal | the 13 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `assembly_stuck.rs` | 4 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `assembly_stuck_parties.rs` | 2 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `assembly_wiring.rs` | 11 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
@@ -126,11 +126,11 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `stuck.rs` | 12 | internal | the 12 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `stuck_clock_restart.rs` | 3 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `stuck_hand_on.rs` | 41 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `stuck_hand_on.rs` | 1 | internal | the one named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
+| `stuck_hand_on.rs` | 3 | internal | the 3 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `stuck_mover.rs` | 23 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`); `decide_stuck` and `move_stuck` need a stuck part first |
 | `stuck_mover.rs` | 4 | internal | the 4 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `stuck_unread_segment.rs` | 3 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `tick_cost.rs` | 5 | internal | Core's schedule ticked in-process on its simulated clock and timed against the log's length (and the history-sized copies a tick makes counted at two lengths, and the history views taken under a live view counted): no transport equivalent; covered in-process |
+| `tick_cost.rs` | 6 | internal | Core's schedule ticked in-process on its simulated clock and timed against the log's length (and the history-sized copies a tick makes counted at two lengths, and the history views taken under a live view counted): no transport equivalent; covered in-process |
 | `verifier.rs` | 8 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 
 #### Moved to internal by `T-032-05`
@@ -140,7 +140,7 @@ tampering with Core's internals, or none of Core at all: all of `closing.rs`, `r
 `publishers_record_retry.rs`, and in the other files these, each keeping its `verifies:` tags in place:
 
 - `assembly_arrivals.rs`: `the_operators_login_files_a_differing_arrival_anew_on_the_real_log`
-- `assembly_real_wallet.rs`: `confirmation_rebuilt_as_zero_leaves_a_part_the_stuck_check_names`, `accept_linked_takes_its_views_of_the_history_one_at_a_time`, `accept_linked_call_ends_its_view_of_the_history_before_accept_linked_takes_its_own`, `a_hand_on_tick_asks_for_no_second_view_under_the_one_it_holds`
+- `assembly_real_wallet.rs`: `confirmation_rebuilt_as_zero_leaves_a_part_the_stuck_check_names`, `accept_linked_takes_its_views_of_the_history_one_at_a_time`, `accept_linked_call_ends_its_view_of_the_history_before_accept_linked_takes_its_own`, `a_hand_on_tick_asks_for_no_second_view_under_the_one_it_holds`, `accept_linked_call_copies_none_of_the_history`, `the_counter_sees_a_copy_of_the_history`, `a_hand_on_tick_copies_none_of_the_history`
 - `charge_check.rs`: `terms_whose_kept_statement_does_not_match_the_entrys_commitment_are_not_kept`, `each_segments_charge_is_checked_once_also_after_a_restart`, `the_assembly_no_longer_checks_charges_itself`, `terms_whose_kept_statement_names_another_commitment_are_not_kept`
 - `execution_routes.rs`: `module_with_internal_steps_leaves_the_routes_segments_unchanged`
 - `hand_on.rs`: `operators_hand_on_needs_a_resolution_of_the_whole_value`
@@ -154,7 +154,7 @@ tampering with Core's internals, or none of Core at all: all of `closing.rs`, `r
 - `report_pairs.rs`: `reports_differing_by_less_than_one_increment_on_the_running_platform_raise_nothing`, `reports_differing_by_one_increment_or_more_on_the_running_platform_raise_the_difference`, `pair_that_cant_be_built_leaves_the_segment_settled_and_the_part_running_to_its_end`, `pairs_a_restart_dropped_are_surfaced_unbuilt_after_core_reopens`
 - `reversing.rs`: `core_reopened_through_its_own_entry_point_holds_what_the_core_that_ran_held`, `reversal_state_dropped_from_memory_is_rebuilt_by_cores_reopen_and_nothing_is_asked_again`
 - `stuck.rs`: `resolution_ends_come_from_cores_records`, `restart_keeps_a_stuck_part_from_moving`, `ends_followed_at_take_up_survive_a_recalculation`, `real_logs_receipt_passes_the_receipt_rule`, `a_parts_new_destination_replaces_its_ends_and_keeps_the_others`, `decision_made_before_its_parts_ends_were_replaced_moves_nothing`, `stalled_move_taken_on_after_its_parts_ends_were_replaced_moves_nothing`, `stuck_decision_needs_one_digest_naming_a_verified_statement_by_a_party_to_the_order`, `second_world_with_other_ends_is_refused_while_the_first_lives`, `worlds_of_the_same_ends_live_together_and_others_follow_once_dropped`, `answer_graded_below_the_floor_is_graded_again_and_settles_once_it_grades_at_it`, `segment_graded_on_one_statement_settles_on_another_graded_anew`
-- `stuck_hand_on.rs`: `a_mover_without_the_hand_on_ports_fails_a_hand_on`
+- `stuck_hand_on.rs`: `a_mover_without_the_hand_on_ports_fails_a_hand_on`, `the_counter_sees_a_copy_of_the_history`, `a_hand_ons_first_resolution_with_the_reserve_lent_copies_none_of_the_history`
 - `stuck_mover.rs`: `stalled_move_before_any_hand_over_is_dropped_when_the_customer_replaced_the_destination`, `stuck_delivery_of_an_input_resting_on_a_judgement_leaves_a_reliance_before_the_send`, `stuck_delivery_whose_reliance_the_log_refuses_sends_nothing`, `stuck_resolved_cites_an_evidence_entry_the_log_holds`
 
 Of the requirements these 80 verify, no test run against the deployment verifies `AC-12`, `AC-30`, `REQ-AUD-2`, `REQ-AUD-6`, `REQ-AUD-11`, `REQ-AUZ-3`, `REQ-AUZ-4`, `REQ-CAT-11`, `REQ-CPL-11`, `REQ-CPL-12`, `REQ-MDL-4`, `REQ-MOD-3`, `REQ-ORD-2`, `REQ-ORD-3`, `REQ-ORD-4`, `REQ-ORD-8`, `REQ-ORD-9`, `REQ-ORD-22`, `REQ-ORD-23`, `REQ-ORD-27`, `REQ-ORD-28`, `REQ-ORD-33`, `REQ-ORD-39`, `REQ-ORD-41`, `REQ-ORD-43`, `REQ-QTE-5`, `REQ-QTE-6` yet: `T-032-01`'s table keeps them short of the deployment's evidence until another test does.

@@ -439,7 +439,7 @@ pub fn reopen(
         });
     }
     lifecycle.map_err(|e| ReopenRefused::Lifecycle(format!("{e:?}")))?;
-    let now: Vec<(Receipt, Entry)> = deployment.log.history();
+    let now = deployment.log.history();
     let mut erasures_settled = 0;
     for unsettled in Unsettled::reopened(&now, deployment.core) {
         if unsettled

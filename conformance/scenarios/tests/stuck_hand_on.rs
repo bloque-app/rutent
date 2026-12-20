@@ -236,10 +236,10 @@ impl LinkedRoutes for Routes {
 }
 
 /// The log's entries, as they stand when the move is asked.
-struct Entries(Vec<Entry>);
+struct Entries(rutent_contracts::core_internal::Frozen<(Receipt, Entry)>);
 
 impl LogRead for Entries {
-    fn entries(&self) -> Vec<Entry> {
+    fn entries(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)> {
         self.0.clone()
     }
 }
@@ -417,12 +417,13 @@ fn move_it(
 ) -> Result<Moved, ResolveError> {
     let (order, actor) = (id(ORDER), segments_support::core());
     let entries = Entries(
-        core.log
-            .borrow()
-            .entries
-            .iter()
-            .map(|(e, _)| e.clone())
-            .collect(),
+        {
+            let log = core.log.borrow();
+            (0..log.entries.len())
+                .map(|i| (log.receipt_at(i), log.entries[i].0.clone()))
+                .collect::<Vec<_>>()
+        }
+        .into(),
     );
     let mut watched = Watched::new(&mut world.fleet.platform);
     on_platform_handing(
@@ -1467,12 +1468,13 @@ fn a_hand_on_resolved_directly_for_less_than_the_part_holds_is_refused() {
     let mut wallet = Wallet::of(&core, Script::Pays);
     let routes = Routes(Some(accepted(&core)));
     let entries = Entries(
-        core.log
-            .borrow()
-            .entries
-            .iter()
-            .map(|(e, _)| e.clone())
-            .collect(),
+        {
+            let log = core.log.borrow();
+            (0..log.entries.len())
+                .map(|i| (log.receipt_at(i), log.entries[i].0.clone()))
+                .collect::<Vec<_>>()
+        }
+        .into(),
     );
     let (order, actor) = (id(ORDER), segments_support::core());
     let mut watched = Watched::new(&mut world.fleet.platform);
@@ -2569,10 +2571,10 @@ impl ReserveStarts for Reserves {
 
 /// The registers and the log, as the kit's world has them: the log is the kit's, and the node the part rests at is
 /// the operator's own wallet's (`wallet_holder`), the case the reserve arm never takes (G5).
-struct OperatorHeldWorld(Vec<(Receipt, Entry)>);
+struct OperatorHeldWorld(rutent_contracts::core_internal::Frozen<(Receipt, Entry)>);
 
 impl ReserveReads for OperatorHeldWorld {
-    fn history(&self) -> Vec<(Receipt, Entry)> {
+    fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)> {
         self.0.clone()
     }
     fn wallet_holder(&self, _: &str) -> Option<String> {
@@ -2632,7 +2634,7 @@ fn a_refused_reserve_hand_on_leaves_no_question_in_the_log() {
         let before = questions_about_the_linked_order(&core);
         let starts_before = count(&core, |w| matches!(w, What::ReserveStart { .. }));
         let mut reserves = Reserves { asked: 0 };
-        let reads = OperatorHeldWorld(recorded_with_receipts(&core));
+        let reads = OperatorHeldWorld(recorded_with_receipts(&core).into());
         let (order, actor) = (id(ORDER), segments_support::core());
         let mut watched = Watched::new(&mut world.fleet.platform);
         let mut no_proxy = NoProxy;
@@ -2684,6 +2686,133 @@ fn a_refused_reserve_hand_on_leaves_no_question_in_the_log() {
     }
 }
 
+/// A thread-local count of the bytes of the heap blocks this thread asks for that are big enough to be a copy of the
+/// log's history, as `assembly_real_wallet.rs`'s is (bloque-app/rutent#699, part 2).
+struct Counting;
+
+thread_local! {
+    static FROM: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn count_block(layout: std::alloc::Layout) {
+    let _ = FROM.try_with(|from| {
+        if from.get() > 0 && layout.size() >= from.get() {
+            let _ = COPIED.try_with(|n| n.set(n.get() + layout.size()));
+        }
+    });
+}
+
+// SAFETY: every call is passed to the system allocator unchanged; the count is beside it.
+unsafe impl std::alloc::GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        count_block(layout);
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        count_block(layout);
+        unsafe { std::alloc::System.alloc_zeroed(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        if new_size > layout.size() {
+            count_block(
+                std::alloc::Layout::from_size_align(new_size, layout.align()).unwrap_or(layout),
+            );
+        }
+        unsafe { std::alloc::System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// The bytes `body` allocates in blocks big enough to hold three quarters of `entries` entries.
+fn copied_by<T>(entries: usize, body: impl FnOnce() -> T) -> (T, usize) {
+    let size = std::mem::size_of::<Entry>();
+    FROM.with(|from| from.set(size * entries * 3 / 4));
+    COPIED.with(|n| n.set(0));
+    let out = body();
+    FROM.with(|from| from.set(0));
+    (out, COPIED.with(std::cell::Cell::get))
+}
+
+/// The counter sees a copy of the history, so a 0 below is no copy and not a counter that counts nothing.
+// verifies: REQ-OPS-1
+#[test]
+fn the_counter_sees_a_copy_of_the_history() {
+    let (_world, core, _stuck) = stuck_with_a_linked_order();
+    let history = recorded_with_receipts(&core);
+    let (copy, seen) = copied_by(history.len(), || {
+        history
+            .iter()
+            .map(|(_, e)| e.clone())
+            .collect::<Vec<Entry>>()
+    });
+    assert_eq!(copy.len(), history.len());
+    assert!(seen >= std::mem::size_of::<Entry>() * history.len());
+}
+
+/// A hand-on's first resolution through a mover the reserve is lent to copies none of the history: `facts_of` collected
+/// every entry into a `Vec<Entry>` before it knew whether the value rests at a reserve, and the host always lends the
+/// reserve (bloque-app/rutent#699, part 2).
+// verifies: REQ-OPS-1
+#[test]
+fn a_hand_ons_first_resolution_with_the_reserve_lent_copies_none_of_the_history() {
+    let (mut world, mut core, mut stuck) = stuck_with_a_linked_order();
+    let mut mover = Mover::new();
+    let mut policy = PermitsEveryStep::new(&core.log);
+    let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+    let carries_out = decide(&mut core, &mut stuck, &mut policy, &alice);
+    let routes = Routes(Some(accepted(&core)));
+    let mut reserves = Reserves { asked: 0 };
+    // The history the reserve reads is the kit's, padded after its own entries with copies of them (the rules take the
+    // first match) so that a copy of it is bigger than any other block the mover asks for.
+    let mut history = recorded_with_receipts(&core);
+    let kit = history.clone();
+    for _ in 0..8 {
+        history.extend(kit.iter().cloned());
+    }
+    let entries = history.len();
+    let reads = OperatorHeldWorld(history.into());
+    let (order, actor) = (id(ORDER), segments_support::core());
+    let mut watched = Watched::new(&mut world.fleet.platform);
+    let mut no_proxy = NoProxy;
+    let (_, copied) = copied_by(entries, || {
+        on_platform_reserving(
+            &mut core,
+            &world.catalogue,
+            &mut watched,
+            &mut mover,
+            ReserveHanding {
+                starts: &mut reserves,
+                routes: &routes,
+                reads: &reads,
+            },
+            &mut no_proxy,
+            |parts, delivering| {
+                stuck.carry_out(
+                    parts,
+                    &mut policy,
+                    delivering,
+                    Moving {
+                        order: &order,
+                        carries_out: &carries_out,
+                        mover: &bob,
+                        core: &actor,
+                    },
+                )
+            },
+        )
+    });
+    assert_eq!(
+        copied, 0,
+        "the resolution allocated in history-sized blocks with {entries} entries in the history: it copies it"
+    );
+}
+
 /// A refusal whose result the log couldn't take is made again by a mover with no memory of it, and refused again: the
 /// reserve was shown nothing the first time, so nothing may have passed out, and it is asked nothing the second.
 // verifies: INV-8, INV-2
@@ -2706,7 +2835,7 @@ fn a_refusal_whose_result_was_not_recorded_is_refused_again_by_a_fresh_mover_ask
     let mut results = Vec::new();
     for _ in 0..2 {
         let mut mover = Mover::new();
-        let reads = OperatorHeldWorld(recorded_with_receipts(&core));
+        let reads = OperatorHeldWorld(recorded_with_receipts(&core).into());
         let mut watched = Watched::new(&mut world.fleet.platform);
         let mut no_proxy = NoProxy;
         let moved = on_platform_reserving(
@@ -2910,8 +3039,8 @@ impl ReserveOwnedWorld {
 }
 
 impl ReserveReads for ReserveOwnedWorld {
-    fn history(&self) -> Vec<(Receipt, Entry)> {
-        self.history.clone()
+    fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)> {
+        self.history.clone().into()
     }
     fn wallet_holder(&self, _: &str) -> Option<String> {
         None

@@ -859,7 +859,10 @@ mod tests {
     }
 
     impl crate::stuck::Receipted for Taking {
-        fn receipted(&mut self) -> Result<Vec<(Receipt, Entry)>, ReadFailure> {
+        fn receipted(
+            &mut self,
+        ) -> Result<rutent_contracts::core_internal::Frozen<(Receipt, Entry)>, ReadFailure>
+        {
             let mut entries = crate::funds::acceptances_of_the_fixtures();
             entries.extend(
                 self.0
@@ -867,7 +870,7 @@ mod tests {
                     .enumerate()
                     .map(|(i, e)| (nth_receipt(i), e.clone())),
             );
-            Ok(entries)
+            Ok(entries.into())
         }
     }
 
@@ -881,7 +884,10 @@ mod tests {
     }
 
     impl crate::stuck::Receipted for Refusing {
-        fn receipted(&mut self) -> Result<Vec<(Receipt, Entry)>, ReadFailure> {
+        fn receipted(
+            &mut self,
+        ) -> Result<rutent_contracts::core_internal::Frozen<(Receipt, Entry)>, ReadFailure>
+        {
             Err(ReadFailure::Unavailable)
         }
     }
@@ -936,12 +942,15 @@ mod tests {
     }
 
     impl crate::stuck::Receipted for Guarded {
-        fn receipted(&mut self) -> Result<Vec<(Receipt, Entry)>, ReadFailure> {
+        fn receipted(
+            &mut self,
+        ) -> Result<rutent_contracts::core_internal::Frozen<(Receipt, Entry)>, ReadFailure>
+        {
             // The fixtures' orders' acceptances, read before what the log took, as `held_and` reads their
             // authorisation: the register's customer and payer for them (`T-021-04`).
             let mut entries = crate::funds::acceptances_of_the_fixtures();
             entries.extend(self.0.iter().cloned());
-            Ok(entries)
+            Ok(entries.into())
         }
     }
 
@@ -2288,7 +2297,10 @@ mod tests {
     }
 
     impl crate::stuck::Receipted for Seen {
-        fn receipted(&mut self) -> Result<Vec<(Receipt, Entry)>, ReadFailure> {
+        fn receipted(
+            &mut self,
+        ) -> Result<rutent_contracts::core_internal::Frozen<(Receipt, Entry)>, ReadFailure>
+        {
             self.log.receipted()
         }
     }
@@ -2881,13 +2893,17 @@ mod tests {
     }
 
     impl crate::stuck::Receipted for PolicysHandleOnly {
-        fn receipted(&mut self) -> Result<Vec<(Receipt, Entry)>, ReadFailure> {
+        fn receipted(
+            &mut self,
+        ) -> Result<rutent_contracts::core_internal::Frozen<(Receipt, Entry)>, ReadFailure>
+        {
             Ok(self
                 .0
                 .iter()
                 .enumerate()
                 .map(|(i, d)| (nth_receipt(i), Entry::Verified(d.entry().clone())))
-                .collect())
+                .collect::<Vec<_>>()
+                .into())
         }
     }
 

@@ -1325,8 +1325,8 @@ impl HandOn {
             .iter()
             .find(|p| p.part_id.as_str() == handing.part.as_str())
             .ok_or(Refused::Unknown)?;
-        let entries: Vec<Entry> = handing.recorded.iter().map(|(_, e)| e.clone()).collect();
-        let requester = requester_of(&entries, handing.order).ok_or(HandOnError::Unknown)?;
+        let entries = handing.recorded.iter().map(|(_, e)| e);
+        let requester = requester_of(entries.clone(), handing.order).ok_or(HandOnError::Unknown)?;
         let (at, settled, amount) = at_rest(parts.segments, handing.order, part)?;
         // The linked order's starting reserve, the holding account's provider, from Core's records, never the
         // caller's: the reserve the customer's linked route starts at, or the provider the operator's resolution
@@ -1372,7 +1372,7 @@ impl HandOn {
             return Err(HandOnError::AlreadyOpened);
         }
         let accepted = linked_accepted(
-            &entries,
+            entries.clone(),
             requester,
             handing.linked,
             handing.decision_record,
@@ -1383,7 +1383,7 @@ impl HandOn {
         // (`INV-10`, `REQ-ORD-43`). The customer's own hand-on is held to its own checks above.
         if matches!(handing.basis, Basis::Resolution { .. }) {
             linked_keeps_ends(
-                &entries,
+                entries,
                 handing.order,
                 handing.part,
                 handing.linked,
@@ -1969,7 +1969,7 @@ fn at_rest(
 /// plan, in order, each from the reserve its first segment runs at (`chosen-route-rests-on-its-orders-acceptance`).
 /// The production mover runs it before the holding account is asked anything (`T-020-17`).
 pub(crate) fn linked_accepted<'a>(
-    entries: &'a [Entry],
+    entries: impl IntoIterator<Item = &'a Entry> + Clone,
     requester: &Id,
     linked: &Id,
     record_id: &Id,
@@ -1977,7 +1977,7 @@ pub(crate) fn linked_accepted<'a>(
     plan: &[PartPlan],
 ) -> Result<Accepted<'a>, HandOnError> {
     // Its route cites a decision record of its own (`input-cites-its-decision-record`).
-    let recorded_route = entries.iter().any(|e| {
+    let recorded_route = entries.clone().into_iter().any(|e| {
         matches!(e, Entry::Verified(v) if matches!(&v.what,
                 What::DecisionRecord { decision_record, order, .. }
                     if decision_record == record_id && order == linked))

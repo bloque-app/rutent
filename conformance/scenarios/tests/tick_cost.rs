@@ -330,3 +330,51 @@ fn an_order_run_to_its_last_segment_asks_for_the_history_one_view_at_a_time() {
     );
     assert_nested_views_none(nested_before);
 }
+
+/// The bytes `body` allocates in blocks big enough to be a copy of the log's history (three quarters of its entries).
+fn copied_by(
+    core: &mut rutent_scenarios::assembly::Core,
+    body: impl FnOnce(&mut rutent_scenarios::assembly::Core),
+) -> usize {
+    use rutent_contracts::core_internal::Entry;
+    let len = core.log().entries().len();
+    FROM.with(|from| from.set(std::mem::size_of::<Entry>() * len * 3 / 4));
+    COPIED.with(|n| n.set(0));
+    body(core);
+    FROM.with(|from| from.set(0));
+    COPIED.with(Cell::get)
+}
+
+/// The scenarios assembly's other reads of the history (the notices' read, the charges rebuilt from the log, the reader
+/// host's move) copy none of it either (bloque-app/rutent#699, part 2): each is a view of
+/// the log's own storage, as the ticks' are. The same counter as the tick's.
+// verifies: REQ-OPS-1
+#[test]
+fn the_assemblys_other_reads_of_the_history_copy_none_of_it() {
+    let _alone = alone();
+    let (mut core, _orders) = ticking_three_unknown_orders();
+    for _ in 0..50 {
+        core.clock.advance(1);
+        core.tick();
+    }
+    let mut copiers = Vec::new();
+    let mut read = |what: &str, body: &dyn Fn(&mut rutent_scenarios::assembly::Core)| {
+        let copied = copied_by(&mut core, body);
+        if copied > 0 {
+            copiers.push(format!("{what} ({copied} bytes)"));
+        }
+    };
+    read("notify", &|core| {
+        let _ = core.notify();
+    });
+    read("charges_rebuilt_from_log", &|core| {
+        core.charges_rebuilt_from_log()
+    });
+    read("move_reader_host", &|core| {
+        core.move_reader_host("127.0.0.1:9".parse().expect("an address"))
+    });
+    assert!(
+        copiers.is_empty(),
+        "these copied the log's history: {copiers:?}"
+    );
+}

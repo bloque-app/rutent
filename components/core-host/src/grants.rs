@@ -400,7 +400,7 @@ impl CoreHost {
             return not_done("Core's clock can't be read");
         };
         let log = std::rc::Rc::clone(&self.log);
-        let history = move || log.borrow().entries().to_vec();
+        let history = move || log.borrow().view();
         let register = std::rc::Rc::clone(&self.log);
         let accepted = move |maker: &str| {
             register

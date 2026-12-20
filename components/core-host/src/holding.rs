@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use rutent_contracts::core_internal::{Entry, Receipt, What};
+use rutent_contracts::core_internal::{Entry, Frozen, Receipt, What};
 use rutent_contracts::module_interface::PlatformRefusal;
 use rutent_contracts::router_api::PolicyBounds;
 use rutent_contracts::state_machine::SegmentPlan;
@@ -28,13 +28,8 @@ use rutent_contracts::router_api::Id;
 pub struct LogHandle(pub std::rc::Rc<RefCell<CoreLog>>);
 
 impl LogRead for LogHandle {
-    fn entries(&self) -> Vec<Entry> {
-        self.0
-            .borrow()
-            .entries()
-            .iter()
-            .map(|(_, entry)| entry.clone())
-            .collect()
+    fn entries(&self) -> Frozen<(Receipt, Entry)> {
+        self.0.borrow().view()
     }
 }
 
@@ -237,13 +232,14 @@ impl ReserveStarts for HeldReserves<'_, '_> {
 
 /// The log's entries with their receipts, read as the log stands then.
 pub trait Entries {
-    /// Every entry, in the log's order.
-    fn entries(&self) -> Vec<(Receipt, Entry)>;
+    /// Every entry, in the log's order: a view that shares them with the log, so nothing is copied
+    /// (bloque-app/rutent#699).
+    fn entries(&self) -> Frozen<(Receipt, Entry)>;
 }
 
 impl Entries for LogHandle {
-    fn entries(&self) -> Vec<(Receipt, Entry)> {
-        self.0.borrow().entries().to_vec()
+    fn entries(&self) -> Frozen<(Receipt, Entry)> {
+        self.0.borrow().view()
     }
 }
 
@@ -285,7 +281,7 @@ impl<L: Entries> ReserveBooks<'_, L> {
 }
 
 impl<L: Entries> ReserveReads for ReserveBooks<'_, L> {
-    fn history(&self) -> Vec<(Receipt, Entry)> {
+    fn history(&self) -> Frozen<(Receipt, Entry)> {
         self.log.entries()
     }
 
@@ -380,8 +376,8 @@ mod tests {
     struct NoEntries;
 
     impl Entries for NoEntries {
-        fn entries(&self) -> Vec<(Receipt, Entry)> {
-            Vec::new()
+        fn entries(&self) -> Frozen<(Receipt, Entry)> {
+            Vec::new().into()
         }
     }
 

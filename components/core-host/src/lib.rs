@@ -36,6 +36,10 @@ pub mod first_start;
 pub mod fresh;
 pub mod grants;
 pub mod holding;
+#[cfg(test)]
+extern crate self as rutent_core_host;
+#[cfg(test)]
+mod history_reads;
 pub mod host;
 pub mod intake;
 pub mod keys;

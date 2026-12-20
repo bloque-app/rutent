@@ -117,9 +117,11 @@ use crate::roles::Permission;
 /// outcome's confirmation names its report and its move by receipt, so the engine reads them from the log, as the
 /// log holds them, and finds each by its receipt as the contract's rows do.
 pub trait Receipted {
-    /// Every entry the log holds, each with its receipt, in log order. The read returns owned values and holds nothing
-    /// of the log once it answers.
-    fn receipted(&mut self) -> Result<Vec<(Receipt, Entry)>, ReadFailure>;
+    /// Every entry the log holds, each with its receipt, in log order, as a frozen view that shares them with the log:
+    /// nothing is copied, and no later append reaches the view (bloque-app/rutent#699).
+    fn receipted(
+        &mut self,
+    ) -> Result<rutent_contracts::core_internal::Frozen<(Receipt, Entry)>, ReadFailure>;
 }
 
 /// One input the fixed rule needs, the word it must give, and the refusal where it gives the other.

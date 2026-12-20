@@ -566,7 +566,7 @@ impl Core {
     ///
     /// If the log isn't the one the notices read before.
     pub fn notify(&mut self) -> Result<usize, NoticeError> {
-        let entries = self.log.borrow().entries().to_vec();
+        let entries = self.log.borrow().view();
         self.notices
             .notify(&entries, &mut self.notice_signer, &mut self.wire)
     }

@@ -70,7 +70,10 @@ struct Kept {
 
 /// What the log holds, with the fixtures' orders' acceptances before it, each with a receipt of its own.
 impl crate::stuck::Receipted for Kept {
-    fn receipted(&mut self) -> Result<Vec<(Receipt, Entry)>, crate::funds::ReadFailure> {
+    fn receipted(
+        &mut self,
+    ) -> Result<rutent_contracts::core_internal::Frozen<(Receipt, Entry)>, crate::funds::ReadFailure>
+    {
         if self.unreadable {
             return Err(crate::funds::ReadFailure::Unavailable);
         }
@@ -85,7 +88,7 @@ impl crate::stuck::Receipted for Kept {
             .unwrap();
             (receipt, e.clone())
         }));
-        Ok(entries)
+        Ok(entries.into())
     }
 }
 

@@ -14,7 +14,7 @@
 
 use std::cell::RefCell;
 
-use rutent_contracts::core_internal::Entry;
+use rutent_contracts::core_internal::{Entry, Receipt};
 use rutent_contracts::provider_role::{
     OPERATION_SHAPE, Operation as ProviderOperation, Reversal, Signature, SignatureScheme,
     Statement,
@@ -127,8 +127,9 @@ impl LinkedRoutes for Linked {
 /// The log's entries, as it holds them: where the linked order's acceptance and decision record, and the original
 /// order's requester, are read from before the holding account is asked anything.
 pub trait LogRead {
-    /// Every entry of the log.
-    fn entries(&self) -> Vec<Entry>;
+    /// Every entry of the log, with its receipt: a frozen view that shares them with the log, so nothing is copied
+    /// (bloque-app/rutent#699).
+    fn entries(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)>;
 }
 
 /// The holding accounts' withdrawals for a route handed on.

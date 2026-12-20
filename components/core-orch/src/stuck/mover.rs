@@ -1134,9 +1134,10 @@ impl Delivering<'_> {
         // account is asked anything, since a withdrawal done can't be taken back. The operator never chooses where
         // the money goes (`REQ-ORD-43`).
         let entries = hand.log.entries();
-        let requester = crate::hand_on::requester_of(&entries, carrying.order)?;
+        let entries = entries.iter().map(|(_, e)| e);
+        let requester = crate::hand_on::requester_of(entries.clone(), carrying.order)?;
         crate::hand_on::linked_accepted(
-            &entries,
+            entries.clone(),
             requester,
             linked_order,
             &route.decision_record,
@@ -1145,9 +1146,9 @@ impl Delivering<'_> {
         )
         .ok()?;
         // And its ends are the stuck order's own: the operator never chooses where the money goes (`INV-10`).
-        let linked = crate::hand_on::acceptance_of(&entries, &route.acceptance)?;
+        let linked = crate::hand_on::acceptance_of(entries.clone(), &route.acceptance)?;
         if let Err(reason) = crate::hand_on::linked_keeps_ends(
-            &entries,
+            entries,
             carrying.order,
             carrying.part,
             linked_order,

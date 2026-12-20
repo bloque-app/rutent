@@ -83,12 +83,13 @@ impl Log for KeptLog {
 }
 
 impl Journal for KeptLog {
-    fn history(&self) -> Vec<(Receipt, Entry)> {
+    fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)> {
         self.0
             .iter()
             .enumerate()
             .map(|(n, e)| (receipt(n), e.clone()))
-            .collect()
+            .collect::<Vec<_>>()
+            .into()
     }
 }
 
