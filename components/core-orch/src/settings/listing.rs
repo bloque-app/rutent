@@ -263,8 +263,8 @@ pub struct Advertising<'a> {
     /// Core's general handle on the log.
     pub log: &'a mut dyn Log,
     /// The log's entries as it holds them now, read after the advertisement's entry is appended: a frozen view that
-    /// shares them with the log, so nothing is copied (bloque-app/rutent#699). Taking it copies nothing; a push while it
-    /// is held can clone the run once when the store fills.
+    /// shares them with the log (bloque-app/rutent#699): taking it copies nothing; a push while it is held can clone
+    /// the run once when the store fills.
     pub history: &'a dyn Fn() -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)>,
     /// The evidence store, which keeps the advertisement's bytes before the log names them.
     pub evidence: &'a mut dyn Evidence,

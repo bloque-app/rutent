@@ -152,8 +152,8 @@ pub struct LiveEntry {
 
 /// Everything the reserve arm reads that isn't Core's segments or the catalogue's publishers.
 pub trait ReserveReads {
-    /// The log, with its receipts: a frozen view that shares them with the log, so nothing is copied
-    /// (bloque-app/rutent#699). Taking it copies nothing; a push while it is held can clone the run once when the store
+    /// The log, with its receipts: a frozen view that shares them with the log
+    /// (bloque-app/rutent#699): taking it copies nothing; a push while it is held can clone the run once when the store
     /// fills.
     fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)>;
     /// The provider whose wallet is the operator's holding account at `node` (G5).
