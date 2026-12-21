@@ -13,6 +13,11 @@ on:
   push:
     branches:
       - m4
+  # A pull request into m4 runs this file's own copy of the audit and self-test against the tip of m4, so a change to
+  # the audit is proven before it merges.
+  pull_request:
+    branches:
+      - m4
   schedule:
     - cron: "17 * * * *"
   workflow_dispatch:
@@ -41,7 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: m4
+          ref: ${{ github.event_name == 'pull_request' && github.ref || 'm4' }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -54,12 +59,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           FINDINGS: ${{ runner.temp }}/m4-audit-findings.txt
-          AUDIT_TIP: HEAD
+          AUDIT_TIP: ${{ github.event_name == 'pull_request' && 'origin/m4' || 'HEAD' }}
         run: .github/scripts/m4-audit.sh
 
       # Only when the audit found something: one issue per commit, none if its issue is already open.
       - name: Open an issue for each finding
-        if: failure() && steps.audit.outcome == 'failure'
+        if: failure() && steps.audit.outcome == 'failure' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

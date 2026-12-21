@@ -92,6 +92,59 @@ echo "${red:0:12} a prefix is not a full hash" > "$work/accepted-prefix"
 if run "$work/accepted-prefix"; then echo "self-test: a prefix exempted a commit"; exit 1; fi
 expect "a commit named only by a prefix" "^$red "
 
+# Waived findings: `<full sha> <the exact finding text> -- <reason>`. The commit is still audited; its finding is waived
+# only when the computed text equals the listed text exactly, and every waiver used is printed in the log.
+direct_why='is not the merge of a pull request (it has 1 parent(s)): a direct push or a rebase'
+prhead() { awk -v n="$1" '$1 == n {print $2}' "$work/prs"; }
+prsha() { awk -v n="$1" '$1 == n {print $3}' "$work/prs"; }
+wrong_why="merges $(prhead 3), not pull request #3's head ffffffffffffffffffffffffffffffffffffffff"
+red_why="merged pull request #2 at $(prhead 2) with checks not green: deployment-settings (failure), slow (in_progress)"
+nochecks_why="merged pull request #4 at $(prhead 4), on which no check ran"
+regressed_why="merged pull request #6 at $(prhead 6) with checks not green: ci (failure)"
+# exact_waivers <file>: one exact waiver for every finding of the fixture history.
+exact_waivers() {
+  {
+    echo "$base is not the merge of a pull request (it has 0 parent(s)): a direct push or a rebase -- self-test: the root commit"
+    echo "$direct $direct_why -- self-test: a direct push"
+    echo "$(prsha 2) $red_why -- self-test: red merge"
+    echo "$(prsha 3) $wrong_why -- self-test: wrong head"
+    echo "$(prsha 4) $nochecks_why -- self-test: no checks"
+    echo "$(prsha 6) $regressed_why -- self-test: regressed"
+  } > "$1"
+}
+
+# An exact waiver passes, and the audit prints every waived entry.
+exact_waivers "$work/w-exact"
+run "$work/w-exact" || { echo "self-test: exact waivers did not pass the audit"; cat "$work/findings" "$work/out"; exit 1; }
+for n in 2 3 4 6; do
+  grep -qF "waived: $(prsha $n) " "$work/out" || { echo "self-test: the waiver of pull request #$n was not printed"; cat "$work/out"; exit 1; }
+done
+grep -qF "waived: $direct $direct_why -- self-test: a direct push" "$work/out" \
+  || { echo "self-test: the waived direct push was not printed with its finding and reason"; cat "$work/out"; exit 1; }
+
+# A waiver whose text changed is stale: the audit fails and names it.
+sed "s|with checks not green: deployment-settings (failure), slow (in_progress)|with checks not green: deployment-settings (failure)|" "$work/w-exact" > "$work/w-stale"
+if run "$work/w-stale"; then echo "self-test: a stale waiver passed the audit"; exit 1; fi
+expect "a stale waiver" "^$(prsha 2) .*stale"
+absent "$(prsha 3)" "an exactly waived merge next to a stale waiver"
+
+# A waiver for a commit that has no finding is stale too.
+{ cat "$work/w-exact"; echo "$green $direct_why -- self-test: nothing to waive"; } > "$work/w-nofinding"
+if run "$work/w-nofinding"; then echo "self-test: a waiver for a clean commit passed"; exit 1; fi
+expect "a waiver for a clean commit" "^$green .*stale"
+
+# A waiver for a sha outside the first-parent set (the head of a side branch) fails.
+side=$(git rev-parse side-green)
+{ cat "$work/w-exact"; echo "$side $direct_why -- self-test: not first-parent"; } > "$work/w-outside"
+if run "$work/w-outside"; then echo "self-test: a waiver outside the first-parent set passed"; exit 1; fi
+expect "a waiver outside the first-parent set" "^$side .*first-parent"
+
+# A finding that is not waived still fails, next to waived ones.
+grep -v "^$direct " "$work/w-exact" > "$work/w-missing"
+if run "$work/w-missing"; then echo "self-test: an unwaived finding passed"; exit 1; fi
+expect "the unwaived direct push" "^$direct is not the merge"
+absent "$(prsha 2)" "an exactly waived merge"
+
 # The repository's own list holds only full 40-hex hashes, each with a reason, and exactly the two merges of the
 # 2026-12-15 history rewrite (the re-merge of #670 and #669).
 listed=$(grep -v '^#' "$(dirname "$audit")/../m4-audit-accepted.txt" | grep -v '^$' || true)
