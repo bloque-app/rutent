@@ -84,6 +84,6 @@ jobs:
 
           Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
 
-          If it was looked at and is acceptable, the owner adds \`$sha <reason>\` to \`.github/m4-audit-accepted.txt\`.
+          If it was looked at and is acceptable, the owner adds \`$sha <this finding text> -- <reason>\` to \`.github/m4-audit-accepted.txt\`.
           Otherwise it is fixed on m4 and this issue is closed."
           done < "$FINDINGS"
