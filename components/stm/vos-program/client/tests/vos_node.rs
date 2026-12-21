@@ -25,7 +25,7 @@ use rutent_contracts::state_machine::host::{Delivery, Host, HostError};
 use rutent_contracts::state_machine::{Id, Order, RecordedInput, StateMachine};
 use rutent_stm::Stm;
 use rutent_stm::reference_host::ReferenceHarness;
-use rutent_stm_vos::cluster::{ClusterConfig, HostCheck, INSTANCE, NodeBuild};
+use rutent_stm_vos::cluster::{Cluster, ClusterConfig, HostCheck, INSTANCE, NodeBuild};
 use rutent_stm_vos::host::{self, VosHarness, VosHost};
 use rutent_stm_vos::platform::{Backend, Facts, backend_proof};
 use rutent_stm_vos_program::Submitted;
@@ -869,4 +869,49 @@ fn replacement_cut_off_before_its_outcome_is_recorded_starts_both_sets_and_compl
     );
     every_record_once(&host, &acknowledged);
     prove_backend("STM_PROGRAM_ELF");
+}
+
+/// The peer address node `n` is given, from the cluster's space file.
+fn peer_of(dir: &std::path::Path, n: usize) -> std::net::SocketAddr {
+    std::fs::read_to_string(dir.join("space"))
+        .unwrap()
+        .lines()
+        .find(|l| l.split_whitespace().next() == Some(&n.to_string()))
+        .and_then(|l| l.split_whitespace().nth(2))
+        .and_then(|a| a.parse().ok())
+        .expect("the node's peer address in the space file")
+}
+
+// Issue #707: a node's port taken by something else when it starts (another test, a port the OS just handed out)
+// made the node exit, and the test fail on the environment. The start retries on that refusal alone, bounded.
+// verifies: REQ-OPS-3
+#[test]
+fn a_node_whose_port_is_held_for_a_moment_starts_once_it_is_free() {
+    let base = Base::new("port-held");
+    let mut cluster = Cluster::open(&base.0.join("c"), config(3, "STM_PROGRAM_ELF")).unwrap();
+    cluster.kill_all();
+    let held = std::net::UdpSocket::bind(peer_of(&cluster.dir, 2)).expect("hold node 2's port");
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(800));
+        drop(held);
+    });
+    let started = cluster.start(2);
+    release.join().unwrap();
+    assert!(
+        started.is_ok(),
+        "node 2 starts once its port is free: {started:?}"
+    );
+}
+
+// verifies: REQ-OPS-3
+#[test]
+fn a_node_whose_port_stays_held_fails_to_start_after_a_bounded_retry() {
+    let base = Base::new("port-kept");
+    let mut cluster = Cluster::open(&base.0.join("c"), config(3, "STM_PROGRAM_ELF")).unwrap();
+    cluster.kill_all();
+    let _held = std::net::UdpSocket::bind(peer_of(&cluster.dir, 2)).expect("hold node 2's port");
+    let begun = Instant::now();
+    let error = cluster.start(2).expect_err("a held port is not started on");
+    assert!(error.contains("Address already in use"), "{error}");
+    assert!(begun.elapsed() < Duration::from_secs(120), "bounded");
 }
