@@ -22,9 +22,10 @@ on:
     - cron: "17 * * * *"
   workflow_dispatch:
 
-# One audit at a time: a second would open the same issues.
+# One audit at a time: a second would open the same issues. Pull request runs open none, so each pull request has its
+# own group and can never cancel a queued push audit.
 concurrency:
-  group: m4-audit
+  group: ${{ github.event_name == 'pull_request' && format('m4-audit-pr-{0}', github.event.number) || 'm4-audit' }}
   cancel-in-progress: false
 
 permissions:
