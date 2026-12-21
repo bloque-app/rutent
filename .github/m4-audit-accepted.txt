@@ -1,4 +1,13 @@
-# Commits of m4 the audit (.github/scripts/m4-audit.sh) looked at and accepted: `<full sha> <reason>`, one per line.
-# This file is an owner path (.github/): accepting a finding is the owner's change, never the audited merger's.
-2af2f52f23cdb089d1c9b889ff78ea912f4e06ec re-merge of #670/#669 after the 2026-12-15 history rewrite (merge of #676)
-37469be57a4a7c5d4fd2db7d3768b29949e8653c re-merge of #670/#669 after the 2026-12-15 history rewrite (merge of #677)
+# Findings of the m4 audit (.github/scripts/m4-audit.sh) that were looked at and waived, one per line:
+#
+#   <full 40-hex sha> <the exact finding text the audit prints for it> -- <one-line reason, in code terms>
+#
+# The first ` -- ` after the finding text separates it from the reason. The commit is still audited: its finding is
+# computed, and it is waived only if the computed text equals the listed text exactly. The audit prints every waiver it
+# uses, and it fails on a finding that is not waived exactly, on a waiver whose sha is not a first-parent commit of m4 in
+# the audited window, and on a stale waiver (its text no longer equals what the audit computes, or the commit no longer
+# has a finding). There is no whole-commit form: a line without a finding text and a reason fails the audit.
+# This file is an owner path (.github/): waiving a finding is the owner's change, never the audited merger's.
+2af2f52f23cdb089d1c9b889ff78ea912f4e06ec is a merge commit that no pull request into m4 names as its merge -- re-merge of #670/#669 after the 2026-12-15 history rewrite (merge of #676); the rewritten commit has no pull request that names it
+37469be57a4a7c5d4fd2db7d3768b29949e8653c is a merge commit that no pull request into m4 names as its merge -- re-merge of #670/#669 after the 2026-12-15 history rewrite (merge of #677); the rewritten commit has no pull request that names it
+64fe0eb49a51f648edd66eb5141c3b2df1db83bd merged pull request #710 at 3bd8295cafe3e53731835abe89e57bd37ff51610 with checks not green: ci (failure), kreivo (failure) -- #710's push checks at 3bd8295c were all green; the ready-for-review pull_request run started one second before the merge, and its kreivo job failed later on the checkpoint age bound (readers/kreivo pins.rs), not on #710's code
