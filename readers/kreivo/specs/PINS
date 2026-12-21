@@ -7,8 +7,9 @@
 # kusama-light.json: the relay chain's spec with a checkpoint (`lightSyncState`), taken at finalised block 36601027, hash
 #   0x8dcef629ee93915bd1b101881750c0ee52785db55c30da9c64d90e7ee2d6aad9, at 2026-12-20T22:53:20Z, the block and hash agreed by
 #   two independent public Kusama RPC operators. Base: the published known-chains package 0.12.4's spec (pinned at
-#   0a6e64743fab1462e8c5705e1fc1552d147fbca65de998b2524a40a02042c298); only lightSyncState is replaced. The checkpoint
-#   may not be seven days old (`MAX_CHECKPOINT_AGE_SECONDS`, Kusama's unbonding), so it is re-taken weekly.
+#   0a6e64743fab1462e8c5705e1fc1552d147fbca65de998b2524a40a02042c298); lightSyncState is replaced, and bootNodes keeps
+#   the one bootnode of the file as first vendored in 83acb135. The checkpoint may not be seven days old
+#   (`MAX_CHECKPOINT_AGE_SECONDS`, Kusama's unbonding), so it is re-taken weekly.
 #
 # file  sha256  checkpoint-generated-utc (`-` for a spec with no checkpoint)  genesis-hash
 kreivo-light.json 4d6ec45c12697419e987ca09c2dc39a70f6b79711008572003f32e4a55e2517e - 0xc710a5f16adc17bcd212cff0aedcbf1c1212a043cdc0fb2dcba861efe5305b01
