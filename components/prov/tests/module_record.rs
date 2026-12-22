@@ -1736,6 +1736,199 @@ fn stale_mark_moves_segments_only_to_a_version_put_in_force_after_theirs_across_
     );
 }
 
+/// The reserve's `1.0.0` in force and `1.1.0` staged on every new segment, with two segments in flight on the staged
+/// release: a release staged and never in force. A promotion needs no window and no answers.
+fn two_in_flight_on_a_staged_release(s: &mut Signed) {
+    admit_version(s, RESERVE, "1.0.0");
+    s.platform
+        .set_staging(Some(Staging::new(100, 0, 0).expect("a policy")));
+    admit_version(s, RESERVE, "1.1.0");
+    assert_eq!(s.platform.lifecycle().staged(RESERVE), Some("1.1.0"));
+    for n in 1..=2 {
+        assert_eq!(
+            s.platform
+                .begin_segment(RESERVE, &tx(RESERVE, n))
+                .as_deref(),
+            Ok("1.1.0")
+        );
+    }
+}
+
+/// The reserve's two segments of [`two_in_flight_on_a_staged_release`], each where it began, on `1.1.0`.
+fn on_the_staged_release() -> Vec<(String, Vec<(String, String)>)> {
+    vec![("1.1.0".to_owned(), Vec::new()); 2]
+}
+
+/// The reserve's two segments, each moved once off `1.1.0` to `1.2.0`.
+fn moved_off_the_staged_release() -> Vec<(String, Vec<(String, String)>)> {
+    vec![
+        (
+            "1.2.0".to_owned(),
+            vec![("1.1.0".to_owned(), "1.2.0".to_owned())]
+        );
+        2
+    ]
+}
+
+/// Stages the reserve's `version` and promotes it, the staging policy set.
+fn staged_and_promoted(s: &mut Signed, version: &str) {
+    admit_version(s, RESERVE, version);
+    assert_eq!(s.platform.lifecycle().staged(RESERVE), Some(version));
+    assert_eq!(
+        s.platform.promote(RESERVE, "test-operator", AT).as_deref(),
+        Ok(version)
+    );
+}
+
+/// A release rolled back from its staging, never in force, has its segments moved forward by its stale mark once a
+/// release placed after it is promoted, and that holds across restarts: after a restart the order the releases were
+/// placed in is read back from the record, the mark moves both segments to `1.2.0`, and a further restart reads the same
+/// moves back. Before `1.2.0`, with `1.0.0` in force, the mark is refused and nothing moves back.
+/// The stale mark of a revoked version is `amendments/AMD-024`'s proposed exception to `REQ-MDL-20`, held until it is
+/// ruled, so this test doesn't claim `REQ-MDL-20`'s current text, which says the segment finishes on the revoked version.
+// verifies: NFR-6, INV-8, REQ-MDL-19
+#[test]
+fn stale_mark_moves_segments_of_a_release_rolled_back_from_staging_forward_across_restarts() {
+    let memory = MemoryRecord::new();
+    let mut s = Signed::on(Box::new(memory.clone()), TestWorld::default());
+    two_in_flight_on_a_staged_release(&mut s);
+    assert_eq!(
+        s.platform
+            .roll_back(RESERVE, "test-operator", AT)
+            .as_deref(),
+        Ok("1.1.0")
+    );
+    assert_eq!(
+        s.platform.mark_stale(RESERVE, "1.1.0", "test-operator", AT),
+        Err(LifecycleRefusal::OlderInForce)
+    );
+    assert_eq!(stranded_segments(&s), on_the_staged_release());
+    staged_and_promoted(&mut s, "1.2.0");
+    assert_eq!(s.platform.active_version(RESERVE).as_deref(), Some("1.2.0"));
+    let world = stop(s);
+
+    let mut s = Signed::on(Box::new(memory.clone()), world);
+    for version in ["1.0.0", "1.1.0", "1.2.0"] {
+        let _ = readmitted(&mut s, RESERVE, version);
+    }
+    assert_eq!(s.platform.active_version(RESERVE).as_deref(), Some("1.2.0"));
+    assert_eq!(
+        s.platform.mark_stale(RESERVE, "1.1.0", "test-operator", AT),
+        Ok(2)
+    );
+    assert_eq!(stranded_segments(&s), moved_off_the_staged_release());
+    let world = stop(s);
+
+    let mut s = Signed::on(Box::new(memory), world);
+    assert_eq!(
+        stranded_segments(&s),
+        moved_off_the_staged_release(),
+        "read back the same"
+    );
+    assert_eq!(
+        s.platform.lifecycle().mark(RESERVE, "1.1.0"),
+        Some(Mark::Revoked)
+    );
+    assert_eq!(
+        s.platform.mark_stale(RESERVE, "1.1.0", "test-operator", AT),
+        Err(LifecycleRefusal::AlreadyMarked)
+    );
+}
+
+/// A staged release that doesn't start again after a restart is out of staging and unmarked, and was never in force; its
+/// stale mark moves its segments forward once a release placed after it is in force, is refused before that, and the
+/// moves read back the same after a further restart.
+// verifies: NFR-6, INV-8, REQ-MDL-4, REQ-MDL-19
+#[test]
+fn stale_mark_moves_segments_of_a_staged_release_that_did_not_start_again_forward_across_restarts()
+{
+    let memory = MemoryRecord::new();
+    let mut s = Signed::on(Box::new(memory.clone()), TestWorld::default());
+    two_in_flight_on_a_staged_release(&mut s);
+    let world = stop(s);
+
+    let mut s = Signed::on(Box::new(memory.clone()), world);
+    let _ = readmitted(&mut s, RESERVE, "1.0.0");
+    // The staged release's process isn't given the time to start: it is out of staging.
+    s.platform.set_start_deadline(std::time::Duration::ZERO);
+    let _ = readmitted(&mut s, RESERVE, "1.1.0");
+    s.platform
+        .set_start_deadline(std::time::Duration::from_secs(120));
+    assert_eq!(s.platform.lifecycle().staged(RESERVE), None);
+    assert_eq!(s.platform.lifecycle().mark(RESERVE, "1.1.0"), None);
+    assert_eq!(s.platform.active_version(RESERVE).as_deref(), Some("1.0.0"));
+    assert_eq!(
+        s.platform.mark_stale(RESERVE, "1.1.0", "test-operator", AT),
+        Err(LifecycleRefusal::OlderInForce)
+    );
+    assert_eq!(stranded_segments(&s), on_the_staged_release());
+    s.platform.set_staging(None);
+    admit_version(&mut s, RESERVE, "1.2.0");
+    assert_eq!(s.platform.active_version(RESERVE).as_deref(), Some("1.2.0"));
+    assert_eq!(
+        s.platform.mark_stale(RESERVE, "1.1.0", "test-operator", AT),
+        Ok(2)
+    );
+    assert_eq!(stranded_segments(&s), moved_off_the_staged_release());
+    let world = stop(s);
+
+    let mut s = Signed::on(Box::new(memory), world);
+    assert_eq!(
+        stranded_segments(&s),
+        moved_off_the_staged_release(),
+        "read back the same"
+    );
+    assert_eq!(
+        s.platform.lifecycle().mark(RESERVE, "1.1.0"),
+        Some(Mark::Stale)
+    );
+    assert_eq!(
+        s.platform.mark_stale(RESERVE, "1.1.0", "test-operator", AT),
+        Err(LifecycleRefusal::AlreadyMarked)
+    );
+}
+
+/// `[u, v, u]` with `u` first staged and only later put in force, across a restart: `1.1.0` staged then promoted,
+/// `1.2.0` staged then promoted with two segments on it, and revoking `1.2.0` puts `1.1.0` back in force. After the
+/// restart `1.2.0`'s stale mark is still refused, `1.1.0` having been placed first, and nothing moves back.
+// verifies: NFR-6, INV-8, REQ-MDL-4, REQ-MDL-19
+#[test]
+fn stale_mark_never_moves_segments_back_to_a_release_first_staged_and_put_back_in_force_across_a_restart()
+ {
+    let memory = MemoryRecord::new();
+    let mut s = Signed::on(Box::new(memory.clone()), TestWorld::default());
+    admit_version(&mut s, RESERVE, "1.0.0");
+    s.platform
+        .set_staging(Some(Staging::new(100, 0, 0).expect("a policy")));
+    staged_and_promoted(&mut s, "1.1.0");
+    staged_and_promoted(&mut s, "1.2.0");
+    for n in 1..=2 {
+        assert_eq!(
+            s.platform
+                .begin_segment(RESERVE, &tx(RESERVE, n))
+                .as_deref(),
+            Ok("1.2.0")
+        );
+    }
+    assert_eq!(
+        s.platform.revoke(RESERVE, "1.2.0", "test-operator", AT),
+        Ok(Some("1.1.0".to_owned()))
+    );
+    let on_their_own = vec![("1.2.0".to_owned(), Vec::new()); 2];
+    let world = stop(s);
+
+    let mut s = Signed::on(Box::new(memory), world);
+    for version in ["1.0.0", "1.1.0", "1.2.0"] {
+        let _ = readmitted(&mut s, RESERVE, version);
+    }
+    assert_eq!(s.platform.active_version(RESERVE).as_deref(), Some("1.1.0"));
+    assert_eq!(
+        s.platform.mark_stale(RESERVE, "1.2.0", "test-operator", AT),
+        Err(LifecycleRefusal::OlderInForce)
+    );
+    assert_eq!(stranded_segments(&s), on_their_own, "nothing moves back");
+}
+
 /// The answer the platform recorded for an operation is read back from its record after a restart, the module never run
 /// and nothing handed over again (`INV-8`, `NFR-6`, `T-020-61` item 10): what Core reads, as a decided effect, for a segment
 /// whose answer it lost in a stop at a provider that declares neither a status query nor a safe repeat. Another provider's
