@@ -1678,8 +1678,7 @@ fn stale_mark_moves_segments_only_to_a_version_put_in_force_after_theirs_across_
     }
     assert_eq!(s.platform.active_version(RESERVE).as_deref(), Some("1.0.0"));
     let refused = s.platform.mark_stale(RESERVE, "1.0.1", "test-operator", AT);
-    assert!(refused.is_err(), "{refused:?}");
-    assert_ne!(refused, Err(LifecycleRefusal::AlreadyMarked));
+    assert_eq!(refused, Err(LifecycleRefusal::OlderInForce));
     let on_their_own = vec![("1.0.1".to_owned(), Vec::new()); 2];
     let segments = |s: &Signed| -> Vec<(String, Vec<(String, String)>)> {
         (1..=2)

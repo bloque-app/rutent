@@ -256,6 +256,9 @@ impl Releases for Platform {
     fn is_marked_stale(&self, _: &Id, _: &Id) -> bool {
         false
     }
+    fn in_force_after(&self, _: &Id, _: &Id) -> bool {
+        true
+    }
     fn in_force(&self, _: &Id) -> Option<String> {
         None
     }
@@ -724,6 +727,9 @@ impl Releases for Crashing {
     fn is_marked_stale(&self, _: &Id, _: &Id) -> bool {
         false
     }
+    fn in_force_after(&self, _: &Id, _: &Id) -> bool {
+        true
+    }
     fn in_force(&self, _: &Id) -> Option<String> {
         None
     }
@@ -959,6 +965,9 @@ impl Releases for Unstalable {
     }
     fn is_marked_stale(&self, _: &Id, _: &Id) -> bool {
         false
+    }
+    fn in_force_after(&self, _: &Id, _: &Id) -> bool {
+        true
     }
     fn in_force(&self, _: &Id) -> Option<String> {
         Some("2.1.0".to_owned())
@@ -1200,6 +1209,9 @@ fn stale_mark_of_a_version_the_platform_holds_no_release_of_stays_open() {
         fn is_marked_stale(&self, _: &Id, _: &Id) -> bool {
             false
         }
+        fn in_force_after(&self, _: &Id, _: &Id) -> bool {
+            true
+        }
         fn in_force(&self, _: &Id) -> Option<String> {
             None
         }
@@ -1334,7 +1346,7 @@ impl Releases for RevokedWithStranded {
             return Err(LifecycleRefusal::StagingInProgress);
         }
         if self.older_in_force {
-            return Err(LifecycleRefusal::NoNewerVersion);
+            return Err(LifecycleRefusal::OlderInForce);
         }
         self.stale_taken = true;
         if self.taken_unrecorded {
@@ -1365,6 +1377,9 @@ impl Releases for RevokedWithStranded {
     }
     fn is_marked_stale(&self, _: &Id, version: &Id) -> bool {
         version.as_str() == Self::REVOKED && self.stale_taken
+    }
+    fn in_force_after(&self, _: &Id, _: &Id) -> bool {
+        !self.older_in_force
     }
     fn in_force(&self, _: &Id) -> Option<String> {
         Some("2.1.0".to_owned())

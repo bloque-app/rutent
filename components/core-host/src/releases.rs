@@ -839,6 +839,9 @@ mod accepting {
         fn is_marked_stale(&self, provider: &Id, version: &Id) -> bool {
             self.judged.is_marked_stale(provider, version)
         }
+        fn in_force_after(&self, provider: &Id, version: &Id) -> bool {
+            self.judged.in_force_after(provider, version)
+        }
         fn in_force(&self, provider: &Id) -> Option<String> {
             self.judged.in_force(provider)
         }

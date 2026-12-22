@@ -156,6 +156,10 @@ pub trait Releases {
     /// recorded decision.
     fn is_marked_stale(&self, provider: &Id, version: &Id) -> bool;
 
+    /// Whether the provider's version in force was first put in force after `version` was (`Lifecycle::in_force_after`):
+    /// what the platform holds a stale mark of `version` to, so its segments never move back to an older version.
+    fn in_force_after(&self, provider: &Id, version: &Id) -> bool;
+
     /// The provider's version in force, if one is (`Lifecycle::in_force`).
     fn in_force(&self, provider: &Id) -> Option<String>;
 
@@ -299,6 +303,12 @@ impl<W: World> Releases for Judged<'_, W> {
         self.platform
             .lifecycle()
             .is_marked_stale(provider.as_str(), version.as_str())
+    }
+
+    fn in_force_after(&self, provider: &Id, version: &Id) -> bool {
+        self.platform
+            .lifecycle()
+            .in_force_after(provider.as_str(), version.as_str())
     }
 
     fn in_force(&self, provider: &Id) -> Option<String> {
@@ -700,6 +710,9 @@ fn standing_of_no_stale_mark(
         // effect.
         None => Some(Outcome::Failed {}),
         Some(in_force) if in_force == version.as_str() => Some(Outcome::Failed {}),
+        // The version in force was put in force before it (an older version put back in force), or it never was: the
+        // platform refuses the mark there (`OlderInForce`), by the same rule, so it never took effect.
+        Some(_) if !releases.in_force_after(provider, version) => Some(Outcome::Failed {}),
         // It may have been taken and lost at an unclean end, or never asked: the confirmation takes it again.
         Some(_) => None,
     }

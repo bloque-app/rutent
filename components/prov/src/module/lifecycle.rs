@@ -278,6 +278,10 @@ pub enum LifecycleRefusal {
     StagingInProgress,
     /// No version newer than it is in force for its segments to move to.
     NoNewerVersion,
+    /// The version in force was first put in force before it, or it was never put in force: an older version put back
+    /// in force, as revoking the version in force does. A stale mark moves segments only to a version put in force
+    /// after theirs (`REQ-MDL-19`); going back to an older one is a decision of its own (`REQ-MDL-4`).
+    OlderInForce,
     /// The version is marked so already: revoked or exploited, for a revocation; exploited, for a declaration of
     /// it; exploited or marked stale before (revoked or not), for a stale mark.
     AlreadyMarked,
@@ -350,6 +354,14 @@ struct Releases {
 }
 
 impl Releases {
+    /// Whether `later` was first put in force after `version` was, by the order of `history`. A version never put in
+    /// force has nothing put in force after it. The first time is what orders them: putting an older version back in
+    /// force pushes it onto `history` again, and it is no newer for that.
+    fn first_in_force_after(&self, later: &str, version: &str) -> bool {
+        let first = |v: &str| self.history.iter().position(|h| h == v);
+        matches!((first(later), first(version)), (Some(l), Some(v)) if l > v)
+    }
+
     fn runs(&self, version: &str) -> bool {
         self.in_force.as_deref() == Some(version)
             || self.staged.as_ref().is_some_and(|s| s.version == version)
@@ -535,6 +547,18 @@ impl Lifecycle {
     /// The operator's mark on the provider's `version`.
     pub fn mark(&self, provider: &str, version: &str) -> Option<Mark> {
         self.providers.get(provider)?.marks.get(version).copied()
+    }
+
+    /// Whether the provider's version in force was first put in force after `version` was: what a stale mark of
+    /// `version` needs, so its segments never move back to an older version put back in force ([`Lifecycle::mark_stale`],
+    /// `LifecycleRefusal::OlderInForce`). False where none is in force, or `version` was never put in force.
+    pub fn in_force_after(&self, provider: &str, version: &str) -> bool {
+        self.providers.get(provider).is_some_and(|releases| {
+            releases
+                .in_force
+                .as_deref()
+                .is_some_and(|in_force| releases.first_in_force_after(in_force, version))
+        })
     }
 
     /// Whether the provider's `version` was marked stale: its mark says so, or, for a version revoked before or after
@@ -1000,8 +1024,10 @@ impl Lifecycle {
     /// version may be marked stale, so its segments aren't stranded on a release that no longer runs: they move, and
     /// its mark stays `Revoked`, so it is never put back in force (`REQ-MDL-20`). Refused, before anything else, for a
     /// version declared exploited and for one marked stale before, revoked or not ([`Lifecycle::is_marked_stale`]);
-    /// then while a release is staged (ADR-0014, `THR-16`), for the version in force itself, and where none is in
-    /// force. How many segments moved.
+    /// then while a release is staged (ADR-0014, `THR-16`), for the version in force itself, where none is in force,
+    /// and where the version in force was first put in force before this one, or this one never was
+    /// (`OlderInForce`): its segments never move back to an older version, as one put back in force by revoking the
+    /// version in force would be (`REQ-MDL-4`). How many segments moved.
     pub fn mark_stale(
         &mut self,
         provider: &str,
@@ -1032,6 +1058,9 @@ impl Lifecycle {
             Some(in_force) if in_force != version => in_force.clone(),
             _ => return Err(LifecycleRefusal::NoNewerVersion),
         };
+        if !releases.first_in_force_after(&to, version) {
+            return Err(LifecycleRefusal::OlderInForce);
+        }
         // A revoked version keeps its mark: it takes no new segment and is never put back in force.
         if mark.is_none() {
             releases.marks.insert(version.to_owned(), Mark::Stale);
@@ -1336,8 +1365,7 @@ mod tests {
         assert_eq!(lifecycle.in_force(PROVIDER), Some("1.0.0"));
 
         let refused = lifecycle.mark_stale(PROVIDER, "1.1.0", OPERATOR, AT);
-        assert!(refused.is_err(), "{refused:?}");
-        assert_ne!(refused, Err(LifecycleRefusal::AlreadyMarked));
+        assert_eq!(refused, Err(LifecycleRefusal::OlderInForce));
 
         assert_eq!(
             where_segments_run(&lifecycle),
