@@ -253,6 +253,9 @@ impl Releases for Platform {
     fn mark(&self, _: &Id, _: &Id) -> Option<rutent_prov::module::lifecycle::Mark> {
         None
     }
+    fn is_marked_stale(&self, _: &Id, _: &Id) -> bool {
+        false
+    }
     fn in_force(&self, _: &Id) -> Option<String> {
         None
     }
@@ -718,6 +721,9 @@ impl Releases for Crashing {
     fn mark(&self, _: &Id, _: &Id) -> Option<rutent_prov::module::lifecycle::Mark> {
         None
     }
+    fn is_marked_stale(&self, _: &Id, _: &Id) -> bool {
+        false
+    }
     fn in_force(&self, _: &Id) -> Option<String> {
         None
     }
@@ -950,6 +956,9 @@ impl Releases for Unstalable {
     }
     fn mark(&self, _: &Id, _: &Id) -> Option<rutent_prov::module::lifecycle::Mark> {
         None
+    }
+    fn is_marked_stale(&self, _: &Id, _: &Id) -> bool {
+        false
     }
     fn in_force(&self, _: &Id) -> Option<String> {
         Some("2.1.0".to_owned())
@@ -1188,6 +1197,9 @@ fn stale_mark_of_a_version_the_platform_holds_no_release_of_stays_open() {
         fn mark(&self, _: &Id, _: &Id) -> Option<rutent_prov::module::lifecycle::Mark> {
             None
         }
+        fn is_marked_stale(&self, _: &Id, _: &Id) -> bool {
+            false
+        }
         fn in_force(&self, _: &Id) -> Option<String> {
             None
         }
@@ -1344,6 +1356,9 @@ impl Releases for RevokedWithStranded {
     fn mark(&self, _: &Id, version: &Id) -> Option<rutent_prov::module::lifecycle::Mark> {
         // A revoked version marked stale keeps its revoked mark.
         (version.as_str() == Self::REVOKED).then_some(rutent_prov::module::lifecycle::Mark::Revoked)
+    }
+    fn is_marked_stale(&self, _: &Id, version: &Id) -> bool {
+        version.as_str() == Self::REVOKED && self.stale_taken
     }
     fn in_force(&self, _: &Id) -> Option<String> {
         Some("2.1.0".to_owned())
