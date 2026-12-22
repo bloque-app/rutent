@@ -25,7 +25,7 @@
 //!   [`SegmentRecord`] (`REQ-MDL-5`, `REQ-MDL-19`). A segment on a revoked version finishes on it unless the operator
 //!   marks that version stale, which moves it as any stale mark does and keeps the version revoked, so segments are
 //!   never stranded on a release that no longer runs; one on a version declared actively exploited is refused and not
-//!   moved (`REQ-MDL-20`). A version is marked stale once.
+//!   moved (`REQ-MDL-20`; the stale case is `amendments/AMD-024`, held). A version is marked stale once.
 //! - **Transactions.** A segment is known by its transaction, which is identified once: a transaction a segment
 //!   holds, or held, never begins another, and an operation naming it at another provider or after its segment
 //!   ended is refused (`REQ-MDL-14`, `INV-8`).
