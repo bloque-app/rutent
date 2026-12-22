@@ -16,7 +16,6 @@
 //!
 //! This is the platform's admission lifecycle's state, a `DEC-20` path.
 
-use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -529,11 +528,13 @@ impl ReleasesEntry {
                 })
                 .transpose()?;
         Ok(ReleaseState {
-            accepted: self
-                .accepted
-                .iter()
-                .map(|a| a.version.clone())
-                .collect::<BTreeSet<_>>(),
+            // In the order accepted, each version once: the order the releases were first placed (`in_force_after`).
+            accepted: self.accepted.iter().fold(Vec::new(), |mut accepted, a| {
+                if !accepted.contains(&a.version) {
+                    accepted.push(a.version.clone());
+                }
+                accepted
+            }),
             in_force: self.in_force.clone(),
             history: self.history.clone(),
             staged,

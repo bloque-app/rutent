@@ -278,9 +278,9 @@ pub enum LifecycleRefusal {
     StagingInProgress,
     /// No version newer than it is in force for its segments to move to.
     NoNewerVersion,
-    /// The version in force was first put in force before it, or it was never put in force: an older version put back
-    /// in force, as revoking the version in force does. A stale mark moves segments only to a version put in force
-    /// after theirs (`REQ-MDL-19`); going back to an older one is a decision of its own (`REQ-MDL-4`).
+    /// The version in force was first placed, staged or put in force, before it: an older version put back in force,
+    /// as revoking the version in force does ([`Lifecycle::in_force_after`]). A stale mark moves segments only to a
+    /// version placed after theirs (`REQ-MDL-19`); going back to an older one is a decision of its own (`REQ-MDL-4`).
     OlderInForce,
     /// The version is marked so already: revoked or exploited, for a revocation; exploited, for a declaration of
     /// it; exploited or marked stale before (revoked or not), for a stale mark.
@@ -323,8 +323,9 @@ pub struct Staged {
 /// force and which is staged, with the staging's counts. The operator's marks are the record's own entries.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReleaseState {
-    /// The versions accepted.
-    pub accepted: BTreeSet<String>,
+    /// The versions accepted, each once, in the order they were accepted: the order they were first placed, staged or
+    /// put in force ([`Lifecycle::in_force_after`]).
+    pub accepted: Vec<String>,
     /// The version in force.
     pub in_force: Option<String>,
     /// Every version put in force, in order.
@@ -345,7 +346,9 @@ impl ReleaseState {
 
 #[derive(Debug, Clone, Default)]
 struct Releases {
-    accepted: BTreeSet<String>,
+    /// The versions accepted, each once, in the order they were: the order they were first placed
+    /// ([`Lifecycle::started`] places only the newest).
+    accepted: Vec<String>,
     in_force: Option<String>,
     /// Every version put in force, in order.
     history: Vec<String>,
@@ -354,12 +357,14 @@ struct Releases {
 }
 
 impl Releases {
-    /// Whether `later` was first put in force after `version` was, by the order of `history`. A version never put in
-    /// force has nothing put in force after it. The first time is what orders them: putting an older version back in
-    /// force pushes it onto `history` again, and it is no newer for that.
-    fn first_in_force_after(&self, later: &str, version: &str) -> bool {
-        let first = |v: &str| self.history.iter().position(|h| h == v);
-        matches!((first(later), first(version)), (Some(l), Some(v)) if l > v)
+    /// Whether `later` was first placed, staged or put in force, after `version` was: accepted after it, since a release
+    /// is placed only when it is accepted, if at all ([`Lifecycle::started`]). The first placing is what orders them: a
+    /// version staged and only later put in force is placed by its staging, and one put back in force, pushed onto
+    /// `history` again, is no newer for that. Promoting a staged version or putting one back in force places no
+    /// version that wasn't placed before.
+    fn placed_after(&self, later: &str, version: &str) -> bool {
+        let at = |v: &str| self.accepted.iter().position(|a| a == v);
+        matches!((at(later), at(version)), (Some(l), Some(v)) if l > v)
     }
 
     fn runs(&self, version: &str) -> bool {
@@ -456,11 +461,14 @@ impl Lifecycle {
 
     /// The provider's release of `version` was accepted. It runs only once [`Lifecycle::started`] says so.
     pub fn accept(&mut self, provider: &str, version: &str) {
-        self.providers
+        let accepted = &mut self
+            .providers
             .entry(provider.to_owned())
             .or_default()
-            .accepted
-            .insert(version.to_owned());
+            .accepted;
+        if !accepted.iter().any(|a| a == version) {
+            accepted.push(version.to_owned());
+        }
     }
 
     /// Where the provider's next accepted release goes once it starts: staged, with a policy set and a version in
@@ -478,13 +486,17 @@ impl Lifecycle {
     }
 
     /// The provider's accepted release of `version` started, at the caller's clock `at`, and goes where
-    /// `placement` says. A release that didn't start is never told here, so the version in force stays.
+    /// `placement` says. A release that didn't start is never told here, so the version in force stays. Only the newest
+    /// accepted release is placed, as it is accepted: one accepted before another goes nowhere, so the order releases
+    /// are accepted in is the order they are first placed, which a stale mark reads ([`Lifecycle::in_force_after`]).
     pub fn started(&mut self, provider: &str, version: &str, placement: Placement, at: Instant) {
         let policy = self.policy;
         let releases = self.providers.entry(provider.to_owned()).or_default();
         // A version the operator marked, as a restarted platform reads it back before the release is admitted
         // again, is never put back in force or staged by starting: only a decision does that (`T-013-10`).
-        if !releases.accepted.contains(version) || releases.marks.contains_key(version) {
+        if releases.accepted.last().map(String::as_str) != Some(version)
+            || releases.marks.contains_key(version)
+        {
             return;
         }
         match (placement, policy) {
@@ -541,7 +553,7 @@ impl Lifecycle {
     pub fn is_accepted(&self, provider: &str, version: &str) -> bool {
         self.providers
             .get(provider)
-            .is_some_and(|r| r.accepted.contains(version))
+            .is_some_and(|r| r.accepted.iter().any(|a| a == version))
     }
 
     /// The operator's mark on the provider's `version`.
@@ -549,15 +561,17 @@ impl Lifecycle {
         self.providers.get(provider)?.marks.get(version).copied()
     }
 
-    /// Whether the provider's version in force was first put in force after `version` was: what a stale mark of
-    /// `version` needs, so its segments never move back to an older version put back in force ([`Lifecycle::mark_stale`],
-    /// `LifecycleRefusal::OlderInForce`). False where none is in force, or `version` was never put in force.
+    /// Whether the provider's version in force was first placed, staged or put in force, after `version` was: what a
+    /// stale mark of `version` needs, so its segments never move back to an older version put back in force. The one rule
+    /// [`Lifecycle::mark_stale`] refuses by (`LifecycleRefusal::OlderInForce`) and Core reads a stale mark's standing by.
+    /// The order is the order of acceptance, which the platform's record holds; a release staged and then rolled back,
+    /// or staged and not started again after a restart, was placed when it was staged. False where none is in force.
     pub fn in_force_after(&self, provider: &str, version: &str) -> bool {
         self.providers.get(provider).is_some_and(|releases| {
             releases
                 .in_force
                 .as_deref()
-                .is_some_and(|in_force| releases.first_in_force_after(in_force, version))
+                .is_some_and(|in_force| releases.placed_after(in_force, version))
         })
     }
 
@@ -1002,7 +1016,7 @@ impl Lifecycle {
         let releases = self
             .providers
             .get_mut(provider)
-            .filter(|r| r.accepted.contains(version))
+            .filter(|r| r.accepted.iter().any(|a| a == version))
             .ok_or(LifecycleRefusal::NoSuchVersion)?;
         match (releases.marks.get(version), mark) {
             (Some(Mark::Exploited), _) | (Some(Mark::Revoked), Mark::Revoked) => {
@@ -1025,9 +1039,9 @@ impl Lifecycle {
     /// its mark stays `Revoked`, so it is never put back in force (`REQ-MDL-20`). Refused, before anything else, for a
     /// version declared exploited and for one marked stale before, revoked or not ([`Lifecycle::is_marked_stale`]);
     /// then while a release is staged (ADR-0014, `THR-16`), for the version in force itself, where none is in force,
-    /// and where the version in force was first put in force before this one, or this one never was
-    /// (`OlderInForce`): its segments never move back to an older version, as one put back in force by revoking the
-    /// version in force would be (`REQ-MDL-4`). How many segments moved.
+    /// and where the version in force was first placed, staged or put in force, before this one (`OlderInForce`,
+    /// [`Lifecycle::in_force_after`]): its segments never move back to an older version, as one put back in force by
+    /// revoking the version in force would be (`REQ-MDL-4`). How many segments moved.
     pub fn mark_stale(
         &mut self,
         provider: &str,
@@ -1037,10 +1051,11 @@ impl Lifecycle {
     ) -> Result<usize, LifecycleRefusal> {
         let by = Identifier::new(by).ok_or(LifecycleRefusal::NoActor)?;
         let stale_before = self.is_marked_stale(provider, version);
+        let newer_in_force = self.in_force_after(provider, version);
         let releases = self
             .providers
             .get_mut(provider)
-            .filter(|r| r.accepted.contains(version))
+            .filter(|r| r.accepted.iter().any(|a| a == version))
             .ok_or(LifecycleRefusal::NoSuchVersion)?;
         // A version marked already is answered so before any staging is looked at: taking a stale mark again, as Core
         // does before a provider's releases come back after an unclean end, holds while a newer release is staged
@@ -1058,7 +1073,7 @@ impl Lifecycle {
             Some(in_force) if in_force != version => in_force.clone(),
             _ => return Err(LifecycleRefusal::NoNewerVersion),
         };
-        if !releases.first_in_force_after(&to, version) {
+        if !newer_in_force {
             return Err(LifecycleRefusal::OlderInForce);
         }
         // A revoked version keeps its mark: it takes no new segment and is never put back in force.

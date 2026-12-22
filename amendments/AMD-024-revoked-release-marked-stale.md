@@ -17,9 +17,13 @@ still never marked stale, and its segments are refused, not moved. A version is 
 is refused, whether or not the version was revoked. A stale mark is still refused while a release is staged
 (ADR-0014, `THR-16`) and where nothing newer is in force. It never moves segments back to an older version: revoking the
 version in force puts the older one before it back, and the revoked version's stale mark is then refused
-(`OlderInForce`), since the version in force was first put in force before it (`REQ-MDL-4`). When Core reopens and
-finds a stale mark's result missing, it reads a revoked version that was never marked stale as it reads an unmarked
-one, by the same rules, so it never records such a mark `done` unless the platform holds it.
+(`OlderInForce`), since the version in force was first placed before it (`REQ-MDL-4`). Versions are ordered by when
+each was first placed, staged or put in force, which is the order they were accepted in: a release is placed only as it
+is accepted, and the platform's record holds that order. So a release rolled back from its staging, or staged and not
+started again after a restart, was never in force but still has its segments moved to a release placed after it. When
+Core reopens and finds a stale mark's result missing, it reads a revoked version that was never marked stale as it
+reads an unmarked one, by the same function the platform refuses by, so it never records such a mark `done` unless the
+platform holds it. An untaken stale mark of a version declared exploited it records `failed`.
 
 ## Before
 
@@ -40,7 +44,7 @@ Accept. Read together, `REQ-MDL-19` (a segment whose version is marked stale run
 `REQ-MDL-20` left no way to move a segment off a revoked version. The platform refused any stale mark of a revoked
 version, so its segments stayed on a release that no longer runs: its process gone, or its release never admitted
 again after a restart. The exception is taken only by the operator, under the stale mark's own permission
-(`REQ-MDL-5`). It moves a segment only to the version in force, which was accepted and put in force after the
+(`REQ-MDL-5`). It moves a segment only to the version in force, which was accepted and placed after the
 revoked one, never back to an older version (`REQ-MDL-4`) and never past a staging (`THR-16`). The exploited case is
 unchanged.
 

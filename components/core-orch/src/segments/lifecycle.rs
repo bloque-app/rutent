@@ -156,8 +156,9 @@ pub trait Releases {
     /// recorded decision.
     fn is_marked_stale(&self, provider: &Id, version: &Id) -> bool;
 
-    /// Whether the provider's version in force was first put in force after `version` was (`Lifecycle::in_force_after`):
-    /// what the platform holds a stale mark of `version` to, so its segments never move back to an older version.
+    /// Whether the provider's version in force was first placed, staged or put in force, after `version` was
+    /// (`Lifecycle::in_force_after`, the function the platform's stale mark refuses by): what the platform holds a stale
+    /// mark of `version` to, so its segments never move back to an older version.
     fn in_force_after(&self, provider: &Id, version: &Id) -> bool;
 
     /// The provider's version in force, if one is (`Lifecycle::in_force`).
@@ -666,8 +667,11 @@ fn standing_of(releases: &dyn Releases, effect: &Effect) -> Option<Outcome> {
             // Marked stale already, by its mark or, for a revoked version, which keeps its revoked mark, by the stale
             // mark's recorded decision: it holds.
             _ if releases.is_marked_stale(provider, version) => Some(Outcome::Done {}),
-            // Declared exploited, it runs nothing, so marking it stale holds nothing more; a stale mark is read above.
-            Some(Mark::Exploited | Mark::Stale) => Some(Outcome::Done {}),
+            Some(Mark::Stale) => Some(Outcome::Done {}),
+            // Declared exploited and never marked stale (read above): the platform refuses a stale mark of it as marked
+            // already, so it never took effect, and an untaken stale mark is never done. Asked again, it is answered
+            // `failed` the same.
+            Some(Mark::Exploited) => Some(Outcome::Failed {}),
             // Nothing marked, or revoked and never marked stale: a revoked mark says nothing of a stale mark, which the
             // platform may take on a revoked version, so the two are read alike.
             None | Some(Mark::Revoked) => standing_of_no_stale_mark(releases, provider, version),
@@ -710,8 +714,8 @@ fn standing_of_no_stale_mark(
         // effect.
         None => Some(Outcome::Failed {}),
         Some(in_force) if in_force == version.as_str() => Some(Outcome::Failed {}),
-        // The version in force was put in force before it (an older version put back in force), or it never was: the
-        // platform refuses the mark there (`OlderInForce`), by the same rule, so it never took effect.
+        // The version in force was first placed before it (an older version put back in force): the platform refuses the
+        // mark there (`OlderInForce`), by the one function it refuses by, so it never took effect.
         Some(_) if !releases.in_force_after(provider, version) => Some(Outcome::Failed {}),
         // It may have been taken and lost at an unclean end, or never asked: the confirmation takes it again.
         Some(_) => None,
