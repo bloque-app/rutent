@@ -66,7 +66,32 @@
 //! which the segments took ([`Segments::late_statement`]), is graded through `CMP-EVIDENCE` as any settlement is
 //! and held to its tuple's floor before anything is asked of policy, and only then do the segments record the final
 //! result and the segment's input ([`Segments::confirmed_done`]); a done that grades to nothing yet, or below the
-//! floor, waits, held, and nothing is recorded. Before
+//! floor, waits, held, and nothing is recorded. A done is confirmed on the moving provider's own statement too, the very
+//! one its report rests on, by another actor of another party and login (`REQ-AUZ-4`), but only narrowly: the statement
+//! is a verified one by the segment's provider about the move's own transaction, saying it settled
+//! ([`ResolveError::NotTheProvidersOwn`] otherwise). Before anything is graded, and so before any reader is asked, the
+//! node the route's own plan pays the segment into must be an inner node on the operator's public list with a
+//! registered holding account in force that has an address ([`ResolveError::NoRegisteredAccountToHoldItTo`]
+//! otherwise: a final deposit, a node taken off the list, a node with no account in force, an account with no
+//! address), since a question naming no address would let a reader tie a transfer to any. It then grades late at grade 1, a public record Core checked whatever the tuple's floor, whose
+//! movement went to that account's address as it stands now (`Segments::graded_into_its_registered_account`). The
+//! registered side of that comparison never comes from the reader; the destination it is compared with is the
+//! movement's as the reader reported it, so the trust in the reader to report the chain correctly remains, as for any
+//! public record. Core asks the reader for the transfer into the account in force, so an honest reader ties nothing to
+//! another address, nor to an account replaced since: below grade 1, or on a movement another segment's evidence relies
+//! on, the done waits (`Ungraded`). A movement a reader tied anyway, to another address than it was asked about, is
+//! refused ([`ResolveError::NotToTheRegisteredAccount`]). Either way no evidence entry, no confirmation, no permit and no
+//! result is recorded, though the reads and questions asked may be on the log, policy is asked nothing, and the report
+//! stands. On the provider's own statement, then, `Ungraded` can also mean the value went to another address, or that
+//! the account was registered anew since it moved: before any retry the operator compares the transaction's
+//! destination on the network with the registered account, the whole address (all 40 hex digits on an EVM network),
+//! and where they differ stops and escalates, neither retrying nor registering an account to make it pass. Where the
+//! account was registered anew after the value reached the old one, the recovery is, in this order: confirm on another
+//! maker's statement, where one exists; only otherwise register the old address again, and only where someone confirms
+//! it is still controlled, it wasn't retired for cause, and the node is taking no new orders, since while it is
+//! registered all new value at that node goes to it; then retry the confirmation, read the result back, and register
+//! the new address again. Where any of those conditions fails, stop and escalate.
+//! A failed is never confirmed on its own report's evidence, nor a stuck resolution's move. Before
 //! the part is declared stuck, the move's own provider's answer to Core's status question that says it settled, and
 //! grades at or above its tuple's floor, settles it by Core alone, on the same path
 //! ([`Segments::answer_settles`], #634); once stuck, only the report and the confirmation do.
@@ -80,7 +105,8 @@
 //! login than its reporter's), and a declined report is never confirmed. The evidence a report or a confirmation
 //! names is held to the outcome claimed ([`Stated::outcome`]): a report rests on a statement stating the outcome it
 //! reports, a confirmation on one stating the outcome of the report it confirms or, where it is another maker's and
-//! so states none of the move's, on any, for the outcome the report named.
+//! so states none of the move's, on any, for the outcome the report named; a segment's done may rest on the report's
+//! own evidence, held as the silent move's paragraph says.
 //! The order Core follows takes each part's `stuck_resolved` ([`Segments::observe`]), and a part its resolution
 //! ended is never handed over or timed again.
 //!
@@ -134,8 +160,8 @@ use rutent_stm::Stm;
 use crate::recalc::Recalculation;
 use crate::rounds::{Fresh, Issued, OperatorKey};
 use crate::segments::{
-    Confirmed, ConfirmedDone, Grading, Live, Modules, Segments, SegmentsError, Short, StatusError,
-    Uses,
+    Confirmed, ConfirmedDone, Grading, Live, Modules, NotIntoTheRegisteredAccount, Segments,
+    SegmentsError, Short, StatusError, Uses,
 };
 use crate::snapshot::{Clock, Exposures, HoldError, OrchestrationLog, Reading};
 
@@ -459,7 +485,8 @@ pub struct ConfirmingSegment<'a> {
     pub report: u64,
     /// The evidence the report named.
     pub reported_with: &'a Receipt,
-    /// The evidence the confirmation relies on: another statement than the report's, by another maker.
+    /// The evidence the confirmation relies on: another statement than the report's, by another maker; or, for a done
+    /// ([`Stuck::confirm_segment_done`]), the report's own, the moving provider's own settled answer.
     pub evidence: &'a Stated,
     /// Core, which writes the result and the input.
     pub core: &'a Actor,
@@ -538,7 +565,35 @@ pub enum ResolveError {
     ReportDeclined,
     /// A segment's move confirmed done whose provider's late result grades to nothing yet or below its tuple's floor,
     /// or which Core took no late result of: it settles nothing, and the part stays held, the report standing (`REQ-ORD-1`, `REQ-ORD-33`).
+    /// On the moving provider's own statement, below grade 1 too, or on a movement another segment's evidence relies on;
+    /// and since Core asks the reader for the transfer into the registered account in force, it can also mean the value
+    /// went to another address, or that the account was registered anew since it moved. The operator compares the
+    /// transaction's destination on the network with the registered account, the whole address (all 40 hex digits on an
+    /// EVM network), before any retry; where they differ, stops and escalates, neither retrying nor registering an
+    /// account to make it pass. No evidence entry, no confirmation, no permit and no result is recorded; the reads and
+    /// questions asked may be on the log.
     Ungraded(Option<Short>),
+    /// A done confirmed on the report's own evidence, a statement that isn't the moving provider's own: not a verified
+    /// statement made by the segment's provider about the move's own transaction. Nothing is recorded and policy is
+    /// asked nothing (`REQ-AUZ-4`).
+    NotTheProvidersOwn,
+    /// A done confirmed on the moving provider's own statement whose movement Core saw, graded at grade 1, and which
+    /// went elsewhere than the address of the registered holding account in force of the node the route pays into: the
+    /// destination the reader reported isn't that address, as when a reader ties a transfer to another address than the
+    /// one it was asked about, or the grading names an account registered before the one in force. No older account
+    /// stands in for it. No evidence entry, no confirmation, no permit and no result is recorded, though the reads and
+    /// questions asked may be on the log; policy is asked nothing, and the report stands (`REQ-AUZ-4`, `REQ-CAT-23`). As
+    /// for `Ungraded`, the operator compares the destination on the network with the registered account, all of it,
+    /// and escalates where they differ.
+    NotToTheRegisteredAccount,
+    /// A done confirmed on the moving provider's own statement where there is no registered account to hold its movement
+    /// to: the node the route's own plan pays the segment into is no inner node (a final deposit, paid out to the route's
+    /// destination), or is no public end (taken off the operator's public list, even after the value moved into its
+    /// account, which stays on record), or holds no account in force, or one with no address. Refused before it is
+    /// graded, so before any reader is asked: nothing is recorded, policy is asked nothing, and the report stands
+    /// (`REQ-AUZ-4`, `REQ-CAT-23`). Listing the node again also opens it to new orders: a decided change, never a quick
+    /// fix.
+    NoRegisteredAccountToHoldItTo,
     /// The effect was acted on already (`INV-8`).
     AlreadyActed(Receipt),
     /// The source of fresh identifiers repeats ones Core used: no transaction of its own is drawn for the
@@ -1939,7 +1994,8 @@ impl Stuck {
 
     /// Confirms a segment's reported outcome ([`Stuck::report_segment_outcome`]), naming the report's outcome, version
     /// and evidence and its own, another statement by another maker, that follows the move's effect and bears the
-    /// outcome out: only by an actor of another party and login than the reporter. Policy decides it
+    /// outcome out: only by an actor of another party and login than the reporter. A failed is never confirmed on the
+    /// report's own evidence. Policy decides it
     /// (`StuckOrders::confirm_outcome`), citing the report's receipt; once permitted, the segments record the move's
     /// final result, `failed`, and the segment's `segment_failed` ([`Segments::confirmed_failed`]): the segment is no
     /// longer in motion, its value still held, and the part can be decided (`AC-6`). Only failed is taken here: done
@@ -1967,6 +2023,19 @@ impl Stuck {
     /// result, `done`, and the segment's `segment_settled` on the evidence graded ([`Segments::confirmed_done`]). A
     /// done that grades to nothing yet or below the floor, or that rests on no late result Core took, settles nothing
     /// ([`ResolveError::Ungraded`]): nothing is recorded, the report stands and the part stays held.
+    ///
+    /// The confirmer's evidence may be the report's own, the moving provider's own settled answer (`REQ-AUZ-4`): then
+    /// the statement is held to the segment's provider, verified and about the move's own transaction
+    /// ([`ResolveError::NotTheProvidersOwn`]); the node the route pays into to an inner node whose registered holding
+    /// account in force has an address, before anything is graded or any reader asked
+    /// ([`ResolveError::NoRegisteredAccountToHoldItTo`]); and the grading to grade 1, whatever the floor, with the
+    /// movement into that address as it stands now. Below that it waits ([`ResolveError::Ungraded`]), which on the
+    /// provider's own statement can also mean the value went to another address or the account was registered anew
+    /// since (the operator compares the destination on the network with the registered account, all 40 hex digits on an
+    /// EVM network, before any retry, and escalates where they differ, registering nothing to make it pass); a
+    /// movement a reader tied elsewhere is refused ([`ResolveError::NotToTheRegisteredAccount`]); each before policy is
+    /// asked and again on a retry after policy permitted, with no evidence entry, no confirmation, no permit and no
+    /// result recorded. Two actors' word holds as on another maker's statement.
     ///
     /// `history` is taken as the log's own entries, never a caller's, as [`Stuck::follow`]'s `recorded` is: this holds
     /// only where the assembly passes the log's entries. It holds the evidence to a party the order involves
@@ -2019,17 +2088,30 @@ impl Stuck {
             return Err(ResolveError::NotTheReport);
         }
         bears_out(confirming.evidence, report.outcome)?;
-        on_its_own_statement(
-            confirming.evidence.receipt(),
-            &report.evidence,
-            &unknown.effect,
-        )?;
-        from_a_party(
-            confirming.evidence.receipt(),
-            confirming.order,
-            Some(&report.evidence),
-            history,
-        )?;
+        // The report's own evidence backs only a done, and only where it is the moving provider's own settled answer;
+        // anything else is confirmed on another maker's statement, as before.
+        let own = confirming.evidence.receipt() == &report.evidence;
+        if own {
+            on_the_providers_own_statement(
+                confirming.evidence,
+                report.outcome,
+                &unknown,
+                confirming.order,
+                history,
+            )?;
+        } else {
+            on_its_own_statement(
+                confirming.evidence.receipt(),
+                &report.evidence,
+                &unknown.effect,
+            )?;
+            from_a_party(
+                confirming.evidence.receipt(),
+                confirming.order,
+                Some(&report.evidence),
+                history,
+            )?;
+        }
         let outcome = report.outcome;
         // A done is graded, and the grade held to its tuple's floor, before anything is recorded or policy is asked: one
         // that grades to nothing yet, or below the floor, waits, the report standing, and is tried again with no second confirmation on the log.
@@ -2039,6 +2121,15 @@ impl Stuck {
                 .ok_or(ResolveError::DoneNeedsEvidence)?;
             let live = settling.live;
             let (segments, mut segment_parts) = settling.parts(parts);
+            // On the provider's own statement, an account to hold the movement to before anything is graded: with none,
+            // Core's question to the reader would name no address, and a reader would tie a transfer to any.
+            if own
+                && segments
+                    .registered_address_it_pays_into(&segment_parts, live, confirming.segment)
+                    .is_none()
+            {
+                return Err(ResolveError::NoRegisteredAccountToHoldItTo);
+            }
             segments
                 .grade_late_at_floor(
                     &mut segment_parts,
@@ -2047,6 +2138,27 @@ impl Stuck {
                     &report.evidence,
                 )
                 .map_err(ResolveError::Ungraded)?;
+            // On the provider's own statement, grade 1 whatever the floor, the movement into the registered account of
+            // the node the route pays into, as it stands now; checked again on every try, a retry after a permitted
+            // confirmation included. The registered side never comes from the reader.
+            if own {
+                segments
+                    .graded_into_its_registered_account(
+                        &segment_parts,
+                        live,
+                        confirming.segment,
+                        history,
+                    )
+                    .map_err(|why| match why {
+                        NotIntoTheRegisteredAccount::Ungraded => ResolveError::Ungraded(None),
+                        NotIntoTheRegisteredAccount::Elsewhere => {
+                            ResolveError::NotToTheRegisteredAccount
+                        }
+                        NotIntoTheRegisteredAccount::NoAccount => {
+                            ResolveError::NoRegisteredAccountToHoldItTo
+                        }
+                    })?;
+            }
         }
         let permitted = Permitted {
             confirmer: confirming.confirmer.clone(),
@@ -2990,6 +3102,42 @@ fn on_its_own_statement(
         return Err(ResolveError::NoEvidence);
     }
     Ok(())
+}
+
+/// A done confirmed on the report's own evidence (`REQ-AUZ-4`): only a done, on a statement stating it settled, that
+/// follows the move's effect, by a party the order involves, and that is the moving provider's own: a verified
+/// statement its maker made as the segment's provider, about the move's own transaction. A failed, or a statement
+/// stating anything else, is no confirmation on its own report (`NoEvidence`); another maker's, or one not verified,
+/// isn't the provider's own (`NotTheProvidersOwn`). The grade and the account it reached are held after grading.
+fn on_the_providers_own_statement(
+    evidence: &Stated,
+    claimed: Resolved,
+    moved: &crate::segments::UnknownMove,
+    order: &Id,
+    history: &Recorded,
+) -> Result<(), ResolveError> {
+    if claimed != Resolved::Done
+        || evidence.outcome() != Some(Resolved::Done)
+        || !follows(evidence.receipt(), &moved.effect)
+    {
+        return Err(ResolveError::NoEvidence);
+    }
+    from_a_party(evidence.receipt(), order, None, history)?;
+    let statement =
+        party::statement_at(evidence.receipt(), history).ok_or(ResolveError::OutsideTheOrder)?;
+    let about = statement.about.as_ref();
+    let own = matches!(
+        statement.attribution,
+        rutent_contracts::core_internal::Attribution::Verified { .. }
+    ) && statement.attribution.maker().acts == moved.provider
+        && about.is_some_and(|a| {
+            a.order.as_ref() == Some(order) && a.transaction.as_ref() == Some(&moved.transaction)
+        });
+    if own {
+        Ok(())
+    } else {
+        Err(ResolveError::NotTheProvidersOwn)
+    }
 }
 
 /// Whether `evidence` follows `effect` in the one log both receipts are of.

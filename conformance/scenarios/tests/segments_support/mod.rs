@@ -81,6 +81,11 @@ pub const TWO_PARTY_ORIGIN: &str = "sim-duo-in";
 /// The deposit's provider of the two-party world: another publisher's reserve on [`TWO_PARTY_ORIGIN`]'s ledger, with a
 /// bank of its own, so the order's route runs through two providers of two parties.
 pub const TWO_PARTY_LAST: &str = "sim-duo-out";
+/// [`TWO_PARTY_ORIGIN`]'s like on a public ledger of its own, declaring a public record: the withdrawal's provider of
+/// [`World::two_parties_on_a_public_record`].
+pub const TWO_PARTY_PROOF_ORIGIN: &str = "sim-duo-in-proof";
+/// [`TWO_PARTY_LAST`]'s like on [`TWO_PARTY_PROOF_ORIGIN`]'s ledger: the deposit's provider there.
+pub const TWO_PARTY_PROOF_LAST: &str = "sim-duo-out-proof";
 
 thread_local! {
     /// The reserves the current world's route starts and ends at: [`RESERVE`] twice, unless [`World::two_parties`]
@@ -883,6 +888,14 @@ impl World {
         Self::built(
             &[TWO_PARTY_ORIGIN, TWO_PARTY_LAST],
             (TWO_PARTY_ORIGIN, TWO_PARTY_LAST),
+        )
+    }
+
+    /// [`World::two_parties`], its withdrawal's provider [`TWO_PARTY_PROOF_ORIGIN`], which declares a public record.
+    pub fn two_parties_on_a_public_record() -> Self {
+        Self::built(
+            &[TWO_PARTY_PROOF_ORIGIN, TWO_PARTY_PROOF_LAST],
+            (TWO_PARTY_PROOF_ORIGIN, TWO_PARTY_PROOF_LAST),
         )
     }
 

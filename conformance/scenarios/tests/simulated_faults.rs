@@ -27,6 +27,8 @@ use rutent_scenarios::on_tick::OnTick;
 const IN: &str = "sim-join-in";
 const EXCHANGE: &str = "sim-join-exchange";
 const QUICK: &str = "sim-join-ramp-quick";
+/// The quick ramp, declaring a public record: its own answer can back a done at grade 1.
+const PROOF: &str = "sim-join-ramp-proof";
 const OUT: &str = "sim-join-out";
 /// A reserve like [`OUT`] that declares a safe repeat and no status query (`T-020-63`).
 const OUT_UNTRACKED: &str = "sim-join-out-untracked";
@@ -1146,10 +1148,16 @@ fn done_moves(core: &Core, segment: &Id) -> usize {
 /// question the run puts right after refused: nothing kept, so the schedule's question at its cadence is the first the
 /// ramp answers. The ramp declares a status query, and its answer, when it gives one, is that the transfer settled.
 fn ramp_unknown_then_answering(name: &str, behaviour: Behaviour) -> Failed {
-    let (mut core, session) = core_with("AC-5", &[IN, EXCHANGE, QUICK, OUT]);
-    core.world().script_for(QUICK, "transfer", behaviour);
+    ramp_unknown_then_answering_by(QUICK, name, behaviour)
+}
+
+/// As [`ramp_unknown_then_answering`], the ramp `ramp_provider`'s.
+fn ramp_unknown_then_answering_by(ramp_provider: &str, name: &str, behaviour: Behaviour) -> Failed {
+    let (mut core, session) = core_with("AC-5", &[IN, EXCHANGE, ramp_provider, OUT]);
     core.world()
-        .script_for(QUICK, "status_query", Behaviour::act(Act::Refuse));
+        .script_for(ramp_provider, "transfer", behaviour);
+    core.world()
+        .script_for(ramp_provider, "status_query", Behaviour::act(Act::Refuse));
     let (order, ran) = run(&mut core, across(name, &session));
     let segments = segments_of(&ran);
     assert!(
@@ -1164,7 +1172,7 @@ fn ramp_unknown_then_answering(name: &str, behaviour: Behaviour) -> Failed {
         .expect("the run asked")
         .expect("the question was put");
     assert!(asked.answer.is_none(), "the run's question kept nothing");
-    core.set_status_cadence(QUICK, 10);
+    core.set_status_cadence(ramp_provider, 10);
     Failed {
         core,
         session,
@@ -1322,10 +1330,19 @@ fn segment_settles_on_its_status_answer_after_core_reopens_exactly_once() {
 
 /// The operator's evidence floor on each of the ramp's tuples, set to `grade`.
 fn floor_on_the_ramp(core: &mut Core, grade: rutent_contracts::provider_role::EvidenceGrade) {
+    floor_on(core, QUICK, grade);
+}
+
+/// As [`floor_on_the_ramp`], on `provider`'s tuples.
+fn floor_on(
+    core: &mut Core,
+    provider: &str,
+    grade: rutent_contracts::provider_role::EvidenceGrade,
+) {
     let tuples: Vec<_> = core
         .installed
         .iter()
-        .filter(|one| one.advertisement.statement().statement.provider == QUICK)
+        .filter(|one| one.advertisement.statement().statement.provider == provider)
         .flat_map(|one| rutent_prov::catalogue::tuples_of(&one.advertisement.statement().statement))
         .collect();
     assert!(!tuples.is_empty());
@@ -2547,13 +2564,19 @@ fn reported_failed() -> Reported {
 /// The ramp left unknown that, asked again, said settled below the evidence floor its tuples were raised to: it settled
 /// nothing, went stuck, and its settled answer was reported to its mover as done.
 fn reported_done() -> Reported {
+    reported_done_by(QUICK)
+}
+
+/// As [`reported_done`], the ramp `ramp_provider`'s.
+fn reported_done_by(ramp_provider: &str) -> Reported {
     use rutent_contracts::provider_role::EvidenceGrade;
     let Failed {
         mut core,
         order,
         ramp,
         ..
-    } = ramp_unknown_then_answering(
+    } = ramp_unknown_then_answering_by(
+        ramp_provider,
         "req-answer-reported-done",
         Behaviour {
             act: Act::Unknown,
@@ -2561,7 +2584,7 @@ fn reported_done() -> Reported {
             ..Behaviour::default()
         },
     );
-    floor_on_the_ramp(&mut core, EvidenceGrade::PublicRecord);
+    floor_on(&mut core, ramp_provider, EvidenceGrade::PublicRecord);
     let tried = asked_again(&mut core, &ramp);
     assert!(tried.kept.is_some(), "{tried:?}");
     core.clock.advance(2 * kit::DECLARED + 5);
@@ -2739,6 +2762,127 @@ fn confirmation_by_the_mover_or_the_segments_provider_is_refused() {
     );
     assert!(r.core.is_unknown(&r.order, &r.ramp), "nothing settled");
     assert_eq!(r.confirmations(), 0);
+}
+
+/// On the provider's own statement too, neither the segment's provider nor an actor of its publisher confirms a done
+/// report: a provider doesn't confirm its own word, whichever statement it names (`AC-6`, `REQ-AUZ-4`).
+// verifies: REQ-AUZ-4
+#[test]
+fn own_statement_confirmation_by_the_segments_provider_or_its_publisher_is_refused() {
+    let mut r = reported_done();
+    let mover = r
+        .core
+        .unknown_mover(&r.order, &r.ramp)
+        .expect("the segment's mover");
+    let own = r
+        .core
+        .kept_result(&r.order, &r.ramp)
+        .expect("the provider's own answer, kept");
+    let publisher = match r.core.catalogue().publishers().publisher(QUICK) {
+        Some(rutent_prov::catalogue::Publisher::Party(party)) => party,
+        Some(rutent_prov::catalogue::Publisher::Operator) => mover.party.as_str().to_owned(),
+        None => panic!("the ramp has a publisher"),
+    };
+    let provider = desk(&publisher, "provider-desk");
+    listed(&r.core, &provider, true);
+    refused(
+        &r.confirm_naming(&provider, r.version, &own).unwrap_err(),
+        "the confirmer is not the segment's provider",
+    );
+    let by_login = desk("desk-b", QUICK);
+    listed(&r.core, &by_login, true);
+    refused(
+        &r.confirm_naming(&by_login, r.version, &own).unwrap_err(),
+        "the confirmer is not the segment's provider",
+    );
+    assert!(r.core.is_unknown(&r.order, &r.ramp), "nothing settled");
+    assert_eq!(r.confirmations(), 0);
+}
+
+/// The stated entries Core's log holds.
+fn stated_entries(core: &Core) -> usize {
+    core.log()
+        .entries()
+        .iter()
+        .filter(|(_, e)| matches!(e, rutent_contracts::core_internal::Entry::Stated(_)))
+        .count()
+}
+
+/// The ramp's done report confirmed on its provider's own settled answer, the same bytes sent again with the
+/// confirmation, once the movement it names is on the public network: after `reopened`, a restart of Core and a tick
+/// between, or none. Graded at grade 1 into the registered holding account of the public node the ramp pays into, the
+/// segment settles once, on the report's own evidence, and the bytes sent again are no new stated entry.
+fn done_on_its_own_answer_sent_again_is_confirmed(reopened: bool) {
+    let mut r = reported_done_by(PROOF);
+    movement_made_public(&mut r.core, PROOF, &r.order, &r.ramp);
+    if reopened {
+        let scenario = Scenario::new("execution", "AC-5", given(&[IN, EXCHANGE, PROOF, OUT]));
+        r.core = scenario.restart(r.core, 1, &mut Reference);
+        r.core.clock.advance(10);
+        r.core.tick();
+        assert!(r.core.is_unknown(&r.order, &r.ramp), "the report stands");
+    }
+    let bob = desk("desk-b", "bob");
+    listed(&r.core, &bob, true);
+    let own = r
+        .core
+        .kept_result(&r.order, &r.ramp)
+        .expect("the provider's own answer, kept");
+    let (stated, before) = (stated_entries(&r.core), entries(&r.core).len());
+    let moved = r
+        .confirm_naming(&bob, r.version, &own)
+        .expect("confirmed on its own answer");
+    assert!(
+        matches!(
+            moved,
+            rutent_core_orch::stuck::Moved::CarriedOut {
+                resolved: rutent_core_orch::stuck::Resolved::Done,
+                ..
+            }
+        ),
+        "{moved:?}"
+    );
+    assert_eq!(stated_entries(&r.core), stated, "no second stated entry");
+    let new = &entries(&r.core)[before..];
+    assert!(
+        new.iter().any(|v| matches!(
+            v.what,
+            What::Evidence {
+                grade: rutent_contracts::provider_role::EvidenceGrade::PublicRecord,
+                movement: Some(ref movement),
+                ..
+            } if movement.held.is_some()
+        )),
+        "graded at grade 1, into the registered account"
+    );
+    assert!(
+        new.iter().any(|v| matches!(&v.what,
+            What::ConfirmOutcome { request, .. } if request.confirmed_with == r.statement)),
+        "confirmed on the report's own evidence"
+    );
+    assert_eq!(r.confirmations(), 1);
+    assert_eq!(
+        segment_state(&r.core, &r.order, &r.ramp),
+        SegmentState::Settled
+    );
+    assert_eq!(settled_inputs(&r.core, &r.ramp), 1);
+    assert_eq!(done_moves(&r.core, &r.ramp), 1);
+    admitted(&r.core);
+}
+
+/// Through the schedule's own entry point, the provider's own settled answer sent again confirms its done report at
+/// grade 1, with no second stated entry (`REQ-AUZ-4`).
+// verifies: REQ-AUZ-4, REQ-ORD-33
+#[test]
+fn done_on_its_own_answer_sent_again_is_confirmed_at_grade_one() {
+    done_on_its_own_answer_sent_again_is_confirmed(false);
+}
+
+/// The same after Core is reopened from its log and the schedule ticks once (`REQ-AUZ-4`, `INV-4`).
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn done_on_its_own_answer_sent_again_after_a_reopen_and_a_tick_is_confirmed_at_grade_one() {
+    done_on_its_own_answer_sent_again_is_confirmed(true);
 }
 
 /// Policy decides the confirmation under the `confirm_outcome` permission, for the confirmer's own login: one the
