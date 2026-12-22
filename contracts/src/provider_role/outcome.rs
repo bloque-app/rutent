@@ -72,8 +72,9 @@ impl ResultBody {
     /// never taken, though its type could carry one ([`check_payer_instruction`]).
     ///
     /// This reads the statement as parsed and checks no signature. A status answer's carried result is a statement of
-    /// its own, with its own signature: a caller must verify that signature, as well as the answer's, before using the
-    /// instruction it names.
+    /// its own, with its own signature: a caller must verify that signature, with its maker and transaction held to the
+    /// withdrawal's, before using the instruction it names. Core rests the instruction on that signature alone; it does
+    /// not verify the outer answer's signature on this path.
     pub fn payer_instruction(&self) -> Option<&PayerInstruction> {
         match self {
             Self::Withdrawal(r) => match &r.outcome {

@@ -314,10 +314,23 @@ or with the accepted one's `statements` key (which `next` must then list for `ad
   - It is told only while it holds: Core stops handing it on once the withdrawal's outcome is final (succeeded or
     failed), once its part is cancelled or recalculated, and once `valid_until` has passed on the platform's own clock
     (`PayerInstruction::holds_at(now)`, which fails closed on a time it can't read), never a time the module states.
-    The statement itself stays as evidence. A Core that reopens takes it again only from the kept signed statement,
-    verified again, and tells none where the statement can't be read back or its signature fails. An instruction is
-    never replaced by one the reserve made earlier, or at the same time: of two statements, the one whose `made_at` is
-    later is handed on (for a status answer, the `made_at` of the result it carries), live and after a reopen alike.
+    The statement itself stays as evidence.
+  - Once the withdrawal's reserve says, in a word that counts as its own, that the transaction ended (succeeded,
+    failed or refused for good), whatever that word's `made_at` and whether or not Core settles on it (a success below
+    the evidence floor included), the instruction is retired for that transaction for good: no later statement or
+    answer about it, however old or however it arrives, hands one on again. A new transaction starts afresh.
+  - Of two statements carrying one, the one whose `made_at` is later is handed on (for a status answer, the `made_at`
+    of the result it carries); of two made at the same time, the one whose `valid_until` is later; one made earlier
+    never replaces it, whatever its `valid_until`. Where both are the same, the first held stays. Live and after a
+    reopen alike, since no clock is read. **To refresh an instruction, a module signs the result carrying the new one
+    with a later `made_at`, or at least a later `valid_until`; to replace it with one valid for less time, it needs the
+    later `made_at`.**
+  - A Core that reopens takes it again only from the kept signed statements, verified again, in the log's order. A
+    statement saying the transaction ended retires it as above. Where a statement can't be read back or its signature
+    fails, Core holds none from the rest of that log, since what it said is unknown, and guesses no time for it: the
+    payer is told nothing until the reserve's next answer.
+  - Core rests the instruction a status answer carries on the carried result's own signature, with its maker and
+    transaction held to the withdrawal's; it does not verify the outer answer's signature on that path.
   - One a dry run's answer carries, told while the order is `quoted`, is only a preview: the payer doesn't pay until
     the order is `accepted`, and the instruction to pay is the one the withdrawal's own result hands.
   - **Conformance duty of the module:** Core can check the object's shape and the reserve's signature, but it can't see

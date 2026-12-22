@@ -20,8 +20,14 @@
     must be verified before the instruction is used.
   - `PayerInstruction::holds_at(now)`: whether the instruction still holds at `now`, the platform's own time (equal to
     `valid_until` still holds); `false` on a time either side can't read, so a payer is never shown a stale one.
-  - The README says an instruction is never replaced by one made earlier or at the same time (`made_at`), and that one
-    told while the order is `quoted` is only a preview: the payer doesn't pay until it is `accepted`.
+  - The README says an instruction is never replaced by one made earlier (`made_at`); of two made at the same time,
+    the one valid until later replaces it, and otherwise the first stays, so a refresh needs a later `made_at` or at
+    least a later `valid_until`. Once the reserve's word says the transaction ended (succeeded, failed or refused for
+    good, settled on or not), none is handed on again for it. A reopened Core holds none after a kept statement it
+    can't read back or verify. One told while the order is `quoted` is only a preview: the payer doesn't pay until it
+    is `accepted`.
+  - The README and the doc of `ResultBody::payer_instruction()` say Core rests a status answer's instruction on the
+    carried result's own signature, its maker and transaction held to the withdrawal's, not on the outer answer's.
   - The README names the module's conformance duty: Core can't see inside `value`, so carrying only the per-order
     instruction the module created is the module's to keep (`REQ-CPL-11`).
   - Absent, nothing changes: every existing statement and fixture reads and checks as before.

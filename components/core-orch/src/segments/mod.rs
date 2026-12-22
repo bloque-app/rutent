@@ -848,6 +848,13 @@ struct InFlight {
     answer_logged: bool,
     /// Carried on once by a Core that reopened (`T-020-61`, item 8): asked its status, or repeated, and not again.
     carried_on: bool,
+    /// Whether the withdrawal's own reserve said, in a word counted as its own, that this flight's transaction ended:
+    /// it succeeded, failed or was refused for good, whatever that word's `made_at`, settled on or not (a success below
+    /// the evidence floor included). Its payer instruction is then retired for good: no later word about the
+    /// transaction, however it arrives, hands the payer one again (provider-role 5.0.0). It goes with the flight, so a
+    /// new transaction for the segment starts without it; a Core that reopens rebuilds it from the same statements
+    /// (`Segments::reopened`).
+    payer_instruction_ended: bool,
     /// The answers its operation was evaluated with: its provider's dry runs, a verifier's judgements.
     heard: Vec<measured::Heard>,
     /// The entry that carries those answers: the order's `decision_record` entry.
@@ -917,9 +924,10 @@ pub struct Segments {
     /// reserve's statement, once that statement's signature verified and its instruction passed the contract's check
     /// (provider-role 5.0.0): read by the caller for the order's caller ([`Segments::payer_instructions`]), never
     /// rebuilt nor read here. Taken from every result of the withdrawal that counts as its reserve's own: its answer, a
-    /// carried-on answer, a later statement and an answer to Core's status question. A later one replaces it; one that
-    /// says the withdrawal ended drops it. A Core that reopens takes it again from the statements the evidence store
-    /// keeps, verified again ([`Segments::reopened`]).
+    /// carried-on answer, a later statement and an answer to Core's status question. One made later replaces it
+    /// ([`replaces`]); one that says the withdrawal ended drops it and marks the flight, so none is taken again for that
+    /// transaction. A Core that reopens takes it again from the statements the evidence store keeps, verified again
+    /// ([`Segments::reopened`]).
     payer_instructions: BTreeMap<(String, String), HeldPayerInstruction>,
     /// A carry-on's result the log couldn't take now, by order and segment: its effect's receipt, its outcome, its time
     /// and the answer the segment takes of what came back, written before anything else is tried for the segment, so a
@@ -1051,12 +1059,25 @@ impl MadeAt {
         Self(read())
     }
 
-    /// Whether a statement made at `self` replaces one held, made at `held`: only one made strictly later does, so an
-    /// older statement, or one made at the same time, never moves the payer off what they were told (the first held
-    /// stays). One whose time can't be read replaces nothing.
-    pub(crate) fn replaces(&self, held: &Self) -> bool {
+    /// Whether a statement made at `self` was made strictly later than one made at `held`. One whose time can't be read
+    /// is later than none.
+    fn later_than(&self, held: &Self) -> bool {
         self.0.is_some() && self > held
     }
+}
+
+/// Whether the instruction `taken`, carried by a statement made at the time it is paired with, replaces the one held
+/// (provider-role 5.0.0): one made strictly later does; of two made at the same time, the one valid strictly later
+/// does; one made earlier never does, whatever its validity. Where both times and both validities are the same, or one
+/// can't be read, the first held stays. No clock is read, so a live Core and a reopened one rule alike.
+pub(crate) fn replaces(
+    taken: &(PayerInstruction, MadeAt),
+    held: &(PayerInstruction, MadeAt),
+) -> bool {
+    taken.1.later_than(&held.1)
+        || (taken.1.0.is_some()
+            && taken.1 == held.1
+            && MadeAt::of(&taken.0.valid_until).later_than(&MadeAt::of(&held.0.valid_until)))
 }
 
 /// The payer instruction `bytes`, a withdrawal's result whose signature its caller verified, carries, where it passes
@@ -1084,13 +1105,13 @@ pub(crate) fn payer_instruction_made(bytes: &[u8]) -> Option<(PayerInstruction, 
 }
 
 /// What a held instruction becomes given another the reserve signed, `taken` (provider-role 5.0.0): the one taken where
-/// none is held or it was made strictly later ([`MadeAt::replaces`]), else the one held.
+/// none is held or it replaces the one held ([`replaces`]), else the one held.
 pub(crate) fn newer_of(
     held: Option<(PayerInstruction, MadeAt)>,
     taken: Option<(PayerInstruction, MadeAt)>,
 ) -> Option<(PayerInstruction, MadeAt)> {
     match (held, taken) {
-        (Some(held), Some(taken)) if !taken.1.replaces(&held.1) => Some(held),
+        (Some(held), Some(taken)) if !replaces(&taken, &held) => Some(held),
         (held, None) => held,
         (_, taken) => taken,
     }
@@ -1228,9 +1249,12 @@ impl Segments {
     }
 
     /// What a result of the withdrawal of `live`'s part at `at`, counted as its reserve's own (its signature verified),
-    /// does to the payer instruction held for it (provider-role 5.0.0): one that says the withdrawal ended (`ends`)
-    /// retires it; any other takes the one it carries, where it passes the contract's check, as it arrived, unless the
-    /// one held was made at the same time or later ([`MadeAt::replaces`]), and keeps the one held where it carries none.
+    /// does to the payer instruction held for it (provider-role 5.0.0): one that says the withdrawal ended (`ends`:
+    /// succeeded, failed or refused for good, whatever its `made_at`, settled on or not) retires it and marks the flight,
+    /// and once the flight is marked none is taken again for its transaction, whatever arrives after; any other takes the
+    /// one it carries, where it passes the contract's check, as it arrived, unless it doesn't replace the one held
+    /// ([`replaces`]), and keeps the one held where it carries none. The mark is checked before anything is inserted, on
+    /// every path that comes here: the first result, a late answer the platform hands over and a later statement.
     fn take_payer_instruction(
         &mut self,
         live: &Live<'_>,
@@ -1240,18 +1264,28 @@ impl Segments {
     ) {
         if ends {
             self.payer_instructions.remove(at);
+            if let Some(flight) = self.flights.get_mut(at) {
+                flight.payer_instruction_ended = true;
+            }
+            return;
+        }
+        if self
+            .flights
+            .get(at)
+            .is_none_or(|flight| flight.payer_instruction_ended)
+        {
             return;
         }
         let Some((instruction, made_at)) = payer_instruction_made(bytes) else {
             return;
         };
-        if self
-            .payer_instructions
-            .get(at)
-            .is_some_and(|held| !made_at.replaces(&held.made_at))
-        {
+        let taken = (instruction, made_at);
+        if self.payer_instructions.get(at).is_some_and(|held| {
+            !replaces(&taken, &(held.instruction.clone(), held.made_at.clone()))
+        }) {
             return;
         }
+        let (instruction, made_at) = taken;
         self.payer_instructions.insert(
             at.clone(),
             HeldPayerInstruction {
@@ -3218,6 +3252,7 @@ impl Segments {
                 reopened: false,
                 answer_logged: false,
                 carried_on: false,
+                payer_instruction_ended: false,
             },
         );
         self.advance(parts, live, &at, operation, true)

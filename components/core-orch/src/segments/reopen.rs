@@ -628,10 +628,15 @@ impl Segments {
     /// (provider-role 5.0.0): taken again from the withdrawal's own results the log names, about its order, segment and
     /// transaction, each read back from the evidence store and judged again, its signature verified, as the judge
     /// counted it when it was received; never from a field kept apart. They are read in the log's order, as a Core that
-    /// ran on took them: one carrying an instruction that passes the contract's check takes it, unless the one held was
-    /// made at the same time or later (`MadeAt::replaces`, so the log's order never moves the payer back to an older
-    /// one), one saying the withdrawal ended retires it, and one that can't be read back or doesn't verify drops it
-    /// (failing closed), so a payer is never handed an instruction a later statement may have replaced.
+    /// ran on took them: one carrying an instruction that passes the contract's check takes it, unless it doesn't
+    /// replace the one held (`super::replaces`: made later, or at the same time and valid until later, so the log's
+    /// order never moves the payer back to an older one). The walk ends at the first of these, with nothing held:
+    /// - one saying the withdrawal ended (succeeded, failed or refused for good, whatever its `made_at`), which marks the
+    ///   flight as a live Core does, so no later statement nor answer brings the instruction back;
+    /// - one that can't be read back or doesn't verify (failing closed), which marks nothing: what it said is unknown,
+    ///   so nothing after it is held either (an older one after it may be one a live Core had already replaced), and no
+    ///   time is guessed for it (the log's own is not the reserve's). The payer is told nothing until the reserve's next
+    ///   answer, which is taken live.
     fn payer_instruction_rebuilt(
         &mut self,
         catalogue: &Catalogue,
@@ -671,6 +676,7 @@ impl Segments {
             out_decimals: operation.to.asset.decimals,
         };
         let mut held = None;
+        let mut ended = false;
         for (_, entry) in &history[handed.at..] {
             let Entry::Stated(stated) = entry else {
                 continue;
@@ -711,16 +717,28 @@ impl Segments {
                 .map(|counted| (counted, bytes)),
                 _ => None,
             };
-            held = match judged {
+            match judged {
                 Some((
                     Counted::Succeeded { .. }
                     | Counted::Failed
                     | Counted::Refused(Refusal::Final(_) | Refusal::LiftsAtKnownTime(_)),
                     _,
-                ))
-                | None => None,
-                Some((_, bytes)) => super::newer_of(held, super::payer_instruction_made(&bytes)),
-            };
+                )) => {
+                    held = None;
+                    ended = true;
+                    break;
+                }
+                None => {
+                    held = None;
+                    break;
+                }
+                Some((_, bytes)) => {
+                    held = super::newer_of(held, super::payer_instruction_made(&bytes));
+                }
+            }
+        }
+        if ended && let Some(flight) = self.flights.get_mut(key) {
+            flight.payer_instruction_ended = true;
         }
         if let Some((instruction, made_at)) = held {
             self.payer_instructions.insert(
@@ -1012,6 +1030,8 @@ impl Segments {
                 ),
                 Entry::Stated(_) => false,
             }),
+            // Rebuilt from the withdrawal's own statements once the flight is in (`payer_instruction_rebuilt`).
+            payer_instruction_ended: false,
         };
         Ok((flight, held))
     }

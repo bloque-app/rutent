@@ -2412,8 +2412,9 @@ fn a_held_payer_instruction_is_never_replaced_by_an_older_one() {
     );
 }
 
-/// Two instructions made at the same time: the one held first stays, so only a statement made strictly later replaces
-/// what the payer was told. Deterministic, as a reopened Core reads them in the log's order too.
+/// Two instructions made at the same time and valid until the same time: the one held first stays, so only a statement
+/// made strictly later, or at the same time and valid until later, replaces what the payer was told. Deterministic, as a
+/// reopened Core reads them in the log's order too.
 // verifies: REQ-ORD-40, REQ-PRT-1
 #[test]
 fn of_two_payer_instructions_made_at_the_same_time_the_first_held_stays() {

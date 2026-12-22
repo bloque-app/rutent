@@ -77,9 +77,13 @@ the reserve's statement, checked, and hands it on unchanged; it never rebuilds i
 part of the quote, so none of its digest. It carries only the per-order instruction the module created, never the
 payer's or the payee's own key, name or account. Absent where none is, never present and empty. It is told only
 while it holds: never once the part's withdrawal has ended (succeeded or failed), once the part is cancelled or
-recalculated, or once its `valid_until` has passed on Core's own clock. A Core that restarts tells it again only from
-the reserve's kept signed statement, verified again. Of two the reserve signed for a part, the one made later is told,
-whatever order they arrived in; one made at the same time as the one told doesn't replace it.
+recalculated, or once its `valid_until` has passed on Core's own clock. Once the reserve says the withdrawal ended,
+none is told for it again, whatever arrives after. That holds even where Core doesn't settle on that word: after a
+success below the evidence floor the order stays `accepted`, but the payer is told nothing more. A Core that restarts
+tells it again only from the reserve's kept signed statements, verified again; where one of them can't be read back or
+verified, it tells none until the reserve's next answer. Of two the reserve signed for a part, the one made later is
+told, whatever order they arrived in; of two made at the same time, the one valid until later; otherwise the one told
+stays.
 
 **An instruction told while the order is `quoted` is only a preview: the payer doesn't pay until the order is
 `accepted`.** Nothing moves on a quote, and the instruction a quote shows may differ from the one the accepted order's
