@@ -382,6 +382,9 @@ pub const GROSS_FEE: u128 = 5_000;
 /// - `sim-reserve-gross` charges [`GROSS_FEE`] on each movement, quoted, and reports gross (`T-024-13`): it states
 ///   giving out what it took in, its charge within it, so what arrives is that less the charge.
 /// - `sim-reserve-gross-charging` is that, charging 7 beyond what it quoted.
+/// - `sim-duo-in-proof` and `sim-duo-out-proof` are `sim-duo-in` and `sim-duo-out` on a public ledger of their own,
+///   `sim-duo-in-proof-ledger`, the first declaring a public record: a two-party world whose withdrawal its provider
+///   may evidence at grade 1.
 ///
 /// Two groups of providers that reach one another's nodes (`T-024-04`), each of one publisher where it has a private
 /// node (a private node is its publisher's alone) and its public nodes on the operator's list. The first is a route
@@ -514,6 +517,16 @@ pub fn shape_of(provider: &str) -> Shape {
         // ledger `sim-duo-in-ledger`, which the operator lists public, and `sim-duo-out` between that ledger and its own
         // bank, so a route withdraws at the one and deposits at the other and its order involves two parties.
         "sim-duo-in" => Shape {
+            public_node: true,
+            ..Shape::default()
+        },
+        "sim-duo-in-proof" => Shape {
+            public_node: true,
+            grade: Some(rutent_contracts::provider_role::EvidenceGrade::PublicRecord),
+            ..Shape::default()
+        },
+        "sim-duo-out-proof" => Shape {
+            node: Some("sim-duo-in-proof-ledger".to_owned()),
             public_node: true,
             ..Shape::default()
         },

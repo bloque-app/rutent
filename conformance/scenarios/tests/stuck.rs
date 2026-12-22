@@ -6296,3 +6296,318 @@ fn decline_after_a_done_report_on_its_own_statement_is_unchanged() {
     m.held();
     m.admitted();
 }
+
+// The same, graded through closing's own grading (`REQ-AUZ-4`) ------------------------------------------------------
+
+/// The withdrawal's node as a public network, read through a stand-in for Core's reader there: it ties the segment's
+/// transaction to one movement, `movement`, made to `to` as the network records it, final at once, of the asset and
+/// amount Core asks about. Closing's own grading ([`Evidenced`](rutent_core_orch::closing::Evidenced)) reads it, so what
+/// it writes of the movement (its grade, `held`, one movement for one segment) is closing's, not the test's. The
+/// simulated reserve's own network records nothing of a move whose outcome it left unknown, hence the stand-in.
+struct Chain {
+    network: String,
+    to: String,
+    movement: String,
+    recorded: std::cell::RefCell<rutent_evidence::SimulatedNetwork>,
+}
+
+impl Chain {
+    fn to(to: &str) -> Self {
+        let network = withdrawals_node();
+        Chain {
+            recorded: std::cell::RefCell::new(rutent_evidence::SimulatedNetwork::new(
+                network.clone(),
+                rutent_evidence::NetworkRules {
+                    finality: rutent_evidence::Finality::Instant,
+                    reorg: rutent_evidence::ReorgRule::Never,
+                },
+            )),
+            network,
+            to: to.to_owned(),
+            movement: CHAIN_MOVEMENT.to_owned(),
+        }
+    }
+
+    fn read_by(&self) -> rutent_contracts::core_internal::MovementReader {
+        rutent_contracts::core_internal::MovementReader {
+            reader: id(&rutent_scenarios::sim::readers::reader_name(&self.network)),
+            version: rutent_contracts::router_api::Version::new(
+                rutent_scenarios::sim::readers::READER_VERSION,
+            )
+            .expect("a version"),
+        }
+    }
+}
+
+/// The movement's id on the withdrawal's network.
+const CHAIN_MOVEMENT: &str = "0x00000000000000000000000000000000000000000000000000000000000000a1";
+
+impl rutent_core_orch::closing::PublicRecords for Chain {
+    fn rules(
+        &self,
+        network: &str,
+    ) -> Result<Option<rutent_evidence::NetworkRules>, rutent_core_orch::closing::Unreadable> {
+        use rutent_evidence::PublicNetwork;
+        Ok((network == self.network).then(|| self.recorded.borrow().rules()))
+    }
+
+    fn status(
+        &self,
+        network: &str,
+        id: &rutent_evidence::MovementId,
+    ) -> Result<rutent_evidence::Status, rutent_core_orch::closing::Unreadable> {
+        use rutent_evidence::PublicNetwork;
+        Ok(if network == self.network {
+            self.recorded.borrow().status(id)
+        } else {
+            rutent_evidence::Status::Unknown
+        })
+    }
+
+    fn movement(
+        &self,
+        network: &str,
+        matching: &rutent_core_orch::closing::Matching,
+    ) -> Result<Option<rutent_core_orch::closing::Moved>, rutent_core_orch::closing::Unreadable>
+    {
+        if network != self.network {
+            return Ok(None);
+        }
+        let movement = rutent_evidence::MovementId::new(&self.movement).expect("a movement id");
+        let _ = self.recorded.borrow_mut().record(
+            movement.clone(),
+            rutent_evidence::Movement {
+                destination: self.to.clone(),
+                asset: matching.asset.as_str().to_owned(),
+                amount: matching.amount.as_str().to_owned(),
+            },
+        );
+        Ok(Some(rutent_core_orch::closing::Moved {
+            id: movement,
+            destination: self.to.clone(),
+            read_by: self.read_by(),
+        }))
+    }
+
+    fn spelling(
+        &self,
+        _network: &str,
+        asset: &str,
+    ) -> Result<Option<Id>, rutent_core_orch::closing::Unreadable> {
+        Ok(Some(id(asset)))
+    }
+}
+
+/// No private node's books: the withdrawal leaves value at a public node.
+struct NoBooks;
+
+impl rutent_core_orch::closing::Books for NoBooks {
+    fn recorded(
+        &self,
+        _node: &str,
+        _transactions: &[Id],
+    ) -> Option<rutent_core_orch::closing::Recorded> {
+        None
+    }
+}
+
+/// A silent withdrawal reported done on its provider's own settled answer, which names the movement on its node's
+/// network as a public record (grade 1), its provider one that declares a public record: the report's evidence, and
+/// the confirmer, of another party and login.
+fn reported_done_on_its_own_public_record()
+-> (Silent, rutent_contracts::core_internal::Actor, Stated) {
+    // The settled outcome's figures, from a world of its own run to its end, built and dropped first: one pair of ends
+    // per thread.
+    let mut outcome = settled_withdrawal_outcome();
+    let mut m = silent_withdrawal_in(World::two_parties_on_a_public_record());
+    outcome["evidence"] = serde_json::json!([{
+        "by": withdrawals_node(),
+        "grade": 1,
+        "reference": CHAIN_MOVEMENT,
+    }]);
+    outcome["public_transaction"] = serde_json::json!({ "hash": CHAIN_MOVEMENT });
+    let settled = m.word(Some(outcome));
+    assert_eq!(settled.outcome(), Some(Resolved::Done));
+    assert_eq!(
+        m.report(Resolved::Done, &settled),
+        Ok(Moved::AwaitsConfirmation { report: 1 })
+    );
+    (m, staff("desk-b", "bob"), settled)
+}
+
+impl Silent {
+    /// Confirms the report done on `settled`, graded by closing's own grading over `chain`, with `closing` as Core's
+    /// record across orders.
+    fn confirm_done_on_the_chain(
+        &mut self,
+        who: &rutent_contracts::core_internal::Actor,
+        settled: &Stated,
+        chain: &Chain,
+        closing: &mut rutent_core_orch::closing::Closing,
+    ) -> Result<Moved, ResolveError> {
+        let catalogue = self.world.catalogue.clone();
+        let mut grading = rutent_core_orch::closing::Evidenced {
+            catalogue: &catalogue,
+            records: rutent_core_orch::closing::Public::stand_in(chain),
+            books: &NoBooks,
+            closing,
+        };
+        self.confirm_done(who, (Resolved::Done, 1, settled), settled, &mut grading)
+    }
+
+    /// The withdrawal's evidence entries, its confirmations, policy's permits and the effects' results the log holds.
+    fn confirmation_trail(&self) -> (usize, usize, usize, usize) {
+        (
+            count(
+                &self.core,
+                |w| matches!(w, What::Evidence { segment, .. } if segment.as_str() == WITHDRAWAL),
+            ),
+            count(&self.core, |w| matches!(w, What::ConfirmOutcome { .. })),
+            count(&self.core, |w| {
+                matches!(w, What::Decide { .. } | What::Authorise { .. })
+            }),
+            count(&self.core, |w| matches!(w, What::Result { .. })),
+        )
+    }
+}
+
+/// Graded through closing's own grading, a done on the moving provider's own statement whose movement the network
+/// records into the registered holding account of the node the route pays into is confirmed: closing ties the
+/// movement at grade 1 and writes `held`, the segment settles on the report's own evidence, and the log admits it.
+// verifies: REQ-AUZ-4, REQ-ORD-33, REQ-CAT-23
+#[test]
+fn done_on_its_own_public_record_into_the_registered_account_is_confirmed_through_closings_grading()
+{
+    let (mut m, bob, settled) = reported_done_on_its_own_public_record();
+    let chain = Chain::to(&registered(&m.world));
+    let mut closing = rutent_core_orch::closing::Closing::recorded(&m.core.recorded());
+    let confirmed = m.confirm_done_on_the_chain(&bob, &settled, &chain, &mut closing);
+    assert!(
+        matches!(
+            confirmed,
+            Ok(Moved::CarriedOut {
+                resolved: Resolved::Done,
+                result: Some(_),
+                ..
+            })
+        ),
+        "{confirmed:?}"
+    );
+    assert_eq!(m.decisions(), (1, 1, 0));
+    assert_eq!(confirmed_with(&m.core), vec![settled.receipt().clone()]);
+    let held = m
+        .core
+        .log
+        .borrow()
+        .records()
+        .into_iter()
+        .find_map(|(_, w)| match w {
+            What::Evidence {
+                segment,
+                grade,
+                movement: Some(movement),
+                ..
+            } if segment.as_str() == WITHDRAWAL => Some((*grade, movement.held.is_some())),
+            _ => None,
+        });
+    assert_eq!(
+        held,
+        Some((
+            rutent_contracts::provider_role::EvidenceGrade::PublicRecord,
+            true
+        )),
+        "closing tied the movement at grade 1 into the registered account"
+    );
+    assert_eq!(
+        count(&m.core, |w| matches!(
+            w,
+            What::Input { input } if matches!(input.observed, Observed::SegmentSettled { .. })
+        )),
+        1,
+        "the segment settles"
+    );
+    m.admitted();
+}
+
+/// Graded through closing's own grading, the same amount and on-chain transaction to another address than the
+/// registered one grades at grade 1 with no `held`: closing found the movement and found it went elsewhere. It is
+/// refused as not to the registered account: no evidence entry, no confirmation, no permit and no result is recorded,
+/// and policy is asked nothing; the report stands.
+// verifies: REQ-AUZ-4, REQ-CAT-23
+#[test]
+fn done_on_its_own_public_record_to_another_address_is_refused_through_closings_grading() {
+    let (mut m, bob, settled) = reported_done_on_its_own_public_record();
+    let chain = Chain::to("0xanother-address");
+    let mut closing = rutent_core_orch::closing::Closing::recorded(&m.core.recorded());
+    let (asked, trail) = (m.policy.asked, m.confirmation_trail());
+    let got = m.confirm_done_on_the_chain(&bob, &settled, &chain, &mut closing);
+    refused_as(&got, "NotToTheRegisteredAccount");
+    assert_eq!(m.policy.asked, asked, "policy is asked nothing");
+    assert_eq!(
+        m.confirmation_trail(),
+        trail,
+        "no evidence entry, no confirmation, no permit and no result"
+    );
+    m.nothing_confirmed();
+    assert_eq!(
+        m.report(Resolved::Done, &settled),
+        Err(ResolveError::AlreadyReported),
+        "the report stands"
+    );
+    m.admitted();
+}
+
+/// Graded through closing's own grading, a movement another segment already took backs nothing here: closing's own
+/// record across orders (`Closing::free_for`, rebuilt from a log whose evidence names the movement for another order's
+/// segment) leaves it untied, so the done is ungraded, nothing is appended and policy is asked nothing.
+// verifies: REQ-AUZ-4, REQ-ORD-38
+#[test]
+fn done_on_its_own_public_record_on_a_movement_another_segment_took_is_ungraded_through_closings_grading()
+ {
+    use rutent_contracts::core_internal::{
+        Entry, PublicMovement, TimeSource, VerifiedEntry, VerifiedKind, When,
+    };
+    let (mut m, bob, settled) = reported_done_on_its_own_public_record();
+    let chain = Chain::to(&registered(&m.world));
+    // Core's record across orders, as it stands after another order's segment took the movement.
+    let mut taken = m.core.recorded();
+    let (receipt, _) = taken.last().cloned().expect("an entry");
+    taken.push((
+        receipt.clone(),
+        Entry::Verified(VerifiedEntry {
+            kind: VerifiedKind::Verified,
+            who: segments_support::core(),
+            what: What::Evidence {
+                evidence: id("ev-another-order"),
+                order: id("another-order"),
+                segment: id("another-segment"),
+                grade: rutent_contracts::provider_role::EvidenceGrade::PublicRecord,
+                whose: id(&chain.network),
+                rests_on: vec![receipt],
+                movement: Some(PublicMovement {
+                    network: id(&chain.network),
+                    id: id(CHAIN_MOVEMENT),
+                    node: None,
+                    read_by: chain.read_by(),
+                    held: None,
+                }),
+                publisher: None,
+            },
+            when: When {
+                at: m.core.clock.now().timestamp().expect("a time"),
+                source: TimeSource::CoreClock,
+            },
+            outcome: Outcome::Done {},
+        }),
+    ));
+    let mut closing = rutent_core_orch::closing::Closing::recorded(&taken);
+    assert_eq!(
+        closing.evidences(&chain.network, CHAIN_MOVEMENT),
+        Some(("another-order", "another-segment"))
+    );
+    let (asked, entries) = (m.policy.asked, m.entries());
+    let got = m.confirm_done_on_the_chain(&bob, &settled, &chain, &mut closing);
+    assert!(matches!(got, Err(ResolveError::Ungraded(_))), "{got:?}");
+    m.nothing_since(asked, entries, &settled);
+    m.admitted();
+}
