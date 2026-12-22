@@ -6391,7 +6391,8 @@ fn stuck_resolutions_done_confirmed_on_its_own_report_stays_refused() {
 /// Core stops between a permitted confirmation on the provider's own statement and the segment's result. Reopened from
 /// the log, its stuck record finishes the confirmation without asking policy again, and re-checks the grade first: while
 /// the registered account in force isn't the one the movement reached, nothing more is recorded; once it is, the segment
-/// settles, the confirmation the one on the log.
+/// settles, the confirmation the one on the log. The test registers the old address back only as its own setup, to show
+/// the re-check: the stuck-order runbook forbids registering the old address again as a recovery.
 // verifies: REQ-AUZ-4, REQ-ORD-1, INV-8
 #[test]
 fn own_statement_confirmation_reopened_before_its_result_rechecks_and_finishes_without_policy() {
@@ -6446,7 +6447,8 @@ fn own_statement_confirmation_reopened_before_its_result_rechecks_and_finishes_w
         results_of(&m.core, &m.unknown.effect),
         vec![Outcome::Unanswered {}]
     );
-    // Registered back as it was, the same confirmation finishes.
+    // Test setup only, to show the re-check: registered back as it was, the same confirmation finishes. The stuck-order
+    // runbook doesn't allow this as a recovery; nobody registers the old address again.
     m.world
         .catalogue
         .register_public_holding(

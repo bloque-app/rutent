@@ -88,10 +88,14 @@
 //! address (all 40 hex digits on an EVM network), and where they differ stops and escalates, neither retrying nor
 //! registering an account to make it pass. Where the account was registered anew after the value reached the old one,
 //! the one recovery is to confirm on another maker's statement, where one exists; otherwise stop and escalate: nobody
-//! registers the old address again. Core has no control that stops new orders into a node while it stays listed: taking
-//! the node off the operator's public list, or its network off the list of networks, blocks the confirmation itself
-//! ([`ResolveError::NoRegisteredAccountToHoldItTo`], or grading stopping short), and an order already accepted can
-//! still be handed into the node. A node-level pause of intake is a possible future change.
+//! registers the old address again. Core has no node-level control that stops new orders into a node while it stays
+//! listed: taking the node off the operator's public list, or its network off the list of networks, blocks the
+//! confirmation itself ([`ResolveError::NoRegisteredAccountToHoldItTo`], or grading stopping short), and an order
+//! already accepted can still be handed into the node. Taking the providers that pay into the node out of the catalogue
+//! is a coarser lever, which would likely also block the confirmation where one of them is the moving provider. A
+//! node-level pause of intake is a possible future change. Before another holding account is registered for a node, the
+//! operator checks that no movement into it is unsettled (no segment handed in and not settled, no confirmation
+//! pending) and waits if one is: Core doesn't check this.
 //! A failed is never confirmed on its own report's evidence, nor a stuck resolution's move. Before
 //! the part is declared stuck, the move's own provider's answer to Core's status question that says it settled, and
 //! grades at or above its tuple's floor, settles it by Core alone, on the same path

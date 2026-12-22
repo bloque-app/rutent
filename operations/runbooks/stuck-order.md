@@ -189,10 +189,15 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
   - **Recovery** where the account was registered anew after the value reached the old one:
     - Confirm on another maker's statement, where one exists.
     - Otherwise, **stop and escalate**. Nobody registers the old address again.
-  - **No intake pause.** Core has no control that stops new orders into a node while the node stays listed. Taking the
-    node off the public list, or its network off the list of networks, blocks the confirmation itself
+  - **No intake pause.** Core has no node-level control that stops new orders into a node while the node stays listed.
+    Taking the node off the public list, or its network off the list of networks, blocks the confirmation itself
     (`NoRegisteredAccountToHoldItTo`, or grading stopping short), and an order already accepted can still be handed into
-    the node. A node-level pause of intake is a possible future change.
+    the node. Taking the providers that pay into the node out of the catalogue is a coarser lever: it stops new
+    hand-overs to them, but would likely also block the confirmation where one of them is the moving provider. A
+    node-level pause of intake is a possible future change.
+  - **Before registering another holding account for a node:** check that no movement into that node is unsettled: no
+    segment handed in and not settled, and no confirmation pending. If there is one, wait. Core doesn't check this for
+    you.
   - The check compares addresses only: it does not detect a new holder registered at the same address.
   - Once a confirmation on the provider's own statement is recorded, an older Core refuses that log: no older Core
     can be started on it.

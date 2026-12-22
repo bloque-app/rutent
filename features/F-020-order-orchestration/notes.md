@@ -4456,11 +4456,14 @@ Branch `f-020/t-020-20-stuck-report-correction`, from `m3` at `ea6c290c`. Edits 
   (`operations/runbooks/stuck-order.md`). Only the address is compared: a new holder at the same address isn't
   detected. Where the account was registered anew after the value reached the old one, the one recovery is to confirm
   on another maker's statement, where one exists; otherwise stop and escalate: nobody registers the old address again.
-  Core has no control that stops new orders into a node while it stays listed: taking the node off the public list, or
-  its network off the list of networks, blocks the confirmation itself (`NoRegisteredAccountToHoldItTo`, or grading
-  stopping short), and an order already accepted can still be handed into the node. A node-level pause of intake is a
-  possible future change. Once such a confirmation is on the log, an older Core refuses that log, so no older Core can
-  be started on it.
+  Core has no node-level control that stops new orders into a node while it stays listed: taking the node off the public
+  list, or its network off the list of networks, blocks the confirmation itself (`NoRegisteredAccountToHoldItTo`, or
+  grading stopping short), and an order already accepted can still be handed into the node. Taking the providers that
+  pay into the node out of the catalogue is a coarser lever, which would likely also block the confirmation where one of
+  them is the moving provider. A node-level pause of intake is a possible future change. Before another holding account
+  is registered for a node, the operator checks that no movement into it is unsettled (no segment handed in and not
+  settled, no confirmation pending) and waits if one is: Core doesn't check this. Once such a confirmation is on the
+  log, an older Core refuses that log, so no older Core can be started on it.
 - **A stuck resolution's evidence has an entry behind it** (`Resolutions::evidence_of`, `Stuck::resolve`). Where a
   `deliver` is done, `stuck_resolved`'s evidence id is the id of a `part_evidence` of the order and the part, grade 4,
   `whose` the provider the decision names, resting on the statement the done rests on: the provider's own answer, as
