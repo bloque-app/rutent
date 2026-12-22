@@ -5141,3 +5141,207 @@ fn answer_graded_below_the_floor_is_graded_again_and_settles_once_it_grades_at_i
         "the move's outcome is final"
     );
 }
+
+// A done confirmed is held to the tuple's evidence floor (`REQ-AUZ-4`) ------------------------------------------------
+
+/// Sets the operator's evidence floor on every tuple the origin reserve advertises, after the route was chosen.
+fn floor_on_the_reserve(world: &mut World, floor: rutent_contracts::provider_role::EvidenceGrade) {
+    let advertisement = world
+        .catalogue
+        .accepted_advertisement(origin_reserve())
+        .expect("the reserve's advertisement")
+        .statement
+        .clone();
+    for tuple in rutent_prov::catalogue::tuples_of(&advertisement) {
+        world.catalogue.set_evidence_floor(tuple, floor);
+    }
+}
+
+/// A silent withdrawal reported done on the reserve's later word, its floor `floor`: the report, the confirmer and the
+/// confirmer's own statement.
+fn reported_done_under(
+    floor: rutent_contracts::provider_role::EvidenceGrade,
+) -> (
+    Silent,
+    rutent_contracts::core_internal::Actor,
+    Stated,
+    Stated,
+) {
+    let mut m = silent_withdrawal();
+    floor_on_the_reserve(&mut m.world, floor);
+    let settled = m.word(Some(settled_withdrawal_outcome()));
+    let others = m.others();
+    assert_eq!(
+        m.report(Resolved::Done, &settled),
+        Ok(Moved::AwaitsConfirmation { report: 1 })
+    );
+    (m, staff("desk-b", "bob"), settled, others)
+}
+
+impl Silent {
+    /// Nothing of a confirmation or a settlement is recorded and the part stays held.
+    fn nothing_confirmed(&mut self) {
+        assert_eq!(self.decisions(), (1, 0, 0));
+        assert_eq!(
+            results_of(&self.core, &self.unknown.effect),
+            vec![Outcome::Unanswered {}]
+        );
+        assert_eq!(count(&self.core, |w| matches!(w, What::Evidence { .. })), 0);
+        assert_eq!(
+            count(&self.core, |w| matches!(
+                w,
+                What::Input { input } if matches!(input.observed, Observed::SegmentSettled { .. })
+            )),
+            0
+        );
+        assert!(self.core.segments.handed_over(&id(ORDER), &id(WITHDRAWAL)));
+        self.held();
+    }
+}
+
+/// A done whose late result grades below the floor on its tuple is refused before policy is asked: nothing is
+/// recorded, the report stands and the part stays held.
+// verifies: REQ-AUZ-4, REQ-ORD-39
+#[test]
+fn done_graded_below_the_floor_is_not_confirmed() {
+    use rutent_contracts::provider_role::EvidenceGrade;
+    let (mut m, bob, settled, others) = reported_done_under(EvidenceGrade::SignedByProvider);
+    let asked = m.policy.asked;
+    assert_eq!(
+        m.confirm_done(&bob, (Resolved::Done, 1, &settled), &others, &mut Recorded),
+        Err(ResolveError::Ungraded(None))
+    );
+    assert_eq!(m.policy.asked, asked, "policy is asked nothing");
+    m.nothing_confirmed();
+    assert_eq!(
+        m.report(Resolved::Done, &settled),
+        Err(ResolveError::AlreadyReported),
+        "the report stands"
+    );
+    m.admitted();
+}
+
+/// The grading kept below the floor is dropped: a later confirmation is graded anew and settles once its proof is at
+/// the floor.
+// verifies: REQ-AUZ-4, REQ-ORD-39, REQ-ORD-1
+#[test]
+fn done_refused_below_the_floor_settles_once_it_grades_at_it() {
+    use rutent_contracts::provider_role::EvidenceGrade;
+    let (mut m, bob, settled, others) = reported_done_under(EvidenceGrade::SignedByProvider);
+    let mut grading = Firming::default();
+    assert_eq!(
+        m.confirm_done(&bob, (Resolved::Done, 1, &settled), &others, &mut grading),
+        Err(ResolveError::Ungraded(None))
+    );
+    m.nothing_confirmed();
+    let confirmed = m.confirm_done(&bob, (Resolved::Done, 1, &settled), &others, &mut grading);
+    assert!(
+        matches!(
+            confirmed,
+            Ok(Moved::CarriedOut {
+                resolved: Resolved::Done,
+                ..
+            })
+        ),
+        "{confirmed:?}"
+    );
+    assert_eq!(grading.graded, 2, "graded again");
+    assert_eq!(m.decisions(), (1, 1, 0));
+    assert_eq!(
+        results_of(&m.core, &m.unknown.effect),
+        vec![Outcome::Unanswered {}, Outcome::Done {}]
+    );
+    m.admitted();
+}
+
+/// A done graded at its tuple's floor, or above it, is confirmed and settles.
+// verifies: REQ-AUZ-4, REQ-ORD-39
+#[test]
+fn done_graded_at_or_above_the_floor_is_confirmed() {
+    use rutent_contracts::provider_role::EvidenceGrade;
+    for (floor, graded) in [
+        (EvidenceGrade::Statement, 0),
+        (EvidenceGrade::Statement, 1),
+        (EvidenceGrade::SignedByProvider, 1),
+    ] {
+        let (mut m, bob, settled, others) = reported_done_under(floor);
+        // `Firming` grades the bare statement first, signed by the provider after.
+        let mut grading = Firming { graded };
+        let confirmed = m.confirm_done(&bob, (Resolved::Done, 1, &settled), &others, &mut grading);
+        assert!(
+            matches!(
+                confirmed,
+                Ok(Moved::CarriedOut {
+                    resolved: Resolved::Done,
+                    ..
+                })
+            ),
+            "floor {floor:?}, graded {graded}: {confirmed:?}"
+        );
+        assert_eq!(m.decisions(), (1, 1, 0));
+        m.admitted();
+    }
+}
+
+/// The floor binds a success only: a failure is confirmed as before.
+// verifies: REQ-AUZ-4
+#[test]
+fn failed_outcome_is_confirmed_whatever_the_floor() {
+    use rutent_contracts::provider_role::EvidenceGrade;
+    let mut m = silent_withdrawal();
+    floor_on_the_reserve(&mut m.world, EvidenceGrade::SignedByProvider);
+    let bob = staff("desk-b", "bob");
+    let failed = m.word(None);
+    let failed = Stated::for_tests(failed.receipt().clone(), Some(Resolved::Failed));
+    let others = m.others();
+    assert_eq!(
+        m.report(Resolved::Failed, &failed),
+        Ok(Moved::AwaitsConfirmation { report: 1 })
+    );
+    assert!(matches!(
+        m.confirm_failed(&bob, (Resolved::Failed, 1, &failed), &others),
+        Ok(Moved::CarriedOut {
+            resolved: Resolved::Failed,
+            ..
+        })
+    ));
+    m.admitted();
+}
+
+/// The refusal and the later settlement are the same after a restart rebuilds Core's stuck record from the log.
+// verifies: REQ-AUZ-4, REQ-ORD-39
+#[test]
+fn done_below_the_floor_is_refused_and_later_confirmed_after_a_restart_too() {
+    use rutent_contracts::provider_role::EvidenceGrade;
+    let (mut m, bob, settled, others) = reported_done_under(EvidenceGrade::SignedByProvider);
+    let mut grading = Firming::default();
+    let restart = |m: &mut Silent| {
+        let history = segments_support::handing::recorded_with_receipts(&m.core);
+        m.stuck = Stuck::reopened(
+            &m.core.segments,
+            &*m.core.clock,
+            &history,
+            &mut m.core.exposures,
+        );
+    };
+    restart(&mut m);
+    assert_eq!(
+        m.confirm_done(&bob, (Resolved::Done, 1, &settled), &others, &mut grading),
+        Err(ResolveError::Ungraded(None))
+    );
+    assert_eq!(m.decisions(), (1, 0, 0));
+    restart(&mut m);
+    let confirmed = m.confirm_done(&bob, (Resolved::Done, 1, &settled), &others, &mut grading);
+    assert!(
+        matches!(
+            confirmed,
+            Ok(Moved::CarriedOut {
+                resolved: Resolved::Done,
+                ..
+            })
+        ),
+        "{confirmed:?}"
+    );
+    assert_eq!(m.decisions(), (1, 1, 0));
+    m.admitted();
+}
