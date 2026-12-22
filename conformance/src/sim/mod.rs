@@ -382,6 +382,9 @@ pub const GROSS_FEE: u128 = 5_000;
 /// - `sim-reserve-gross` charges [`GROSS_FEE`] on each movement, quoted, and reports gross (`T-024-13`): it states
 ///   giving out what it took in, its charge within it, so what arrives is that less the charge.
 /// - `sim-reserve-gross-charging` is that, charging 7 beyond what it quoted.
+/// - `sim-duo-in-proof` and `sim-duo-out-proof` are `sim-duo-in` and `sim-duo-out` on a public ledger of their own,
+///   `sim-duo-in-proof-ledger`, the first declaring a public record: a two-party world whose withdrawal its provider
+///   may evidence at grade 1.
 ///
 /// Two groups of providers that reach one another's nodes (`T-024-04`), each of one publisher where it has a private
 /// node (a private node is its publisher's alone) and its public nodes on the operator's list. The first is a route
@@ -392,7 +395,8 @@ pub const GROSS_FEE: u128 = 5_000;
 /// - `sim-join-exchange`, at that node, from COP to USD, a statement by its publisher;
 /// - `sim-join-ramp`, from that node to the public node `sim-join-chain`, in USD, charging nothing and declaring
 ///   600 seconds; `sim-join-ramp-quick`, the same tuple at 5 000 a transfer and 30 seconds; `sim-join-ramp-steps`,
-///   the first with internal steps (`REQ-CAT-21`);
+///   the first with internal steps (`REQ-CAT-21`); `sim-join-ramp-proof`, the quick one declaring a public record, so
+///   its own answer can back a done at grade 1 (`REQ-AUZ-4`);
 /// - `sim-join-out`, a reserve in USD between that public node and its own bank;
 /// - `sim-join-cashier`, a reserve of the same publisher at the public node that declares no private node (`T-020-58`).
 ///
@@ -445,6 +449,14 @@ pub fn shape_of(provider: &str) -> Shape {
             outer: Some("sim-join-chain".to_owned()),
             fee: 5_000,
             settles_in: Some(30),
+            ..join("sim-join-ledger")
+        },
+        "sim-join-ramp-proof" => Shape {
+            asset: Some("USD".to_owned()),
+            outer: Some("sim-join-chain".to_owned()),
+            fee: 5_000,
+            settles_in: Some(30),
+            grade: Some(EvidenceGrade::PublicRecord),
             ..join("sim-join-ledger")
         },
         "sim-join-out" => Shape {
@@ -514,6 +526,16 @@ pub fn shape_of(provider: &str) -> Shape {
         // ledger `sim-duo-in-ledger`, which the operator lists public, and `sim-duo-out` between that ledger and its own
         // bank, so a route withdraws at the one and deposits at the other and its order involves two parties.
         "sim-duo-in" => Shape {
+            public_node: true,
+            ..Shape::default()
+        },
+        "sim-duo-in-proof" => Shape {
+            public_node: true,
+            grade: Some(rutent_contracts::provider_role::EvidenceGrade::PublicRecord),
+            ..Shape::default()
+        },
+        "sim-duo-out-proof" => Shape {
+            node: Some("sim-duo-in-proof-ledger".to_owned()),
             public_node: true,
             ..Shape::default()
         },

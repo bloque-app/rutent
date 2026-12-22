@@ -489,6 +489,21 @@ pub struct ConfirmedDone<'a> {
     pub evidence: &'a Receipt,
 }
 
+/// Why the grading of a done confirmed on its moving provider's own statement backs nothing
+/// ([`Segments::graded_into_its_registered_account`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotIntoTheRegisteredAccount {
+    /// The grading is below grade 1: no public record Core checked, or a movement another segment's evidence relies
+    /// on already (`REQ-ORD-38`). A later proof may still settle it.
+    Ungraded,
+    /// Core saw the movement and it went elsewhere than the address of the registered holding account in force of the
+    /// node the route pays into: the destination the reader reported, or the account the grading names, isn't it.
+    Elsewhere,
+    /// There is no registered account to hold the movement to: the node the route pays into is no inner node, or no
+    /// public end (off the operator's public list), or holds no account in force, or one with no address.
+    NoAccount,
+}
+
 /// Why a provider's answer to Core's status question settled nothing ([`Segments::answer_settles`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnswerUnsettled {
@@ -4096,6 +4111,154 @@ impl Segments {
         }
     }
 
+    /// The inner node the route's own plan pays `segment` into, and the canonical address of its registered holding
+    /// account in force (`REQ-CAT-23`): `None` where the segment pays into no inner node (a final deposit, paid out to
+    /// the route's destination), or the node is no public end (taken off the operator's public list, its holding
+    /// account still on record for the value resting there: `Catalogue::is_public_end`), or the node holds no account
+    /// in force, or one with no address. Read from the catalogue, never from a reader; asked before grading and again
+    /// after it, so both refuse alike.
+    pub(crate) fn registered_address_it_pays_into(
+        &self,
+        parts: &Parts<'_>,
+        live: &Live<'_>,
+        segment: &Id,
+    ) -> Option<(String, String)> {
+        let at = (live.order.as_str().to_owned(), segment.as_str().to_owned());
+        let flight = self.flight(&at).ok()?;
+        let node = live
+            .record
+            .chosen()?
+            .parts
+            .get(live.at)?
+            .operations
+            .get(flight.place)
+            .map(|operation| &operation.to.node)?;
+        let rutent_contracts::provider_role::NodeRef::Inner(node) = node else {
+            return None;
+        };
+        if !parts
+            .catalogue
+            .is_public_end(&rutent_prov::catalogue::Endpoint::Inner(
+                node.as_str().to_owned(),
+            ))
+        {
+            return None;
+        }
+        let address = parts
+            .catalogue
+            .holding_in_force(node)?
+            .address
+            .as_deref()
+            .map(rutent_prov::catalogue::canonical_address)?;
+        Some((node.as_str().to_owned(), address))
+    }
+
+    /// Whether the grading held for `segment` (graded by [`Segments::grade_late_at_floor`]) backs a done confirmed on
+    /// its moving provider's own statement (`REQ-AUZ-4`): the strongest grade, a public record Core checked
+    /// (grade 1), whatever the tuple's floor, whose movement went to the address of the registered holding account in
+    /// force now (`REQ-CAT-23`) of the inner node the route's own plan names as the segment's `to`
+    /// ([`Segments::registered_address_it_pays_into`]), never an account registered before. The registered side of the
+    /// comparison never comes from the reader; the destination it is compared with is the movement's destination as the
+    /// reader reported it, so the trust in the reader to report the chain correctly remains, as before. The movement is
+    /// compared by its `held`, which closing writes only where it compared that destination with the registered address
+    /// and found them equal, and the address `held` names is compared again, here, with the account in force. Only the
+    /// address is compared: this does not detect a new holder registered at the same address, and the value being at
+    /// the registered address is what the rule protects. A movement `history` holds as another segment's evidence backs
+    /// nothing (`REQ-ORD-38`). Anything less drops the grading, none of whose entries is appended, so a later
+    /// confirmation is graded anew; the reads and questions the grading made may be on the log.
+    pub(crate) fn graded_into_its_registered_account(
+        &mut self,
+        parts: &Parts<'_>,
+        live: &Live<'_>,
+        segment: &Id,
+        history: &[(Receipt, Entry)],
+    ) -> Result<(), NotIntoTheRegisteredAccount> {
+        let at = (live.order.as_str().to_owned(), segment.as_str().to_owned());
+        let checked = self.check_its_registered_account(parts, live, (&at, segment), history);
+        if checked.is_err() {
+            self.drop_unappended_grading(&at);
+        }
+        checked
+    }
+
+    fn check_its_registered_account(
+        &self,
+        parts: &Parts<'_>,
+        live: &Live<'_>,
+        (at, segment): (&(String, String), &Id),
+        history: &[(Receipt, Entry)],
+    ) -> Result<(), NotIntoTheRegisteredAccount> {
+        use NotIntoTheRegisteredAccount::{Elsewhere, Ungraded};
+        let flight = self.flight(at).map_err(|_| Ungraded)?;
+        let (cites, steps) = flight.graded.as_ref().ok_or(Ungraded)?;
+        let (grade, movement) = steps
+            .iter()
+            .find_map(|step| match step.entry.entry() {
+                Entry::Verified(v) => match &v.what {
+                    What::Evidence {
+                        evidence,
+                        grade,
+                        movement,
+                        ..
+                    } if evidence == cites => Some((*grade, movement.as_ref())),
+                    _ => None,
+                },
+                Entry::Stated(_) => None,
+            })
+            .ok_or(Ungraded)?;
+        let movement = match movement {
+            Some(movement)
+                if grade == rutent_contracts::provider_role::EvidenceGrade::PublicRecord =>
+            {
+                movement
+            }
+            _ => return Err(Ungraded),
+        };
+        // One movement, one segment: one the log holds as another segment's evidence backs nothing here.
+        let theirs = history.iter().any(|(_, entry)| match entry {
+            Entry::Verified(v) => matches!(&v.what, What::Evidence {
+                order,
+                segment,
+                movement: Some(other),
+                ..
+            } if other.network == movement.network
+                && other.id == movement.id
+                && (order.as_str(), segment.as_str()) != (at.0.as_str(), at.1.as_str())),
+            Entry::Stated(_) => false,
+        });
+        if theirs {
+            return Err(Ungraded);
+        }
+        let (node, registered) = self
+            .registered_address_it_pays_into(parts, live, segment)
+            .ok_or(NotIntoTheRegisteredAccount::NoAccount)?;
+        // Closing writes no `held` where the destination the reader reported isn't the registered address.
+        let held = movement.held.as_deref().ok_or(Elsewhere)?;
+        if held.node.as_str() != node
+            || rutent_prov::catalogue::canonical_address(held.address.as_str()) != registered
+        {
+            return Err(Elsewhere);
+        }
+        Ok(())
+    }
+
+    /// Drops the grading held for the segment at `at` where none of its entries is appended, as a grading below the
+    /// floor is dropped: the next confirmation, or this one once its proof is public, is graded anew.
+    fn drop_unappended_grading(&mut self, at: &(String, String)) {
+        let Ok(flight) = self.flight_mut(at) else {
+            return;
+        };
+        let appended = flight
+            .graded
+            .as_ref()
+            .is_some_and(|(_, steps)| steps.iter().any(|s| s.receipt.is_some()));
+        if !appended {
+            flight.graded = None;
+            flight.graded_on = None;
+            flight.evidence = None;
+        }
+    }
+
     /// [`Segments::grade_late`], saying apart a grading that stopped, an append refused say, from an answer that
     /// doesn't settle.
     fn grade_late_on(
@@ -4308,16 +4471,8 @@ impl Segments {
             _ => {
                 // A grading below the floor is kept for nothing: the next answer, or this one once its proof is
                 // public, is graded anew, so proof that firms up over time still settles (#634).
-                let flight = self.flight_mut(at)?;
-                let appended = flight
-                    .graded
-                    .as_ref()
-                    .is_some_and(|(_, steps)| steps.iter().any(|s| s.receipt.is_some()));
-                if !appended {
-                    flight.graded = None;
-                    flight.graded_on = None;
-                    flight.evidence = None;
-                }
+                self.flight(at)?;
+                self.drop_unappended_grading(at);
                 Ok(false)
             }
         }
