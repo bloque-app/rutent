@@ -115,7 +115,7 @@ use rutent_contracts::core_internal::{
 };
 use rutent_contracts::module_interface::{Identifier, PlatformRefusal};
 use rutent_contracts::provider_role::{
-    Operation as ProviderOperation, PayerInstruction, Refusal, SafeInteger, Statement,
+    Operation as ProviderOperation, PayerInstruction, Refusal, ResultBody, SafeInteger, Statement,
 };
 use rutent_contracts::router_api::{Amount, DecisionRecord, Id, PositiveAmount, Timestamp};
 use rutent_contracts::state_machine::{
@@ -1110,8 +1110,18 @@ impl Segments {
     /// Takes the payer instruction a part's withdrawal's result carries, where it passes the contract's check, as it
     /// arrived in the reserve's signed statement (provider-role 5.0.0). One that fails the check is never handed on.
     fn take_payer_instruction(&mut self, live: &Live<'_>, bytes: &[u8]) {
-        // Red: nothing is taken yet.
-        let _ = (live, bytes, &self.payer_instructions);
+        let Ok(result) = serde_json::from_slice::<Statement<ResultBody>>(bytes) else {
+            return;
+        };
+        if rutent_contracts::provider_role::check_payer_instruction(&result).is_err() {
+            return;
+        }
+        if let Some(instruction) = result.statement.payer_instruction() {
+            self.payer_instructions.insert(
+                (live.order.as_str().to_owned(), live.at),
+                instruction.clone(),
+            );
+        }
     }
 
     /// What the destination was confirmed as, if the last run of `order` stopped before its last segment because it

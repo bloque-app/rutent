@@ -14,7 +14,7 @@ use super::inner::InnerSegments;
 use super::operation::Operation;
 use super::stated::{Hold, RESERVE_RECORD_SHAPE, ReserveRecord, TupleTerms};
 use super::types::{EvidenceGrade, SafeInteger};
-use super::validate::made_after;
+use super::validate::{made_after, not_before, well_formed_time};
 
 /// A provider's result for one operation, by the operation's kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -677,8 +677,54 @@ fn payer_instruction_findings(
     result: &Statement<ResultBody>,
     out: &mut Vec<PayerInstructionMismatch>,
 ) {
-    // Red: no rule is held yet.
-    let _ = (result, out);
+    let held = |instruction: &PayerInstruction, out: &mut Vec<PayerInstructionMismatch>| {
+        let length = instruction.value.chars().count();
+        if length == 0 {
+            out.push(PayerInstructionMismatch::EmptyValue);
+        }
+        if length > PAYER_INSTRUCTION_VALUE_MAX {
+            out.push(PayerInstructionMismatch::ValueTooLong);
+        }
+        if !well_formed_time(&instruction.valid_until) {
+            out.push(PayerInstructionMismatch::MalformedValidUntil);
+        } else if !not_before(&instruction.valid_until, &result.made_at) {
+            out.push(PayerInstructionMismatch::ValidUntilBeforeMadeAt);
+        }
+    };
+    match &result.statement {
+        ResultBody::Withdrawal(r) | ResultBody::Deposit(r) => {
+            let deposit = matches!(result.statement, ResultBody::Deposit(_));
+            let answered = match &r.outcome {
+                ReserveMovementOutcome::DryRunAccepted(a) => a.payer_instruction.as_ref(),
+                _ => None,
+            };
+            if let Some(instruction) = &r.payer_instruction {
+                held(instruction, out);
+                match &r.outcome {
+                    ReserveMovementOutcome::Refused(_) => {
+                        out.push(PayerInstructionMismatch::BesideARefusal);
+                    }
+                    ReserveMovementOutcome::DryRunAccepted(_) => {
+                        out.push(PayerInstructionMismatch::BesideADryRunAnswer);
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(instruction) = answered {
+                held(instruction, out);
+            }
+            if deposit && (r.payer_instruction.is_some() || answered.is_some()) {
+                out.push(PayerInstructionMismatch::NotAWithdrawal);
+            }
+        }
+        // A status answer carries a whole result, held against its own `made_at`.
+        ResultBody::StatusQuery(StatusQueryResult {
+            outcome: StatusOutcome::Answered(answered),
+            ..
+        }) => payer_instruction_findings(&answered.result, out),
+        // Every other result's object is closed, with no payer instruction to hold.
+        _ => {}
+    }
 }
 
 /// Which amount a quote or operation fixes (`REQ-QTE-1`).

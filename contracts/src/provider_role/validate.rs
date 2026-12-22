@@ -213,56 +213,71 @@ impl Advertisement {
 /// leap second, garbage) can't be ordered, so it is never newer and nothing is newer than it: this returns
 /// `false`, which fails closed.
 pub(crate) fn made_after(later: &str, earlier: &str) -> bool {
-    /// The time as (seconds as fixed-width text, fraction padded to nine digits), or `None` if it isn't in the
-    /// schema's form.
-    fn parts(time: &str) -> Option<(&str, String)> {
-        let time = time.strip_suffix('Z')?;
-        let (seconds, fraction) = match time.split_once('.') {
-            Some((seconds, fraction)) => {
-                if fraction.is_empty()
-                    || fraction.len() > 9
-                    || !fraction.bytes().all(|b| b.is_ascii_digit())
-                {
-                    return None;
-                }
-                (seconds, fraction)
-            }
-            None => (time, ""),
-        };
-        let b = seconds.as_bytes();
-        if b.len() != 19 {
-            return None;
-        }
-        let digits = |range: core::ops::Range<usize>| -> Option<u32> {
-            let field = &b[range];
-            if !field.iter().all(u8::is_ascii_digit) {
-                return None;
-            }
-            field
-                .iter()
-                .try_fold(0u32, |n, d| Some(n * 10 + u32::from(d - b'0')))
-        };
-        let separators = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
-        if separators.iter().any(|&(i, c)| b[i] != c) {
-            return None;
-        }
-        let (month, day) = (digits(5..7)?, digits(8..10)?);
-        let (hour, minute, second) = (digits(11..13)?, digits(14..16)?, digits(17..19)?);
-        digits(0..4)?;
-        if !(1..=12).contains(&month)
-            || !(1..=31).contains(&day)
-            || hour > 23
-            || minute > 59
-            || second > 59
-        {
-            return None;
-        }
-        Some((seconds, format!("{fraction:0<9}")))
-    }
-    match (parts(later), parts(earlier)) {
+    match (time_parts(later), time_parts(earlier)) {
         (Some(later), Some(earlier)) => later > earlier,
         _ => false,
     }
+}
+
+/// Whether `time` is an RFC 3339 UTC time in the schema's form, as [`made_after`] reads it.
+pub(crate) fn well_formed_time(time: &str) -> bool {
+    time_parts(time).is_some()
+}
+
+/// Whether the RFC 3339 UTC time `later` is at or after `earlier`, both in the schema's form; `false` where either
+/// isn't, failing closed as [`made_after`] does.
+pub(crate) fn not_before(later: &str, earlier: &str) -> bool {
+    match (time_parts(later), time_parts(earlier)) {
+        (Some(later), Some(earlier)) => later >= earlier,
+        _ => false,
+    }
+}
+
+/// The time as (seconds as fixed-width text, fraction padded to nine digits), or `None` if it isn't in the
+/// schema's form.
+fn time_parts(time: &str) -> Option<(&str, String)> {
+    let time = time.strip_suffix('Z')?;
+    let (seconds, fraction) = match time.split_once('.') {
+        Some((seconds, fraction)) => {
+            if fraction.is_empty()
+                || fraction.len() > 9
+                || !fraction.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            (seconds, fraction)
+        }
+        None => (time, ""),
+    };
+    let b = seconds.as_bytes();
+    if b.len() != 19 {
+        return None;
+    }
+    let digits = |range: core::ops::Range<usize>| -> Option<u32> {
+        let field = &b[range];
+        if !field.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        field
+            .iter()
+            .try_fold(0u32, |n, d| Some(n * 10 + u32::from(d - b'0')))
+    };
+    let separators = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
+    if separators.iter().any(|&(i, c)| b[i] != c) {
+        return None;
+    }
+    let (month, day) = (digits(5..7)?, digits(8..10)?);
+    let (hour, minute, second) = (digits(11..13)?, digits(14..16)?, digits(17..19)?);
+    digits(0..4)?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    Some((seconds, format!("{fraction:0<9}")))
 }
 
 /// Checks the rules the schemas can't express, and returns every one broken, offer by offer.

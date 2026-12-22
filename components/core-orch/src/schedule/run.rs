@@ -584,6 +584,17 @@ impl Jobs<'_> {
             }
             ran.recalculated = Some(recalculated);
         }
+        // What the order's withdrawals' signed results ask of the payer, as their reserves signed them, is told to the
+        // order's caller unchanged (provider-role 5.0.0).
+        let mut instructions = Vec::new();
+        self.ports_mut().with_segments(&mut |segments, _| {
+            instructions = segments.payer_instructions(order);
+        });
+        if !instructions.is_empty() {
+            self.ports_mut().with_intake(&mut |intake| {
+                intake.payer_instructions(order, instructions.clone());
+            });
+        }
         ran
     }
 

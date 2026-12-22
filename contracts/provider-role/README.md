@@ -293,6 +293,23 @@ or with the accepted one's `statements` key (which `next` must then list for `ad
   origin amount and sets no rate.
 - **Refusals.** A refusal's `class` is `lifts_at_known_time` (with `lifts_at`), `waits_on_person` or `final`
   (`REQ-CAT-18`).
+- **The payer's instruction** (5.0.0). Where a withdrawal's payment method has the payer act (pay to a per-order key,
+  scan a QR payload, or quote a reference), the reserve hands the payer's instruction the module created for that
+  order: `payer_instruction` `{kind, value, valid_until}`, optional, on a withdrawal's `dry_run_accepted` answer and at
+  the top of a withdrawal's live result (beside its `outcome`, so it reaches the payer while the outcome is still
+  `unknown`). `kind` is `key`, `qr` or `reference`; `value` is 1 to 1024 characters (`PAYER_INSTRUCTION_VALUE_MAX`);
+  `valid_until` is an RFC 3339 UTC time, never before the statement's `made_at`.
+  - It is part of the provider's signed statement, so it can't be swapped in transit. Core takes it from the
+    statement, checked (`check_payer_instruction`), and hands it to the caller unchanged: it never rebuilds it and
+    never reads `value`.
+  - **It carries only the per-order instruction the module created. It never carries the payer's or the payee's own
+    key, name or account** (`REQ-CPL-11`): a payer's details stay with the provider that received them. The object is
+    closed, so no such field fits in it.
+  - It is a withdrawal's alone. A deposit shares a withdrawal's types, so the schema's `not` and
+    `check_payer_instruction` (`NotAWithdrawal`) refuse it there; every other result's object is closed, so its
+    structure refuses it. A refusal carries none (`BesideARefusal`), and a dry run's answer carries its own, never one
+    beside it at the result's top (`BesideADryRunAnswer`).
+  - Absent, nothing changes: a result without it reads and checks as before.
 
 ## Terms and holds (3.1.0, 4.0.0)
 
@@ -523,6 +540,9 @@ class and regime each pick one closed shape, so a field that belongs to another 
 | A judgement answers yes or no, with its validity, and its result names no transaction | schema | `result-judgement-answering-not-known`, `result-judgement-without-validity`, `result-judgement-carrying-a-transaction` |
 | A reversal succeeds with something back and evidence, and never fails | schema | `result-reversal-succeeded-without-evidence`, `result-reversal-succeeded-with-nothing-back`, `result-reversal-failed` |
 | A reversal confirmation speaks only to its credit, never to sufficiency | schema | `result-reversal-confirmation-saying-whether-funds-suffice`, `result-reversal-confirmation-naming-a-balance` |
+| A payer instruction is a `key`, `qr` or `reference`, with a `value` of 1 to 1024 characters and a UTC `valid_until`, and nothing more: never a payer's or payee's own key, name or account (5.0.0) | schema, and Rust (`PayerInstructionKind`, `deny_unknown_fields`, `check_payer_instruction`: `EmptyValue`, `ValueTooLong`, `MalformedValidUntil`) | `result-withdrawal-payer-instruction-of-an-unknown-kind`, `-with-an-empty-value`, `-with-a-value-over-1024-characters`, `-valid-until-a-time-outside-utc`, `-naming-the-payees-account`, `-without-its-validity`, `-written-as-null` |
+| A payer instruction is valid no earlier than its statement was made (5.0.0) | Rust, `check_payer_instruction` (`ValidUntilBeforeMadeAt`) | `result-withdrawal-payer-instruction-valid-until-before-it-was-made` |
+| A payer instruction is a withdrawal's alone, never beside a refusal, and a dry run's sits in its answer (5.0.0) | schema (`not`, `additionalProperties: false`), and Rust (`check_payer_instruction`: `NotAWithdrawal`, `BesideARefusal`, `BesideADryRunAnswer`) | `result-deposit-carrying-a-payer-instruction`, `result-deposit-dry-run-carrying-a-payer-instruction`, `result-transfer-carrying-a-payer-instruction`, `result-withdrawal-refused-carrying-a-payer-instruction`, `result-withdrawal-dry-run-carrying-its-payer-instruction-beside-its-answer` |
 
 ### Rules across statements
 

@@ -93,6 +93,14 @@
             "valid_until": {
               "description": "Until when the quote is valid, where anything bounds it (REQ-QTE-15); absent otherwise.",
               "$ref": "urn:rutent:provider-role:common#/$defs/timestamp"
+            },
+            "payer_instructions": {
+              "description": "What the payer would be asked to do, part by part, where a part's reserve's signed yes carries a payer instruction (provider-role 5.0.0): each as the reserve signed it, never rebuilt, and not part of the quote or its digest. Absent where none does, never present and empty.",
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/part_payer_instruction"
+              }
             }
           }
         },
@@ -145,6 +153,14 @@
             "acceptance": {
               "description": "The acceptance's id.",
               "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+            },
+            "payer_instructions": {
+              "description": "What the payer is to do, part by part, where a part's withdrawal's signed result carries a payer instruction (provider-role 5.0.0): each as the reserve signed it, never rebuilt. Absent where none does, never present and empty.",
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/part_payer_instruction"
+              }
             }
           }
         },
@@ -257,6 +273,25 @@
         "at": {
           "description": "When the log recorded it.",
           "$ref": "urn:rutent:provider-role:common#/$defs/timestamp"
+        }
+      }
+    },
+    "part_payer_instruction": {
+      "description": "A payer instruction one part's reserve signed, for the caller to hand the payer (provider-role 5.0.0): what the module created for that order, as the reserve's signed statement carries it. Core hands it on unchanged and never reads its value. It never carries the payer's or the payee's own key, name or account.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "part",
+        "instruction"
+      ],
+      "properties": {
+        "part": {
+          "description": "The part, by index, as the quote's segments name it.",
+          "$ref": "urn:rutent:intake:common#/$defs/index"
+        },
+        "instruction": {
+          "description": "The instruction, as the part's reserve signed it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/payer_instruction"
         }
       }
     }

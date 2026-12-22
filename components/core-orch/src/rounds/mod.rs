@@ -1486,9 +1486,27 @@ fn terms_handed_back(answers: &[Answer]) -> Vec<Vec<u8>> {
 /// round kept and its snapshot refused none of, Core's own withdrawal dry run in the user's session, made by the reserve
 /// asked, whose instruction passes the contract's check. A yes whose instruction fails it hands none on.
 fn payer_instructions_of_yes(answers: &[Answer]) -> Vec<(Receipt, PayerInstruction)> {
-    // Red: no yes hands its instruction on yet.
-    let _ = answers;
-    Vec::new()
+    let mut out = Vec::new();
+    for answer in answers {
+        let Some(receipt) = &answer.receipt else {
+            continue;
+        };
+        if !answer.ours || !answer.yes || answer.refusal_recorded {
+            continue;
+        }
+        let Ok(result) = serde_json::from_slice::<Statement<ResultBody>>(&answer.bytes) else {
+            continue;
+        };
+        if result.maker != answer.provider.as_str()
+            || rutent_contracts::provider_role::check_payer_instruction(&result).is_err()
+        {
+            continue;
+        }
+        if let Some(instruction) = result.statement.payer_instruction() {
+            out.push((receipt.clone(), instruction.clone()));
+        }
+    }
+    out
 }
 
 /// A question Core asks one provider alone, outside a round, and what came back (`T-020-56`'s hold request).

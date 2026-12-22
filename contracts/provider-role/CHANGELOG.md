@@ -1,6 +1,29 @@
 # provider-role changelog
 
 ## 5.0.0
+- A withdrawal hands the payer the instruction the module created for that order, signed with its answer, for a
+  payment method where the payer acts. Part of the unreleased 5.0.0, so no major is added; under the repository's rules
+  it would be one, since both objects it is added to are closed.
+  - `payer_instruction` is a new optional field of `ReserveDryRunAnswer` (`dry_run_accepted`) and of
+    `ReserveMovementResult`, beside its `outcome`, so a live withdrawal's result hands it while its outcome is still
+    `unknown`. Its type is `PayerInstruction {kind, value, valid_until}` (`common.schema.json`'s `payer_instruction`):
+    `kind` is `key`, `qr` or `reference` (`PayerInstructionKind`), `value` 1 to 1024 characters
+    (`PAYER_INSTRUCTION_VALUE_MAX`), `valid_until` an RFC 3339 UTC time. The object is closed.
+  - It is part of the provider's signed statement. Core returns it to the caller unchanged, never rebuilds it, and
+    never reads `value`. It carries only the per-order instruction the module created, never the payer's or the
+    payee's own key, name or account (`REQ-CPL-11`).
+  - `check_payer_instruction(result)` returns a `Vec<PayerInstructionMismatch>`: `NotAWithdrawal` (a deposit shares a
+    withdrawal's types; every other result is closed to it), `BesideARefusal`, `BesideADryRunAnswer`, `EmptyValue`,
+    `ValueTooLong`, `MalformedValidUntil` and `ValidUntilBeforeMadeAt` (the last is Rust's alone). A status answer's
+    carried result is held against its own `made_at`. `ResultBody::payer_instruction()` names a withdrawal's.
+  - Absent, nothing changes: every existing statement and fixture reads and checks as before.
+  - Valid fixtures: a dry run with a QR payload, a result waiting on the payer with a per-order key, and a succeeded
+    result after the payer quoted a reference. Invalid fixtures: twelve that break a schema rule (an unknown kind, an
+    empty value, a value over the bound, a time outside UTC, a payee's account named in it, no validity, `null`, beside
+    a refusal, beside a dry run's answer, on a deposit's result and its dry run, on a transfer's result) and one that
+    breaks the Rust rule alone (valid until before it was made).
+  - Ignorable: no. Both objects are closed, so an older reader refuses the field. (DEC-4, DEC-20, REQ-PRT-2,
+    REQ-CAT-14, REQ-ORD-40)
 - A reserve starts a linked order's route from value it holds for a stuck order, on a transport call of its own
   (`REQ-ORD-16`, `REQ-ORD-40`; Shape A, lane A3). Part of the unreleased 5.0.0, so no major is added. Ignorable: no, since
   `Operation`, `ResultBody` and the refusal are closed.

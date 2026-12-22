@@ -1125,8 +1125,21 @@ impl Intake {
         order: &Id,
         instructions: Vec<(usize, rutent_contracts::provider_role::PayerInstruction)>,
     ) {
-        // Red: nothing is held yet.
-        let _ = (order, instructions);
+        let Some(kept) = self
+            .orders
+            .get(order.as_str())
+            .and_then(|key| self.requests.get_mut(key))
+        else {
+            return;
+        };
+        for (part, instruction) in instructions {
+            let Ok(part) = u32::try_from(part) else {
+                continue;
+            };
+            kept.paying.retain(|p| p.part != part);
+            kept.paying.push(PartPayerInstruction { part, instruction });
+        }
+        kept.paying.sort_by_key(|p| p.part);
     }
 
     /// The destination `order` was asked for and the owner the customer accepted it at, for the segments to confirm it
