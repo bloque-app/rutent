@@ -787,13 +787,16 @@ fn run_then_late(
         .remove(0)
 }
 
+/// A later statement a test makes, from what the fake modules hold.
+type MakeLate<'a> = Box<dyn FnOnce(&Fake) -> Vec<u8> + 'a>;
+
 /// [`run_then_late`], with each of `lates` judged in turn: what each came to, and the segments after the last.
 #[allow(clippy::type_complexity)]
 fn run_then_lates(
     modules: &mut Fake,
     run_over: Catalogue,
     late_over: Catalogue,
-    lates: Vec<Box<dyn FnOnce(&Fake) -> Vec<u8> + '_>>,
+    lates: Vec<MakeLate<'_>>,
     lands_at: u64,
 ) -> (
     Vec<Result<rutent_core_orch::segments::Late, rutent_core_orch::segments::LateRefused>>,
@@ -2180,6 +2183,16 @@ fn a_withdrawal_result_without_a_payer_instruction_holds_none() {
 /// The withdrawal's reserve's later statement about it, signed by the reserve: `outcome`, carrying `instruction` where
 /// given.
 fn late_withdrawal(modules: &Fake, outcome: Value, instruction: Option<Value>) -> Vec<u8> {
+    late_withdrawal_made(modules, outcome, instruction, 1_794_200_000)
+}
+
+/// [`late_withdrawal`], made at `made_at`, in seconds.
+fn late_withdrawal_made(
+    modules: &Fake,
+    outcome: Value,
+    instruction: Option<Value>,
+    made_at: u64,
+) -> Vec<u8> {
     let transaction = modules.judged[0].0.clone();
     let mut body = json!({ "kind": "withdrawal", "transaction": transaction, "outcome": outcome });
     if let Some(instruction) = instruction {
@@ -2189,7 +2202,7 @@ fn late_withdrawal(modules: &Fake, outcome: Value, instruction: Option<Value>) -
         &snapshot_support::deployment(),
         rutent_contracts::provider_role::RESULT_SHAPE,
         "reserve-bank-co",
-        1_794_200_000,
+        made_at,
         body,
     );
     snapshot_support::sign(
@@ -2246,4 +2259,68 @@ fn a_late_statement_hands_the_payer_its_instruction_and_a_final_one_retires_it()
     assert!(judged.iter().all(Result::is_ok), "{judged:?}");
     assert!(segments.payer_instructions(&id("ord-1")).is_empty());
     assert_eq!(segments.held_payer_instructions(), 0);
+}
+
+/// A made-up per-order reference, `n`, for the ordering tests.
+fn payer_reference(n: u32) -> Value {
+    json!({ "kind": "reference", "value": format!("made-up-reference-{n}"), "valid_until": "2099-01-01T00:00:00Z" })
+}
+
+/// What the segments hold for the order after the withdrawal's reserve's later statements, each still waiting on the
+/// payer and carrying a reference, made at the times given, in the order given.
+fn held_after(
+    made: &[(u64, u32)],
+) -> Vec<(usize, rutent_contracts::provider_role::PayerInstruction)> {
+    let mut modules = fake();
+    modules.unknown = true;
+    let lates: Vec<MakeLate<'_>> = made
+        .iter()
+        .map(|&(at, n)| {
+            Box::new(move |m: &Fake| {
+                late_withdrawal_made(
+                    m,
+                    json!({ "status": "unknown" }),
+                    Some(payer_reference(n)),
+                    at,
+                )
+            }) as MakeLate<'_>
+        })
+        .collect();
+    let (judged, mut segments) =
+        run_then_lates(&mut modules, admitting(), admitting(), lates, 1_794_200_500);
+    assert!(judged.iter().all(Result::is_ok), "{judged:?}");
+    segments.payer_instructions(&id("ord-1"))
+}
+
+/// A held instruction is never replaced by one its reserve made earlier: the statement made later is the reserve's
+/// latest word, whichever order they arrive in (provider-role 5.0.0). A newer one replaces an older one.
+// verifies: REQ-ORD-40, REQ-PRT-1
+#[test]
+fn a_held_payer_instruction_is_never_replaced_by_an_older_one() {
+    let newer_then_older = held_after(&[(1_794_200_200, 1), (1_794_200_100, 2)]);
+    assert_eq!(newer_then_older.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&newer_then_older[0].1).unwrap(),
+        payer_reference(1),
+        "the newer one stays"
+    );
+    let older_then_newer = held_after(&[(1_794_200_100, 1), (1_794_200_200, 2)]);
+    assert_eq!(
+        serde_json::to_value(&older_then_newer[0].1).unwrap(),
+        payer_reference(2),
+        "a newer one replaces it"
+    );
+}
+
+/// Two instructions made at the same time: the one held first stays, so only a statement made strictly later replaces
+/// what the payer was told. Deterministic, as a reopened Core reads them in the log's order too.
+// verifies: REQ-ORD-40, REQ-PRT-1
+#[test]
+fn of_two_payer_instructions_made_at_the_same_time_the_first_held_stays() {
+    let held = held_after(&[(1_794_200_100, 1), (1_794_200_100, 2)]);
+    assert_eq!(held.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&held[0].1).unwrap(),
+        payer_reference(1)
+    );
 }

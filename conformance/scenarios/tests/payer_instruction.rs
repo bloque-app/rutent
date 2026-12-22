@@ -300,3 +300,99 @@ fn an_instruction_is_told_no_more_past_its_validity_at_cores_clock() {
         "though it still waits"
     );
 }
+
+/// A made-up per-order reference, `n`.
+fn per_order_reference(n: u32) -> PayerInstruction {
+    PayerInstruction {
+        kind: PayerInstructionKind::Reference,
+        value: format!("made-up-per-order-reference/{n}"),
+        valid_until: "2099-01-01T00:00:00Z".to_owned(),
+    }
+}
+
+/// The reserve's status answer carrying the first reference, as the reserve signs it when it says it made that result
+/// half a second later than the platform's time: the result made last of the two the scenario asks for, so the second,
+/// made at the platform's time, is the older.
+fn first_made_later(world: &rutent_scenarios::sim::SimWorld, bytes: Vec<u8>) -> Vec<u8> {
+    let mut answer: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
+    let nested = &mut answer["statement"]["outcome"]["result"];
+    if nested["statement"]["payer_instruction"]["value"] != per_order_reference(1).value {
+        return bytes;
+    }
+    let made_at = nested["made_at"].as_str().expect("a time").to_owned();
+    let whole = made_at.strip_suffix('Z').expect("UTC");
+    assert!(!whole.contains('.'), "{made_at}");
+    nested["made_at"] = format!("{whole}.5Z").into();
+    assert!(world.sign_as(RESERVE, nested));
+    assert!(world.sign_as(RESERVE, &mut answer));
+    serde_json::to_vec(&answer).expect("JSON")
+}
+
+/// The reserve answers Core's status question about the waiting withdrawal twice, first with the reference whose result
+/// it signed as made later ([`first_made_later`]), then with one made earlier than that, the older after the newer in
+/// the log: what each answer left the order's caller told.
+fn answered_newer_then_older(name: &str) -> (Waiting, Vec<Vec<PartPayerInstruction>>) {
+    let mut waiting = waiting(name, Behaviour::act(Act::Unknown));
+    waiting.core.faults.status_answer = Some(first_made_later);
+    let mut told = Vec::new();
+    for n in [1, 2] {
+        waiting.core.world().script_for(
+            RESERVE,
+            "status_query",
+            Behaviour {
+                payer_instruction: Some(per_order_reference(n)),
+                ..Behaviour::default()
+            },
+        );
+        asked_again(&mut waiting.core, &waiting.withdrawal);
+        assert!(
+            waiting.core.is_unknown(&waiting.order, &waiting.withdrawal),
+            "it still waits"
+        );
+        told.push(told_instructions(&mut waiting.core, &waiting.request));
+    }
+    (waiting, told)
+}
+
+/// Live: once the newer reference is told, the older one answered after it never replaces it.
+// verifies: REQ-ORD-40, REQ-ORD-1
+#[test]
+fn a_payer_is_never_moved_back_to_an_older_instruction() {
+    let (_, told) = answered_newer_then_older("req-payer-order-live");
+    for (n, told) in told.iter().enumerate() {
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(
+            told[0].instruction,
+            per_order_reference(1),
+            "after answer {}: the newer one is told",
+            n + 1
+        );
+    }
+}
+
+/// Reopened: with both statements in the evidence store, the older after the newer in the log, a reopened Core holds
+/// and tells the newer.
+// verifies: REQ-ORD-40, NFR-6
+#[test]
+fn a_reopened_core_holds_the_newer_of_two_instructions_whatever_the_logs_order() {
+    let (
+        Waiting {
+            mut core,
+            request,
+            order,
+            ..
+        },
+        _,
+    ) = answered_newer_then_older("req-payer-order-reopened");
+    let held = core.payer_instructions_reopened(&order, &mut |_, bytes| Some(bytes));
+    assert_eq!(held, vec![(0, per_order_reference(1))], "the newer is held");
+    let mut core =
+        Scenario::new("execution", "AC-5", given(&[RESERVE])).reopen(core, 1, &mut Reference);
+    let told = told_instructions(&mut core, &request);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(
+        told[0].instruction,
+        per_order_reference(1),
+        "the newer is told"
+    );
+}
