@@ -4081,6 +4081,16 @@ fn done_on_the_moving_providers_own_statement_is_the_one_confirmation_on_its_rep
         Ok(()),
         "{admitted} is admitted"
     );
+    // A person of the deployment operator's party confirms on the statement of a provider another party publishes:
+    // Core admits it, and so does the row.
+    let another_party = format!(
+        "{row}--a-done-on-its-own-statement-by-the-operators-party-for-a-provider-another-party-publishes"
+    );
+    assert!(
+        read_admission(&another_party)["breaks"].is_null(),
+        "{another_party}"
+    );
+    assert_case(&another_party);
     for name in [
         "a-failed-on-the-moving-providers-own-statement",
         "a-done-on-another-makers-statement-cited-as-its-own",
@@ -4090,6 +4100,9 @@ fn done_on_the_moving_providers_own_statement_is_the_one_confirmation_on_its_rep
         // A provider doesn't confirm its own word: not the segment's provider, nor its statement's maker's party.
         "a-done-on-its-own-statement-by-the-segments-provider",
         "a-done-on-its-own-statement-by-the-providers-party",
+        // Nor of the deployment operator's party, where the operator publishes the provider: the log labels that
+        // maker `operator`, and the operator's party may be another.
+        "a-done-on-its-own-statement-by-the-operators-party-for-a-provider-it-publishes",
         // The row's earlier cases, each as it was.
         "missing",
         "another-outcome",

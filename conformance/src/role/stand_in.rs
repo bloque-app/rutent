@@ -1999,6 +1999,27 @@ impl Ramp {
         }
     }
 
+    /// The evidence of a settled transfer: a ramp shaped to declare a public record names the transfer's movement on
+    /// the destination's network by its id there (its transaction's hash and its position, the first), so Core can
+    /// check it at grade 1; any other names it by its transaction.
+    fn settled_evidence(
+        &self,
+        t: &rutent_contracts::provider_role::Transfer,
+    ) -> Vec<EvidencePiece> {
+        match self.grade() {
+            EvidenceGrade::PublicRecord
+                if self.shape.grade == Some(EvidenceGrade::PublicRecord) =>
+            {
+                vec![EvidencePiece {
+                    grade: EvidenceGrade::PublicRecord,
+                    reference: format!("{}:0", transaction_hash(&t.transaction)),
+                    by: t.destination.clone(),
+                }]
+            }
+            grade => evidence(grade, &t.destination, &t.transaction),
+        }
+    }
+
     fn transfer(&mut self, t: &rutent_contracts::provider_role::Transfer) -> TransferOutcome {
         let terms = self
             .advertisement
@@ -2119,7 +2140,7 @@ impl Ramp {
             amount_in: taken,
             amount_out: given_out,
             fee,
-            evidence: evidence(self.grade(), &t.destination, &t.transaction),
+            evidence: self.settled_evidence(t),
             public_transaction: Some(public_transaction(&t.destination, &t.transaction)),
         });
         if std::mem::take(&mut self.unknown_next) {

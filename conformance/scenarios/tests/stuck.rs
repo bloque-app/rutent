@@ -6151,6 +6151,30 @@ fn settled_deposit_outcome() -> serde_json::Value {
         .clone()
 }
 
+/// A node taken off the operator's public list after the value moved into its registered account (the operator's
+/// `public_node` setting, `listed: false`) is no public end, and holds no account a done on the provider's own
+/// statement can be held to, though its holding account stays on record for the value resting there: the done is
+/// refused before it is graded, as having no registered account to hold it to. The grading is asked nothing, no reader
+/// is asked anything, nothing is appended, policy is asked nothing, and the report stands.
+// verifies: REQ-AUZ-4, REQ-CAT-23
+#[test]
+fn done_on_its_own_public_record_into_a_node_unlisted_since_is_refused_before_grading() {
+    let (mut m, bob, settled, _chain) = reported_done_on_its_own_public_record(None);
+    assert!(
+        m.world.catalogue.remove_public_node(&withdrawals_node()),
+        "the node was on the public list"
+    );
+    assert!(
+        m.world
+            .catalogue
+            .holding_in_force(&withdrawals_node())
+            .is_some(),
+        "its holding account stays on record"
+    );
+    m.refused_before_grading(&bob, &settled);
+    m.nothing_confirmed();
+}
+
 /// A part's final deposit pays out to the route's destination, an outer node with no registered holding account: a done
 /// on the deposit's provider's own statement is refused before it is graded, as having no registered account to hold it
 /// to. Nothing is appended and policy is asked nothing.
@@ -6680,6 +6704,32 @@ impl Silent {
     }
 }
 
+/// The address each question for a movement Core put to a reader names as the one the movement reaches, in order.
+fn movements_asked_to(questions: &[rutent_contracts::reader::Asked]) -> Vec<Option<String>> {
+    questions
+        .iter()
+        .filter_map(|q| match q {
+            rutent_contracts::reader::Asked::MovementOf { to, .. } => {
+                Some(to.as_ref().map(|to| to.as_str().to_owned()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The movements Core asked a reader where they stand, in order: only ever one a reader tied to the segment first.
+fn statuses_asked(questions: &[rutent_contracts::reader::Asked]) -> Vec<String> {
+    questions
+        .iter()
+        .filter_map(|q| match q {
+            rutent_contracts::reader::Asked::MovementStatus { movement } => {
+                Some(movement.as_str().to_owned())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Graded through closing's own grading, a done on the moving provider's own statement whose movement the network
 /// records into the registered holding account of the node the route pays into is confirmed: closing ties the
 /// movement at grade 1 and writes `held`, the segment settles on the report's own evidence, and the log admits it.
@@ -6687,9 +6737,21 @@ impl Silent {
 #[test]
 fn done_on_its_own_public_record_into_the_registered_account_is_confirmed_through_closings_grading()
 {
-    let (mut m, bob, settled, _chain) = reported_done_on_its_own_public_record(None);
+    let (mut m, bob, settled, chain) = reported_done_on_its_own_public_record(None);
     let mut closing = rutent_core_orch::closing::Closing::recorded(&m.core.recorded());
-    let (confirmed, _, _) = m.confirm_done_on_the_chain(&bob, &settled, &mut closing);
+    let (confirmed, questions, gradings) =
+        m.confirm_done_on_the_chain(&bob, &settled, &mut closing);
+    assert_eq!(gradings, 1, "graded once");
+    assert_eq!(
+        movements_asked_to(&questions),
+        vec![Some(registered(&m.world))],
+        "one question, for the transfer into the registered account: {questions:?}"
+    );
+    assert_eq!(
+        statuses_asked(&questions),
+        vec![chain.movement.clone()],
+        "the reader tied the movement: {questions:?}"
+    );
     assert!(
         matches!(
             confirmed,
@@ -6751,15 +6813,18 @@ fn done_on_its_own_public_record_to_another_address_ties_nothing_and_is_ungraded
         reported_done_on_its_own_public_record(Some("another-address-on-the-ledger"));
     let mut closing = rutent_core_orch::closing::Closing::recorded(&m.core.recorded());
     let (asked, trail) = (m.policy.asked, m.confirmation_trail());
-    let (got, questions, _) = m.confirm_done_on_the_chain(&bob, &settled, &mut closing);
+    let (got, questions, gradings) = m.confirm_done_on_the_chain(&bob, &settled, &mut closing);
     assert_eq!(got, Err(ResolveError::Ungraded(None)));
-    assert!(
-        questions.iter().any(|q| matches!(
-            q,
-            rutent_contracts::reader::Asked::MovementOf { to: Some(to), .. }
-                if to.as_str() == registered(&m.world)
-        )),
-        "the reader is asked for the transfer into the registered account: {questions:?}"
+    assert_eq!(gradings, 1, "graded once");
+    assert_eq!(
+        movements_asked_to(&questions),
+        vec![Some(registered(&m.world))],
+        "one question, for the transfer into the registered account: {questions:?}"
+    );
+    assert_eq!(
+        statuses_asked(&questions),
+        Vec::<String>::new(),
+        "the reader tied nothing: {questions:?}"
     );
     assert_eq!(m.policy.asked, asked, "policy is asked nothing");
     assert_eq!(
@@ -6798,15 +6863,18 @@ fn done_on_its_own_public_record_into_an_account_registered_anew_since_is_ungrad
     assert_ne!(registered(&m.world), moved_to);
     let mut closing = rutent_core_orch::closing::Closing::recorded(&m.core.recorded());
     let (asked, trail) = (m.policy.asked, m.confirmation_trail());
-    let (got, questions, _) = m.confirm_done_on_the_chain(&bob, &settled, &mut closing);
+    let (got, questions, gradings) = m.confirm_done_on_the_chain(&bob, &settled, &mut closing);
     assert_eq!(got, Err(ResolveError::Ungraded(None)));
-    assert!(
-        questions.iter().any(|q| matches!(
-            q,
-            rutent_contracts::reader::Asked::MovementOf { to: Some(to), .. }
-                if to.as_str() == "an-address-registered-since"
-        )),
-        "the reader is asked for the transfer into the account in force now: {questions:?}"
+    assert_eq!(gradings, 1, "graded once");
+    assert_eq!(
+        movements_asked_to(&questions),
+        vec![Some("an-address-registered-since".to_owned())],
+        "one question, for the transfer into the account in force now: {questions:?}"
+    );
+    assert_eq!(
+        statuses_asked(&questions),
+        Vec::<String>::new(),
+        "the reader tied nothing: {questions:?}"
     );
     assert_eq!(m.policy.asked, asked, "policy is asked nothing");
     assert_eq!(
@@ -6871,8 +6939,34 @@ fn done_on_its_own_public_record_on_a_movement_another_segment_took_is_ungraded_
         Some(("another-order", "another-segment"))
     );
     let (asked, entries) = (m.policy.asked, m.entries());
-    let (got, _, _) = m.confirm_done_on_the_chain(&bob, &settled, &mut closing);
+    let (got, questions, gradings) = m.confirm_done_on_the_chain(&bob, &settled, &mut closing);
     assert_eq!(got, Err(ResolveError::Ungraded(None)));
+    assert_eq!(gradings, 1, "graded once");
+    assert_eq!(
+        movements_asked_to(&questions),
+        vec![Some(registered(&m.world))],
+        "one question, for the transfer into the registered account: {questions:?}"
+    );
+    // The reader did return the movement: Core asks where a movement stands only once a reader tied it.
+    assert_eq!(
+        statuses_asked(&questions),
+        vec![chain.movement.clone()],
+        "the reader tied the movement: {questions:?}"
+    );
     m.nothing_since(asked, entries, &settled);
+    // On Core's record without the other segment's evidence, the same confirmation over the same reader is confirmed:
+    // the refusal comes only from the movement being taken.
+    let mut untaken = rutent_core_orch::closing::Closing::recorded(&m.core.recorded());
+    let (confirmed, _, _) = m.confirm_done_on_the_chain(&bob, &settled, &mut untaken);
+    assert!(
+        matches!(
+            confirmed,
+            Ok(Moved::CarriedOut {
+                resolved: Resolved::Done,
+                ..
+            })
+        ),
+        "{confirmed:?}"
+    );
     m.admitted();
 }

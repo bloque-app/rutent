@@ -395,7 +395,8 @@ pub const GROSS_FEE: u128 = 5_000;
 /// - `sim-join-exchange`, at that node, from COP to USD, a statement by its publisher;
 /// - `sim-join-ramp`, from that node to the public node `sim-join-chain`, in USD, charging nothing and declaring
 ///   600 seconds; `sim-join-ramp-quick`, the same tuple at 5 000 a transfer and 30 seconds; `sim-join-ramp-steps`,
-///   the first with internal steps (`REQ-CAT-21`);
+///   the first with internal steps (`REQ-CAT-21`); `sim-join-ramp-proof`, the quick one declaring a public record, so
+///   its own answer can back a done at grade 1 (`REQ-AUZ-4`);
 /// - `sim-join-out`, a reserve in USD between that public node and its own bank;
 /// - `sim-join-cashier`, a reserve of the same publisher at the public node that declares no private node (`T-020-58`).
 ///
@@ -448,6 +449,14 @@ pub fn shape_of(provider: &str) -> Shape {
             outer: Some("sim-join-chain".to_owned()),
             fee: 5_000,
             settles_in: Some(30),
+            ..join("sim-join-ledger")
+        },
+        "sim-join-ramp-proof" => Shape {
+            asset: Some("USD".to_owned()),
+            outer: Some("sim-join-chain".to_owned()),
+            fee: 5_000,
+            settles_in: Some(30),
+            grade: Some(EvidenceGrade::PublicRecord),
             ..join("sim-join-ledger")
         },
         "sim-join-out" => Shape {
