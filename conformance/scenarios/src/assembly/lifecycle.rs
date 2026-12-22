@@ -422,6 +422,12 @@ impl Core {
         self.life.reversals.carrier(order, segment).cloned()
     }
 
+    /// How many payer instructions Core's segments hold, every order's (provider-role 5.0.0): what a scenario reads to
+    /// see an order whose withdrawal ended leaves none behind.
+    pub fn held_payer_instructions(&self) -> usize {
+        self.segments.held_payer_instructions()
+    }
+
     /// Whether `segment` of `order` is a move whose outcome Core holds unknown.
     pub fn is_unknown(&self, order: &Id, segment: &Id) -> bool {
         self.segments.unknown_move(order, segment).is_some()

@@ -293,6 +293,54 @@ or with the accepted one's `statements` key (which `next` must then list for `ad
   origin amount and sets no rate.
 - **Refusals.** A refusal's `class` is `lifts_at_known_time` (with `lifts_at`), `waits_on_person` or `final`
   (`REQ-CAT-18`).
+- **The payer's instruction** (5.0.0). Where a withdrawal's payment method has the payer act (pay to a per-order key,
+  scan a QR payload, or quote a reference), the reserve hands the payer's instruction the module created for that
+  order: `payer_instruction` `{kind, value, valid_until}`, optional, on a withdrawal's `dry_run_accepted` answer and at
+  the top of a withdrawal's live result (beside its `outcome`, so it reaches the payer while the outcome is still
+  `unknown`). `kind` is `key`, `qr` or `reference`; `value` is 1 to 1024 characters (`PAYER_INSTRUCTION_VALUE_MAX`);
+  `valid_until` is an RFC 3339 UTC time, never before the statement's `made_at`.
+  - It is part of the provider's signed statement, so it can't be swapped in transit. Core takes it from the
+    statement, checked (`check_payer_instruction`), and hands it to the caller unchanged: it never rebuilds it and
+    never reads `value`.
+  - **It carries only the per-order instruction the module created. It never carries the payer's or the payee's own
+    key, name or account** (`REQ-CPL-11`): a payer's details stay with the provider that received them. The object is
+    closed, so no such field fits in it.
+  - It is a withdrawal's alone. A deposit shares a withdrawal's types, so the schema's `not` and
+    `check_payer_instruction` (`NotAWithdrawal`) refuse it there; every other result's object is closed, so its
+    structure refuses it. A refusal carries none (`BesideARefusal`), and a dry run's answer carries its own, never one
+    beside it at the result's top (`BesideADryRunAnswer`).
+  - A status query's answer names the instruction of the withdrawal result it carries
+    (`ResultBody::payer_instruction()`), so a payer whose withdrawal's outcome stays unknown keeps getting it.
+  - It is told only while it holds: Core stops handing it on once the withdrawal's outcome is final (succeeded or
+    failed), once its part is cancelled or recalculated, and once `valid_until` has passed on the platform's own clock
+    (`PayerInstruction::holds_at(now)`, which fails closed on a time it can't read), never a time the module states.
+    The statement itself stays as evidence.
+  - Once the withdrawal's reserve says, in a word that counts as its own, that the transaction ended (succeeded,
+    failed, or refused, for good or until a known time), whatever that word's `made_at` and whether or not Core
+    settles on it (a success below the evidence floor included), the instruction is retired for that transaction for
+    good: no later statement or answer about it, however old or however it arrives, hands one on again. A new
+    transaction starts afresh.
+  - Of two statements carrying one, the one whose `made_at` is later is handed on (for a status answer, the `made_at`
+    of the result it carries); of two made at the same time, the one whose `valid_until` is later; one made earlier
+    never replaces it, whatever its `valid_until`. Where both are the same, the first held stays. Live and after a
+    reopen alike, since no clock is read. **To refresh an instruction, a module signs the result carrying the new one
+    with a later `made_at`, or at least a later `valid_until`; to replace it with one valid for less time, it needs the
+    later `made_at`.**
+  - A Core that reopens takes it again only from the kept signed statements, verified again, in the log's order. A
+    statement saying the transaction ended retires it as above. Where a statement can't be read back or its signature
+    fails, Core holds none from the rest of that log, since what it said is unknown, and guesses no time for it; it
+    still reads on for a later statement, verified, saying the transaction ended, which retires it as above. Without
+    one, the payer is told nothing until the reserve's next answer. A statement whose signature verifies but that a
+    live Core passes over (another maker's about the same transaction, or the reserve's own that doesn't count) is
+    passed over on reopening too.
+  - Core rests the instruction a status answer carries on the carried result's own signature, with its maker and
+    transaction held to the withdrawal's; it does not verify the outer answer's signature on that path.
+  - One a dry run's answer carries, told while the order is `quoted`, is only a preview: the payer doesn't pay until
+    the order is `accepted`, and the instruction to pay is the one the withdrawal's own result hands.
+  - **Conformance duty of the module:** Core can check the object's shape and the reserve's signature, but it can't see
+    inside `value`. That the instruction is **only the per-order instruction the module created**, and never the
+    payer's or the payee's own key, name or account, is the module's to keep (`REQ-CPL-11`).
+  - Absent, nothing changes: a result without it reads and checks as before.
 
 ## Terms and holds (3.1.0, 4.0.0)
 
@@ -523,6 +571,9 @@ class and regime each pick one closed shape, so a field that belongs to another 
 | A judgement answers yes or no, with its validity, and its result names no transaction | schema | `result-judgement-answering-not-known`, `result-judgement-without-validity`, `result-judgement-carrying-a-transaction` |
 | A reversal succeeds with something back and evidence, and never fails | schema | `result-reversal-succeeded-without-evidence`, `result-reversal-succeeded-with-nothing-back`, `result-reversal-failed` |
 | A reversal confirmation speaks only to its credit, never to sufficiency | schema | `result-reversal-confirmation-saying-whether-funds-suffice`, `result-reversal-confirmation-naming-a-balance` |
+| A payer instruction is a `key`, `qr` or `reference`, with a `value` of 1 to 1024 characters and a UTC `valid_until`, and nothing more: never a payer's or payee's own key, name or account (5.0.0) | schema, and Rust (`PayerInstructionKind`, `deny_unknown_fields`, `check_payer_instruction`: `EmptyValue`, `ValueTooLong`, `MalformedValidUntil`) | `result-withdrawal-payer-instruction-of-an-unknown-kind`, `-with-an-empty-value`, `-with-a-value-over-1024-characters`, `-valid-until-a-time-outside-utc`, `-naming-the-payees-account`, `-without-its-validity`, `-written-as-null` |
+| A payer instruction is valid no earlier than its statement was made (5.0.0) | Rust, `check_payer_instruction` (`ValidUntilBeforeMadeAt`) | `result-withdrawal-payer-instruction-valid-until-before-it-was-made` |
+| A payer instruction is a withdrawal's alone, never beside a refusal, and a dry run's sits in its answer (5.0.0) | schema (`not`, `additionalProperties: false`), and Rust (`check_payer_instruction`: `NotAWithdrawal`, `BesideARefusal`, `BesideADryRunAnswer`) | `result-deposit-carrying-a-payer-instruction`, `result-deposit-dry-run-carrying-a-payer-instruction`, `result-transfer-carrying-a-payer-instruction`, `result-withdrawal-refused-carrying-a-payer-instruction`, `result-withdrawal-dry-run-carrying-its-payer-instruction-beside-its-answer` |
 
 ### Rules across statements
 

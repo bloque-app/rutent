@@ -257,8 +257,73 @@
         },
         "outcome": {
           "$ref": "#/$defs/reserve_movement_outcome"
+        },
+        "payer_instruction": {
+          "description": "What the payer is to do for this order, where the withdrawal's payment method has the payer act (5.0.0), signed with the rest of the result. A withdrawal's alone, never beside a refusal, and a dry run's answer carries its own. Absent where the payer has nothing to do.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/payer_instruction"
         }
-      }
+      },
+      "allOf": [
+        {
+          "description": "A deposit's result carries no payer instruction, at its top or in its dry run's answer: the payer acts at the withdrawal (5.0.0).",
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "deposit"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "payer_instruction"
+              ]
+            },
+            "properties": {
+              "outcome": {
+                "not": {
+                  "required": [
+                    "payer_instruction"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "description": "A refused withdrawal created nothing for the payer, and a dry run's answer carries its own payer instruction, so neither has one at the result's top (5.0.0).",
+          "if": {
+            "required": [
+              "outcome"
+            ],
+            "properties": {
+              "outcome": {
+                "required": [
+                  "status"
+                ],
+                "properties": {
+                  "status": {
+                    "enum": [
+                      "refused",
+                      "dry_run_accepted"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "payer_instruction"
+              ]
+            }
+          }
+        }
+      ]
     },
     "transfer_result": {
       "type": "object",
@@ -1137,6 +1202,10 @@
         "terms": {
           "description": "The provider's own signed terms for the tuple the dry run asked about, handed back with its answer (4.0.0), made by the result's maker, so a reader holds them stated before the segment starts (REQ-QTE-6). Absent where it hands back none.",
           "$ref": "urn:rutent:provider-role:terms"
+        },
+        "payer_instruction": {
+          "description": "What the payer would be asked to do for this order, where the withdrawal's payment method has the payer act (5.0.0), signed with the rest of the answer. A withdrawal's alone: a deposit's dry run never carries one. Absent where the payer has nothing to do.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/payer_instruction"
         }
       }
     },

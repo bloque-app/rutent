@@ -85,6 +85,36 @@
           "maximum": 4294967295
         }
       }
+    },
+    "payer_instruction": {
+      "description": "What the payer is to do for one order, where a withdrawal's payment method has the payer act (5.0.0): pay to a per-order key, scan a QR payload, or quote a reference, as the module created it for that order, and until when it holds. It travels inside its provider's signed statement; Core hands it to the caller as signed, never rebuilds it, and never reads value. It carries only the per-order instruction the module created, never the payer's or the payee's own key, name or account (REQ-CPL-11), so the object is closed. That valid_until is not before the statement's made_at is the Rust check's (check_payer_instruction).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "value",
+        "valid_until"
+      ],
+      "properties": {
+        "kind": {
+          "description": "What value is: a per-order key the payer pays to, a QR payload the payer scans, or a per-order reference the payer quotes.",
+          "enum": [
+            "key",
+            "qr",
+            "reference"
+          ]
+        },
+        "value": {
+          "description": "The instruction itself, opaque to Core: 1 to 1024 characters (PAYER_INSTRUCTION_VALUE_MAX).",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "valid_until": {
+          "description": "Until when it holds; never before the statement carrying it was made.",
+          "$ref": "#/$defs/timestamp"
+        }
+      }
     }
   }
 }

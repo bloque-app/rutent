@@ -2781,6 +2781,12 @@ impl Core {
         Ok(told)
     }
 
+    /// What the customer is told now of its request `request` (`REQ-ORD-19`): `None` where it is told nothing.
+    pub fn told_customer(&mut self, request: &Id) -> Option<Told> {
+        let customer = kit::customer();
+        self.with_desk(|intake, desk| intake.told(desk, &customer, request))
+    }
+
     /// The customer `caller` quotes `order`.
     pub fn quote(&mut self, caller: &Actor, order: &Id) -> Result<Told, StepError> {
         let told =

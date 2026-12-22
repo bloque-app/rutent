@@ -246,6 +246,12 @@ pub struct Sim {
     pub relay: BTreeMap<String, Vec<u8>>,
     /// Verifiers that judge no.
     pub deny: BTreeSet<String>,
+    /// The payer instruction a reserve's accepted withdrawal dry runs carry, where set (provider-role 5.0.0).
+    pub payer_instruction: BTreeMap<String, Value>,
+    /// Each signed answer given, by provider, as it was sent.
+    pub answered: Vec<(String, Vec<u8>)>,
+    /// Reserves whose withdrawal dry run's payer instruction is changed after they signed their answer.
+    pub swaps_payer_instruction: BTreeSet<String>,
 }
 
 impl Sim {
@@ -268,6 +274,9 @@ impl Sim {
             stale_transaction: BTreeSet::new(),
             relay: BTreeMap::new(),
             deny: BTreeSet::new(),
+            payer_instruction: BTreeMap::new(),
+            answered: Vec::new(),
+            swaps_payer_instruction: BTreeSet::new(),
         }
     }
 
@@ -394,6 +403,12 @@ impl Providers for Sim {
         {
             value["statement"]["outcome"]["terms"] = terms.clone();
         }
+        if let Some(instruction) = self.payer_instruction.get(&provider)
+            && operation["kind"] == "withdrawal"
+            && value["statement"]["outcome"]["status"] == "dry_run_accepted"
+        {
+            value["statement"]["outcome"]["payer_instruction"] = instruction.clone();
+        }
         if let Some(more) = self.overclaim.get(&provider)
             && operation["kind"] == "withdrawal"
             && let Some(out) = value["statement"]["outcome"]["amount_out"].as_str()
@@ -419,7 +434,17 @@ impl Providers for Sim {
         } else {
             1
         };
-        Some(sign(value, &statements_key(&maker, n)))
+        let mut signed = sign(value, &statements_key(&maker, n));
+        if self.swaps_payer_instruction.contains(&provider) {
+            let mut swapped: Value = serde_json::from_slice(&signed).expect("JSON");
+            if swapped["statement"]["outcome"]["payer_instruction"].is_object() {
+                swapped["statement"]["outcome"]["payer_instruction"]["value"] =
+                    "made-up-qr-payload/someone-else".into();
+                signed = serde_json::to_vec(&swapped).expect("JSON");
+            }
+        }
+        self.answered.push((provider, signed.clone()));
+        Some(signed)
     }
 }
 

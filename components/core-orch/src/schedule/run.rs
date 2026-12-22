@@ -584,7 +584,21 @@ impl Jobs<'_> {
             }
             ran.recalculated = Some(recalculated);
         }
+        self.tell_payer_instructions(order);
         ran
+    }
+
+    /// What `order`'s withdrawals' signed results ask of the payer, as their reserves signed them and the segments hold
+    /// them now, told to the order's caller unchanged (provider-role 5.0.0): after every run of a part and every late
+    /// answer taken, so one the segments retired is told no more from the same tick on.
+    pub(super) fn tell_payer_instructions(&mut self, order: &Id) {
+        let mut instructions = Vec::new();
+        self.ports_mut().with_segments(&mut |segments, _| {
+            instructions = segments.payer_instructions(order);
+        });
+        self.ports_mut().with_intake(&mut |intake| {
+            intake.payer_instructions(order, instructions.clone());
+        });
     }
 
     /// Runs `route` of `part` through the segments, the one way a part runs.

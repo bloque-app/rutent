@@ -619,8 +619,172 @@ impl Segments {
                     return stated_value(history, inputs, reading, handed);
                 }
             };
-        self.flights.insert(key_of, rebuilt);
+        self.flights.insert(key_of.clone(), rebuilt);
+        self.payer_instruction_rebuilt(catalogue, history, inputs, reading, handed, &key_of);
         held.map(|operation| Hold::Route(Box::new(operation)))
+    }
+
+    /// The payer instruction a part's withdrawal rebuilt in flight, its outcome not final, still hands the payer
+    /// (provider-role 5.0.0): taken again from the withdrawal's own results the log names, about its order, segment and
+    /// transaction, each read back from the evidence store and judged again, its signature verified, as the judge
+    /// counted it when it was received; never from a field kept apart. They are read in the log's order, as a Core that
+    /// ran on took them: one carrying an instruction that passes the contract's check takes it, unless it doesn't
+    /// replace the one held (`super::replaces`: made later, or at the same time and valid until later, so the log's
+    /// order never moves the payer back to an older one). Two kinds of statement change that:
+    /// - one saying the withdrawal ended (succeeded, or failed, or refused, for good or until a known time, whatever
+    ///   its `made_at`) ends the walk with nothing held and marks the flight as a live Core does, so no later statement
+    ///   nor answer brings the instruction back;
+    /// - one that can't be read back or whose signature fails (failing closed) marks nothing itself: what it said is
+    ///   unknown, so nothing from it on is held (an older one after it may be one a live Core had already replaced),
+    ///   and no time is guessed for it (the log's own is not the reserve's). The walk goes on past it all the same,
+    ///   looking only for a final word that verifies, which marks the flight as above. Without one, the payer is told
+    ///   nothing until the reserve's next answer, which is taken live.
+    ///
+    /// One whose signature verifies but that the judge doesn't count, held to the withdrawal's reserve, is passed over,
+    /// as a live Core passes over it: another maker's statement about the same transaction (a second actor's
+    /// confirmation, say, `Segments::late_statement`'s `Says::Nothing`), or the reserve's own that doesn't count.
+    fn payer_instruction_rebuilt(
+        &mut self,
+        catalogue: &Catalogue,
+        history: &[(Receipt, Entry)],
+        inputs: &[RecordedInput],
+        reading: &mut dyn Reopening,
+        handed: &Handed<'_>,
+        key: &(String, String),
+    ) {
+        let Some(flight) = self.flights.get(key) else {
+            return;
+        };
+        if flight.place != 0 || flight.ended || flight.outcome.as_ref().is_some_and(is_final) {
+            return;
+        }
+        let (transaction, statement) = (flight.transaction.clone(), flight.statement.clone());
+        let Some((record_id, _, plan)) = plan_of(inputs, handed.order, handed.segment) else {
+            return;
+        };
+        let Some(record) = reading.record(&record_id) else {
+            return;
+        };
+        let Some(operation) = operation_of(&record, &plan) else {
+            return;
+        };
+        if operation.kind != rutent_contracts::router_api::OperationKind::Withdrawal {
+            return;
+        }
+        let (Some(cited), Some((part_at, part))) = (
+            sign::cited(&record, operation),
+            part_of(inputs, handed.order, handed.segment),
+        ) else {
+            return;
+        };
+        let units = Units {
+            origin_decimals: operation.from.asset.decimals,
+            out_decimals: operation.to.asset.decimals,
+        };
+        /// What a kept statement came to when judged again.
+        enum Read {
+            /// Counted as the withdrawal's reserve's own word, with its bytes.
+            Counted(Box<Counted>, Vec<u8>),
+            /// Its signature verifies, but a live Core took it as saying nothing of the instruction.
+            Ignored,
+            /// Unreadable, or its signature fails.
+            Lost,
+        }
+        let mut held = None;
+        let mut ended = false;
+        let mut lost = false;
+        for (_, entry) in &history[handed.at..] {
+            let Entry::Stated(stated) = entry else {
+                continue;
+            };
+            if stated.what.statement.as_str() != RESULT_SHAPE
+                || stated.about.as_ref().is_none_or(|a| {
+                    a.order.as_ref() != Some(handed.order)
+                        || a.segment.as_ref() != Some(handed.segment)
+                        || a.transaction.as_ref() != Some(&transaction)
+                })
+            {
+                continue;
+            }
+            let at = u64::try_from(stated.received_at.unix_nanos() / 1_000_000_000)
+                .ok()
+                .map(rutent_prov::catalogue::Instant);
+            let read = match (reading.kept(&stated.commitment), at) {
+                (Some(bytes), Some(at)) => {
+                    let began = Began::from_log(
+                        &statement.made_at,
+                        handed.timeline,
+                        handed.at,
+                        statement.protocol_version.as_str(),
+                        at,
+                    );
+                    match judge(
+                        catalogue,
+                        (at, &began),
+                        handed.provider,
+                        &statement.statement,
+                        cited.terms,
+                        cited.quoted.as_ref(),
+                        units,
+                        &bytes,
+                    ) {
+                        Ok(counted) => Read::Counted(Box::new(counted), bytes),
+                        // Its signature verifies, but it isn't a word of the withdrawal's reserve that counts: another
+                        // maker's, or the reserve's own that the judge doesn't count. A live Core takes it as saying
+                        // nothing of the instruction (`Segments::late_statement`'s `Says::Nothing`, or not counted),
+                        // and so does this one.
+                        Err(_)
+                            if catalogue
+                                .verify_statement_under(&bytes, at, &began.versions, began.at)
+                                .is_ok() =>
+                        {
+                            Read::Ignored
+                        }
+                        Err(_) => Read::Lost,
+                    }
+                }
+                _ => Read::Lost,
+            };
+            match read {
+                Read::Counted(counted, _)
+                    if matches!(
+                        *counted,
+                        Counted::Succeeded { .. }
+                            | Counted::Failed
+                            | Counted::Refused(Refusal::Final(_) | Refusal::LiftsAtKnownTime(_))
+                    ) =>
+                {
+                    held = None;
+                    ended = true;
+                    break;
+                }
+                Read::Ignored => {}
+                // Unreadable, or its signature fails: nothing is held from here on, but a later final word that
+                // verifies still marks the flight.
+                Read::Lost => {
+                    held = None;
+                    lost = true;
+                }
+                Read::Counted(..) if lost => {}
+                Read::Counted(_, bytes) => {
+                    held = super::newer_of(held, super::payer_instruction_made(&bytes));
+                }
+            }
+        }
+        if ended && let Some(flight) = self.flights.get_mut(key) {
+            flight.payer_instruction_ended = true;
+        }
+        if let Some((instruction, made_at)) = held {
+            self.payer_instructions.insert(
+                key.clone(),
+                super::HeldPayerInstruction {
+                    part_at,
+                    part,
+                    instruction,
+                    made_at,
+                },
+            );
+        }
     }
 
     fn read_flight(
@@ -900,6 +1064,8 @@ impl Segments {
                 ),
                 Entry::Stated(_) => false,
             }),
+            // Rebuilt from the withdrawal's own statements once the flight is in (`payer_instruction_rebuilt`).
+            payer_instruction_ended: false,
         };
         Ok((flight, held))
     }
@@ -1391,6 +1557,23 @@ fn plan_of(inputs: &[RecordedInput], order: &Id, segment: &Id) -> Option<(Id, us
                     .position(|s| s.segment_id.as_str() == segment.as_str())?;
                 Some((Id::new(record.as_str())?, place, segments[place].clone()))
             })
+        })
+}
+
+/// The part of `order` whose first route holds `segment`: its place in the route chosen, and its id.
+fn part_of(inputs: &[RecordedInput], order: &Id, segment: &Id) -> Option<(usize, Id)> {
+    inputs
+        .iter()
+        .filter(|i| i.subject.order.as_str() == order.as_str())
+        .find_map(|input| match &input.observed {
+            Observed::RouteChosen { parts, .. } => parts.iter().enumerate().find_map(|(at, p)| {
+                p.segments
+                    .iter()
+                    .any(|s| s.segment_id.as_str() == segment.as_str())
+                    .then(|| Some((at, Id::new(p.part_id.as_str())?)))
+                    .flatten()
+            }),
+            _ => None,
         })
 }
 

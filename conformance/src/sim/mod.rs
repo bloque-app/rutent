@@ -747,6 +747,12 @@ pub struct Behaviour {
     /// only when set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reports: Option<String>,
+    /// The payer instruction a reserve's withdrawal hands the payer (provider-role 5.0.0), the one its module created
+    /// for the order: on a withdrawal that isn't a dry run, at its result's top beside its outcome; on a status query,
+    /// in the result it nests, which then says the withdrawal still waits on the payer (outcome unknown). Its result,
+    /// or its answer, is signed with it in, as any. Written only when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub payer_instruction: Option<rutent_contracts::provider_role::PayerInstruction>,
 }
 
 impl Behaviour {
@@ -1063,6 +1069,13 @@ impl Simulated {
                     let mut stated =
                         serde_json::to_value(result.statement()).expect("a result serialises");
                     made_now(&mut stated, &operation.made_at);
+                    if let Some(instruction) = &behaviour.payer_instruction
+                        && stated["statement"]["kind"] == "withdrawal"
+                    {
+                        stated["statement"]["outcome"] = json!({ "status": "unknown" });
+                        stated["statement"]["payer_instruction"] =
+                            serde_json::to_value(instruction).expect("an instruction serialises");
+                    }
                     json!({ "status": "answered", "result": stated })
                 }
                 None => json!({ "status": "not_known" }),
@@ -1188,6 +1201,13 @@ impl Simulated {
             deliver(&mut body, behaviour.delivery);
         }
         show_fault(&mut body, behaviour.fault);
+        if let Some(instruction) = &behaviour.payer_instruction
+            && matches!(operation.statement, Operation::Withdrawal(_))
+            && real_movement(&operation.statement)
+        {
+            body["payer_instruction"] =
+                serde_json::to_value(instruction).expect("an instruction serialises");
+        }
         valid_from_the_question(&mut body, &operation.made_at);
         if let Some(fee) = &behaviour.terms {
             self.hand_back_terms(operation, &mut body, fee);

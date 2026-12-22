@@ -212,6 +212,7 @@ fn flight(segment: &str, outcome: SegmentOutcome) -> InFlight {
         reopened: false,
         answer_logged: false,
         carried_on: false,
+        payer_instruction_ended: false,
     }
 }
 

@@ -115,7 +115,7 @@ use rutent_contracts::core_internal::{
 };
 use rutent_contracts::module_interface::{Identifier, PlatformRefusal};
 use rutent_contracts::provider_role::{
-    Operation as ProviderOperation, Refusal, SafeInteger, Statement,
+    Operation as ProviderOperation, PayerInstruction, Refusal, ResultBody, SafeInteger, Statement,
 };
 use rutent_contracts::router_api::{Amount, DecisionRecord, Id, PositiveAmount, Timestamp};
 use rutent_contracts::state_machine::{
@@ -848,6 +848,13 @@ struct InFlight {
     answer_logged: bool,
     /// Carried on once by a Core that reopened (`T-020-61`, item 8): asked its status, or repeated, and not again.
     carried_on: bool,
+    /// Whether the withdrawal's own reserve said, in a word counted as its own, that this flight's transaction ended:
+    /// it succeeded, failed, or was refused, for good or until a known time, whatever that word's `made_at`, settled on
+    /// or not (a success below the evidence floor included). Its payer instruction is then retired for good: no later
+    /// word about the transaction, however it arrives, hands the payer one again (provider-role 5.0.0). It goes with
+    /// the flight, so a new transaction for the segment starts without it; a Core that reopens rebuilds it from the
+    /// same statements (`Segments::reopened`).
+    payer_instruction_ended: bool,
     /// The answers its operation was evaluated with: its provider's dry runs, a verifier's judgements.
     heard: Vec<measured::Heard>,
     /// The entry that carries those answers: the order's `decision_record` entry.
@@ -913,6 +920,15 @@ pub struct Segments {
     /// until the operator confirms them: read once by the caller ([`Segments::waiting_on_release`]).
     release_waits: BTreeMap<String, (Id, Id)>,
     not_confirmed: BTreeMap<String, Confirmation>,
+    /// The payer instruction each part's withdrawal's signed result carries, by order and segment, as it arrived in the
+    /// reserve's statement, once that statement's signature verified and its instruction passed the contract's check
+    /// (provider-role 5.0.0): read by the caller for the order's caller ([`Segments::payer_instructions`]), never
+    /// rebuilt nor read here. Taken from every result of the withdrawal that counts as its reserve's own: its answer, a
+    /// carried-on answer, a later statement and an answer to Core's status question. One made later replaces it
+    /// ([`replaces`]); one that says the withdrawal ended drops it and marks the flight, so none is taken again for that
+    /// transaction. A Core that reopens takes it again from the statements the evidence store keeps, verified again
+    /// ([`Segments::reopened`]).
+    payer_instructions: BTreeMap<(String, String), HeldPayerInstruction>,
     /// A carry-on's result the log couldn't take now, by order and segment: its effect's receipt, its outcome, its time
     /// and the answer the segment takes of what came back, written before anything else is tried for the segment, so a
     /// carry-on effect is never followed by a second one without its result (`T-020-60` item (8), from the check of
@@ -1009,6 +1025,98 @@ pub struct Segments {
     )>,
 }
 
+/// A payer instruction the segments hold for a part's withdrawal ([`Segments::payer_instructions`]): the part, by its
+/// place in the chosen route and its id, and the instruction as its reserve signed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HeldPayerInstruction {
+    pub(crate) part_at: usize,
+    pub(crate) part: Id,
+    pub(crate) instruction: PayerInstruction,
+    /// When the reserve says it made the statement carrying it ([`MadeAt`]).
+    pub(crate) made_at: MadeAt,
+}
+
+/// When a reserve says it made a statement carrying a payer instruction, as RFC 3339 UTC orders it: the whole seconds
+/// as written, and the fraction padded to nine digits. A time that isn't in that form reads as `None`, which is never
+/// later than another.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct MadeAt(Option<(String, String)>);
+
+impl MadeAt {
+    fn of(time: &str) -> Self {
+        let read = || {
+            let body = time.strip_suffix('Z')?;
+            let (seconds, fraction) = body.split_once('.').unwrap_or((body, ""));
+            let digits = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+            if seconds.len() != 19 || fraction.len() > 9 || !digits(fraction) {
+                return None;
+            }
+            if body.contains('.') && fraction.is_empty() {
+                return None;
+            }
+            Some((seconds.to_owned(), format!("{fraction:0<9}")))
+        };
+        Self(read())
+    }
+
+    /// Whether a statement made at `self` was made strictly later than one made at `held`. One whose time can't be read
+    /// is later than none.
+    fn later_than(&self, held: &Self) -> bool {
+        self.0.is_some() && self > held
+    }
+}
+
+/// Whether the instruction `taken`, carried by a statement made at the time it is paired with, replaces the one held
+/// (provider-role 5.0.0): one made strictly later does; of two made at the same time, the one valid strictly later
+/// does; one made earlier never does, whatever its validity. Where both times and both validities are the same, or one
+/// can't be read, the first held stays. No clock is read, so a live Core and a reopened one rule alike.
+pub(crate) fn replaces(
+    taken: &(PayerInstruction, MadeAt),
+    held: &(PayerInstruction, MadeAt),
+) -> bool {
+    taken.1.later_than(&held.1)
+        || (taken.1.0.is_some()
+            && taken.1 == held.1
+            && MadeAt::of(&taken.0.valid_until).later_than(&MadeAt::of(&held.0.valid_until)))
+}
+
+/// The payer instruction `bytes`, a withdrawal's result whose signature its caller verified, carries, where it passes
+/// the contract's check (provider-role 5.0.0): as it arrived, never rebuilt. `None` where it carries none, or one that
+/// fails the check.
+pub(crate) fn payer_instruction_in(bytes: &[u8]) -> Option<PayerInstruction> {
+    payer_instruction_made(bytes).map(|(instruction, _)| instruction)
+}
+
+/// [`payer_instruction_in`], with when the statement carrying it says it was made: for a status answer, the result it
+/// carries, which holds the instruction; for any other, the statement itself.
+pub(crate) fn payer_instruction_made(bytes: &[u8]) -> Option<(PayerInstruction, MadeAt)> {
+    use rutent_contracts::provider_role::{StatusOutcome, StatusQueryResult};
+    let result = serde_json::from_slice::<Statement<ResultBody>>(bytes).ok()?;
+    rutent_contracts::provider_role::check_payer_instruction(&result).ok()?;
+    let instruction = result.statement.payer_instruction().cloned()?;
+    let made_at = match &result.statement {
+        ResultBody::StatusQuery(StatusQueryResult {
+            outcome: StatusOutcome::Answered(answered),
+            ..
+        }) => &answered.result.made_at,
+        _ => &result.made_at,
+    };
+    Some((instruction, MadeAt::of(made_at)))
+}
+
+/// What a held instruction becomes given another the reserve signed, `taken` (provider-role 5.0.0): the one taken where
+/// none is held or it replaces the one held ([`replaces`]), else the one held.
+pub(crate) fn newer_of(
+    held: Option<(PayerInstruction, MadeAt)>,
+    taken: Option<(PayerInstruction, MadeAt)>,
+) -> Option<(PayerInstruction, MadeAt)> {
+    match (held, taken) {
+        (Some(held), Some(taken)) if !replaces(&taken, &held) => Some(held),
+        (held, None) => held,
+        (_, taken) => taken,
+    }
+}
+
 /// A route recalculated for a part of an order: the record that chose it, and how many of the part's segments had
 /// settled by then, which is what ran on the routes before it ([`Segments::routes_ran`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1090,6 +1198,104 @@ impl Segments {
     /// hold, no question, no effect, no transaction claimed; a later run begins it once the provider is confirmed.
     pub fn waiting_on_release(&mut self, order: &Id) -> Option<(Id, Id)> {
         self.release_waits.remove(order.as_str())
+    }
+
+    /// The payer instructions the signed results of `order`'s withdrawals carry, by part, as each reserve signed them
+    /// (provider-role 5.0.0): for the order's caller to hand the payer, unchanged, while the payer may still act on
+    /// them. One is retired, handed on no more, once its withdrawal's outcome is final (it succeeded: the payer paid; it
+    /// failed or was refused: the part is cancelled), once its part ended, was resolved or handed on, or was
+    /// recalculated, and once Core no longer follows the segment; what is retired is dropped here, every order's at
+    /// once, so an order that ended leaves nothing behind. The statement it came in stays in the log and the evidence
+    /// store, untouched. Its `valid_until` is held at Core's clock where it is told ([`crate::intake::Intake`]).
+    pub fn payer_instructions(&mut self, order: &Id) -> Vec<(usize, PayerInstruction)> {
+        let retired: Vec<(String, String)> = self
+            .payer_instructions
+            .iter()
+            .filter(|((o, segment), held)| self.payer_instruction_retired(o, segment, &held.part))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in retired {
+            self.payer_instructions.remove(&key);
+        }
+        self.payer_instructions
+            .iter()
+            .filter(|((o, _), _)| o == order.as_str())
+            .map(|(_, held)| (held.part_at, held.instruction.clone()))
+            .collect()
+    }
+
+    /// How many payer instructions the segments hold, every order's, retired ones not yet dropped included: what a
+    /// test reads to see an order that ended leaves none behind.
+    pub fn held_payer_instructions(&self) -> usize {
+        self.payer_instructions.len()
+    }
+
+    /// Whether the payer instruction held for `segment` of `order`, the withdrawal of `part`, is retired
+    /// ([`Segments::payer_instructions`]).
+    fn payer_instruction_retired(&self, order: &str, segment: &str, part: &Id) -> bool {
+        let Some(flight) = self.flights.get(&(order.to_owned(), segment.to_owned())) else {
+            return true;
+        };
+        let Some(order) = Id::new(order) else {
+            return true;
+        };
+        flight.ended
+            || flight.outcome.as_ref().is_some_and(is_final)
+            || self.ended(&order, part)
+            || self.ended_by_resolution(&order, part)
+            || self
+                .routes_ran(&order)
+                .is_some_and(|(_, later)| later.iter().any(|r| &r.part == part))
+    }
+
+    /// What a result of the withdrawal of `live`'s part at `at`, counted as its reserve's own (its signature verified),
+    /// does to the payer instruction held for it (provider-role 5.0.0): one that says the withdrawal ended (`ends`:
+    /// succeeded, failed, or refused, for good or until a known time, whatever its `made_at`, settled on or not)
+    /// retires it and marks the flight, and once the flight is marked none is taken again for its transaction, whatever
+    /// arrives after; any other takes the one it carries, where it passes the contract's check, as it arrived, unless
+    /// it doesn't replace the one held ([`replaces`]), and keeps the one held where it carries none. The mark is
+    /// checked before anything is inserted, on every path that comes here: the first result, a late answer the platform
+    /// hands over and a later statement.
+    fn take_payer_instruction(
+        &mut self,
+        live: &Live<'_>,
+        at: &(String, String),
+        bytes: &[u8],
+        ends: bool,
+    ) {
+        if ends {
+            self.payer_instructions.remove(at);
+            if let Some(flight) = self.flights.get_mut(at) {
+                flight.payer_instruction_ended = true;
+            }
+            return;
+        }
+        if self
+            .flights
+            .get(at)
+            .is_none_or(|flight| flight.payer_instruction_ended)
+        {
+            return;
+        }
+        let Some((instruction, made_at)) = payer_instruction_made(bytes) else {
+            return;
+        };
+        let taken = (instruction, made_at);
+        if self.payer_instructions.get(at).is_some_and(|held| {
+            !replaces(&taken, &(held.instruction.clone(), held.made_at.clone()))
+        }) {
+            return;
+        }
+        let (instruction, made_at) = taken;
+        self.payer_instructions.insert(
+            at.clone(),
+            HeldPayerInstruction {
+                part_at: live.at,
+                part: live.part.clone(),
+                instruction,
+                made_at,
+            },
+        );
     }
 
     /// What the destination was confirmed as, if the last run of `order` stopped before its last segment because it
@@ -3047,6 +3253,7 @@ impl Segments {
                 reopened: false,
                 answer_logged: false,
                 carried_on: false,
+                payer_instruction_ended: false,
             },
         );
         self.advance(parts, live, &at, operation, true)
@@ -3343,6 +3550,11 @@ impl Segments {
             Ok(counted) => counted,
             Err(why) => return Ok(SegmentOutcome::NoResult(why)),
         };
+        // A withdrawal's result, counted as its reserve's own, may carry what the payer is to do: held for the order's
+        // caller as the reserve signed it, until a result says the withdrawal ended (provider-role 5.0.0).
+        if first {
+            self.take_payer_instruction(live, at, &bytes, ends);
+        }
         match counted {
             Counted::Succeeded {
                 handed_on,
@@ -3675,14 +3887,36 @@ impl Segments {
         self.late_taken(parts, live, segment, bytes, Some(kept))
     }
 
-    fn late_taken(
+    /// Takes, from `bytes`, a later statement about the withdrawal `segment` of `live`'s part whose outcome is unknown,
+    /// handed over by the platform, what it does to the payer instruction held for the withdrawal (provider-role 5.0.0):
+    /// judged as [`Segments::late_statement`] judges it, its signature verified and its maker the withdrawal's own
+    /// reserve, and nothing else recorded or kept by it. Whether it counted as the reserve's word about the withdrawal.
+    pub fn late_payer_instruction(
         &mut self,
         parts: &mut Parts<'_>,
         live: &Live<'_>,
         segment: &Id,
         bytes: &[u8],
-        kept: Option<&Receipt>,
-    ) -> Result<Late, LateRefused> {
+    ) -> bool {
+        let at = (live.order.as_str().to_owned(), segment.as_str().to_owned());
+        match self.judged_late(parts, live, segment, bytes) {
+            Ok((says, _, true)) => {
+                self.take_payer_instruction(live, &at, bytes, says != Says::Unknown);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A later statement about `segment` of `live`'s order, judged ([`Segments::late_statement`]): what it says, what it
+    /// counted for, and whether it is the reserve's own word about the part's withdrawal. Nothing is recorded.
+    fn judged_late(
+        &self,
+        parts: &Parts<'_>,
+        live: &Live<'_>,
+        segment: &Id,
+        bytes: &[u8],
+    ) -> Result<(Says, Option<Counted>, bool), LateRefused> {
         if self.unknown_move(live.order, segment).is_none() {
             return Err(LateRefused::NotUnknown);
         }
@@ -3712,34 +3946,58 @@ impl Segments {
             Some(_) => return Err(LateRefused::OfAnotherTransaction),
             None => return Err(LateRefused::Unreadable),
         }
-        let (says, counted) = if body["maker"] == provider.as_str() {
-            let chosen = live.record.chosen().ok_or(LateRefused::NotCounted)?;
-            let operation = &chosen.parts[live.at].operations[place];
-            let cited = sign::cited(live.record, operation).ok_or(LateRefused::NotCounted)?;
-            match judge(
-                parts.catalogue,
-                (at_instant, &began),
-                &provider,
-                &statement,
-                cited.terms,
-                cited.quoted.as_ref(),
-                Units {
-                    origin_decimals: operation.from.asset.decimals,
-                    out_decimals: operation.to.asset.decimals,
-                },
-                bytes,
-            ) {
-                Ok(counted @ Counted::Succeeded { .. }) => (Says::Settled, Some(counted)),
-                Ok(Counted::Failed)
-                | Ok(Counted::Refused(Refusal::Final(_) | Refusal::LiftsAtKnownTime(_))) => {
-                    (Says::Failed, None)
-                }
-                Ok(_) => (Says::Unknown, None),
-                Err(_) => return Err(LateRefused::NotCounted),
+        if body["maker"] != provider.as_str() {
+            return Ok((Says::Nothing, None, false));
+        }
+        let chosen = live.record.chosen().ok_or(LateRefused::NotCounted)?;
+        let operation = &chosen.parts[live.at].operations[place];
+        let cited = sign::cited(live.record, operation).ok_or(LateRefused::NotCounted)?;
+        let withdrawal =
+            place == 0 && operation.kind == rutent_contracts::router_api::OperationKind::Withdrawal;
+        let (says, counted) = match judge(
+            parts.catalogue,
+            (at_instant, &began),
+            &provider,
+            &statement,
+            cited.terms,
+            cited.quoted.as_ref(),
+            Units {
+                origin_decimals: operation.from.asset.decimals,
+                out_decimals: operation.to.asset.decimals,
+            },
+            bytes,
+        ) {
+            Ok(counted @ Counted::Succeeded { .. }) => (Says::Settled, Some(counted)),
+            Ok(Counted::Failed)
+            | Ok(Counted::Refused(Refusal::Final(_) | Refusal::LiftsAtKnownTime(_))) => {
+                (Says::Failed, None)
             }
-        } else {
-            (Says::Nothing, None)
+            Ok(_) => (Says::Unknown, None),
+            Err(_) => return Err(LateRefused::NotCounted),
         };
+        Ok((says, counted, withdrawal))
+    }
+
+    fn late_taken(
+        &mut self,
+        parts: &mut Parts<'_>,
+        live: &Live<'_>,
+        segment: &Id,
+        bytes: &[u8],
+        kept: Option<&Receipt>,
+    ) -> Result<Late, LateRefused> {
+        let (says, counted, withdrawal) = self.judged_late(parts, live, segment, bytes)?;
+        let at = (live.order.as_str().to_owned(), segment.as_str().to_owned());
+        let (provider, transaction) = {
+            let flight = self.flights.get(&at).ok_or(LateRefused::NotUnknown)?;
+            (flight.provider.clone(), flight.transaction.clone())
+        };
+        // The withdrawal's later word, or its answer to Core's status question, counted as its reserve's own (its
+        // signature verified): it hands the payer the instruction it carries, or says the withdrawal ended and retires
+        // the one held (provider-role 5.0.0).
+        if withdrawal {
+            self.take_payer_instruction(live, &at, bytes, says != Says::Unknown);
+        }
         let flight = self.flights.get_mut(&at).ok_or(LateRefused::NotUnknown)?;
         if !flight.late.contains_key(bytes)
             && let Some(kept) = kept

@@ -79,6 +79,7 @@ use rutent_contracts::core_internal::{
     Entry, ORDER_INPUTS_SHAPE, OrderInputs, OrderRefusalClass, PartYes, Parties, ReadCheck,
     ReadOutcome, Reads as Read, Receipt, RefusalClass, Role, ShownAs, What,
 };
+use rutent_contracts::intake::PartPayerInstruction;
 use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::{NodeRef, to_canonical};
 use rutent_contracts::router_api::{
@@ -258,6 +259,11 @@ pub enum Status {
         /// redeems its hold, so a quote is never shown as valid past the hold that would refuse it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         valid_until: Option<rutent_contracts::router_api::Timestamp>,
+        /// What the payer would be asked to do, part by part, where a part's reserve's signed yes carries a payer
+        /// instruction (provider-role 5.0.0): each taken from the reserve's statement as it arrived, checked, and never
+        /// rebuilt nor read. Not part of the quote, so not of its digest.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        payer_instructions: Vec<PartPayerInstruction>,
     },
     /// It waits.
     Waiting {
@@ -273,6 +279,11 @@ pub enum Status {
     Accepted {
         /// The acceptance's id.
         acceptance: Id,
+        /// What the payer is to do, part by part, where a part's withdrawal's signed result carries a payer instruction
+        /// (provider-role 5.0.0), as the segments took it from the reserve's statement ([`Intake::payer_instructions`]).
+        /// Filled in as the order is told, from what intake holds of it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        payer_instructions: Vec<PartPayerInstruction>,
     },
 }
 
@@ -474,6 +485,11 @@ struct Kept {
     /// is told it can't proceed instead ([`Intake::route_refused`]); it is told accepted again once the guard passes
     /// ([`Intake::route_passes`]).
     guarded: Option<Id>,
+    /// The payer instructions the order's withdrawals' signed results carry, by part, as the segments hold them
+    /// ([`Intake::payer_instructions`]): told with the order while it is told accepted, each only while its
+    /// `valid_until` holds at Core's clock ([`Intake::read`]). A Core that reopened takes them from the segments
+    /// it rebuilt ([`Intake::payer_instructions_held`]).
+    paying: Vec<PartPayerInstruction>,
 }
 
 impl Kept {
@@ -491,13 +507,65 @@ impl Kept {
         match (&self.order, &self.status) {
             (Some(order), status) => Told::Exists {
                 order: order.clone(),
-                status: status.clone(),
+                status: match status {
+                    Status::Accepted { acceptance, .. } => Status::Accepted {
+                        acceptance: acceptance.clone(),
+                        payer_instructions: self.paying.clone(),
+                    },
+                    other => other.clone(),
+                },
             },
             (None, Status::CantProceed { class }) => Told::Refused { class: *class },
             (None, _) => Told::Refused {
                 class: OrderRefusalClass::MalformedRequest,
             },
         }
+    }
+}
+
+/// `told`, with each payer instruction it carries that no longer holds at Core's clock left out (provider-role 5.0.0):
+/// one past its `valid_until` is never told, and a clock that reads no time tells none, failing closed. The time is
+/// the platform's own, never one a module states.
+fn holding_at(told: Told, clock: &dyn crate::snapshot::Clock) -> Told {
+    let now = record::now(clock).ok();
+    let holds = |p: &PartPayerInstruction| {
+        now.as_ref()
+            .is_some_and(|now| p.instruction.holds_at(now.as_str()))
+    };
+    match told {
+        Told::Exists {
+            order,
+            status:
+                Status::Accepted {
+                    acceptance,
+                    payer_instructions,
+                },
+        } => Told::Exists {
+            order,
+            status: Status::Accepted {
+                acceptance,
+                payer_instructions: payer_instructions.into_iter().filter(holds).collect(),
+            },
+        },
+        Told::Exists {
+            order,
+            status:
+                Status::Quoted {
+                    quote,
+                    digest,
+                    valid_until,
+                    payer_instructions,
+                },
+        } => Told::Exists {
+            order,
+            status: Status::Quoted {
+                quote,
+                digest,
+                valid_until,
+                payer_instructions: payer_instructions.into_iter().filter(holds).collect(),
+            },
+        },
+        other => other,
     }
 }
 
@@ -593,7 +661,7 @@ impl Intake {
             };
         };
         self.read_order(desk, caller, order)?;
-        Ok(told)
+        Ok(holding_at(told, desk.parts.clock))
     }
 
     /// Asks policy whether `caller`, an agent, may read the status of its party's request `request`, refused with no
@@ -879,6 +947,7 @@ impl Intake {
                 },
                 (Some(acceptance), Some(_), _) => Status::Accepted {
                     acceptance: acceptance.clone(),
+                    payer_instructions: Vec::new(),
                 },
                 (_, _, Some(class)) => Status::CantProceed { class },
                 _ => Status::OutcomeToCome,
@@ -938,6 +1007,7 @@ impl Intake {
                     logged,
                     reopened: true,
                     guarded: None,
+                    paying: Vec::new(),
                 },
             );
         }
@@ -1070,7 +1140,7 @@ impl Intake {
             .orders
             .get(order.as_str())
             .and_then(|key| self.requests.get_mut(key))
-            && let Status::Accepted { acceptance } = &kept.status
+            && let Status::Accepted { acceptance, .. } = &kept.status
         {
             kept.guarded = Some(acceptance.clone());
             kept.status = Status::CantProceed { class };
@@ -1086,7 +1156,52 @@ impl Intake {
             .and_then(|key| self.requests.get_mut(key))
             && let Some(acceptance) = kept.guarded.take()
         {
-            kept.status = Status::Accepted { acceptance };
+            kept.status = Status::Accepted {
+                acceptance,
+                payer_instructions: Vec::new(),
+            };
+        }
+    }
+
+    /// The payer instructions the signed results of `order`'s withdrawals carry, by part, as the segments hold them from
+    /// each reserve's statement (provider-role 5.0.0, [`crate::segments::Segments::payer_instructions`]): told with the
+    /// order, unchanged, while it is told accepted. They replace whatever intake held for the order, so one the
+    /// segments retired is told no more. An order intake holds no request of (a linked order) is left as it is.
+    pub fn payer_instructions(
+        &mut self,
+        order: &Id,
+        instructions: Vec<(usize, rutent_contracts::provider_role::PayerInstruction)>,
+    ) {
+        let Some(kept) = self
+            .orders
+            .get(order.as_str())
+            .and_then(|key| self.requests.get_mut(key))
+        else {
+            return;
+        };
+        kept.paying = instructions
+            .into_iter()
+            .filter_map(|(part, instruction)| {
+                Some(PartPayerInstruction {
+                    part: u32::try_from(part).ok()?,
+                    instruction,
+                })
+            })
+            .collect();
+        kept.paying.sort_by_key(|p| p.part);
+    }
+
+    /// [`Intake::payer_instructions`] for every order intake holds, from what `segments` hold now: what a Core that
+    /// reopened tells from the start, the segments having taken each again from its verified statement.
+    pub fn payer_instructions_held(&mut self, segments: &mut crate::segments::Segments) {
+        let orders: Vec<Id> = self
+            .orders
+            .keys()
+            .filter_map(|order| Id::new(order.as_str()))
+            .collect();
+        for order in orders {
+            let held = segments.payer_instructions(&order);
+            self.payer_instructions(&order, held);
         }
     }
 
@@ -1137,7 +1252,7 @@ impl Intake {
             .get(order.as_str())
             .and_then(|key| self.requests.get_mut(key))
         {
-            if let Status::Accepted { acceptance } = &kept.status {
+            if let Status::Accepted { acceptance, .. } = &kept.status {
                 kept.guarded = Some(acceptance.clone());
             }
             if kept.guarded.is_some() {
@@ -1434,10 +1549,26 @@ impl Intake {
                 awaiting: None,
             },
         )?;
+        // What each part's reserve's yes asks of the payer, as the reserve signed it, never rebuilt (provider-role 5.0.0).
+        let payer_instructions = reserve_yes
+            .iter()
+            .enumerate()
+            .filter_map(|(part, yes)| {
+                let (_, instruction) = routed
+                    .payer_instructions
+                    .iter()
+                    .find(|(receipt, _)| receipt.index.get() == yes.index.get())?;
+                Some(PartPayerInstruction {
+                    part: u32::try_from(part).ok()?,
+                    instruction: instruction.clone(),
+                })
+            })
+            .collect();
         kept.status = Status::Quoted {
             quote: Box::new(quote.clone()),
             digest: digest.clone(),
             valid_until: None,
+            payer_instructions,
         };
         // The reserve the route starts at is asked to hold the quote shown, where it declares that it answers hold
         // requests; any failure leaves the quote shown unheld (`REQ-QTE-15`, `T-020-56`).
@@ -1544,10 +1675,12 @@ impl Intake {
             && let Some((offered, valid_until)) =
                 shown_in_the_log(desk, order, &kept.request, quote)
         {
+            let payer_instructions = payer_instructions_of_kept_yes(desk, &offered);
             kept.status = Status::Quoted {
                 quote: Box::new(offered.quote.clone()),
                 digest: offered.digest.clone(),
                 valid_until,
+                payer_instructions,
             };
             kept.offered = Some(offered);
         }
@@ -1795,6 +1928,60 @@ impl Intake {
     }
 }
 
+/// What each part's yes asks of the payer, for a quote a reopened Core rebuilt from the log (provider-role 5.0.0): the
+/// payer instruction each reserve's yes carries, read back from the evidence store by the commitment its stated entry
+/// names, its signature verified again against the catalogue at the time the entry was received, made by the reserve
+/// the log attributed it to, and passing the contract's check. A yes that can't be read back or doesn't verify hands
+/// none on (failing closed); its yes still stands as the log holds it.
+fn payer_instructions_of_kept_yes(
+    desk: &mut Desk<'_, '_>,
+    offered: &Offered,
+) -> Vec<PartPayerInstruction> {
+    use rutent_contracts::core_internal::Attribution;
+    let history = desk.recorded.history();
+    let mut told = Vec::new();
+    for (part, yes) in offered.reserve_yes.iter().enumerate() {
+        let Some(Entry::Stated(stated)) = history
+            .iter()
+            .find(|(receipt, _)| receipt == yes)
+            .map(|(_, entry)| entry)
+        else {
+            continue;
+        };
+        let Attribution::Verified { who } = &stated.attribution else {
+            continue;
+        };
+        let Some(bytes) = kept_bytes(&mut *desk.kept, &stated.commitment) else {
+            continue;
+        };
+        let Ok(at) = u64::try_from(stated.received_at.unix_nanos() / 1_000_000_000) else {
+            continue;
+        };
+        let made_by_the_reserve = rutent_contracts::provider_role::member(&bytes, &["maker"])
+            .ok()
+            .flatten()
+            .and_then(|maker| serde_json::from_slice::<String>(maker).ok())
+            .is_some_and(|maker| maker == who.acts.as_str());
+        if !made_by_the_reserve
+            || desk
+                .parts
+                .catalogue
+                .verify_statement(&bytes, rutent_prov::catalogue::Instant(at))
+                .is_err()
+        {
+            continue;
+        }
+        let (Ok(part), Some(instruction)) = (
+            u32::try_from(part),
+            crate::segments::payer_instruction_in(&bytes),
+        ) else {
+            continue;
+        };
+        told.push(PartPayerInstruction { part, instruction });
+    }
+    told
+}
+
 /// The quote of `order` shown under `digest` before Core reopened, rebuilt from the log while its validity stands
 /// (`T-020-61`, item 7): the order's last `shown` entry of that digest, the choice round's record before it (read back from
 /// the evidence store and held to the log's digest), its chosen candidate and its price as intake shows them, held to the
@@ -2020,6 +2207,7 @@ fn carry_on(desk: &mut Desk<'_, '_>, kept: &mut Kept) -> Result<Told, IntakeErro
         Ok(()) => {
             kept.status = Status::Accepted {
                 acceptance: accepting.acceptance.clone(),
+                payer_instructions: Vec::new(),
             };
             let (input, permitted) = (accepting.input.clone(), accepting.permitted.clone());
             // What the order runs on, built and held now, on the start the log took (`T-020-61`, item 1): the record
@@ -2115,6 +2303,7 @@ fn opened(desk: &mut Desk<'_, '_>, request: OrderRequest) -> Result<Kept, Intake
         logged: false,
         reopened: false,
         guarded: None,
+        paying: Vec::new(),
     };
     let refused = |desk: &mut Desk<'_, '_>, kept: &mut Kept, class| {
         let what = refusal(&kept.asked.request, None, class);

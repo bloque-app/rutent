@@ -70,6 +70,26 @@ evidence and when; and, where a part's value was handed on and the order is stuc
 to its origin, the `linked_orders` it went to) or `handed_on` (the `linked_orders` its stuck value went on to, each
 followed by its own `told`). An order is told `accepted` until it is delivered, stuck or handed on.
 
+`quoted` and `accepted` may carry `payer_instructions` (provider-role 5.0.0): where a part's withdrawal has the payer
+act, the payer instruction its reserve signed (in its yes, while quoted; in its withdrawal's result, once accepted), as
+`{part, instruction}`, the instruction provider-role's `payer_instruction` as the reserve signed it. Core takes it from
+the reserve's statement, checked, and hands it on unchanged; it never rebuilds it and never reads its value. It is no
+part of the quote, so none of its digest. It carries only the per-order instruction the module created, never the
+payer's or the payee's own key, name or account. Absent where none is, never present and empty. It is told only
+while it holds: never once the part's withdrawal has ended (succeeded or failed), once the part is cancelled or
+recalculated, or once its `valid_until` has passed on Core's own clock. Once the reserve says the withdrawal ended
+(succeeded, failed, or refused, for good or until a known time), none is told for it again, whatever arrives after. That
+holds even where Core doesn't settle on that word: after a success below the evidence floor the order stays `accepted`,
+but the payer is told nothing more. A Core that restarts tells it again only from the reserve's kept signed statements,
+verified again; where one of them can't be read back or verified, it tells none until the reserve's next answer, and a
+word from the reserve after it saying the withdrawal ended still retires it. Of two the reserve signed for a part, the
+one made later is told, whatever order they arrived in; of two made at the same time, the one valid until later;
+otherwise the one told stays.
+
+**An instruction told while the order is `quoted` is only a preview: the payer doesn't pay until the order is
+`accepted`.** Nothing moves on a quote, and the instruction a quote shows may differ from the one the accepted order's
+withdrawal hands on.
+
 **A new output variant is breaking.** From release, a new `Status` or `NotTold` tag is a major change: intake holds its
 clients to the closed lists, so a strict client rejects a tag it doesn't know, and the contract does not tell clients to
 ignore unknown tags. `delivered`, `stuck` and `handed_on` are inside the unreleased 2.0.0 for that reason. `NotTold` says why nothing is told, and nothing after the failing step was recorded: `conflicting`,
@@ -91,7 +111,7 @@ session opened. A class Core adds reaches an integrator only under a version of 
 | An open names its key, the caller's own | `open-request`'s `required` | `OpenRequest` |
 | A key, an order, a party, a session, a need's subject and class are provider-role's identifiers: 1 to 128 of `A-Z a-z 0-9 . _ : -`, starting with a letter or digit. A need's subject and class take the grammar provider-role's judgement names them in | `identifier` | `Id` |
 | An input is named by lower-case words joined by `.`, up to 128 characters, and carries 1 to 1024 characters, as provider-role's operations hold an input | `inputs`' `propertyNames` and `additionalProperties` | `OpenRequest::check` (`is_input_name`, `is_input_value`) |
-| Inputs and needs are absent where there are none, never present and empty | `minProperties`, `minItems` | `PRESENT_AND_EMPTY` |
+| Inputs, needs and payer instructions are absent where there are none, never present and empty | `minProperties`, `minItems` | `PRESENT_AND_EMPTY` |
 | An optional field is absent, never `null` | no `null` type | `some` |
 | A destination is at an outer node | provider-role's `outer_node` | `OuterNode` |
 | An accept names a digest: `sha-256` and 64 lower-case hexadecimal characters | module-interface's `digest` | `Digest` |

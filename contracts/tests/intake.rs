@@ -56,7 +56,22 @@ const NULL: &str = "invalid type: null";
 
 /// Every invalid fixture: the valid fixture it is made from, by one change, and the refusal the Rust types give it,
 /// which names the rule it breaks.
-const INVALID: [(&str, &str, &str); 55] = [
+const INVALID: [(&str, &str, &str); 58] = [
+    (
+        "told-exists-accepted-with-its-payer-instructions-written-empty",
+        "told-exists-accepted-with-a-payer-instruction",
+        PRESENT_AND_EMPTY,
+    ),
+    (
+        "told-exists-accepted-with-a-payer-instruction-of-an-unknown-kind",
+        "told-exists-accepted-with-a-payer-instruction",
+        "unknown variant `link`",
+    ),
+    (
+        "told-exists-accepted-with-a-payer-instruction-naming-the-payees-account",
+        "told-exists-accepted-with-a-payer-instruction",
+        "unknown field `account`",
+    ),
     (
         "open-session-request-without-its-until",
         "open-session-request-on-the-callers-own-account",

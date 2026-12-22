@@ -359,7 +359,7 @@ pub fn reopen(
     }
     let issued = Issued::recorded(history);
     let prices = Prices::recorded(history);
-    let intake = Intake::reopened(history, &mut reading);
+    let mut intake = Intake::reopened(history, &mut reading);
     let arrivals = Arrivals::reopened(history, reading.kept.statements());
     // 4. The segments and the value in flight, the starts proven, the hand-ons, the landings and the stuck orders.
     let mut exposures = Exposures::new();
@@ -389,6 +389,9 @@ pub fn reopen(
             "rutent-core: a notice of an unread segment was not recorded at the reopening: {failure:?}"
         );
     }
+    // What each order's withdrawals ask of the payer, as the segments took it again from each verified statement, told
+    // from the start (provider-role 5.0.0).
+    intake.payer_instructions_held(&mut segments);
     let entries: Vec<Entry> = history.iter().map(|(_, e)| e.clone()).collect();
     HandOn::recover_starts(&mut segments, &entries);
     let hand_on = HandOn::reopened(history, &segments, &mut reading);
