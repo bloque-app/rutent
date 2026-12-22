@@ -161,6 +161,47 @@ impl Core {
         segments.payer_instructions(order)
     }
 
+    /// The segments rebuilt from the log as a Core that reopened would rebuild them were the evidence store to answer
+    /// each kept statement as `read` makes of its bytes (provider-role 5.0.0, a test hook): they replace Core's own,
+    /// with the value in flight they hold, and intake is told the payer instructions they hold. The rest of Core's state
+    /// is not changed, so the Core runs on from here as the reopened one would.
+    pub fn segments_reopened_reading(&mut self, read: &mut ReadBack<'_>) {
+        struct Altered<'a, 'r> {
+            reading: Reading<'a>,
+            read: &'r mut ReadBack<'r>,
+        }
+        impl Reopening for Altered<'_, '_> {
+            fn record(&self, id: &Id) -> Option<DecisionRecord> {
+                self.reading.record(id)
+            }
+            fn kept(&mut self, commitment: &Digest) -> Option<Vec<u8>> {
+                let bytes = self.reading.kept(commitment)?;
+                (self.read)(commitment, bytes)
+            }
+            fn in_force(&mut self, order: &Id, authorisation: &Id) -> Option<Authorisation> {
+                self.reading.in_force(order, authorisation)
+            }
+        }
+        let history = self.log.borrow().view();
+        let mut exposures = Exposures::new();
+        self.segments = Segments::reopened(
+            &self.clock,
+            &self.catalogue,
+            &history,
+            &mut Altered {
+                reading: Reading {
+                    signed: &self.signer.records,
+                    entries: &history,
+                    kept: &mut self.kept,
+                },
+                read,
+            },
+            &mut exposures,
+        );
+        self.exposures = exposures;
+        self.intake.payer_instructions_held(&mut self.segments);
+    }
+
     /// The value in flight a Core that reopened would hold were none of its decision records readable (a control for
     /// the ceilings' failing closed, `T-020-46`): each segment handed over held at the value its signed operation
     /// states. Core's own state is not changed.

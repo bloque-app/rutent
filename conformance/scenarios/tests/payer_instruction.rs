@@ -44,7 +44,12 @@ struct Waiting {
 /// The order `name` over [`RESERVE`], accepted and run on a tick, its withdrawal answered as `behaviour` says and the
 /// run's own status question refused, so the withdrawal's outcome stays unknown.
 fn waiting(name: &str, behaviour: Behaviour) -> Waiting {
-    let (mut core, session) = core_with("AC-5", &[RESERVE]);
+    waiting_beside(name, behaviour, &[RESERVE])
+}
+
+/// [`waiting`], with `providers` installed beside the reserve.
+fn waiting_beside(name: &str, behaviour: Behaviour, providers: &[&str]) -> Waiting {
+    let (mut core, session) = core_with("AC-5", providers);
     let order = accepted(&mut core, within(name, &session, AMOUNT, RESERVE, OTHER));
     core.world().script_for(RESERVE, "withdrawal", behaviour);
     core.world()
@@ -673,4 +678,205 @@ fn a_success_below_the_floor_retires_the_instruction_all_the_same() {
         told.is_empty(),
         "a pending answer after the success: {told:?}"
     );
+}
+
+/// Whether `bytes`, a kept statement, carries `instruction`: as the reserve's result does, or as the result a status
+/// answer nests.
+fn carries(bytes: &[u8], instruction: &PayerInstruction) -> bool {
+    let value: serde_json::Value = match serde_json::from_slice(bytes) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    let wanted = serde_json::to_value(instruction).expect("an instruction serialises");
+    value["statement"]["payer_instruction"] == wanted
+        || value["statement"]["outcome"]["result"]["statement"]["payer_instruction"] == wanted
+}
+
+/// Reopened past a statement it can't read back, a Core still finds the reserve's final word after it: the reserve's
+/// pending answer carrying the first reference is lost, and then its status answer says the withdrawal succeeded,
+/// below the evidence floor, so the withdrawal stays unknown. The reopened Core holds nothing, and an older pending
+/// answer arriving live after the reopen tells the payer nothing, as a Core that never stopped would refuse it.
+// verifies: REQ-ORD-40, NFR-6, REQ-AUZ-4
+#[test]
+fn a_reopened_core_finds_the_final_word_after_a_statement_it_cannot_read_back() {
+    let Waiting {
+        mut core,
+        request,
+        order,
+        withdrawal,
+    } = waiting("req-payer-lost-then-final", Behaviour::late());
+    floor_above_the_reserve(&mut core);
+    core.world().script_for(
+        RESERVE,
+        "status_query",
+        pending_with(per_order_reference(1)),
+    );
+    asked_again(&mut core, &withdrawal);
+    let told = told_instructions(&mut core, &request);
+    assert_eq!(told.len(), 1, "the pending answer is told: {told:?}");
+    core.world()
+        .script_for(RESERVE, "status_query", Behaviour::default());
+    asked_again(&mut core, &withdrawal);
+    assert!(
+        core.is_unknown(&order, &withdrawal),
+        "below the floor, it settles nothing"
+    );
+    assert!(
+        told_instructions(&mut core, &request).is_empty(),
+        "retired live"
+    );
+    let lost = per_order_reference(1);
+    core.segments_reopened_reading(&mut |_, bytes| (!carries(&bytes, &lost)).then_some(bytes));
+    assert!(
+        core.payer_instructions_reopened(&order, &mut |_, bytes| (!carries(&bytes, &lost))
+            .then_some(bytes))
+            .is_empty(),
+        "reopened past the lost statement: nothing held"
+    );
+    core.world().script_for(
+        RESERVE,
+        "status_query",
+        pending_with(per_order_reference(2)),
+    );
+    asked_again(&mut core, &withdrawal);
+    let told = told_instructions(&mut core, &request);
+    assert!(
+        told.is_empty(),
+        "an older pending answer after the reopen: {told:?}"
+    );
+}
+
+/// Reopened past a statement it can't read back, with no final word after it: the reopened Core holds nothing, the
+/// readable pending answer after the lost one included, and the reserve's next answer, arriving live, is told.
+// verifies: REQ-ORD-40, NFR-6
+#[test]
+fn a_reopened_core_takes_the_reserves_next_answer_after_a_statement_it_cannot_read_back() {
+    let (
+        Waiting {
+            mut core,
+            request,
+            order,
+            withdrawal,
+        },
+        _,
+    ) = answered_in_turn(
+        "req-payer-lost-then-pending",
+        Behaviour::act(Act::Unknown),
+        vec![
+            pending_with(per_order_reference(1)),
+            pending_with(per_order_reference(2)),
+        ],
+    );
+    let lost = per_order_reference(1);
+    core.segments_reopened_reading(&mut |_, bytes| (!carries(&bytes, &lost)).then_some(bytes));
+    assert!(
+        told_instructions(&mut core, &request).is_empty(),
+        "nothing held after the lost statement"
+    );
+    core.world().script_for(
+        RESERVE,
+        "status_query",
+        pending_with(per_order_reference(3)),
+    );
+    asked_again(&mut core, &withdrawal);
+    assert!(core.is_unknown(&order, &withdrawal), "it still waits");
+    let told = told_instructions(&mut core, &request);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(
+        told[0].instruction,
+        per_order_reference(3),
+        "the next answer is told"
+    );
+}
+
+/// A second reserve installed beside the withdrawal's: a maker whose signature Core can verify, though it is not the
+/// withdrawal's reserve.
+const SECOND_RESERVE: &str = "sim-reserve-b";
+
+/// Reopened, a Core passes over a kept statement about the withdrawal's transaction whose signature verifies but that a
+/// live Core took as saying nothing of the instruction, as that Core did: one another maker signed, and one the
+/// withdrawal's own reserve signed that doesn't count (here naming another transaction). The newer instruction before
+/// it is still held, and the payer still told it. One whose signature fails still drops it.
+// verifies: REQ-ORD-40, NFR-6, REQ-AUD-13
+#[test]
+fn a_reopened_core_passes_over_a_verified_statement_a_live_core_ignored() {
+    let mut waiting = waiting_beside(
+        "req-payer-other-maker",
+        Behaviour::act(Act::Unknown),
+        &[RESERVE, SECOND_RESERVE],
+    );
+    waiting.core.faults.status_answer = Some(first_made_later);
+    for n in [1, 2] {
+        waiting.core.world().script_for(
+            RESERVE,
+            "status_query",
+            pending_with(per_order_reference(n)),
+        );
+        asked_again(&mut waiting.core, &waiting.withdrawal);
+    }
+    let Waiting {
+        mut core,
+        request,
+        order,
+        withdrawal,
+    } = waiting;
+    let older = per_order_reference(2);
+    let older_bytes = core.kept_result(&order, &withdrawal).expect("kept");
+    assert!(
+        carries(&older_bytes, &older),
+        "the older answer is the one kept last"
+    );
+    let world = core.world();
+    let restated = |maker: &str, change: &dyn Fn(&mut serde_json::Value), bytes: &[u8]| {
+        let mut word: serde_json::Value = serde_json::from_slice(bytes).expect("JSON");
+        let result = if word["statement"]["outcome"]["result"].is_object() {
+            &mut word["statement"]["outcome"]["result"]
+        } else {
+            &mut word
+        };
+        result["maker"] = maker.into();
+        change(result);
+        assert!(world.sign_as(maker, result), "{maker} signs");
+        serde_json::to_vec(result).expect("JSON")
+    };
+    let by_another_maker = restated(SECOND_RESERVE, &|_| {}, &older_bytes);
+    let of_another_transaction = restated(
+        RESERVE,
+        &|result| result["statement"]["transaction"] = "made-up-other-transaction".into(),
+        &older_bytes,
+    );
+    for (case, replacement) in [
+        ("another maker's", by_another_maker),
+        ("the reserve's, not counted", of_another_transaction),
+    ] {
+        let held = core.payer_instructions_reopened(&order, &mut |_, bytes| {
+            Some(if carries(&bytes, &older) {
+                replacement.clone()
+            } else {
+                bytes
+            })
+        });
+        assert_eq!(
+            held,
+            vec![(0, per_order_reference(1))],
+            "{case}: the newer is held"
+        );
+    }
+    let mut tampered: serde_json::Value = serde_json::from_slice(&older_bytes).expect("JSON");
+    let result = if tampered["statement"]["outcome"]["result"].is_object() {
+        &mut tampered["statement"]["outcome"]["result"]
+    } else {
+        &mut tampered
+    };
+    result["statement"]["payer_instruction"]["value"] = "made-up-reference-of-someone-else".into();
+    let tampered = serde_json::to_vec(&tampered).expect("JSON");
+    let held = core.payer_instructions_reopened(&order, &mut |_, bytes| {
+        Some(if carries(&bytes, &older) {
+            tampered.clone()
+        } else {
+            bytes
+        })
+    });
+    assert!(held.is_empty(), "its signature fails: {held:?}");
+    assert_eq!(told_instructions(&mut core, &request).len(), 1);
 }
