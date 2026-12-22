@@ -5625,3 +5625,674 @@ fn done_below_the_floor_leaves_the_segment_in_flight_and_a_confirmed_failure_end
     );
     m.admitted();
 }
+
+// A done confirmed on the moving provider's own statement (`REQ-AUZ-4`) ---------------------------------------------
+
+/// The inner node the withdrawal pays into: the origin reserve's ledger, a public node with a registered holding
+/// account in the two-party world.
+fn withdrawals_node() -> String {
+    ledger(origin_reserve())["node"]
+        .as_str()
+        .expect("a node")
+        .to_owned()
+}
+
+/// The address of the holding account registered in force at the withdrawal's node.
+fn registered(world: &World) -> String {
+    world
+        .catalogue
+        .holding_in_force(&withdrawals_node())
+        .and_then(|account| account.address.clone())
+        .expect("the node's holding account is registered with an address")
+}
+
+/// A grading that ties the segment's movement into the node its plan goes to, at grade 1, a public record Core checked,
+/// as closing records one (`held`, the address it compared the movement's destination with): `to` is where the
+/// movement went, as the network records it, and `movement` its id (the segment's transaction where `None`). With no
+/// `to`, the provider's word, as [`ProvidersWord`](rutent_core_orch::segments::ProvidersWord) grades it.
+struct TiedTo {
+    to: Option<String>,
+    movement: Option<String>,
+}
+
+impl TiedTo {
+    fn to(address: &str) -> Self {
+        TiedTo {
+            to: Some(address.to_owned()),
+            movement: None,
+        }
+    }
+}
+
+impl Grading for TiedTo {
+    fn grade(&mut self, settled: &ToGrade<'_>) -> Graded {
+        use rutent_contracts::core_internal::{
+            Entry, HeldAt, Holder, MovementReader, PublicMovement, RegisterText,
+        };
+        use rutent_contracts::provider_role::{EvidenceGrade, NodeRef};
+        let graded = rutent_core_orch::segments::ProvidersWord.grade(settled);
+        let Some(to) = self.to.clone() else {
+            return graded;
+        };
+        let Some(NodeRef::Inner(node)) = settled
+            .operations
+            .get(settled.place)
+            .map(|operation| operation.to.node.clone())
+        else {
+            return graded;
+        };
+        let movement = self
+            .movement
+            .clone()
+            .unwrap_or_else(|| settled.transaction.as_str().to_owned());
+        match graded {
+            Graded::Settles { cites, mut entries } => {
+                for entry in &mut entries {
+                    if let Entry::Verified(v) = entry
+                        && let What::Evidence {
+                            evidence,
+                            grade,
+                            whose,
+                            movement: named,
+                            ..
+                        } = &mut v.what
+                        && *evidence == cites
+                    {
+                        *grade = EvidenceGrade::PublicRecord;
+                        *whose = id(&node);
+                        *named = Some(PublicMovement {
+                            network: id(&node),
+                            id: id(&movement),
+                            node: None,
+                            read_by: MovementReader {
+                                reader: id(&rutent_scenarios::sim::readers::reader_name(&node)),
+                                version: rutent_contracts::router_api::Version::new(
+                                    rutent_scenarios::sim::readers::READER_VERSION,
+                                )
+                                .expect("a version"),
+                            },
+                            held: Some(Box::new(HeldAt {
+                                node: id(&node),
+                                address: RegisterText::new(to.clone()).expect("an address"),
+                                holder: Holder::Operator {
+                                    reference: RegisterText::new(
+                                        rutent_scenarios::kit::OPERATOR_WALLET,
+                                    )
+                                    .expect("a reference"),
+                                },
+                            })),
+                        });
+                    }
+                }
+                Graded::Settles { cites, entries }
+            }
+            other => other,
+        }
+    }
+}
+
+/// That `got` is the refusal named `name`: the refusals this path adds are told by name.
+fn refused_as(got: &Result<Moved, ResolveError>, name: &str) {
+    let told = format!("{got:?}");
+    assert!(
+        told.starts_with(&format!("Err({name}")),
+        "{told}, expected {name}"
+    );
+}
+
+/// What each confirmation of a move's outcome the log holds was confirmed with.
+fn confirmed_with(core: &Core) -> Vec<Receipt> {
+    core.log
+        .borrow()
+        .verified()
+        .iter()
+        .filter_map(|v| match &v.what {
+            What::ConfirmOutcome { request, .. } => Some(request.confirmed_with.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A silent withdrawal reported done on its provider's own settled answer: the report's evidence, and the confirmer, of
+/// another party and login than the mover.
+fn reported_done_on_its_own() -> (Silent, rutent_contracts::core_internal::Actor, Stated) {
+    let mut m = silent_withdrawal();
+    let settled = m.word(Some(settled_withdrawal_outcome()));
+    assert_eq!(settled.outcome(), Some(Resolved::Done));
+    assert_eq!(
+        m.report(Resolved::Done, &settled),
+        Ok(Moved::AwaitsConfirmation { report: 1 })
+    );
+    (m, staff("desk-b", "bob"), settled)
+}
+
+impl Silent {
+    /// How many entries the log holds.
+    fn entries(&self) -> usize {
+        self.core.log.borrow().entries.len()
+    }
+
+    /// Nothing is recorded since `entries`, policy is asked nothing since `asked`, the report on `reported` stands and
+    /// the part stays held.
+    fn nothing_since(&mut self, asked: usize, entries: usize, reported: &Stated) {
+        assert_eq!(self.policy.asked, asked, "policy is asked nothing");
+        assert_eq!(self.entries(), entries, "nothing is appended");
+        self.nothing_confirmed();
+        assert_eq!(
+            self.report(Resolved::Done, reported),
+            Err(ResolveError::AlreadyReported),
+            "the report stands"
+        );
+    }
+}
+
+/// A stuck segment's `done` is confirmed on its moving provider's own settled answer, the very statement the report
+/// rests on, by an actor of another party and login: graded late at grade 1, a public record whose movement reached the
+/// registered holding account of the node the route pays into. The confirmation cites the report's own evidence, the
+/// segment settles, and the log admits every entry.
+// verifies: REQ-AUZ-4, REQ-ORD-1, REQ-ORD-33
+#[test]
+fn done_on_the_moving_providers_own_statement_at_grade_1_to_the_registered_account_is_confirmed() {
+    let (mut m, bob, settled) = reported_done_on_its_own();
+    let address = registered(&m.world);
+    let confirmed = m.confirm_done(
+        &bob,
+        (Resolved::Done, 1, &settled),
+        &settled,
+        &mut TiedTo::to(&address),
+    );
+    assert!(
+        matches!(
+            confirmed,
+            Ok(Moved::CarriedOut {
+                resolved: Resolved::Done,
+                result: Some(_),
+                ..
+            })
+        ),
+        "{confirmed:?}"
+    );
+    assert_eq!(m.decisions(), (1, 1, 0));
+    assert_eq!(
+        confirmed_with(&m.core),
+        vec![settled.receipt().clone()],
+        "confirmed with the report's own evidence"
+    );
+    assert_eq!(
+        results_of(&m.core, &m.unknown.effect),
+        vec![Outcome::Unanswered {}, Outcome::Done {}]
+    );
+    assert_eq!(
+        count(&m.core, |w| matches!(
+            w,
+            What::Input { input } if matches!(input.observed, Observed::SegmentSettled { .. })
+        )),
+        1
+    );
+    assert!(!m.core.segments.handed_over(&id(ORDER), &id(WITHDRAWAL)));
+    m.admitted();
+}
+
+/// A `failed` on the provider's own statement is no confirmation: the report's own evidence backs only a done. Nothing
+/// is appended and policy is asked nothing.
+// verifies: REQ-AUZ-4
+#[test]
+fn failed_on_the_moving_providers_own_statement_is_not_confirmed() {
+    let mut m = silent_withdrawal();
+    let bob = staff("desk-b", "bob");
+    let failed = m.word(None);
+    let failed = Stated::for_tests(failed.receipt().clone(), Some(Resolved::Failed));
+    assert_eq!(
+        m.report(Resolved::Failed, &failed),
+        Ok(Moved::AwaitsConfirmation { report: 1 })
+    );
+    let (asked, entries) = (m.policy.asked, m.entries());
+    assert_eq!(
+        m.confirm_failed(&bob, (Resolved::Failed, 1, &failed), &failed),
+        Err(ResolveError::NoEvidence)
+    );
+    assert_eq!(
+        (m.policy.asked, m.entries()),
+        (asked, entries),
+        "nothing is appended and policy is asked nothing"
+    );
+    assert_eq!(m.decisions(), (1, 0, 0));
+    m.admitted();
+}
+
+/// Below grade 1 the provider's own statement settles nothing, whatever the tuple's floor accepts: the reader tied no
+/// movement, so the done is ungraded, nothing is appended and policy is asked nothing. A later proof, a public record
+/// into the registered account, settles it.
+// verifies: REQ-AUZ-4, REQ-ORD-39
+#[test]
+fn done_on_its_own_statement_below_grade_1_waits_for_a_proof() {
+    let (mut m, bob, settled) = reported_done_on_its_own();
+    let (asked, entries) = (m.policy.asked, m.entries());
+    assert_eq!(
+        m.confirm_done(
+            &bob,
+            (Resolved::Done, 1, &settled),
+            &settled,
+            &mut TiedTo {
+                to: None,
+                movement: None
+            }
+        ),
+        Err(ResolveError::Ungraded(None))
+    );
+    m.nothing_since(asked, entries, &settled);
+    let address = registered(&m.world);
+    let confirmed = m.confirm_done(
+        &bob,
+        (Resolved::Done, 1, &settled),
+        &settled,
+        &mut TiedTo::to(&address),
+    );
+    assert!(
+        matches!(
+            confirmed,
+            Ok(Moved::CarriedOut {
+                resolved: Resolved::Done,
+                ..
+            })
+        ),
+        "{confirmed:?}"
+    );
+    assert_eq!(m.decisions(), (1, 1, 0));
+    m.admitted();
+}
+
+/// A movement to another address than the node's registered holding account backs nothing on the provider's own
+/// statement, even at grade 1: it is refused, nothing is appended, and the report stands.
+// verifies: REQ-AUZ-4, REQ-CAT-23
+#[test]
+fn done_on_its_own_statement_to_another_address_is_refused() {
+    let (mut m, bob, settled) = reported_done_on_its_own();
+    let (asked, entries) = (m.policy.asked, m.entries());
+    assert_ne!(registered(&m.world), "an-address-of-no-holding-account");
+    let got = m.confirm_done(
+        &bob,
+        (Resolved::Done, 1, &settled),
+        &settled,
+        &mut TiedTo::to("an-address-of-no-holding-account"),
+    );
+    refused_as(&got, "NotToTheRegisteredAccount");
+    m.nothing_since(asked, entries, &settled);
+    m.admitted();
+}
+
+/// The registered account is read as it stands when the done is confirmed: one registered anew since the move, or none
+/// in force, backs nothing, and Core never falls back to the account the value went to. Refused, nothing appended, the
+/// report standing; the refusal is what the confirmer is answered.
+// verifies: REQ-AUZ-4, REQ-CAT-23
+#[test]
+fn done_on_its_own_statement_after_the_registered_account_changed_or_went_is_refused() {
+    // Registered anew at another address since the move.
+    let (mut m, bob, settled) = reported_done_on_its_own();
+    let moved_to = registered(&m.world);
+    m.world
+        .catalogue
+        .register_public_holding(
+            &withdrawals_node(),
+            rutent_scenarios::kit::OPERATOR_WALLET,
+            "an-address-registered-since",
+        )
+        .expect("registered anew");
+    assert_ne!(registered(&m.world), moved_to);
+    let (asked, entries) = (m.policy.asked, m.entries());
+    let got = m.confirm_done(
+        &bob,
+        (Resolved::Done, 1, &settled),
+        &settled,
+        &mut TiedTo::to(&moved_to),
+    );
+    refused_as(&got, "NotToTheRegisteredAccount");
+    m.nothing_since(asked, entries, &settled);
+    m.admitted();
+    drop(m);
+
+    // None in force: the node's register names a reserve whose advertisement declares no such account.
+    let (mut m, bob, settled) = reported_done_on_its_own();
+    let moved_to = registered(&m.world);
+    m.world
+        .catalogue
+        .register_reserve_holding(
+            &withdrawals_node(),
+            TWO_PARTY_LAST,
+            &moved_to,
+            "an-asset-nobody-declares",
+        )
+        .expect("registered");
+    assert!(
+        m.world
+            .catalogue
+            .holding_in_force(&withdrawals_node())
+            .is_none(),
+        "no holding account in force"
+    );
+    let (asked, entries) = (m.policy.asked, m.entries());
+    let got = m.confirm_done(
+        &bob,
+        (Resolved::Done, 1, &settled),
+        &settled,
+        &mut TiedTo::to(&moved_to),
+    );
+    refused_as(&got, "NotToTheRegisteredAccount");
+    m.nothing_since(asked, entries, &settled);
+    m.admitted();
+}
+
+/// One movement, one segment (`REQ-ORD-38`): a movement the log already holds as another segment's evidence backs
+/// nothing on the provider's own statement. Ungraded, nothing appended, policy asked nothing.
+// verifies: REQ-AUZ-4, REQ-ORD-38
+#[test]
+fn done_on_its_own_statement_on_another_segments_movement_is_ungraded() {
+    use rutent_contracts::core_internal::{
+        Entry, MovementReader, PublicMovement, TimeSource, VerifiedEntry, VerifiedKind, When,
+    };
+    use rutent_contracts::provider_role::EvidenceGrade;
+    let (mut m, bob, settled) = reported_done_on_its_own();
+    let node = withdrawals_node();
+    // The deposit's evidence, as the log would hold it, relying on the movement.
+    let theirs = Entry::Verified(VerifiedEntry {
+        kind: VerifiedKind::Verified,
+        who: segments_support::core(),
+        what: What::Evidence {
+            evidence: id("evidence-of-another-segment"),
+            order: id(ORDER),
+            segment: id(DEPOSIT),
+            grade: EvidenceGrade::PublicRecord,
+            whose: id(&node),
+            rests_on: vec![m.unknown.unanswered.clone()],
+            movement: Some(PublicMovement {
+                network: id(&node),
+                id: id("a-movement-of-another-segment"),
+                node: None,
+                read_by: MovementReader {
+                    reader: id(&rutent_scenarios::sim::readers::reader_name(&node)),
+                    version: rutent_contracts::router_api::Version::new(
+                        rutent_scenarios::sim::readers::READER_VERSION,
+                    )
+                    .expect("a version"),
+                },
+                held: None,
+            }),
+            publisher: None,
+        },
+        when: When {
+            at: m.core.clock.now().timestamp().expect("a time"),
+            source: TimeSource::CoreClock,
+        },
+        outcome: Outcome::Observed {},
+    });
+    let forged_at = m.entries();
+    m.core
+        .log
+        .borrow_mut()
+        .entries
+        .push((theirs, rutent_contracts::core_internal::Through::General));
+    let (asked, entries) = (m.policy.asked, m.entries());
+    let address = registered(&m.world);
+    assert_eq!(
+        m.confirm_done(
+            &bob,
+            (Resolved::Done, 1, &settled),
+            &settled,
+            &mut TiedTo {
+                to: Some(address),
+                movement: Some("a-movement-of-another-segment".to_owned()),
+            }
+        ),
+        Err(ResolveError::Ungraded(None))
+    );
+    assert_eq!(m.policy.asked, asked, "policy is asked nothing");
+    assert_eq!(m.entries(), entries, "nothing is appended");
+    assert_eq!(m.decisions(), (1, 0, 0));
+    assert_eq!(
+        results_of(&m.core, &m.unknown.effect),
+        vec![Outcome::Unanswered {}]
+    );
+    m.core
+        .admitted_skipping(&m.world.catalogue, Some(forged_at))
+        .expect("the log admits every entry Core appended");
+}
+
+/// Two people, as on another maker's statement: a confirmer of the reporter's party or login confirms nothing on the
+/// provider's own statement either.
+// verifies: REQ-AUZ-4, ADR-0011
+#[test]
+fn done_on_its_own_statement_by_the_reporters_party_or_login_is_refused() {
+    let (mut m, _, settled) = reported_done_on_its_own();
+    let mover = m.mover();
+    let address = registered(&m.world);
+    let (asked, entries) = (m.policy.asked, m.entries());
+    assert_eq!(
+        m.confirm_done(
+            &staff(mover.party.as_str(), "carol"),
+            (Resolved::Done, 1, &settled),
+            &settled,
+            &mut TiedTo::to(&address)
+        ),
+        Err(ResolveError::SameParty)
+    );
+    assert_eq!(
+        m.confirm_done(
+            &staff("desk-c", mover.acts.as_str()),
+            (Resolved::Done, 1, &settled),
+            &settled,
+            &mut TiedTo::to(&address)
+        ),
+        Err(ResolveError::SameLogin)
+    );
+    m.nothing_since(asked, entries, &settled);
+    m.admitted();
+}
+
+/// A statement the moving provider didn't make is not its own: another party's result about the segment, on which a
+/// done was reported, confirms nothing when cited as the report's own evidence.
+// verifies: REQ-AUZ-4
+#[test]
+fn done_on_another_providers_statement_cited_as_its_own_is_refused() {
+    let mut m = silent_withdrawal();
+    let bob = staff("desk-b", "bob");
+    let others = m.others();
+    let theirs = Stated::for_tests(others.receipt().clone(), Some(Resolved::Done));
+    assert_eq!(
+        m.report(Resolved::Done, &theirs),
+        Ok(Moved::AwaitsConfirmation { report: 1 })
+    );
+    let address = registered(&m.world);
+    let (asked, entries) = (m.policy.asked, m.entries());
+    let got = m.confirm_done(
+        &bob,
+        (Resolved::Done, 1, &theirs),
+        &theirs,
+        &mut TiedTo::to(&address),
+    );
+    refused_as(&got, "NotTheProvidersOwn");
+    m.nothing_since(asked, entries, &theirs);
+    m.admitted();
+}
+
+/// A stuck resolution's move is confirmed on another maker's statement only: its done, on the deliverer's own result,
+/// confirmed on that same result, stays refused, and nothing is appended.
+// verifies: REQ-AUZ-4
+#[test]
+fn stuck_resolutions_done_confirmed_on_its_own_report_stays_refused() {
+    let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+    let (world, mut core, mut stuck) = stuck_by_no_route();
+    let mut policy = PermitsEveryStep::new(&core.log);
+    let mut moves = Moves(Vec::new(), [Resolved::Unknown].into(), None);
+    let first = decide(
+        &mut core,
+        &mut stuck,
+        &mut policy,
+        &alice,
+        &back_to_origin(AMOUNT),
+        evidence,
+    )
+    .unwrap();
+    let Ok(Moved::CarriedOut {
+        resolved: Resolved::Unknown,
+        ..
+    }) = moves_once(&mut core, &mut stuck, &mut policy, &mut moves, &first, &bob)
+    else {
+        panic!("unknown");
+    };
+    let (result, _) = results_after_the_resolution(&mut core);
+    assert_eq!(
+        known_outcome(
+            &mut core,
+            &mut stuck,
+            &mut policy,
+            ORDER,
+            &first,
+            &bob,
+            Resolved::Done,
+            &result
+        ),
+        Ok(Moved::AwaitsConfirmation { report: 1 })
+    );
+    let (asked, entries) = (policy.asked, core.log.borrow().entries.len());
+    assert_eq!(
+        confirm_outcome(
+            &mut core,
+            &mut stuck,
+            &mut policy,
+            ORDER,
+            &first,
+            &alice,
+            (Resolved::Done, 1, &result),
+            &result
+        ),
+        Err(ResolveError::NoEvidence)
+    );
+    assert_eq!(
+        (policy.asked, core.log.borrow().entries.len()),
+        (asked, entries)
+    );
+    assert_eq!(outcome_decisions(&core), (1, 0));
+    core.admitted(&world.catalogue)
+        .expect("the log admits every entry");
+}
+
+/// Core stops between a permitted confirmation on the provider's own statement and the segment's result. Reopened from
+/// the log, its stuck record finishes the confirmation without asking policy again, and re-checks the grade first: while
+/// the registered account in force isn't the one the movement reached, nothing more is recorded; once it is, the segment
+/// settles, the confirmation the one on the log.
+// verifies: REQ-AUZ-4, REQ-ORD-1, INV-8
+#[test]
+fn own_statement_confirmation_reopened_before_its_result_rechecks_and_finishes_without_policy() {
+    let (mut m, bob, settled) = reported_done_on_its_own();
+    let address = registered(&m.world);
+    for _ in 0..rutent_core_orch::stuck::APPEND_TRIES {
+        m.core
+            .log
+            .borrow_mut()
+            .faults
+            .push_back((On::Evidence, Fault::Unavailable));
+    }
+    assert!(matches!(
+        m.confirm_done(
+            &bob,
+            (Resolved::Done, 1, &settled),
+            &settled,
+            &mut TiedTo::to(&address)
+        ),
+        Err(ResolveError::Append(_))
+    ));
+    assert_eq!(m.decisions(), (1, 1, 0), "permitted and on the log");
+    assert_eq!(
+        results_of(&m.core, &m.unknown.effect),
+        vec![Outcome::Unanswered {}]
+    );
+    let history = segments_support::handing::recorded_with_receipts(&m.core);
+    m.stuck = Stuck::reopened(
+        &m.core.segments,
+        &*m.core.clock,
+        &history,
+        &mut m.core.exposures,
+    );
+    let asked = m.policy.asked;
+    // Re-checked: the account was registered anew in the meantime.
+    m.world
+        .catalogue
+        .register_public_holding(
+            &withdrawals_node(),
+            rutent_scenarios::kit::OPERATOR_WALLET,
+            "an-address-registered-since",
+        )
+        .expect("registered anew");
+    let got = m.confirm_done(
+        &bob,
+        (Resolved::Done, 1, &settled),
+        &settled,
+        &mut TiedTo::to(&address),
+    );
+    refused_as(&got, "NotToTheRegisteredAccount");
+    assert_eq!(
+        results_of(&m.core, &m.unknown.effect),
+        vec![Outcome::Unanswered {}]
+    );
+    // Registered back as it was, the same confirmation finishes.
+    m.world
+        .catalogue
+        .register_public_holding(
+            &withdrawals_node(),
+            rutent_scenarios::kit::OPERATOR_WALLET,
+            &address,
+        )
+        .expect("registered back");
+    let confirmed = m.confirm_done(
+        &bob,
+        (Resolved::Done, 1, &settled),
+        &settled,
+        &mut TiedTo::to(&address),
+    );
+    assert!(
+        matches!(
+            confirmed,
+            Ok(Moved::CarriedOut {
+                resolved: Resolved::Done,
+                ..
+            })
+        ),
+        "{confirmed:?}"
+    );
+    assert_eq!(m.policy.asked, asked, "policy is asked nothing more");
+    assert_eq!(m.decisions(), (1, 1, 0), "confirmed once");
+    assert_eq!(
+        results_of(&m.core, &m.unknown.effect),
+        vec![Outcome::Unanswered {}, Outcome::Done {}]
+    );
+    m.admitted();
+}
+
+/// A report confirmed on another maker's statement reads as before, and a decline after a report is unchanged: it
+/// settles nothing, and a new report stands in its place.
+// verifies: REQ-AUZ-4
+#[test]
+fn decline_after_a_done_report_on_its_own_statement_is_unchanged() {
+    let (mut m, bob, settled) = reported_done_on_its_own();
+    let others = m.others();
+    let declined = m.decline(&bob, (Resolved::Done, 1, &settled), &others);
+    assert_eq!(declined, Ok(Moved::Declined { report: 1 }));
+    assert_eq!(m.decisions(), (1, 0, 1));
+    assert_eq!(
+        results_of(&m.core, &m.unknown.effect),
+        vec![Outcome::Unanswered {}]
+    );
+    // The declined report is confirmed by nothing, its own statement included.
+    let address = registered(&m.world);
+    assert_eq!(
+        m.confirm_done(
+            &bob,
+            (Resolved::Done, 1, &settled),
+            &settled,
+            &mut TiedTo::to(&address)
+        ),
+        Err(ResolveError::ReportDeclined)
+    );
+    m.held();
+    m.admitted();
+}

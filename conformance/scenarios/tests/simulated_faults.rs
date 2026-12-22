@@ -2741,6 +2741,41 @@ fn confirmation_by_the_mover_or_the_segments_provider_is_refused() {
     assert_eq!(r.confirmations(), 0);
 }
 
+/// On the provider's own statement too, neither the segment's provider nor an actor of its publisher confirms a done
+/// report: a provider doesn't confirm its own word, whichever statement it names (`AC-6`, `REQ-AUZ-4`).
+// verifies: REQ-AUZ-4
+#[test]
+fn own_statement_confirmation_by_the_segments_provider_or_its_publisher_is_refused() {
+    let mut r = reported_done();
+    let mover = r
+        .core
+        .unknown_mover(&r.order, &r.ramp)
+        .expect("the segment's mover");
+    let own = r
+        .core
+        .kept_result(&r.order, &r.ramp)
+        .expect("the provider's own answer, kept");
+    let publisher = match r.core.catalogue().publishers().publisher(QUICK) {
+        Some(rutent_prov::catalogue::Publisher::Party(party)) => party,
+        Some(rutent_prov::catalogue::Publisher::Operator) => mover.party.as_str().to_owned(),
+        None => panic!("the ramp has a publisher"),
+    };
+    let provider = desk(&publisher, "provider-desk");
+    listed(&r.core, &provider, true);
+    refused(
+        &r.confirm_naming(&provider, r.version, &own).unwrap_err(),
+        "the confirmer is not the segment's provider",
+    );
+    let by_login = desk("desk-b", QUICK);
+    listed(&r.core, &by_login, true);
+    refused(
+        &r.confirm_naming(&by_login, r.version, &own).unwrap_err(),
+        "the confirmer is not the segment's provider",
+    );
+    assert!(r.core.is_unknown(&r.order, &r.ramp), "nothing settled");
+    assert_eq!(r.confirmations(), 0);
+}
+
 /// Policy decides the confirmation under the `confirm_outcome` permission, for the confirmer's own login: one the
 /// register lists but grants nothing is refused, and settles nothing (`AC-6`, requirement 2).
 // verifies: REQ-AUZ-4

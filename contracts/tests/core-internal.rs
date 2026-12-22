@@ -4064,6 +4064,52 @@ fn decline_of_a_report_naming_no_report_is_invalid() {
     assert_case("one-report-per-effect--a-new-report-after-a-decline");
 }
 
+/// A stuck segment's `done` rests on its moving provider's own statement, the report's own evidence, confirmed by
+/// another party and login (`REQ-AUZ-4`): the log admits it for a `move_value` whose provider made that verified result
+/// about the segment, and for `done` alone. A `failed` on its own statement, another maker's statement cited as the
+/// report's own, the reporter's party or login, and a stuck resolution confirmed on its own report stay refused; and
+/// every case the row had keeps its verdict.
+// verifies: REQ-AUZ-4, ADR-0011
+#[test]
+fn done_on_the_moving_providers_own_statement_is_the_one_confirmation_on_its_report() {
+    let row = "outcome-confirmation-rests-on-its-report";
+    let admitted = format!("{row}--a-done-on-the-moving-providers-own-statement");
+    assert!(read_admission(&admitted)["breaks"].is_null(), "{admitted}");
+    assert_case(&admitted);
+    assert_eq!(
+        expected(&admitted, &read_admission(&admitted)),
+        Ok(()),
+        "{admitted} is admitted"
+    );
+    for name in [
+        "a-failed-on-the-moving-providers-own-statement",
+        "a-done-on-another-makers-statement-cited-as-its-own",
+        "a-done-on-its-own-statement-by-the-reporters-party",
+        "a-done-on-its-own-statement-by-the-reporters-login",
+        "a-stuck-resolutions-done-on-its-own-report",
+        // The row's earlier cases, each as it was.
+        "missing",
+        "another-outcome",
+        "party",
+        "login",
+        "on-one-actors-word",
+        "evidence",
+        "evidence-by-the-same-maker",
+        "declined",
+    ] {
+        assert_case_refused(&format!("{row}--{name}"));
+    }
+    // A log made before the row widened opens as it did: every complete log's entry is admitted on what came before.
+    for name in [
+        "world--report_es",
+        "world--settled_es",
+        "world--decline",
+        "part-waits-for-value-in-motion--a-silent-move-settled-on-two-actors",
+    ] {
+        assert_case(name);
+    }
+}
+
 // verifies: REQ-ORD-23
 #[test]
 fn arrival_naming_an_earlier_arrival_of_another_reserve_is_invalid() {
