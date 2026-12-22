@@ -1456,7 +1456,9 @@ fn confirm_held(
 /// A stale mark of a revoked version that the platform never took is never completed `done`: its revoked mark says
 /// nothing of a stale mark, so the reopening records nothing (it can't tell), and the confirmation takes the mark again,
 /// which moves the segments stranded on the revoked version now. A `done` here would be a false record.
-// verifies: NFR-6, REQ-MDL-19, REQ-MDL-20
+/// The stale mark of a revoked version is `amendments/AMD-024`'s proposed exception to `REQ-MDL-20`, held until it is
+/// ruled, so this test doesn't claim `REQ-MDL-20`'s current text, which says the segment finishes on the revoked version.
+// verifies: NFR-6, REQ-MDL-19
 #[test]
 fn stale_mark_of_a_revoked_version_the_platform_never_took_is_never_completed_done() {
     let mut platform = RevokedWithStranded {
@@ -1494,7 +1496,9 @@ fn stale_mark_of_a_revoked_version_the_platform_never_took_is_never_completed_do
 
 /// A stale mark of a revoked version that the platform took and recorded is completed `done`, and taken again it is
 /// answered as marked already, so the confirmation goes through.
-// verifies: NFR-6, REQ-MDL-19, REQ-MDL-20
+/// The stale mark of a revoked version is `amendments/AMD-024`'s proposed exception to `REQ-MDL-20`, held until it is
+/// ruled, so this test doesn't claim `REQ-MDL-20`'s current text, which says the segment finishes on the revoked version.
+// verifies: NFR-6, REQ-MDL-19
 #[test]
 fn stale_mark_of_a_revoked_version_the_platform_took_is_completed_done() {
     let mut platform = RevokedWithStranded::new();

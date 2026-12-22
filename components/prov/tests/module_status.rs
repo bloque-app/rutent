@@ -613,7 +613,9 @@ fn a_fallback_answer_stands_in_the_record_after_the_platform_reopens() {
 /// its outcome failed and it stays unknown, in flight on the revoked release, unmoved. The status question is the
 /// platform's to answer or refuse here; what Core makes of a refused one (it moves nothing, `INV-4`) is Core's. Once
 /// the operator marks the revoked release stale, the segment moves to the version in force, its `Revoked` mark kept.
-// verifies: REQ-ORD-1, INV-4, REQ-MDL-19, REQ-MDL-20
+/// The stale mark of a revoked version is `amendments/AMD-024`'s proposed exception to `REQ-MDL-20`, held until it is
+/// ruled, so this test doesn't claim `REQ-MDL-20`'s current text, which says the segment finishes on the revoked version.
+// verifies: REQ-ORD-1, INV-4, REQ-MDL-19
 #[test]
 fn status_question_about_a_segment_on_a_revoked_release_that_runs_nowhere_leaves_it_unknown() {
     let record = MemoryRecord::new();

@@ -6,7 +6,7 @@
 | date | 2026-12-21 |
 | changes | `REQ-MDL-20` |
 | status | held |
-| source | The pull request `prov: mark_stale moves segments off a revoked release (red first)` into `m4`; `components/prov/src/module/lifecycle.rs:543` (`Lifecycle::is_marked_stale`), `:1005-1054` (`Lifecycle::mark_stale`); `components/core-orch/src/segments/lifecycle.rs` (`standing_of`, `standing_of_no_stale_mark`) |
+| source | The pull request `prov: mark_stale moves segments off a revoked release (red first)` into `m4`. What it changes, at `origin/m4` `43de33f0`: `components/prov/src/module/lifecycle.rs:986-1028` (`Lifecycle::mark_stale`, which refuses any marked version at `:1002-1004`) and `components/core-orch/src/segments/lifecycle.rs:626-672` (`standing_of`, any mark read as done at `:646`). The new code is `Lifecycle::mark_stale`, `Lifecycle::is_marked_stale` and `Lifecycle::in_force_after` in the first file, and `standing_of` with `standing_of_no_stale_mark` in the second, at this pull request's head |
 
 ## What the code does
 
@@ -15,9 +15,11 @@ each move is recorded in the segment's record, as with any stale mark (`REQ-MDL-
 its revoked mark, so it takes no new segment and is never put back in force. A version declared actively exploited is
 still never marked stale, and its segments are refused, not moved. A version is marked stale once: a second stale mark
 is refused, whether or not the version was revoked. A stale mark is still refused while a release is staged
-(ADR-0014, `THR-16`) and where nothing newer is in force. When Core reopens and finds a stale mark's result missing, it
-reads a revoked version that was never marked stale as it reads an unmarked one. It never records such a mark `done`
-unless the platform holds it.
+(ADR-0014, `THR-16`) and where nothing newer is in force. It never moves segments back to an older version: revoking the
+version in force puts the older one before it back, and the revoked version's stale mark is then refused
+(`OlderInForce`), since the version in force was first put in force before it (`REQ-MDL-4`). When Core reopens and
+finds a stale mark's result missing, it reads a revoked version that was never marked stale as it reads an unmarked
+one, by the same rules, so it never records such a mark `done` unless the platform holds it.
 
 ## Before
 
@@ -38,8 +40,9 @@ Accept. Read together, `REQ-MDL-19` (a segment whose version is marked stale run
 `REQ-MDL-20` left no way to move a segment off a revoked version. The platform refused any stale mark of a revoked
 version, so its segments stayed on a release that no longer runs: its process gone, or its release never admitted
 again after a restart. The exception is taken only by the operator, under the stale mark's own permission
-(`REQ-MDL-5`). It moves a segment only to the version in force, which was accepted, and never past a staging
-(`THR-16`). The exploited case is unchanged.
+(`REQ-MDL-5`). It moves a segment only to the version in force, which was accepted and put in force after the
+revoked one, never back to an older version (`REQ-MDL-4`) and never past a staging (`THR-16`). The exploited case is
+unchanged.
 
 Until this is ruled, `SPEC.md` keeps `REQ-MDL-20` as it was, and the code that lets the operator take the mark stands
 on this held amendment, as `AMD-021`'s did.

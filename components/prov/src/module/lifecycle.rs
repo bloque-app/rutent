@@ -1145,7 +1145,9 @@ mod tests {
     /// Segments stranded on a revoked release are moved off it by a stale mark: each moves to the version in force,
     /// each with its move recorded, the decision is recorded, and the version keeps its `Revoked` mark, which the
     /// stale mark neither overwrites nor clears.
-    // verifies: REQ-MDL-5, REQ-MDL-19, REQ-MDL-20
+    /// The stale mark of a revoked version is `amendments/AMD-024`'s proposed exception to `REQ-MDL-20`, held until it is
+    /// ruled, so this test doesn't claim `REQ-MDL-20`'s current text, which says the segment finishes on the revoked version.
+    // verifies: REQ-MDL-5, REQ-MDL-19
     #[test]
     fn stale_mark_moves_every_segment_off_a_revoked_version_and_keeps_it_revoked() {
         let mut lifecycle = two_in_flight_on_the_older();
@@ -1187,7 +1189,8 @@ mod tests {
         assert!(!lifecycle.runs(PROVIDER, "1.0.0"));
     }
 
-    /// A version declared exploited is never marked stale: its segments are refused, not moved (`REQ-MDL-20`).
+    /// A version declared exploited is never marked stale: its segments are refused, not moved (`REQ-MDL-20`). A guard:
+    /// green at the red commit, since the exploited refusal stood before the change it accompanies.
     // verifies: REQ-MDL-20
     #[test]
     fn stale_mark_of_an_exploited_version_is_refused_and_moves_nothing() {
@@ -1404,7 +1407,9 @@ mod tests {
 
     /// A revoked version marked stale is never put back in force, by a revocation of the version in force or by its
     /// release starting again, and no new segment begins on it.
-    // verifies: REQ-MDL-4, REQ-MDL-20
+    /// The stale mark of a revoked version is `amendments/AMD-024`'s proposed exception to `REQ-MDL-20`, held until it is
+    /// ruled, so this test doesn't claim `REQ-MDL-20`'s current text, which says the segment finishes on the revoked version.
+    // verifies: REQ-MDL-4
     #[test]
     fn revoked_version_marked_stale_is_never_reinstated_and_takes_no_new_segment() {
         let mut lifecycle = two_in_flight_on_the_older();

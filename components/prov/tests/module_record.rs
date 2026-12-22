@@ -1525,7 +1525,9 @@ fn stale_mark_off_a_revoked_release_reads_back_the_same_after_a_restart() {
 /// restart loses it: the reopened platform holds the provider, the segments back on `1.0.0`, which is still revoked.
 /// Taken again before the confirmation, as Core's confirmation takes a restriction again, it moves them as the first
 /// did, and from then on the record holds it: a second stale mark is refused, and a further restart reads the same.
-// verifies: NFR-6, INV-8, REQ-MDL-19, REQ-MDL-20
+/// The stale mark of a revoked version is `amendments/AMD-024`'s proposed exception to `REQ-MDL-20`, held until it is
+/// ruled, so this test doesn't claim `REQ-MDL-20`'s current text, which says the segment finishes on the revoked version.
+// verifies: NFR-6, INV-8, REQ-MDL-19
 #[test]
 fn stale_mark_off_a_revoked_release_taken_unrecorded_is_taken_again_after_the_restart() {
     let broken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
