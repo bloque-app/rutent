@@ -463,6 +463,9 @@ struct Platform {
     late: Option<Value>,
     /// The late statuses asked: the fresh transaction each was asked under, and the provider asked.
     statuses: Vec<(Id, Id)>,
+    /// What the platform refuses a status question with, where set, before any module runs: as it does for a segment
+    /// on a revoked release no process runs.
+    status_refused: Option<PlatformRefusal>,
 }
 
 impl Platform {
@@ -477,6 +480,7 @@ impl Platform {
             ]),
             late: None,
             statuses: Vec::new(),
+            status_refused: None,
         }
     }
 
@@ -579,6 +583,9 @@ impl Modules for Platform {
         about: &Statement<Operation>,
     ) -> Answered {
         self.statuses.push((asking.clone(), provider.clone()));
+        if let Some(refusal) = self.status_refused {
+            return Answered::Refused(refusal);
+        }
         let op = serde_json::to_value(&about.statement).unwrap();
         let (kind, transaction) = (
             op["kind"].as_str().unwrap().to_owned(),
@@ -4936,4 +4943,54 @@ impl World {
         };
         f(&mut self.reversals, &mut parts, &mut moving)
     }
+}
+
+/// A status question the platform refuses before any module runs, as it does for a segment still on a revoked release no
+/// process runs (between the revocation and the operator's stale mark), never marks the segment failed: the segment
+/// stays unknown, its value held, the order as Core follows it unchanged, and the log takes only the ask, its decision
+/// and its result, `failed` for the question alone. A guard: green before and after the change it accompanies.
+// verifies: REQ-ORD-1, INV-4
+#[test]
+fn status_question_refused_for_a_segment_on_a_revoked_release_never_marks_it_failed() {
+    let mut platform = Platform::settling().with(RESERVE, Act::Unknown);
+    platform.status_refused = Some(PlatformRefusal::Unavailable);
+    let mut world = World::over(platform);
+    let ran = world.ran();
+    assert!(matches!(ran[0], SegmentOutcome::Unknown(_)), "{ran:?}");
+    let (followed, state, mark) = (
+        world.followed().clone(),
+        world.state_of("p1-s1"),
+        world.log.len(),
+    );
+    assert!(world.held("p1-s1"), "its value is held");
+
+    let asked = world.ask_status("p1-s1").expect("asked");
+
+    assert!(asked.answer.is_none(), "nothing came back");
+    assert_eq!(world.platform.statuses.len(), 1, "the platform was asked");
+    assert_eq!(world.state_of("p1-s1"), state, "still unknown");
+    assert_ne!(world.state_of("p1-s1"), SegmentState::FailedReversalOwed);
+    assert_eq!(world.followed(), &followed, "the order is as it was");
+    assert!(world.held("p1-s1"), "its value is still held");
+    for what in world.whats_from(mark) {
+        assert!(
+            matches!(
+                &what,
+                What::Effect { .. } | What::Result { .. } | What::Decide { .. }
+            ),
+            "nothing is recorded but the ask, its decision and its result: {what:?}"
+        );
+    }
+    let outcome = world.log.entries()[mark..]
+        .iter()
+        .find_map(|e| match e {
+            Entry::Verified(v) if matches!(v.what, What::Result { .. }) => Some(v.outcome),
+            _ => None,
+        })
+        .expect("the question's result");
+    assert_eq!(
+        outcome,
+        Outcome::Failed {},
+        "the question failed, not the segment"
+    );
 }

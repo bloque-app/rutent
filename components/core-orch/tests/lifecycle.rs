@@ -253,6 +253,12 @@ impl Releases for Platform {
     fn mark(&self, _: &Id, _: &Id) -> Option<rutent_prov::module::lifecycle::Mark> {
         None
     }
+    fn is_marked_stale(&self, _: &Id, _: &Id) -> bool {
+        false
+    }
+    fn in_force_after(&self, _: &Id, _: &Id) -> bool {
+        true
+    }
     fn in_force(&self, _: &Id) -> Option<String> {
         None
     }
@@ -718,6 +724,12 @@ impl Releases for Crashing {
     fn mark(&self, _: &Id, _: &Id) -> Option<rutent_prov::module::lifecycle::Mark> {
         None
     }
+    fn is_marked_stale(&self, _: &Id, _: &Id) -> bool {
+        false
+    }
+    fn in_force_after(&self, _: &Id, _: &Id) -> bool {
+        true
+    }
     fn in_force(&self, _: &Id) -> Option<String> {
         None
     }
@@ -950,6 +962,12 @@ impl Releases for Unstalable {
     }
     fn mark(&self, _: &Id, _: &Id) -> Option<rutent_prov::module::lifecycle::Mark> {
         None
+    }
+    fn is_marked_stale(&self, _: &Id, _: &Id) -> bool {
+        false
+    }
+    fn in_force_after(&self, _: &Id, _: &Id) -> bool {
+        true
     }
     fn in_force(&self, _: &Id) -> Option<String> {
         Some("2.1.0".to_owned())
@@ -1188,6 +1206,12 @@ fn stale_mark_of_a_version_the_platform_holds_no_release_of_stays_open() {
         fn mark(&self, _: &Id, _: &Id) -> Option<rutent_prov::module::lifecycle::Mark> {
             None
         }
+        fn is_marked_stale(&self, _: &Id, _: &Id) -> bool {
+            false
+        }
+        fn in_force_after(&self, _: &Id, _: &Id) -> bool {
+            true
+        }
         fn in_force(&self, _: &Id) -> Option<String> {
             None
         }
@@ -1220,4 +1244,430 @@ fn stale_mark_of_a_version_the_platform_holds_no_release_of_stays_open() {
         "nothing completed"
     );
     assert_eq!(log.0.len(), 1);
+}
+
+/// A platform holding a revoked `2.0.0` with segments on it, `2.1.0` in force and, where set, `2.2.0` staged. Its stale
+/// mark of `2.0.0` is taken only where nothing is staged; once taken and written to the platform's record it is refused
+/// as marked already. `taken_unrecorded` makes the first take one the platform's record couldn't hold, which a
+/// [`RevokedWithStranded::crash`] loses.
+struct RevokedWithStranded {
+    staged: Option<String>,
+    held: Option<BTreeSet<String>>,
+    stale_taken: bool,
+    taken_unrecorded: bool,
+    /// The version in force, `2.1.0`, went into force before the revoked one: an older version put back in force.
+    older_in_force: bool,
+    /// `2.0.0` declared exploited since: its mark is `Exploited`, and a stale mark of it is refused as marked already.
+    exploited: bool,
+    calls: Vec<String>,
+}
+
+impl RevokedWithStranded {
+    const REVOKED: &'static str = "2.0.0";
+
+    fn new() -> Self {
+        Self {
+            staged: None,
+            held: None,
+            stale_taken: false,
+            taken_unrecorded: false,
+            older_in_force: false,
+            exploited: false,
+            calls: Vec::new(),
+        }
+    }
+
+    /// The platform ends unclean: a stale mark it couldn't record is lost, and it holds the provider.
+    fn crash(&mut self) {
+        if self.taken_unrecorded {
+            self.stale_taken = false;
+        }
+        self.held = Some(BTreeSet::from(["2.1.0".to_owned()]));
+    }
+}
+
+impl Releases for RevokedWithStranded {
+    fn waiting(&self, _: &Id) -> Option<Waiting> {
+        None
+    }
+    fn held(&self, _: &Id) -> Option<BTreeSet<String>> {
+        self.held.clone()
+    }
+    fn accept(
+        &mut self,
+        _: &Effect,
+        _: &Id,
+        _: &Digest,
+        _: &Id,
+        _: Instant,
+    ) -> Result<(), LifecycleRefusal> {
+        unreachable!()
+    }
+    fn withdraw(
+        &mut self,
+        _: &Effect,
+        _: &Id,
+        _: &Digest,
+        _: &Id,
+        _: Instant,
+    ) -> Result<(), LifecycleRefusal> {
+        unreachable!()
+    }
+    fn revoke(
+        &mut self,
+        _: &Effect,
+        _: &Id,
+        _: &Id,
+        _: &Id,
+        _: Instant,
+    ) -> Result<Option<String>, LifecycleRefusal> {
+        unreachable!()
+    }
+    fn declare_exploited(
+        &mut self,
+        _: &Effect,
+        _: &Id,
+        _: &Id,
+        _: &Id,
+        _: Instant,
+    ) -> Result<Option<String>, LifecycleRefusal> {
+        unreachable!()
+    }
+    fn mark_stale(
+        &mut self,
+        _: &Effect,
+        _: &Id,
+        version: &Id,
+        _: &Id,
+        _: Instant,
+    ) -> Result<usize, LifecycleRefusal> {
+        self.calls.push(format!("mark_stale {version}"));
+        if self.stale_taken || self.exploited {
+            return Err(LifecycleRefusal::AlreadyMarked);
+        }
+        if self.staged.is_some() {
+            return Err(LifecycleRefusal::StagingInProgress);
+        }
+        if self.older_in_force {
+            return Err(LifecycleRefusal::OlderInForce);
+        }
+        self.stale_taken = true;
+        if self.taken_unrecorded {
+            return Err(LifecycleRefusal::TakenUnrecorded);
+        }
+        Ok(2)
+    }
+    fn confirm(&mut self, _: &Effect, _: &Id, _: &Id, _: Instant) -> Result<(), LifecycleRefusal> {
+        self.calls.push("confirm".to_owned());
+        self.held = None;
+        Ok(())
+    }
+    fn staged(&self, _: &Id) -> Option<String> {
+        self.staged.clone()
+    }
+    fn roll_back(
+        &mut self,
+        _: &Effect,
+        _: &Id,
+        _: &Id,
+        _: Instant,
+    ) -> Result<String, LifecycleRefusal> {
+        unreachable!()
+    }
+    fn mark(&self, _: &Id, version: &Id) -> Option<rutent_prov::module::lifecycle::Mark> {
+        // A revoked version marked stale keeps its revoked mark; one declared exploited since is marked exploited.
+        (version.as_str() == Self::REVOKED).then_some(if self.exploited {
+            rutent_prov::module::lifecycle::Mark::Exploited
+        } else {
+            rutent_prov::module::lifecycle::Mark::Revoked
+        })
+    }
+    fn is_marked_stale(&self, _: &Id, version: &Id) -> bool {
+        version.as_str() == Self::REVOKED && self.stale_taken
+    }
+    fn in_force_after(&self, _: &Id, _: &Id) -> bool {
+        !self.older_in_force
+    }
+    fn in_force(&self, _: &Id) -> Option<String> {
+        Some("2.1.0".to_owned())
+    }
+    fn is_accepted(&self, _: &Id, _: &Id) -> bool {
+        true
+    }
+}
+
+/// The operator's stale mark of the revoked `2.0.0`, its effect appended and its result not: Core stops between them.
+fn stale_mark_of_the_revoked_version_with_no_result(
+    platform: &mut RevokedWithStranded,
+) -> (KeptLog, Answering) {
+    let (provider, caller, core) = (id("a-provider"), operator(), core());
+    let mut policy = Answering::with(Answer::Permit {});
+    let mut log = KeptLog(Vec::new(), Some(1));
+    let revoked = id(RevokedWithStranded::REVOKED);
+    let marked = Segments::new().change_release(
+        &mut log,
+        &mut policy,
+        platform,
+        &clock(),
+        &mut Ids::default(),
+        &ReleaseAsked {
+            provider: &provider,
+            change: ReleaseChange::MarkStale { version: &revoked },
+            caller: &caller,
+            core: &core,
+        },
+    );
+    assert!(
+        matches!(marked, Err(ReleaseRefused::Append(_))),
+        "{marked:?}"
+    );
+    assert_eq!(log.0.len(), 1, "the effect, and no result");
+    log.1 = None;
+    (log, policy)
+}
+
+/// The results Core's log holds, in order.
+fn results(log: &KeptLog) -> Vec<Outcome> {
+    log.0
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Verified(v) if matches!(v.what, What::Result { .. }) => Some(v.outcome),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The operator's confirmation of the provider held at `2.1.0`.
+fn confirm_held(
+    log: &mut KeptLog,
+    policy: &mut Answering,
+    platform: &mut RevokedWithStranded,
+) -> Result<Changed, ReleaseRefused> {
+    let (provider, caller, core) = (id("a-provider"), operator(), core());
+    let held = [id("2.1.0")];
+    Segments::new().change_release(
+        log,
+        policy,
+        platform,
+        &clock(),
+        &mut Ids::default(),
+        &ReleaseAsked {
+            provider: &provider,
+            change: ReleaseChange::Confirm { versions: &held },
+            caller: &caller,
+            core: &core,
+        },
+    )
+}
+
+/// A stale mark of a revoked version that the platform never took is never completed `done`: its revoked mark says
+/// nothing of a stale mark, so the reopening records nothing (it can't tell), and the confirmation takes the mark again,
+/// which moves the segments stranded on the revoked version now. A `done` here would be a false record.
+/// The stale mark of a revoked version is `amendments/AMD-024`'s proposed exception to `REQ-MDL-20`, held until it is
+/// ruled, so this test doesn't claim `REQ-MDL-20`'s current text, which says the segment finishes on the revoked version.
+// verifies: NFR-6, REQ-MDL-19
+#[test]
+fn stale_mark_of_a_revoked_version_the_platform_never_took_is_never_completed_done() {
+    let mut platform = RevokedWithStranded {
+        taken_unrecorded: true,
+        ..RevokedWithStranded::new()
+    };
+    let (mut log, mut policy) = stale_mark_of_the_revoked_version_with_no_result(&mut platform);
+    platform.crash();
+    assert!(!platform.stale_taken, "the unclean end lost it");
+
+    let mut reopened = KeptLog(log.0.clone(), None);
+    assert_eq!(
+        Segments::reopen_lifecycle(&mut reopened, &platform, &clock(), &core()),
+        Ok(0),
+        "nothing completed: the platform's standing can't tell"
+    );
+    assert!(results(&reopened).is_empty(), "never done");
+
+    assert_eq!(
+        confirm_held(&mut log, &mut policy, &mut platform),
+        Ok(Changed::Confirmed)
+    );
+    assert_eq!(
+        platform.calls,
+        ["mark_stale 2.0.0", "mark_stale 2.0.0", "confirm"],
+        "taken again before the confirmation"
+    );
+    assert!(platform.stale_taken, "the stranded segments moved");
+    assert_eq!(
+        results(&log),
+        [Outcome::Done {}],
+        "the confirmation's result alone: the stale mark's is never written done"
+    );
+}
+
+/// A stale mark of a revoked version that the platform took and recorded is completed `done`, and taken again it is
+/// answered as marked already, so the confirmation goes through.
+/// The stale mark of a revoked version is `amendments/AMD-024`'s proposed exception to `REQ-MDL-20`, held until it is
+/// ruled, so this test doesn't claim `REQ-MDL-20`'s current text, which says the segment finishes on the revoked version.
+// verifies: NFR-6, REQ-MDL-19
+#[test]
+fn stale_mark_of_a_revoked_version_the_platform_took_is_completed_done() {
+    let mut platform = RevokedWithStranded::new();
+    let (mut log, mut policy) = stale_mark_of_the_revoked_version_with_no_result(&mut platform);
+    platform.crash();
+    assert!(platform.stale_taken, "recorded, so the unclean end kept it");
+
+    let mut reopened = KeptLog(log.0.clone(), None);
+    assert_eq!(
+        Segments::reopen_lifecycle(&mut reopened, &platform, &clock(), &core()),
+        Ok(1)
+    );
+    assert_eq!(results(&reopened), [Outcome::Done {}]);
+
+    assert_eq!(
+        confirm_held(&mut log, &mut policy, &mut platform),
+        Ok(Changed::Confirmed)
+    );
+    assert_eq!(
+        platform.calls,
+        ["mark_stale 2.0.0", "mark_stale 2.0.0", "confirm"]
+    );
+    assert_eq!(results(&log), [Outcome::Done {}, Outcome::Done {}]);
+}
+
+/// A stale mark of a revoked version refused because a release was staged, its result never written, is completed
+/// `failed`, as one of an unmarked version is (`T-020-66`): it never took effect. So the confirmation doesn't take it
+/// again, which a staging would refuse for as long as it lasts, and the provider isn't held.
+// verifies: NFR-6, REQ-MDL-4, THR-16
+#[test]
+fn stale_mark_of_a_revoked_version_refused_while_a_release_is_staged_does_not_hold_its_provider() {
+    let mut platform = RevokedWithStranded {
+        staged: Some("2.2.0".to_owned()),
+        ..RevokedWithStranded::new()
+    };
+    let (mut log, mut policy) = stale_mark_of_the_revoked_version_with_no_result(&mut platform);
+    platform.crash();
+    assert!(!platform.stale_taken);
+    let mut reopened = KeptLog(log.0.clone(), None);
+
+    // The confirmation completes it first, on the log as it stood.
+    assert_eq!(
+        confirm_held(&mut log, &mut policy, &mut platform),
+        Ok(Changed::Confirmed),
+        "not held"
+    );
+    assert_eq!(
+        platform.calls,
+        ["mark_stale 2.0.0", "confirm"],
+        "not taken again"
+    );
+    assert_eq!(platform.held, None);
+    assert_eq!(results(&log), [Outcome::Failed {}, Outcome::Done {}]);
+
+    // A reopening Core completes it the same way.
+    assert_eq!(
+        Segments::reopen_lifecycle(&mut reopened, &platform, &clock(), &core()),
+        Ok(1)
+    );
+    assert_eq!(results(&reopened), [Outcome::Failed {}]);
+}
+
+/// A stale mark of a revoked version whose segments would move back to an older version put back in force is refused
+/// by the platform; its result never written, Core completes it `failed`, never `done`, by the rule the platform holds
+/// it to, so the confirmation doesn't take it again and the provider isn't held.
+// verifies: NFR-6, REQ-MDL-4, REQ-MDL-19
+#[test]
+fn stale_mark_of_a_revoked_version_with_an_older_version_in_force_is_completed_failed() {
+    let mut platform = RevokedWithStranded {
+        older_in_force: true,
+        ..RevokedWithStranded::new()
+    };
+    let (mut log, mut policy) = stale_mark_of_the_revoked_version_with_no_result(&mut platform);
+    platform.crash();
+    assert!(!platform.stale_taken);
+    let mut reopened = KeptLog(log.0.clone(), None);
+
+    assert_eq!(
+        confirm_held(&mut log, &mut policy, &mut platform),
+        Ok(Changed::Confirmed),
+        "not held"
+    );
+    assert_eq!(
+        platform.calls,
+        ["mark_stale 2.0.0", "confirm"],
+        "not taken again"
+    );
+    assert_eq!(results(&log), [Outcome::Failed {}, Outcome::Done {}]);
+
+    assert_eq!(
+        Segments::reopen_lifecycle(&mut reopened, &platform, &clock(), &core()),
+        Ok(1)
+    );
+    assert_eq!(results(&reopened), [Outcome::Failed {}]);
+}
+
+/// The operator's stale mark of `2.0.0`, asked again with a log that holds every entry: what Core answers.
+fn stale_mark_asked_again(
+    log: &mut KeptLog,
+    policy: &mut Answering,
+    platform: &mut RevokedWithStranded,
+) -> Result<Changed, ReleaseRefused> {
+    let (provider, caller, core) = (id("a-provider"), operator(), core());
+    let revoked = id(RevokedWithStranded::REVOKED);
+    Segments::new().change_release(
+        log,
+        policy,
+        platform,
+        &clock(),
+        &mut Ids::default(),
+        &ReleaseAsked {
+            provider: &provider,
+            change: ReleaseChange::MarkStale { version: &revoked },
+            caller: &caller,
+            core: &core,
+        },
+    )
+}
+
+/// A stale mark of a version declared exploited, which the platform never took, is completed `failed`, never `done`: an
+/// untaken stale mark is never done, and the platform refuses one of an exploited version, so it never took effect. A
+/// second reopening completes nothing more, and the stale mark asked again is answered `failed` the same. One the
+/// platform took before the version was declared exploited is completed `done`.
+// verifies: NFR-6, REQ-MDL-20
+#[test]
+fn stale_mark_of_an_exploited_version_the_platform_never_took_is_completed_failed() {
+    let mut platform = RevokedWithStranded {
+        exploited: true,
+        ..RevokedWithStranded::new()
+    };
+    let (log, mut policy) = stale_mark_of_the_revoked_version_with_no_result(&mut platform);
+    platform.crash();
+    assert!(!platform.stale_taken);
+
+    let mut reopened = KeptLog(log.0.clone(), None);
+    assert_eq!(
+        Segments::reopen_lifecycle(&mut reopened, &platform, &clock(), &core()),
+        Ok(1)
+    );
+    assert_eq!(results(&reopened), [Outcome::Failed {}]);
+    assert_eq!(
+        Segments::reopen_lifecycle(&mut reopened, &platform, &clock(), &core()),
+        Ok(0),
+        "a second reopening completes nothing more"
+    );
+    assert_eq!(results(&reopened), [Outcome::Failed {}]);
+
+    // Asked again, the platform refuses it as marked already, and Core answers `failed` the same.
+    assert!(stale_mark_asked_again(&mut reopened, &mut policy, &mut platform).is_err());
+    assert_eq!(results(&reopened), [Outcome::Failed {}, Outcome::Failed {}]);
+    assert!(!platform.stale_taken, "nothing moved");
+
+    // Taken before the version was declared exploited: done.
+    let mut platform = RevokedWithStranded::new();
+    let (log, _) = stale_mark_of_the_revoked_version_with_no_result(&mut platform);
+    assert!(platform.stale_taken);
+    platform.exploited = true;
+    platform.crash();
+    let mut reopened = KeptLog(log.0.clone(), None);
+    assert_eq!(
+        Segments::reopen_lifecycle(&mut reopened, &platform, &clock(), &core()),
+        Ok(1)
+    );
+    assert_eq!(results(&reopened), [Outcome::Done {}]);
 }

@@ -62,6 +62,7 @@ Status as of `SPEC.md` v0.5.0-draft. Code citations are at `origin/m4` `236b0003
 | [`AMD-021`](AMD-021-revoked-login-refusals.md) | A revoked login's repeated refusals are counted, not recorded | `REQ-AUD-1` | held |
 | [`AMD-022`](AMD-022-arrival-stated-twice.md) | A reserve that states one credit twice bears the loss | `REQ-ORD-23` | held |
 | [`AMD-023`](AMD-023-checker-is-operator-staff.md) | The appointed checker is the operator's own staff in v0 | accepted-limits table (`REQ-AUD-9`, `REQ-AUD-10`, `INV-6`, `GUA-3` unchanged) | held |
+| [`AMD-024`](AMD-024-revoked-release-marked-stale.md) | A revoked release's segments move once the operator marks it stale | `REQ-MDL-20` | held |
 
 ## Behaviours checked that need no amendment
 
