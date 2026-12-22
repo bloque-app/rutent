@@ -346,8 +346,8 @@ impl ReleaseState {
 
 #[derive(Debug, Clone, Default)]
 struct Releases {
-    /// The versions accepted, each once, in the order they were: the order they were first placed
-    /// ([`Lifecycle::started`] places only the newest).
+    /// The versions accepted, each once, in the order they were: the order they were first placed, since the platform
+    /// places a release only as it accepts it ([`Lifecycle::in_force_after`]).
     accepted: Vec<String>,
     in_force: Option<String>,
     /// Every version put in force, in order.
@@ -357,8 +357,9 @@ struct Releases {
 }
 
 impl Releases {
-    /// Whether `later` was first placed, staged or put in force, after `version` was: accepted after it, since a release
-    /// is placed only when it is accepted, if at all ([`Lifecycle::started`]). The first placing is what orders them: a
+    /// Whether `later` was first placed, staged or put in force, after `version` was: accepted after it, since the
+    /// platform places a release only as it accepts it, if at all (`Platform::accept_and_start`, the one caller of
+    /// [`Lifecycle::started`]). The first placing is what orders them: a
     /// version staged and only later put in force is placed by its staging, and one put back in force, pushed onto
     /// `history` again, is no newer for that. Promoting a staged version or putting one back in force places no
     /// version that wasn't placed before.
@@ -486,17 +487,13 @@ impl Lifecycle {
     }
 
     /// The provider's accepted release of `version` started, at the caller's clock `at`, and goes where
-    /// `placement` says. A release that didn't start is never told here, so the version in force stays. Only the newest
-    /// accepted release is placed, as it is accepted: one accepted before another goes nowhere, so the order releases
-    /// are accepted in is the order they are first placed, which a stale mark reads ([`Lifecycle::in_force_after`]).
+    /// `placement` says. A release that didn't start is never told here, so the version in force stays.
     pub fn started(&mut self, provider: &str, version: &str, placement: Placement, at: Instant) {
         let policy = self.policy;
         let releases = self.providers.entry(provider.to_owned()).or_default();
         // A version the operator marked, as a restarted platform reads it back before the release is admitted
         // again, is never put back in force or staged by starting: only a decision does that (`T-013-10`).
-        if releases.accepted.last().map(String::as_str) != Some(version)
-            || releases.marks.contains_key(version)
-        {
+        if !releases.accepted.iter().any(|a| a == version) || releases.marks.contains_key(version) {
             return;
         }
         match (placement, policy) {
@@ -1551,26 +1548,6 @@ mod tests {
             "nothing moves back"
         );
         assert_eq!(marked_stale_decisions(&lifecycle), 0);
-    }
-
-    /// A release is placed only as the newest accepted: one accepted before another and started after it is placed
-    /// nowhere. So the order releases are accepted in is the order they are first staged or put in force, the order a
-    /// stale mark reads ([`Lifecycle::in_force_after`]).
-    // verifies: REQ-MDL-4
-    #[test]
-    fn release_started_after_a_newer_one_was_accepted_is_placed_nowhere() {
-        let mut lifecycle = Lifecycle::default();
-        lifecycle.set_staging(None);
-        lifecycle.accept(PROVIDER, "1.0.0");
-        lifecycle.started(PROVIDER, "1.0.0", Placement::InForce, AT);
-        lifecycle.accept(PROVIDER, "1.1.0");
-        lifecycle.accept(PROVIDER, "1.2.0");
-        lifecycle.started(PROVIDER, "1.1.0", Placement::InForce, AT);
-        assert_eq!(lifecycle.in_force(PROVIDER), Some("1.0.0"));
-        assert!(!lifecycle.runs(PROVIDER, "1.1.0"));
-        lifecycle.started(PROVIDER, "1.2.0", Placement::InForce, AT);
-        assert_eq!(lifecycle.in_force(PROVIDER), Some("1.2.0"));
-        assert!(!lifecycle.in_force_after(PROVIDER, "1.2.0"));
     }
 
     /// A revoked version marked stale is never put back in force, by a revocation of the version in force or by its
