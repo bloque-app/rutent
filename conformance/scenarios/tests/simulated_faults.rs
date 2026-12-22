@@ -2807,8 +2807,8 @@ fn confirmation_of_another_version_or_evidence_than_the_reports_is_refused() {
 /// A done report is confirmed only through the grading of the provider's kept settled answer (`CMP-EVIDENCE`): the
 /// evidence is graded and kept on the log before the confirmation is decided, and then the segment settles on it
 /// (`segment_settled` and the move's final result, `done`), never as a failed segment. The tuple's evidence floor, which
-/// holds back an answer's own settlement, does not hold back a second actor's confirmation (`AC-6`, `REQ-ORD-1`,
-/// `REQ-ORD-33`, requirement 4). A done that grades to nothing yet settles nothing and leaves the report standing
+/// holds back an answer's own settlement, holds back a second actor's confirmation too: a success is confirmed only at
+/// or above it (`AC-6`, `REQ-ORD-1`, `REQ-ORD-33`, `REQ-AUZ-4`). A done that grades to nothing yet settles nothing and leaves the report standing
 /// ([`rutent_core_orch::stuck::ResolveError::Ungraded`], held by `Stuck::confirm_segment_done`'s own tests), which this
 /// entry point passes through unchanged.
 // verifies: REQ-ORD-1, REQ-ORD-33, REQ-AUZ-4
@@ -2820,6 +2820,14 @@ fn a_done_report_settles_only_on_the_providers_answer_graded_through_cmp_evidenc
     assert_eq!(done_moves(&r.core, &r.ramp), 0);
     let bob = desk("desk-b", "bob");
     listed(&r.core, &bob, true);
+    refused(&r.confirm_as(&bob).unwrap_err(), "Ungraded");
+    assert!(r.core.is_unknown(&r.order, &r.ramp), "below the floor");
+    assert_eq!(r.confirmations(), 0);
+    // The operator accepts the provider's word on the tuple: the same report is confirmed.
+    floor_on_the_ramp(
+        &mut r.core,
+        rutent_contracts::provider_role::EvidenceGrade::Statement,
+    );
     let before = entries(&r.core).len();
     let moved = r.confirm_as(&bob).expect("a second actor confirms it");
     assert!(
@@ -2863,6 +2871,11 @@ fn a_report_is_settled_once_and_a_second_confirmation_settles_nothing() {
     let carol = desk("desk-c", "carol");
     listed(&r.core, &bob, true);
     listed(&r.core, &carol, true);
+    // The provider's word meets the floor, so the report can be confirmed.
+    floor_on_the_ramp(
+        &mut r.core,
+        rutent_contracts::provider_role::EvidenceGrade::Statement,
+    );
     assert!(r.confirm_as(&bob).is_ok());
     let (settled, done, confirmations, log) = (
         settled_inputs(&r.core, &r.ramp),
