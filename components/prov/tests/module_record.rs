@@ -1929,6 +1929,99 @@ fn stale_mark_never_moves_segments_back_to_a_release_first_staged_and_put_back_i
     assert_eq!(stranded_segments(&s), on_their_own, "nothing moves back");
 }
 
+/// A record the platform wrote before stale marks were ordered by first placement, from
+/// `tests/fixtures/record/<name>`, with the reserve as its provider (the fixture names it `{provider}`). Its lines are
+/// what that platform wrote, a clean end included.
+fn old_record(name: &str) -> MemoryRecord {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/record")
+        .join(name);
+    let text = std::fs::read_to_string(&path).expect("the fixture reads");
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| line.replace("{provider}", RESERVE))
+        .collect();
+    let mut record = MemoryRecord::new();
+    record
+        .replace(&lines)
+        .expect("the record holds the fixture");
+    record
+}
+
+/// A record written by the platform before this order existed, whose releases were accepted out of their versions'
+/// string order: `1.0.9` then `1.0.10`, which sorts first. The record's `accepted` list holds them as they were accepted,
+/// and that is the order read back. Here `1.0.10`, with two segments on it, was revoked and `1.0.9` put back in force:
+/// `1.0.10`'s stale mark is refused, nothing moving back to the older version. An order by the versions' strings would
+/// read `1.0.9` as the newer, and let the move go back.
+// verifies: NFR-6, INV-8, REQ-MDL-4, REQ-MDL-19
+#[test]
+fn old_record_accepted_out_of_string_order_still_refuses_a_move_back() {
+    let memory = old_record("reinstated-older.jsonl");
+    let mut s = Signed::on(Box::new(memory), TestWorld::default());
+    let state = s
+        .platform
+        .lifecycle()
+        .release_state(RESERVE)
+        .expect("the reserve's releases");
+    assert_eq!(state.accepted, ["1.0.9", "1.0.10"], "as accepted");
+    assert_eq!(state.in_force.as_deref(), Some("1.0.9"));
+    assert_eq!(
+        s.platform.lifecycle().mark(RESERVE, "1.0.10"),
+        Some(Mark::Revoked)
+    );
+    assert!(!s.platform.lifecycle().in_force_after(RESERVE, "1.0.10"));
+    assert_eq!(
+        s.platform
+            .mark_stale(RESERVE, "1.0.10", "test-operator", AT),
+        Err(LifecycleRefusal::OlderInForce)
+    );
+    assert_eq!(
+        stranded_segments(&s),
+        vec![("1.0.10".to_owned(), Vec::new()); 2],
+        "nothing moves back"
+    );
+}
+
+/// A record written by the platform before this order existed, with a release accepted out of string order after the
+/// one it follows: `1.0.8` in force, `1.0.9` staged with two segments on it and rolled back, then `1.0.10` staged and
+/// promoted. Read back in the order accepted, `1.0.9`'s stale mark moves both segments forward to `1.0.10`. An order by
+/// the versions' strings would read `1.0.10` as the older, and refuse the move.
+/// The stale mark of a revoked version is `amendments/AMD-024`'s proposed exception to `REQ-MDL-20`, held until it is
+/// ruled, so this test doesn't claim `REQ-MDL-20`'s current text, which says the segment finishes on the revoked version.
+// verifies: NFR-6, INV-8, REQ-MDL-19
+#[test]
+fn old_record_accepted_out_of_string_order_moves_a_rolled_back_release_forward() {
+    let memory = old_record("rolled-back-staged.jsonl");
+    let mut s = Signed::on(Box::new(memory), TestWorld::default());
+    let state = s
+        .platform
+        .lifecycle()
+        .release_state(RESERVE)
+        .expect("the reserve's releases");
+    assert_eq!(state.accepted, ["1.0.8", "1.0.9", "1.0.10"], "as accepted");
+    assert_eq!(state.in_force.as_deref(), Some("1.0.10"));
+    assert_eq!(
+        state.history,
+        ["1.0.8", "1.0.10"],
+        "1.0.9 was never in force"
+    );
+    assert!(s.platform.lifecycle().in_force_after(RESERVE, "1.0.9"));
+    assert_eq!(
+        s.platform.mark_stale(RESERVE, "1.0.9", "test-operator", AT),
+        Ok(2)
+    );
+    assert_eq!(
+        stranded_segments(&s),
+        vec![
+            (
+                "1.0.10".to_owned(),
+                vec![("1.0.9".to_owned(), "1.0.10".to_owned())]
+            );
+            2
+        ]
+    );
+}
+
 /// The answer the platform recorded for an operation is read back from its record after a restart, the module never run
 /// and nothing handed over again (`INV-8`, `NFR-6`, `T-020-61` item 10): what Core reads, as a decided effect, for a segment
 /// whose answer it lost in a stop at a provider that declares neither a status query nor a safe repeat. Another provider's
