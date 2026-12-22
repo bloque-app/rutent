@@ -9,9 +9,10 @@
   part of the quote, so none of its digest. It never carries the payer's or the payee's own key, name or account.
   Absent where none is, never present and empty. Told only while it holds: not once the withdrawal ended, the part
   was cancelled or recalculated, or its `valid_until` passed on Core's own clock; never again once the reserve said
-  the withdrawal ended, even where Core doesn't settle on that word (a success below the evidence floor); after a
-  restart, none until the reserve's next answer where a kept statement can't be read back or verified; of two, the one
-  made later is told, or of two made at the same time the one valid until later.
+  the withdrawal ended (succeeded, failed, or refused, for good or until a known time), even where Core doesn't settle
+  on that word (a success below the evidence floor); after a restart, none until the reserve's next answer where a
+  kept statement can't be read back or verified, though a verified word after it saying the withdrawal ended still
+  retires it; of two, the one made later is told, or of two made at the same time the one valid until later.
   One told while `quoted` is only a preview: the payer doesn't pay until `accepted`. Fixtures: 2 valid and 3 invalid
   added (written empty, an unknown kind, a payee's account named), each invalid one breaking one rule. (DEC-4, REQ-ORD-19, REQ-ORD-40)
 - Folded into this unreleased major (Rutent's ruling of 2026-12-17, `REQ-ORD-24`, `REQ-ORD-43`; a new value of an output

@@ -849,11 +849,11 @@ struct InFlight {
     /// Carried on once by a Core that reopened (`T-020-61`, item 8): asked its status, or repeated, and not again.
     carried_on: bool,
     /// Whether the withdrawal's own reserve said, in a word counted as its own, that this flight's transaction ended:
-    /// it succeeded, failed or was refused for good, whatever that word's `made_at`, settled on or not (a success below
-    /// the evidence floor included). Its payer instruction is then retired for good: no later word about the
-    /// transaction, however it arrives, hands the payer one again (provider-role 5.0.0). It goes with the flight, so a
-    /// new transaction for the segment starts without it; a Core that reopens rebuilds it from the same statements
-    /// (`Segments::reopened`).
+    /// it succeeded, failed, or was refused, for good or until a known time, whatever that word's `made_at`, settled on
+    /// or not (a success below the evidence floor included). Its payer instruction is then retired for good: no later
+    /// word about the transaction, however it arrives, hands the payer one again (provider-role 5.0.0). It goes with
+    /// the flight, so a new transaction for the segment starts without it; a Core that reopens rebuilds it from the
+    /// same statements (`Segments::reopened`).
     payer_instruction_ended: bool,
     /// The answers its operation was evaluated with: its provider's dry runs, a verifier's judgements.
     heard: Vec<measured::Heard>,
@@ -1250,11 +1250,12 @@ impl Segments {
 
     /// What a result of the withdrawal of `live`'s part at `at`, counted as its reserve's own (its signature verified),
     /// does to the payer instruction held for it (provider-role 5.0.0): one that says the withdrawal ended (`ends`:
-    /// succeeded, failed or refused for good, whatever its `made_at`, settled on or not) retires it and marks the flight,
-    /// and once the flight is marked none is taken again for its transaction, whatever arrives after; any other takes the
-    /// one it carries, where it passes the contract's check, as it arrived, unless it doesn't replace the one held
-    /// ([`replaces`]), and keeps the one held where it carries none. The mark is checked before anything is inserted, on
-    /// every path that comes here: the first result, a late answer the platform hands over and a later statement.
+    /// succeeded, failed, or refused, for good or until a known time, whatever its `made_at`, settled on or not)
+    /// retires it and marks the flight, and once the flight is marked none is taken again for its transaction, whatever
+    /// arrives after; any other takes the one it carries, where it passes the contract's check, as it arrived, unless
+    /// it doesn't replace the one held ([`replaces`]), and keeps the one held where it carries none. The mark is
+    /// checked before anything is inserted, on every path that comes here: the first result, a late answer the platform
+    /// hands over and a later statement.
     fn take_payer_instruction(
         &mut self,
         live: &Live<'_>,

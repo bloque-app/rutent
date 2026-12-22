@@ -630,13 +630,19 @@ impl Segments {
     /// counted it when it was received; never from a field kept apart. They are read in the log's order, as a Core that
     /// ran on took them: one carrying an instruction that passes the contract's check takes it, unless it doesn't
     /// replace the one held (`super::replaces`: made later, or at the same time and valid until later, so the log's
-    /// order never moves the payer back to an older one). The walk ends at the first of these, with nothing held:
-    /// - one saying the withdrawal ended (succeeded, failed or refused for good, whatever its `made_at`), which marks the
-    ///   flight as a live Core does, so no later statement nor answer brings the instruction back;
-    /// - one that can't be read back or doesn't verify (failing closed), which marks nothing: what it said is unknown,
-    ///   so nothing after it is held either (an older one after it may be one a live Core had already replaced), and no
-    ///   time is guessed for it (the log's own is not the reserve's). The payer is told nothing until the reserve's next
-    ///   answer, which is taken live.
+    /// order never moves the payer back to an older one). Two kinds of statement change that:
+    /// - one saying the withdrawal ended (succeeded, or failed, or refused, for good or until a known time, whatever
+    ///   its `made_at`) ends the walk with nothing held and marks the flight as a live Core does, so no later statement
+    ///   nor answer brings the instruction back;
+    /// - one that can't be read back or whose signature fails (failing closed) marks nothing itself: what it said is
+    ///   unknown, so nothing from it on is held (an older one after it may be one a live Core had already replaced),
+    ///   and no time is guessed for it (the log's own is not the reserve's). The walk goes on past it all the same,
+    ///   looking only for a final word that verifies, which marks the flight as above. Without one, the payer is told
+    ///   nothing until the reserve's next answer, which is taken live.
+    ///
+    /// One whose signature verifies but that the judge doesn't count, held to the withdrawal's reserve, is passed over,
+    /// as a live Core passes over it: another maker's statement about the same transaction (a second actor's
+    /// confirmation, say, `Segments::late_statement`'s `Says::Nothing`), or the reserve's own that doesn't count.
     fn payer_instruction_rebuilt(
         &mut self,
         catalogue: &Catalogue,
@@ -675,8 +681,18 @@ impl Segments {
             origin_decimals: operation.from.asset.decimals,
             out_decimals: operation.to.asset.decimals,
         };
+        /// What a kept statement came to when judged again.
+        enum Read {
+            /// Counted as the withdrawal's reserve's own word, with its bytes.
+            Counted(Box<Counted>, Vec<u8>),
+            /// Its signature verifies, but a live Core took it as saying nothing of the instruction.
+            Ignored,
+            /// Unreadable, or its signature fails.
+            Lost,
+        }
         let mut held = None;
         let mut ended = false;
+        let mut lost = false;
         for (_, entry) in &history[handed.at..] {
             let Entry::Stated(stated) = entry else {
                 continue;
@@ -693,46 +709,64 @@ impl Segments {
             let at = u64::try_from(stated.received_at.unix_nanos() / 1_000_000_000)
                 .ok()
                 .map(rutent_prov::catalogue::Instant);
-            let judged = match (reading.kept(&stated.commitment), at) {
-                (Some(bytes), Some(at)) => judge(
-                    catalogue,
-                    (
+            let read = match (reading.kept(&stated.commitment), at) {
+                (Some(bytes), Some(at)) => {
+                    let began = Began::from_log(
+                        &statement.made_at,
+                        handed.timeline,
+                        handed.at,
+                        statement.protocol_version.as_str(),
                         at,
-                        &Began::from_log(
-                            &statement.made_at,
-                            handed.timeline,
-                            handed.at,
-                            statement.protocol_version.as_str(),
-                            at,
-                        ),
-                    ),
-                    handed.provider,
-                    &statement.statement,
-                    cited.terms,
-                    cited.quoted.as_ref(),
-                    units,
-                    &bytes,
-                )
-                .ok()
-                .map(|counted| (counted, bytes)),
-                _ => None,
+                    );
+                    match judge(
+                        catalogue,
+                        (at, &began),
+                        handed.provider,
+                        &statement.statement,
+                        cited.terms,
+                        cited.quoted.as_ref(),
+                        units,
+                        &bytes,
+                    ) {
+                        Ok(counted) => Read::Counted(Box::new(counted), bytes),
+                        // Its signature verifies, but it isn't a word of the withdrawal's reserve that counts: another
+                        // maker's, or the reserve's own that the judge doesn't count. A live Core takes it as saying
+                        // nothing of the instruction (`Segments::late_statement`'s `Says::Nothing`, or not counted),
+                        // and so does this one.
+                        Err(_)
+                            if catalogue
+                                .verify_statement_under(&bytes, at, &began.versions, began.at)
+                                .is_ok() =>
+                        {
+                            Read::Ignored
+                        }
+                        Err(_) => Read::Lost,
+                    }
+                }
+                _ => Read::Lost,
             };
-            match judged {
-                Some((
-                    Counted::Succeeded { .. }
-                    | Counted::Failed
-                    | Counted::Refused(Refusal::Final(_) | Refusal::LiftsAtKnownTime(_)),
-                    _,
-                )) => {
+            match read {
+                Read::Counted(counted, _)
+                    if matches!(
+                        *counted,
+                        Counted::Succeeded { .. }
+                            | Counted::Failed
+                            | Counted::Refused(Refusal::Final(_) | Refusal::LiftsAtKnownTime(_))
+                    ) =>
+                {
                     held = None;
                     ended = true;
                     break;
                 }
-                None => {
+                Read::Ignored => {}
+                // Unreadable, or its signature fails: nothing is held from here on, but a later final word that
+                // verifies still marks the flight.
+                Read::Lost => {
                     held = None;
-                    break;
+                    lost = true;
                 }
-                Some((_, bytes)) => {
+                Read::Counted(..) if lost => {}
+                Read::Counted(_, bytes) => {
                     held = super::newer_of(held, super::payer_instruction_made(&bytes));
                 }
             }

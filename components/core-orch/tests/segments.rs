@@ -2352,7 +2352,7 @@ fn withdrawal_succeeded() -> Value {
     })
 }
 
-/// The withdrawal's outcome saying it was refused for good.
+/// The withdrawal's outcome saying it was refused for good (one refused until a known time retires it the same way).
 fn withdrawal_refused() -> Value {
     json!({ "status": "refused", "refusal": { "class": "final" } })
 }
@@ -2426,9 +2426,9 @@ fn of_two_payer_instructions_made_at_the_same_time_the_first_held_stays() {
     );
 }
 
-/// Once the withdrawal's own reserve says it ended (succeeded, failed or refused for good), its instruction is
-/// retired for good: a pending word that arrives after it, however old, never brings it back, whether a later
-/// statement or a late answer the platform hands over. A success Core doesn't settle on (a later statement moves
+/// Once the withdrawal's own reserve says it ended (succeeded, failed, or refused, for good or until a known time), its
+/// instruction is retired for good: a pending word that arrives after it, however old, never brings it back, whether a
+/// later statement or a late answer the platform hands over. A success Core doesn't settle on (a later statement moves
 /// nothing by itself, as one below the evidence floor doesn't) retires it all the same.
 // verifies: REQ-ORD-40, REQ-ORD-1, REQ-CPL-11
 #[test]
