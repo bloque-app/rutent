@@ -782,26 +782,36 @@ fn run_then_late(
     late: impl FnOnce(&Fake) -> Vec<u8>,
     lands_at: u64,
 ) -> Result<rutent_core_orch::segments::Late, rutent_core_orch::segments::LateRefused> {
-    run_then_lates(modules, run_over, late_over, vec![Box::new(late)], lands_at)
-        .0
-        .remove(0)
+    run_then_lates(
+        modules,
+        run_over,
+        late_over,
+        vec![(false, Box::new(late))],
+        lands_at,
+    )
+    .0
+    .remove(0)
+    .map(|late| late.expect("judged as a later statement"))
 }
 
 /// A later statement a test makes, from what the fake modules hold.
 type MakeLate<'a> = Box<dyn FnOnce(&Fake) -> Vec<u8> + 'a>;
 
-/// [`run_then_late`], with each of `lates` judged in turn: what each came to, and the segments after the last.
-#[allow(clippy::type_complexity)]
+/// What a later statement came to: what Core's judging of it as a later statement said (`Some`), or, for one the
+/// platform handed over (`None`), only that the segments took it as the reserve's word.
+type LateJudged =
+    Result<Option<rutent_core_orch::segments::Late>, rutent_core_orch::segments::LateRefused>;
+
+/// [`run_then_late`], with each of `lates` judged in turn: what each came to, and the segments after the last. One
+/// marked `true` is a late answer the platform handed over, taken as `Segments::late_payer_instruction` takes it; the
+/// others are later statements, judged by `Segments::late_statement`.
 fn run_then_lates(
     modules: &mut Fake,
     run_over: Catalogue,
     late_over: Catalogue,
-    lates: Vec<MakeLate<'_>>,
+    lates: Vec<(bool, MakeLate<'_>)>,
     lands_at: u64,
-) -> (
-    Vec<Result<rutent_core_orch::segments::Late, rutent_core_orch::segments::LateRefused>>,
-    Segments,
-) {
+) -> (Vec<LateJudged>, Segments) {
     let record = record_naming_a_call();
     let clock = std::rc::Rc::clone(&modules.clock);
     let mut log = KeptLog(Vec::new(), modules.refuse_read_results);
@@ -869,7 +879,7 @@ fn run_then_lates(
     }
     clock.0.set(Reading::at(lands_at));
     let mut judged = Vec::new();
-    for late in lates {
+    for (handed, late) in lates {
         let late = late(modules);
         let mut parts = Parts {
             clock: &*clock,
@@ -886,7 +896,17 @@ fn run_then_lates(
             exposures: &mut exposures,
             channel: &mut rutent_core_orch::notice::Unbuilt,
         };
-        judged.push(segments.late_statement(&mut parts, &live, &plan[0], &late));
+        judged.push(if handed {
+            if segments.late_payer_instruction(&mut parts, &live, &plan[0], &late) {
+                Ok(None)
+            } else {
+                Err(rutent_core_orch::segments::LateRefused::NotCounted)
+            }
+        } else {
+            segments
+                .late_statement(&mut parts, &live, &plan[0], &late)
+                .map(Some)
+        });
     }
     (judged, segments)
 }
@@ -2224,9 +2244,12 @@ fn a_late_statement_hands_the_payer_its_instruction_and_a_final_one_retires_it()
         &mut modules,
         admitting(),
         admitting(),
-        vec![Box::new(|m: &Fake| {
-            late_withdrawal(m, json!({ "status": "unknown" }), Some(payer_key()))
-        })],
+        vec![(
+            false,
+            Box::new(|m: &Fake| {
+                late_withdrawal(m, json!({ "status": "unknown" }), Some(payer_key()))
+            }),
+        )],
         1_794_200_500,
     );
     assert!(judged[0].is_ok(), "{judged:?}");
@@ -2249,10 +2272,16 @@ fn a_late_statement_hands_the_payer_its_instruction_and_a_final_one_retires_it()
         admitting(),
         admitting(),
         vec![
-            Box::new(|m: &Fake| {
-                late_withdrawal(m, json!({ "status": "unknown" }), Some(payer_key()))
-            }),
-            Box::new(move |m: &Fake| late_withdrawal(m, failed, Some(payer_key()))),
+            (
+                false,
+                Box::new(|m: &Fake| {
+                    late_withdrawal(m, json!({ "status": "unknown" }), Some(payer_key()))
+                }),
+            ),
+            (
+                false,
+                Box::new(move |m: &Fake| late_withdrawal(m, failed, Some(payer_key()))),
+            ),
         ],
         1_794_200_500,
     );
@@ -2263,7 +2292,92 @@ fn a_late_statement_hands_the_payer_its_instruction_and_a_final_one_retires_it()
 
 /// A made-up per-order reference, `n`, for the ordering tests.
 fn payer_reference(n: u32) -> Value {
-    json!({ "kind": "reference", "value": format!("made-up-reference-{n}"), "valid_until": "2099-01-01T00:00:00Z" })
+    payer_reference_until(n, "2099-01-01T00:00:00Z")
+}
+
+/// [`payer_reference`], valid until `valid_until`.
+fn payer_reference_until(n: u32, valid_until: &str) -> Value {
+    json!({ "kind": "reference", "value": format!("made-up-reference-{n}"), "valid_until": valid_until })
+}
+
+/// One later word of the withdrawal's reserve, for [`held_after_words`]: made at `at`, in seconds; saying `outcome`;
+/// carrying `instruction`, where given; handed over by the platform as a late answer where `handed`.
+struct Word {
+    at: u64,
+    outcome: Value,
+    instruction: Option<Value>,
+    handed: bool,
+}
+
+/// A word still waiting on the payer, carrying `instruction`.
+fn pending(at: u64, instruction: Value) -> Word {
+    Word {
+        at,
+        outcome: json!({ "status": "unknown" }),
+        instruction: Some(instruction),
+        handed: false,
+    }
+}
+
+/// A word saying the withdrawal ended, as `outcome` says.
+fn ended(at: u64, outcome: Value) -> Word {
+    Word {
+        at,
+        outcome,
+        instruction: None,
+        handed: false,
+    }
+}
+
+/// The withdrawal's outcome saying it failed.
+fn withdrawal_failed() -> Value {
+    json!({
+        "status": "failed",
+        "evidence": [{ "grade": 3, "reference": "reserve-bank-co:book-1", "by": "reserve-bank-co" }],
+    })
+}
+
+/// The withdrawal's outcome saying it succeeded, in the asset its route moves.
+fn withdrawal_succeeded() -> Value {
+    let record = record_naming_a_call();
+    let asset = record.chosen().expect("chosen").parts[0].operations[0]
+        .from
+        .asset
+        .id
+        .clone();
+    json!({
+        "status": "succeeded", "amount_in": "100000000", "amount_out": "99900000",
+        "fee": { "asset": asset, "amount": "100000" },
+        "evidence": [{ "grade": 3, "reference": "reserve-bank-co:book-1", "by": "reserve-bank-co" }],
+    })
+}
+
+/// The withdrawal's outcome saying it was refused for good.
+fn withdrawal_refused() -> Value {
+    json!({ "status": "refused", "refusal": { "class": "final" } })
+}
+
+/// What the segments hold for the order after the withdrawal's reserve's later `words`, in the order given, its first
+/// result never handed back (outcome unknown).
+fn held_after_words(
+    words: Vec<Word>,
+) -> Vec<(usize, rutent_contracts::provider_role::PayerInstruction)> {
+    let mut modules = fake();
+    modules.unknown = true;
+    let lates: Vec<(bool, MakeLate<'_>)> = words
+        .into_iter()
+        .map(|word| {
+            let handed = word.handed;
+            let make: MakeLate<'_> = Box::new(move |m: &Fake| {
+                late_withdrawal_made(m, word.outcome, word.instruction, word.at)
+            });
+            (handed, make)
+        })
+        .collect();
+    let (judged, mut segments) =
+        run_then_lates(&mut modules, admitting(), admitting(), lates, 1_794_200_500);
+    assert!(judged.iter().all(Result::is_ok), "{judged:?}");
+    segments.payer_instructions(&id("ord-1"))
 }
 
 /// What the segments hold for the order after the withdrawal's reserve's later statements, each still waiting on the
@@ -2271,25 +2385,11 @@ fn payer_reference(n: u32) -> Value {
 fn held_after(
     made: &[(u64, u32)],
 ) -> Vec<(usize, rutent_contracts::provider_role::PayerInstruction)> {
-    let mut modules = fake();
-    modules.unknown = true;
-    let lates: Vec<MakeLate<'_>> = made
-        .iter()
-        .map(|&(at, n)| {
-            Box::new(move |m: &Fake| {
-                late_withdrawal_made(
-                    m,
-                    json!({ "status": "unknown" }),
-                    Some(payer_reference(n)),
-                    at,
-                )
-            }) as MakeLate<'_>
-        })
-        .collect();
-    let (judged, mut segments) =
-        run_then_lates(&mut modules, admitting(), admitting(), lates, 1_794_200_500);
-    assert!(judged.iter().all(Result::is_ok), "{judged:?}");
-    segments.payer_instructions(&id("ord-1"))
+    held_after_words(
+        made.iter()
+            .map(|&(at, n)| pending(at, payer_reference(n)))
+            .collect(),
+    )
 }
 
 /// A held instruction is never replaced by one its reserve made earlier: the statement made later is the reserve's
@@ -2322,5 +2422,84 @@ fn of_two_payer_instructions_made_at_the_same_time_the_first_held_stays() {
     assert_eq!(
         serde_json::to_value(&held[0].1).unwrap(),
         payer_reference(1)
+    );
+}
+
+/// Once the withdrawal's own reserve says it ended (succeeded, failed or refused for good), its instruction is
+/// retired for good: a pending word that arrives after it, however old, never brings it back, whether a later
+/// statement or a late answer the platform hands over. A success Core doesn't settle on (a later statement moves
+/// nothing by itself, as one below the evidence floor doesn't) retires it all the same.
+// verifies: REQ-ORD-40, REQ-ORD-1, REQ-CPL-11
+#[test]
+fn a_final_word_retires_the_payer_instruction_for_good() {
+    for (name, outcome) in [
+        ("succeeded", withdrawal_succeeded()),
+        ("failed", withdrawal_failed()),
+        ("refused", withdrawal_refused()),
+    ] {
+        for handed in [false, true] {
+            let mut older = pending(1_794_200_100, payer_reference(1));
+            older.handed = handed;
+            let held = held_after_words(vec![ended(1_794_200_200, outcome.clone()), older]);
+            assert!(
+                held.is_empty(),
+                "{name}, then an older pending (handed: {handed}): {held:?}"
+            );
+        }
+    }
+}
+
+/// The same older pending bytes handed over twice, once before and once after the word that ended the withdrawal:
+/// the second never brings the instruction back.
+// verifies: REQ-ORD-40, REQ-ORD-1
+#[test]
+fn the_same_pending_bytes_again_after_the_withdrawal_ended_bring_nothing_back() {
+    let held = held_after_words(vec![
+        pending(1_794_200_100, payer_reference(1)),
+        ended(1_794_200_200, withdrawal_failed()),
+        pending(1_794_200_100, payer_reference(1)),
+    ]);
+    assert!(held.is_empty(), "{held:?}");
+    // Guard: pending, then ended, retires it.
+    let held = held_after_words(vec![
+        pending(1_794_200_100, payer_reference(1)),
+        ended(1_794_200_200, withdrawal_succeeded()),
+    ]);
+    assert!(held.is_empty(), "{held:?}");
+}
+
+/// Two instructions made at the same time: the one valid until later replaces the other, whichever arrives first; an
+/// older one valid until later never does. No clock is read, so a reopened Core rules the same.
+// verifies: REQ-ORD-40, REQ-PRT-1
+#[test]
+fn of_two_made_at_the_same_time_the_one_valid_until_later_is_held() {
+    let shorter = payer_reference_until(1, "2099-01-01T00:00:00Z");
+    let longer = payer_reference_until(2, "2100-01-01T00:00:00Z");
+    for words in [
+        vec![
+            pending(1_794_200_100, shorter.clone()),
+            pending(1_794_200_100, longer.clone()),
+        ],
+        vec![
+            pending(1_794_200_100, longer.clone()),
+            pending(1_794_200_100, shorter.clone()),
+        ],
+    ] {
+        let held = held_after_words(words);
+        assert_eq!(held.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&held[0].1).unwrap(),
+            longer,
+            "the longer one"
+        );
+    }
+    let held = held_after_words(vec![
+        pending(1_794_200_200, shorter.clone()),
+        pending(1_794_200_100, longer.clone()),
+    ]);
+    assert_eq!(
+        serde_json::to_value(&held[0].1).unwrap(),
+        shorter,
+        "an older one valid until later doesn't replace it"
     );
 }
