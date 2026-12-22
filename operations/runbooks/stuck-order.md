@@ -185,15 +185,14 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
   - **Before retrying** after `Ungraded` or `NotToTheRegisteredAccount`: look up the reported transaction on the
     network and compare its destination with the node's registered account, the whole address (all 40 hex digits on an
     EVM network), never a prefix or suffix. If they differ, **stop and escalate**: don't retry, and don't register an
-    account to make it pass, outside the recovery below.
-  - **Recovery** where the account was registered anew after the value reached the old one, in this order:
-    1. Confirm on another maker's statement, where one exists.
-    2. Only otherwise, register the old address again, as a decided register change, and only where **all** of these
-       hold: someone confirms the old address is still controlled, it wasn't retired for cause, and the node is taking
-       no new orders. While the old address is registered, **all** new value at that node goes to it.
-    3. Retry the confirmation, read the result back, then register the new address again.
-
-    If any condition fails, **stop and escalate**.
+    account to make it pass.
+  - **Recovery** where the account was registered anew after the value reached the old one:
+    - Confirm on another maker's statement, where one exists.
+    - Otherwise, **stop and escalate**. Nobody registers the old address again.
+  - **No intake pause.** Core has no control that stops new orders into a node while the node stays listed. Taking the
+    node off the public list, or its network off the list of networks, blocks the confirmation itself
+    (`NoRegisteredAccountToHoldItTo`, or grading stopping short), and an order already accepted can still be handed into
+    the node. A node-level pause of intake is a possible future change.
   - The check compares addresses only: it does not detect a new holder registered at the same address.
   - Once a confirmation on the provider's own statement is recorded, an older Core refuses that log: no older Core
     can be started on it.
