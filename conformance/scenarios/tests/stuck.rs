@@ -3772,6 +3772,16 @@ fn settled_withdrawal_outcome() -> serde_json::Value {
 /// The reserve's answer to the move, stated again now with `outcome` in place of its own where one is given, signed
 /// with its statements key: its later word on the move.
 fn later_word(core: &Core, transaction: &Id, outcome: Option<serde_json::Value>) -> Vec<u8> {
+    later_word_of(core, origin_reserve(), transaction, outcome)
+}
+
+/// [`later_word`], `maker`'s: the provider of the segment run under `transaction`.
+fn later_word_of(
+    core: &Core,
+    maker: &str,
+    transaction: &Id,
+    outcome: Option<serde_json::Value>,
+) -> Vec<u8> {
     let mut answer = core
         .store
         .kept
@@ -3782,14 +3792,14 @@ fn later_word(core: &Core, transaction: &Id, outcome: Option<serde_json::Value>)
         .find(|v| {
             v["statement"]["transaction"] == transaction.as_str()
                 && v["shape"] == rutent_contracts::provider_role::RESULT_SHAPE
-                && v["maker"] == origin_reserve()
+                && v["maker"] == maker
         })
         .expect("the reserve's answer is kept");
     if let Some(outcome) = outcome {
         answer["statement"]["outcome"] = outcome;
     }
     answer["made_at"] = core.clock.now().timestamp().unwrap().as_str().into();
-    rutent_conformance::signing::sign_value(&mut answer, &statements_key_of(origin_reserve()));
+    rutent_conformance::signing::sign_value(&mut answer, &statements_key_of(maker));
     serde_json::to_vec(&answer).unwrap()
 }
 
@@ -3801,6 +3811,10 @@ struct Silent {
     stuck: Stuck,
     policy: PermitsEveryStep,
     unknown: rutent_core_orch::segments::UnknownMove,
+    /// The segment whose move is of unknown outcome.
+    segment: &'static str,
+    /// Its provider, which makes its later word.
+    maker: &'static str,
 }
 
 fn silent_withdrawal() -> Silent {
@@ -3839,6 +3853,41 @@ fn silent_withdrawal_in(mut world: World) -> Silent {
         stuck,
         policy,
         unknown,
+        segment: WITHDRAWAL,
+        maker: origin_reserve(),
+    }
+}
+
+/// A part declared stuck over time on its final deposit, whose outcome is unknown (`AC-6`), the withdrawal before it
+/// settled.
+fn silent_deposit_in(mut world: World) -> Silent {
+    let mut core = Core::over(&mut world);
+    world
+        .fleet
+        .world()
+        .script_for(last_reserve(), "deposit", Behaviour::act(Act::Unknown));
+    let _ = core.run(&mut world);
+    let since = carried_since(&core, DEPOSIT);
+    let (mut stuck, mut raises) = (Stuck::new(), Raises::default());
+    follow(&core, &mut stuck).expect("its ends are Core's");
+    core.clock.set(since + 2 * DECLARED + 1);
+    assert!(matches!(
+        watch(&mut core, &mut stuck, &mut raises),
+        Ok(Watch::Stuck(_))
+    ));
+    let unknown = core
+        .segments
+        .unknown_move(&id(ORDER), &id(DEPOSIT))
+        .expect("the deposit's move is of unknown outcome");
+    let policy = PermitsEveryStep::new(&core.log);
+    Silent {
+        world,
+        core,
+        stuck,
+        policy,
+        unknown,
+        segment: DEPOSIT,
+        maker: last_reserve(),
     }
 }
 
@@ -3849,10 +3898,10 @@ impl Silent {
 
     /// The reserve's later word on the move, taken as the segments take it.
     fn word(&mut self, outcome: Option<serde_json::Value>) -> Stated {
-        let bytes = later_word(&self.core, &self.unknown.transaction, outcome);
+        let bytes = later_word_of(&self.core, self.maker, &self.unknown.transaction, outcome);
         let late = self
             .core
-            .late_statement(&mut self.world, WITHDRAWAL, &bytes)
+            .late_statement(&mut self.world, self.segment, &bytes)
             .expect("taken");
         Stated::from(&late)
     }
@@ -3861,7 +3910,7 @@ impl Silent {
     fn others(&mut self) -> Stated {
         let (_, other) = results_after_the_move(
             &mut self.core,
-            Some(WITHDRAWAL),
+            Some(self.segment),
             self.unknown.transaction.as_str(),
         );
         Stated::for_tests(other, None)
@@ -3869,7 +3918,7 @@ impl Silent {
 
     fn report(&mut self, outcome: Resolved, evidence: &Stated) -> Result<Moved, ResolveError> {
         let who = self.mover();
-        let (order, part, segment) = (id(ORDER), id(PART), id(WITHDRAWAL));
+        let (order, part, segment) = (id(ORDER), id(PART), id(self.segment));
         let (stuck, policy) = (&mut self.stuck, &mut self.policy);
         let history = self.core.recorded();
         on_parts(&mut self.core, |parts| {
@@ -3895,7 +3944,7 @@ impl Silent {
         report: (Resolved, u64, &Stated),
         evidence: &Stated,
     ) -> Result<Moved, ResolveError> {
-        let (order, part, segment) = (id(ORDER), id(PART), id(WITHDRAWAL));
+        let (order, part, segment) = (id(ORDER), id(PART), id(self.segment));
         let (stuck, policy) = (&mut self.stuck, &mut self.policy);
         let history = self.core.recorded();
         on_parts(&mut self.core, |parts| {
@@ -3926,7 +3975,7 @@ impl Silent {
         let (order, part, segment, actor) = (
             id(ORDER),
             id(PART),
-            id(WITHDRAWAL),
+            id(self.segment),
             segments_support::core(),
         );
         let (stuck, policy) = (&mut self.stuck, &mut self.policy);
@@ -3964,7 +4013,7 @@ impl Silent {
         let (order, part, segment, actor) = (
             id(ORDER),
             id(PART),
-            id(WITHDRAWAL),
+            id(self.segment),
             segments_support::core(),
         );
         let (stuck, policy) = (&mut self.stuck, &mut self.policy);
@@ -4017,7 +4066,7 @@ impl Silent {
                 evidence
             )
             .map(|_| ()),
-            Err(ResolveError::ValueInMotion(id(WITHDRAWAL)))
+            Err(ResolveError::ValueInMotion(id(self.segment)))
         );
     }
 
@@ -5299,7 +5348,11 @@ impl Silent {
             )),
             0
         );
-        assert!(self.core.segments.handed_over(&id(ORDER), &id(WITHDRAWAL)));
+        assert!(
+            self.core
+                .segments
+                .handed_over(&id(ORDER), &id(self.segment))
+        );
         self.held();
     }
 }
@@ -5902,8 +5955,11 @@ fn done_on_its_own_statement_below_grade_1_waits_for_a_proof() {
     m.admitted();
 }
 
-/// A movement to another address than the node's registered holding account backs nothing on the provider's own
-/// statement, even at grade 1: it is refused, nothing is appended, and the report stands.
+/// A defence against a faulty reader: a grading at grade 1 whose movement a reader tied to another address than the one it
+/// was asked about, the node's registered holding account, backs nothing on the provider's own statement. Core compares
+/// the movement's destination as the reader reported it with the account in force and refuses it as not to the
+/// registered account: nothing is appended, and the report stands. An honest reader ties nothing there
+/// (`done_on_its_own_public_record_to_another_address_ties_nothing_and_is_ungraded_through_closings_grading`).
 // verifies: REQ-AUZ-4, REQ-CAT-23
 #[test]
 fn done_on_its_own_statement_to_another_address_is_refused() {
@@ -5921,13 +5977,15 @@ fn done_on_its_own_statement_to_another_address_is_refused() {
     m.admitted();
 }
 
-/// The registered account is read as it stands when the done is confirmed: one registered anew since the move, or none
-/// in force, backs nothing, and Core never falls back to the account the value went to. Refused, nothing appended, the
-/// report standing; the refusal is what the confirmer is answered.
+/// The registered account is read as it stands when the done is confirmed. A grading that names the old address, the
+/// account the value went to before one was registered anew at another (a reader tying an address it wasn't asked
+/// about), backs nothing, and Core never falls back to the account the value went to. Refused as not to the registered
+/// account: no evidence entry, no confirmation, no permit and no result, and policy is asked nothing; the report stands,
+/// and the refusal is what the confirmer is answered. Closing's own grading over an honest reader asks with the account
+/// in force and ties nothing (`done_on_its_own_public_record_into_an_account_registered_anew_since_is_ungraded_...`).
 // verifies: REQ-AUZ-4, REQ-CAT-23
 #[test]
-fn done_on_its_own_statement_after_the_registered_account_changed_or_went_is_refused() {
-    // Registered anew at another address since the move.
+fn done_on_its_own_statement_after_the_registered_account_changed_is_refused() {
     let (mut m, bob, settled) = reported_done_on_its_own();
     let moved_to = registered(&m.world);
     m.world
@@ -5939,7 +5997,7 @@ fn done_on_its_own_statement_after_the_registered_account_changed_or_went_is_ref
         )
         .expect("registered anew");
     assert_ne!(registered(&m.world), moved_to);
-    let (asked, entries) = (m.policy.asked, m.entries());
+    let (asked, trail) = (m.policy.asked, m.confirmation_trail());
     let got = m.confirm_done(
         &bob,
         (Resolved::Done, 1, &settled),
@@ -5947,11 +6005,68 @@ fn done_on_its_own_statement_after_the_registered_account_changed_or_went_is_ref
         &mut TiedTo::to(&moved_to),
     );
     refused_as(&got, "NotToTheRegisteredAccount");
-    m.nothing_since(asked, entries, &settled);
+    assert_eq!(m.policy.asked, asked, "policy is asked nothing");
+    assert_eq!(
+        m.confirmation_trail(),
+        trail,
+        "no evidence entry, no confirmation, no permit and no result"
+    );
+    m.nothing_confirmed();
+    assert_eq!(
+        m.report(Resolved::Done, &settled),
+        Err(ResolveError::AlreadyReported),
+        "the report stands"
+    );
     m.admitted();
-    drop(m);
+}
 
-    // None in force: the node's register names a reserve whose advertisement declares no such account.
+/// A grading that counts how often it is asked, and grades as `inner` does.
+struct Asking<G> {
+    inner: G,
+    asked: usize,
+}
+
+impl<G: Grading> Grading for Asking<G> {
+    fn grade(&mut self, settled: &ToGrade<'_>) -> Graded {
+        self.asked += 1;
+        self.inner.grade(settled)
+    }
+}
+
+impl Silent {
+    /// Confirms the report done on `settled`, the provider's own statement, by `who`, through closing's own grading
+    /// over the world's readers: refused before grading as having no registered account to hold the movement to. The
+    /// grading is asked nothing and no reader is asked anything, nothing is appended, policy is asked nothing, and the
+    /// report stands. With no address to name, Core's question would name none, and a reader would tie a transfer to
+    /// any address: the refusal comes before any question.
+    fn refused_before_grading(
+        &mut self,
+        who: &rutent_contracts::core_internal::Actor,
+        settled: &Stated,
+    ) {
+        let (asked, entries) = (self.policy.asked, self.entries());
+        let mut closing = rutent_core_orch::closing::Closing::recorded(&self.core.recorded());
+        let (got, questions, gradings) = self.confirm_done_on_the_chain(who, settled, &mut closing);
+        refused_as(&got, "NoRegisteredAccountToHoldItTo");
+        assert_eq!(gradings, 0, "refused before grading");
+        assert!(questions.is_empty(), "no reader is asked: {questions:?}");
+        assert_eq!(self.policy.asked, asked, "policy is asked nothing");
+        assert_eq!(self.entries(), entries, "nothing is appended");
+        assert_eq!(
+            self.report(Resolved::Done, settled),
+            Err(ResolveError::AlreadyReported),
+            "the report stands"
+        );
+        self.admitted();
+    }
+}
+
+/// A node whose register holds no account in force (the reserve it names declares none) has no address to hold the
+/// movement to: the done on the provider's own statement is refused before it is graded, as having no registered
+/// account to hold it to. Nothing is appended and policy is asked nothing.
+// verifies: REQ-AUZ-4, REQ-CAT-23
+#[test]
+fn done_on_its_own_statement_into_a_node_with_no_account_in_force_is_refused_before_grading() {
     let (mut m, bob, settled) = reported_done_on_its_own();
     let moved_to = registered(&m.world);
     m.world
@@ -5970,16 +6085,89 @@ fn done_on_its_own_statement_after_the_registered_account_changed_or_went_is_ref
             .is_none(),
         "no holding account in force"
     );
-    let (asked, entries) = (m.policy.asked, m.entries());
-    let got = m.confirm_done(
-        &bob,
-        (Resolved::Done, 1, &settled),
-        &settled,
-        &mut TiedTo::to(&moved_to),
+    m.refused_before_grading(&bob, &settled);
+    m.nothing_confirmed();
+}
+
+/// A node whose account in force has no address, a private node's publisher's, names no address to hold the movement
+/// to: the done on the provider's own statement is refused before it is graded, as having no registered account to hold
+/// it to.
+// verifies: REQ-AUZ-4, REQ-CAT-23
+#[test]
+fn done_on_its_own_statement_into_an_account_with_no_address_is_refused_before_grading() {
+    // Built and dropped before the world below: one pair of ends per thread.
+    let outcome = settled_withdrawal_outcome();
+    let mut m = silent_withdrawal_at_one_reserve();
+    let node = withdrawals_node();
+    if m.world
+        .catalogue
+        .holding_in_force(&node)
+        .is_none_or(|account| account.address.is_some())
+    {
+        let publisher = m
+            .world
+            .catalogue
+            .publishers()
+            .publisher_of_node(&node)
+            .expect("its publisher declares the node private")
+            .to_owned();
+        m.world
+            .catalogue
+            .register_private_holding(&node, &publisher, "the-publishers-interface")
+            .expect("the publisher's account");
+    }
+    assert!(
+        m.world
+            .catalogue
+            .holding_in_force(&node)
+            .is_some_and(|account| account.address.is_none()),
+        "an account in force with no address"
     );
-    refused_as(&got, "NotToTheRegisteredAccount");
-    m.nothing_since(asked, entries, &settled);
-    m.admitted();
+    let settled = m.word(Some(outcome));
+    assert_eq!(
+        m.report(Resolved::Done, &settled),
+        Ok(Moved::AwaitsConfirmation { report: 1 })
+    );
+    let bob = staff("desk-b", "bob");
+    m.refused_before_grading(&bob, &settled);
+    m.nothing_confirmed();
+}
+
+/// A settled deposit's outcome, as a run to its end gives it.
+fn settled_deposit_outcome() -> serde_json::Value {
+    let mut world = World::two_parties();
+    let mut core = Core::over(&mut world);
+    let _ = core.run(&mut world);
+    core.store
+        .kept
+        .borrow()
+        .iter()
+        .filter_map(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+        .find(|v| {
+            v["statement"]["kind"] == "deposit"
+                && v["statement"]["outcome"]["status"] == "succeeded"
+        })
+        .expect("a settled deposit")["statement"]["outcome"]
+        .clone()
+}
+
+/// A part's final deposit pays out to the route's destination, an outer node with no registered holding account: a done
+/// on the deposit's provider's own statement is refused before it is graded, as having no registered account to hold it
+/// to. Nothing is appended and policy is asked nothing.
+// verifies: REQ-AUZ-4, REQ-ORD-33
+#[test]
+fn done_on_its_own_statement_on_a_final_deposit_is_refused_before_grading() {
+    let outcome = settled_deposit_outcome();
+    let mut m = silent_deposit_in(World::two_parties());
+    let settled = m.word(Some(outcome));
+    assert_eq!(settled.outcome(), Some(Resolved::Done));
+    assert_eq!(
+        m.report(Resolved::Done, &settled),
+        Ok(Moved::AwaitsConfirmation { report: 1 })
+    );
+    let bob = staff("desk-b", "bob");
+    m.refused_before_grading(&bob, &settled);
+    assert_eq!(m.decisions(), (1, 0, 0));
 }
 
 /// One movement, one segment (`REQ-ORD-38`): a movement the log already holds as another segment's evidence backs
@@ -6440,22 +6628,40 @@ fn reported_done_on_its_own_public_record(
 
 impl Silent {
     /// Confirms the report done on `settled`, graded by closing's own grading through Core's own pass over the
-    /// world's readers, with `closing` as Core's record across orders.
+    /// world's readers, with `closing` as Core's record across orders: what it came to, each question Core put to a
+    /// reader meanwhile, and how often the grading was asked.
     fn confirm_done_on_the_chain(
         &mut self,
         who: &rutent_contracts::core_internal::Actor,
         settled: &Stated,
         closing: &mut rutent_core_orch::closing::Closing,
-    ) -> Result<Moved, ResolveError> {
+    ) -> (
+        Result<Moved, ResolveError>,
+        Vec<rutent_contracts::reader::Asked>,
+        usize,
+    ) {
         let catalogue = self.world.catalogue.clone();
         let (_service, readers) = readers_of(&self.world);
-        let mut grading = rutent_core_orch::closing::Evidenced {
-            catalogue: &catalogue,
-            records: rutent_core_orch::closing::Public::of(&readers),
-            books: &NoBooks,
-            closing,
+        let before = readers.put().len();
+        let mut grading = Asking {
+            inner: rutent_core_orch::closing::Evidenced {
+                catalogue: &catalogue,
+                records: rutent_core_orch::closing::Public::of(&readers),
+                books: &NoBooks,
+                closing,
+            },
+            asked: 0,
         };
-        self.confirm_done(who, (Resolved::Done, 1, settled), settled, &mut grading)
+        let got = self.confirm_done(who, (Resolved::Done, 1, settled), settled, &mut grading);
+        let gradings = grading.asked;
+        drop(grading);
+        let asked = readers
+            .put()
+            .into_iter()
+            .skip(before)
+            .map(|put| put.asked)
+            .collect();
+        (got, asked, gradings)
     }
 
     /// The withdrawal's evidence entries, its confirmations, policy's permits and the effects' results the log holds.
@@ -6483,7 +6689,7 @@ fn done_on_its_own_public_record_into_the_registered_account_is_confirmed_throug
 {
     let (mut m, bob, settled, _chain) = reported_done_on_its_own_public_record(None);
     let mut closing = rutent_core_orch::closing::Closing::recorded(&m.core.recorded());
-    let confirmed = m.confirm_done_on_the_chain(&bob, &settled, &mut closing);
+    let (confirmed, _, _) = m.confirm_done_on_the_chain(&bob, &settled, &mut closing);
     assert!(
         matches!(
             confirmed,
@@ -6532,18 +6738,76 @@ fn done_on_its_own_public_record_into_the_registered_account_is_confirmed_throug
 }
 
 /// Graded through closing's own grading, the same amount and on-chain transaction to another address than the
-/// registered one grades at grade 1 with no `held`: closing found the movement and found it went elsewhere. It is
-/// refused as not to the registered account: no evidence entry, no confirmation, no permit and no result is recorded,
-/// and policy is asked nothing; the report stands.
+/// registered one ties nothing: Core asks the network's reader for the transfer into the registered holding account, the
+/// reader finds none, and closing finds no movement. The claim of a public record stands unchecked, below grade 1, so
+/// the done is ungraded (`Ungraded(None)`): no evidence entry, no confirmation, no permit and no result is recorded,
+/// policy is asked nothing, and the report stands. On the provider's own statement, ungraded can mean the value went
+/// elsewhere; the operator compares the destination on the network with the registered account before any retry.
 // verifies: REQ-AUZ-4, REQ-CAT-23
 #[test]
-fn done_on_its_own_public_record_to_another_address_is_refused_through_closings_grading() {
+fn done_on_its_own_public_record_to_another_address_ties_nothing_and_is_ungraded_through_closings_grading()
+ {
     let (mut m, bob, settled, _chain) =
         reported_done_on_its_own_public_record(Some("another-address-on-the-ledger"));
     let mut closing = rutent_core_orch::closing::Closing::recorded(&m.core.recorded());
     let (asked, trail) = (m.policy.asked, m.confirmation_trail());
-    let got = m.confirm_done_on_the_chain(&bob, &settled, &mut closing);
-    refused_as(&got, "NotToTheRegisteredAccount");
+    let (got, questions, _) = m.confirm_done_on_the_chain(&bob, &settled, &mut closing);
+    assert_eq!(got, Err(ResolveError::Ungraded(None)));
+    assert!(
+        questions.iter().any(|q| matches!(
+            q,
+            rutent_contracts::reader::Asked::MovementOf { to: Some(to), .. }
+                if to.as_str() == registered(&m.world)
+        )),
+        "the reader is asked for the transfer into the registered account: {questions:?}"
+    );
+    assert_eq!(m.policy.asked, asked, "policy is asked nothing");
+    assert_eq!(
+        m.confirmation_trail(),
+        trail,
+        "no evidence entry, no confirmation, no permit and no result"
+    );
+    m.nothing_confirmed();
+    assert_eq!(
+        m.report(Resolved::Done, &settled),
+        Err(ResolveError::AlreadyReported),
+        "the report stands"
+    );
+    m.admitted();
+}
+
+/// Graded through closing's own grading, value that reached the account registered when it moved, an account registered
+/// anew at another address before the done is confirmed: Core asks the reader for the transfer into the account in force
+/// now, the reader ties nothing, and the done is ungraded (`Ungraded(None)`), never confirmed on the account it
+/// replaced. No evidence entry, no confirmation, no permit and no result is recorded, policy is asked nothing, and the
+/// report stands.
+// verifies: REQ-AUZ-4, REQ-CAT-23
+#[test]
+fn done_on_its_own_public_record_into_an_account_registered_anew_since_is_ungraded_through_closings_grading()
+ {
+    let (mut m, bob, settled, _chain) = reported_done_on_its_own_public_record(None);
+    let moved_to = registered(&m.world);
+    m.world
+        .catalogue
+        .register_public_holding(
+            &withdrawals_node(),
+            rutent_scenarios::kit::OPERATOR_WALLET,
+            "an-address-registered-since",
+        )
+        .expect("registered anew");
+    assert_ne!(registered(&m.world), moved_to);
+    let mut closing = rutent_core_orch::closing::Closing::recorded(&m.core.recorded());
+    let (asked, trail) = (m.policy.asked, m.confirmation_trail());
+    let (got, questions, _) = m.confirm_done_on_the_chain(&bob, &settled, &mut closing);
+    assert_eq!(got, Err(ResolveError::Ungraded(None)));
+    assert!(
+        questions.iter().any(|q| matches!(
+            q,
+            rutent_contracts::reader::Asked::MovementOf { to: Some(to), .. }
+                if to.as_str() == "an-address-registered-since"
+        )),
+        "the reader is asked for the transfer into the account in force now: {questions:?}"
+    );
     assert_eq!(m.policy.asked, asked, "policy is asked nothing");
     assert_eq!(
         m.confirmation_trail(),
@@ -6607,8 +6871,8 @@ fn done_on_its_own_public_record_on_a_movement_another_segment_took_is_ungraded_
         Some(("another-order", "another-segment"))
     );
     let (asked, entries) = (m.policy.asked, m.entries());
-    let got = m.confirm_done_on_the_chain(&bob, &settled, &mut closing);
-    assert!(matches!(got, Err(ResolveError::Ungraded(_))), "{got:?}");
+    let (got, _, _) = m.confirm_done_on_the_chain(&bob, &settled, &mut closing);
+    assert_eq!(got, Err(ResolveError::Ungraded(None)));
     m.nothing_since(asked, entries, &settled);
     m.admitted();
 }

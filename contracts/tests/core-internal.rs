@@ -4087,6 +4087,9 @@ fn done_on_the_moving_providers_own_statement_is_the_one_confirmation_on_its_rep
         "a-done-on-its-own-statement-by-the-reporters-party",
         "a-done-on-its-own-statement-by-the-reporters-login",
         "a-stuck-resolutions-done-on-its-own-report",
+        // A provider doesn't confirm its own word: not the segment's provider, nor its statement's maker's party.
+        "a-done-on-its-own-statement-by-the-segments-provider",
+        "a-done-on-its-own-statement-by-the-providers-party",
         // The row's earlier cases, each as it was.
         "missing",
         "another-outcome",
