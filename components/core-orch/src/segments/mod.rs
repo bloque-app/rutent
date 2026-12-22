@@ -682,6 +682,8 @@ pub struct Confirmed<'a> {
     pub log: &'a mut dyn Log,
     /// Core's clock.
     pub clock: &'a dyn Clock,
+    /// The module platform, which the failed segment ends on.
+    pub modules: &'a mut dyn Modules,
     /// Fresh identifiers: the input's record id.
     pub fresh: &'a mut dyn Fresh,
     /// Core, which writes the result and the input.
@@ -2178,7 +2180,8 @@ impl Segments {
     }
 
     /// Records the outcome of the move of `segment` of `order`, unknown until now, as failed, once its report and a
-    /// confirmation of it by another actor were permitted (the stuck orders', `T-020-11`): the effect's final
+    /// confirmation of it by another actor were permitted (the stuck orders', `T-020-11`): the segment ends on the
+    /// platform, then the effect's final
     /// `result`, `failed`, after its `unanswered` one, then the segment's `segment_failed`, each the segment's own
     /// step, built once and appended until the log takes it. Its value stays held, for the reversal or the stuck
     /// part's resolution, and the segment's outcome is final: it is no longer in motion
@@ -2201,12 +2204,15 @@ impl Segments {
         let Confirmed {
             log,
             clock,
+            modules,
             fresh,
             core,
             order,
             part,
             segment,
         } = confirmed;
+        // A final outcome ends the segment before its result is appended (`REQ-MDL-20`).
+        self.end_by(modules, log, clock, fresh, core, &at)?;
         let result = self.result_by(log, clock, core, &at, Outcome::Failed {})?;
         self.input_by(
             log,
@@ -4487,14 +4493,25 @@ impl Segments {
         at: &Timestamp,
         raw: drain::Raw,
     ) -> Option<Id> {
+        self.keep_drain_by(parts.fresh, live.core, at, raw)
+    }
+
+    /// [`Segments::keep_drain`], by `core` with an id of `fresh`.
+    fn keep_drain_by(
+        &mut self,
+        fresh: &mut dyn Fresh,
+        core: &Actor,
+        at: &Timestamp,
+        raw: drain::Raw,
+    ) -> Option<Id> {
         if raw.is_empty() {
             return None;
         }
-        let id = parts.fresh.id();
+        let id = fresh.id();
         self.undelivered.push(Drain {
             id: id.clone(),
             at: at.clone(),
-            who: live.core.clone(),
+            who: core.clone(),
             raw,
             appended: 0,
             unanswered: Vec::new(),
@@ -4523,22 +4540,42 @@ impl Segments {
         live: &Live<'_>,
         at: &(String, String),
     ) -> Result<(), SegmentsError> {
+        self.end_by(
+            parts.modules,
+            parts.log,
+            parts.clock,
+            parts.fresh,
+            live.core,
+            at,
+        )
+    }
+
+    /// [`Segments::end`] by what ending needs alone, `core` handing the record over.
+    fn end_by(
+        &mut self,
+        modules: &mut dyn Modules,
+        log: &mut dyn Log,
+        clock: &dyn Clock,
+        fresh: &mut dyn Fresh,
+        core: &Actor,
+        at: &(String, String),
+    ) -> Result<(), SegmentsError> {
         let flight = self.flight(at)?;
         if !flight.ended {
             let transaction = Identifier::new(flight.transaction.as_str())
                 .ok_or(SegmentsError::Plan("a transaction is an identifier"))?;
-            let record = parts.modules.end_segment(&transaction);
-            parts.modules.end_calls(&transaction);
+            let record = modules.end_segment(&transaction);
+            modules.end_calls(&transaction);
             self.flight_mut(at)?.ended = true;
             if let Some(record) = record {
-                let drained_at = now(parts.clock)?;
-                let kept = self.keep_drain(parts, live, &drained_at, drain::Raw::Record(record));
+                let drained_at = now(clock)?;
+                let kept = self.keep_drain_by(fresh, core, &drained_at, drain::Raw::Record(record));
                 self.flight_mut(at)?.record = kept;
             }
         }
         // Its record reaches the log before its result: the result waits for it, and for nothing else.
         let record = self.flight(at)?.record.clone();
-        let failed = self.flush_all(parts.log);
+        let failed = self.flush_all(log);
         match failed
             .into_iter()
             .find(|(id, _)| Some(id) == record.as_ref())

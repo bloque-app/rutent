@@ -332,8 +332,9 @@ pub trait Ports {
     /// Lends the stuck orders, with what they reach, policy and the operator's channel.
     fn with_stuck(&mut self, with: &mut StuckLent<'_>);
     /// Lends the stuck orders with what settling a segment reaches, `live` being the part the segment is on: what a
-    /// confirmation of a done report is carried out through (`AC-6`, `REQ-ORD-33`). A deployment that lends none
-    /// settles no done report: [`confirm_reported_outcome`] answers [`NotConfirmed::NotLent`].
+    /// confirmation of a report is carried out through, a done one settling the segment (`AC-6`, `REQ-ORD-33`) and a
+    /// failed one ending it on the platform (`REQ-MDL-20`). A deployment that lends none confirms no report, done or
+    /// failed: [`confirm_reported_outcome`] answers [`NotConfirmed::NotLent`].
     fn with_settling(&mut self, _live: &Live<'_>, _with: &mut SettlingLent<'_>) {}
     /// Lends the segments with the register of holding accounts, asked through the platform.
     fn with_landings(&mut self, with: &mut dyn FnMut(&mut Segments, &mut dyn Landings));
@@ -1173,9 +1174,15 @@ pub fn confirm_reported_outcome(
     };
     let mut moved = None;
     match report.outcome {
-        // A failed outcome takes the path it always took.
-        Resolved::Failed => ports.with_stuck(&mut |stuck, parts, policy, _channel| {
-            moved = Some(stuck.confirm_segment_outcome(parts, policy, confirming, &history));
+        // A failed one needs of the settlement's reach only the platform, which the segment ends on.
+        Resolved::Failed => ports.with_settling(&live, &mut |stuck, parts, policy, settling| {
+            moved = Some(stuck.confirm_segment_outcome(
+                parts,
+                policy,
+                &mut *settling.modules,
+                confirming,
+                &history,
+            ));
         }),
         // A done one is graded through `CMP-EVIDENCE` and settles the segment only on a grade.
         Resolved::Done => ports.with_settling(&live, &mut |stuck, parts, policy, settling| {

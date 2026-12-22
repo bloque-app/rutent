@@ -2920,6 +2920,140 @@ fn a_failed_report_is_confirmed_exactly_as_before() {
     admitted(&r.core);
 }
 
+/// The transaction `segment`'s move ran under, as the provider's kept result names it.
+fn moved_under(core: &mut Core, order: &Id, segment: &Id) -> String {
+    let kept = core.kept_result(order, segment).expect("kept");
+    let kept: serde_json::Value = serde_json::from_slice(&kept).expect("JSON");
+    kept["statement"]["transaction"]
+        .as_str()
+        .expect("the result names its transaction")
+        .to_owned()
+}
+
+/// Whether the platform holds the segment of `transaction` in flight, on its release.
+fn in_flight_on_the_platform(core: &Core, transaction: &str) -> bool {
+    core.fleet()
+        .platform
+        .lifecycle()
+        .segment(transaction)
+        .is_some()
+}
+
+/// How many segment records of `transaction` the log was handed.
+fn segment_records(core: &Core, transaction: &str) -> usize {
+    let wanted = format!("SegmentRecord {{ transaction: {:?}", id(transaction));
+    entries(core)
+        .iter()
+        .filter(|v| format!("{:?}", v.what).contains(&wanted))
+        .count()
+}
+
+/// A confirmed failure ends the segment on the platform, so its release no longer holds it in flight, and its record
+/// reaches the log once. A second confirmation changes nothing.
+// verifies: REQ-ORD-1, REQ-AUZ-4
+#[test]
+fn a_confirmed_failure_ends_the_segment_on_the_platform() {
+    let mut r = reported_failed();
+    let bob = desk("desk-b", "bob");
+    listed(&r.core, &bob, true);
+    let transaction = moved_under(&mut r.core, &r.order, &r.ramp);
+    assert!(
+        in_flight_on_the_platform(&r.core, &transaction),
+        "unknown, it is in flight"
+    );
+    assert_eq!(segment_records(&r.core, &transaction), 0);
+    r.confirm_as(&bob).expect("confirmed");
+    assert!(
+        !in_flight_on_the_platform(&r.core, &transaction),
+        "confirmed failed, the platform holds it in flight no longer"
+    );
+    assert!(r.core.fleet().platform.lifecycle().has_ended(&transaction));
+    assert_eq!(segment_records(&r.core, &transaction), 1);
+    refused(&r.confirm_as(&bob).unwrap_err(), "NotUnknown");
+    assert_eq!(segment_records(&r.core, &transaction), 1);
+    admitted(&r.core);
+}
+
+/// Ending the segment frees nothing: its reversal stays owed and the order's value stays held, and Core's run goes on
+/// with what is owed.
+// verifies: REQ-ORD-3, INV-4
+#[test]
+fn a_confirmed_failure_ends_the_segment_and_leaves_its_reversal_owed_and_the_value_held() {
+    let mut r = reported_failed();
+    let bob = desk("desk-b", "bob");
+    listed(&r.core, &bob, true);
+    let transaction = moved_under(&mut r.core, &r.order, &r.ramp);
+    let held = r.core.exposures().held().count();
+    let stuck = r.core.exposures().stuck().len();
+    assert!(held + stuck > 0, "its value is held");
+    r.confirm_as(&bob).expect("confirmed");
+    assert!(!in_flight_on_the_platform(&r.core, &transaction));
+    assert_eq!(
+        segment_state(&r.core, &r.order, &r.ramp),
+        SegmentState::FailedReversalOwed
+    );
+    assert_eq!(r.core.exposures().held().count(), held);
+    assert_eq!(r.core.exposures().stuck().len(), stuck);
+    // The owed reversal runs on Core's own ticks: asked of the ramp, and completed.
+    for _ in 0..2 {
+        r.core.clock.advance(240);
+        r.core.tick();
+    }
+    assert_eq!(
+        segment_state(&r.core, &r.order, &r.ramp),
+        SegmentState::ReversalComplete
+    );
+    admitted(&r.core);
+}
+
+/// A restart between the report and its confirmation, and another after it: the confirmation still ends the segment the
+/// platform restored in flight, and once ended it stays ended, confirmed once.
+// verifies: REQ-ORD-1, INV-4
+#[test]
+fn a_segment_confirmed_failed_across_restarts_is_ended_once_and_stays_ended() {
+    let scenario = Scenario::new("execution", "AC-5", given(&[IN, EXCHANGE, QUICK, OUT]));
+    let mut r = reported_failed();
+    let transaction = moved_under(&mut r.core, &r.order, &r.ramp);
+    r.core = scenario.restart(r.core, 1, &mut Reference);
+    assert!(
+        in_flight_on_the_platform(&r.core, &transaction),
+        "restored in flight"
+    );
+    let bob = desk("desk-b", "bob");
+    listed(&r.core, &bob, true);
+    r.confirm_as(&bob).expect("confirmed after the restart");
+    assert!(!in_flight_on_the_platform(&r.core, &transaction));
+    r.core = scenario.restart(r.core, 1, &mut Reference);
+    assert!(!in_flight_on_the_platform(&r.core, &transaction));
+    assert!(r.core.fleet().platform.lifecycle().has_ended(&transaction));
+    listed(&r.core, &bob, true);
+    refused(&r.confirm_as(&bob).unwrap_err(), "NotUnknown");
+    r.core.tick();
+    assert!(!in_flight_on_the_platform(&r.core, &transaction));
+    assert_eq!(segment_records(&r.core, &transaction), 1);
+    admitted(&r.core);
+}
+
+/// A confirmed done ends the segment on the platform too.
+// verifies: REQ-ORD-1, REQ-ORD-33
+#[test]
+fn a_confirmed_done_ends_the_segment_on_the_platform() {
+    let mut r = reported_done();
+    let bob = desk("desk-b", "bob");
+    listed(&r.core, &bob, true);
+    // The provider's word meets the floor, so the report can be confirmed.
+    floor_on_the_ramp(
+        &mut r.core,
+        rutent_contracts::provider_role::EvidenceGrade::Statement,
+    );
+    let transaction = moved_under(&mut r.core, &r.order, &r.ramp);
+    assert!(in_flight_on_the_platform(&r.core, &transaction));
+    r.confirm_as(&bob).expect("confirmed");
+    assert!(!in_flight_on_the_platform(&r.core, &transaction));
+    assert_eq!(segment_records(&r.core, &transaction), 1);
+    admitted(&r.core);
+}
+
 /// A confirmation names the outcome the report states: one naming the other outcome, a done against a failed report or
 /// a failed against a done one, is refused as not the report, and the report stands (`AC-6`, requirement 3: the
 /// money-critical mismatch).

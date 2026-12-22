@@ -2528,6 +2528,8 @@ pub struct Watched<'a> {
     pub refuse_carry: Option<PlatformRefusal>,
     /// A platform that restarted and remembers no segment: it begins any, and never says a transaction began already.
     pub forgets_begins: bool,
+    /// Each transaction whose segment Core ended, and whether the platform had a record of it to hand over.
+    pub ended: Vec<(String, bool)>,
     begun: usize,
 }
 
@@ -2546,6 +2548,7 @@ impl<'a> Watched<'a> {
             begin_refusal: PlatformRefusal::Unavailable,
             refuse_carry: None,
             forgets_begins: false,
+            ended: Vec::new(),
             begun: 0,
         }
     }
@@ -2646,7 +2649,10 @@ impl Modules for Watched<'_> {
     }
 
     fn end_segment(&mut self, transaction: &Identifier) -> Option<SegmentRecord> {
-        Modules::end_segment(&mut *self.platform, transaction)
+        let record = Modules::end_segment(&mut *self.platform, transaction);
+        self.ended
+            .push((transaction.as_str().to_owned(), record.is_some()));
+        record
     }
 
     fn end_calls(&mut self, transaction: &Identifier) {
