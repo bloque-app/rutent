@@ -628,9 +628,10 @@ impl Segments {
     /// (provider-role 5.0.0): taken again from the withdrawal's own results the log names, about its order, segment and
     /// transaction, each read back from the evidence store and judged again, its signature verified, as the judge
     /// counted it when it was received; never from a field kept apart. They are read in the log's order, as a Core that
-    /// ran on took them: one carrying an instruction that passes the contract's check takes it, one saying the
-    /// withdrawal ended retires it, and one that can't be read back or doesn't verify drops it (failing closed), so a
-    /// payer is never handed an instruction a later statement may have replaced.
+    /// ran on took them: one carrying an instruction that passes the contract's check takes it, unless the one held was
+    /// made at the same time or later (`MadeAt::replaces`, so the log's order never moves the payer back to an older
+    /// one), one saying the withdrawal ended retires it, and one that can't be read back or doesn't verify drops it
+    /// (failing closed), so a payer is never handed an instruction a later statement may have replaced.
     fn payer_instruction_rebuilt(
         &mut self,
         catalogue: &Catalogue,
@@ -718,16 +719,17 @@ impl Segments {
                     _,
                 ))
                 | None => None,
-                Some((_, bytes)) => super::payer_instruction_in(&bytes).or(held),
+                Some((_, bytes)) => super::newer_of(held, super::payer_instruction_made(&bytes)),
             };
         }
-        if let Some(instruction) = held {
+        if let Some((instruction, made_at)) = held {
             self.payer_instructions.insert(
                 key.clone(),
                 super::HeldPayerInstruction {
                     part_at,
                     part,
                     instruction,
+                    made_at,
                 },
             );
         }

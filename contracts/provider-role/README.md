@@ -315,7 +315,11 @@ or with the accepted one's `statements` key (which `next` must then list for `ad
     failed), once its part is cancelled or recalculated, and once `valid_until` has passed on the platform's own clock
     (`PayerInstruction::holds_at(now)`, which fails closed on a time it can't read), never a time the module states.
     The statement itself stays as evidence. A Core that reopens takes it again only from the kept signed statement,
-    verified again, and tells none where the statement can't be read back or its signature fails.
+    verified again, and tells none where the statement can't be read back or its signature fails. An instruction is
+    never replaced by one the reserve made earlier, or at the same time: of two statements, the one whose `made_at` is
+    later is handed on (for a status answer, the `made_at` of the result it carries), live and after a reopen alike.
+  - One a dry run's answer carries, told while the order is `quoted`, is only a preview: the payer doesn't pay until
+    the order is `accepted`, and the instruction to pay is the one the withdrawal's own result hands.
   - **Conformance duty of the module:** Core can check the object's shape and the reserve's signature, but it can't see
     inside `value`. That the instruction is **only the per-order instruction the module created**, and never the
     payer's or the payee's own key, name or account, is the module's to keep (`REQ-CPL-11`).

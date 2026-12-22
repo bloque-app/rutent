@@ -70,6 +70,10 @@ impl ResultBody {
     /// The payer instruction a withdrawal's result carries, if any (5.0.0): its dry run's answer's, or the live
     /// result's own; and, for a status answer, the one the withdrawal's result it carries whole holds. A deposit's is
     /// never taken, though its type could carry one ([`check_payer_instruction`]).
+    ///
+    /// This reads the statement as parsed and checks no signature. A status answer's carried result is a statement of
+    /// its own, with its own signature: a caller must verify that signature, as well as the answer's, before using the
+    /// instruction it names.
     pub fn payer_instruction(&self) -> Option<&PayerInstruction> {
         match self {
             Self::Withdrawal(r) => match &r.outcome {

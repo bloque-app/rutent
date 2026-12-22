@@ -1024,15 +1024,76 @@ pub(crate) struct HeldPayerInstruction {
     pub(crate) part_at: usize,
     pub(crate) part: Id,
     pub(crate) instruction: PayerInstruction,
+    /// When the reserve says it made the statement carrying it ([`MadeAt`]).
+    pub(crate) made_at: MadeAt,
+}
+
+/// When a reserve says it made a statement carrying a payer instruction, as RFC 3339 UTC orders it: the whole seconds
+/// as written, and the fraction padded to nine digits. A time that isn't in that form reads as `None`, which is never
+/// later than another.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct MadeAt(Option<(String, String)>);
+
+impl MadeAt {
+    fn of(time: &str) -> Self {
+        let read = || {
+            let body = time.strip_suffix('Z')?;
+            let (seconds, fraction) = body.split_once('.').unwrap_or((body, ""));
+            let digits = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+            if seconds.len() != 19 || fraction.len() > 9 || !digits(fraction) {
+                return None;
+            }
+            if body.contains('.') && fraction.is_empty() {
+                return None;
+            }
+            Some((seconds.to_owned(), format!("{fraction:0<9}")))
+        };
+        Self(read())
+    }
+
+    /// Whether a statement made at `self` replaces one held, made at `held`: only one made strictly later does, so an
+    /// older statement, or one made at the same time, never moves the payer off what they were told (the first held
+    /// stays). One whose time can't be read replaces nothing.
+    pub(crate) fn replaces(&self, held: &Self) -> bool {
+        self.0.is_some() && self > held
+    }
 }
 
 /// The payer instruction `bytes`, a withdrawal's result whose signature its caller verified, carries, where it passes
 /// the contract's check (provider-role 5.0.0): as it arrived, never rebuilt. `None` where it carries none, or one that
 /// fails the check.
 pub(crate) fn payer_instruction_in(bytes: &[u8]) -> Option<PayerInstruction> {
+    payer_instruction_made(bytes).map(|(instruction, _)| instruction)
+}
+
+/// [`payer_instruction_in`], with when the statement carrying it says it was made: for a status answer, the result it
+/// carries, which holds the instruction; for any other, the statement itself.
+pub(crate) fn payer_instruction_made(bytes: &[u8]) -> Option<(PayerInstruction, MadeAt)> {
+    use rutent_contracts::provider_role::{StatusOutcome, StatusQueryResult};
     let result = serde_json::from_slice::<Statement<ResultBody>>(bytes).ok()?;
     rutent_contracts::provider_role::check_payer_instruction(&result).ok()?;
-    result.statement.payer_instruction().cloned()
+    let instruction = result.statement.payer_instruction().cloned()?;
+    let made_at = match &result.statement {
+        ResultBody::StatusQuery(StatusQueryResult {
+            outcome: StatusOutcome::Answered(answered),
+            ..
+        }) => &answered.result.made_at,
+        _ => &result.made_at,
+    };
+    Some((instruction, MadeAt::of(made_at)))
+}
+
+/// What a held instruction becomes given another the reserve signed, `taken` (provider-role 5.0.0): the one taken where
+/// none is held or it was made strictly later ([`MadeAt::replaces`]), else the one held.
+pub(crate) fn newer_of(
+    held: Option<(PayerInstruction, MadeAt)>,
+    taken: Option<(PayerInstruction, MadeAt)>,
+) -> Option<(PayerInstruction, MadeAt)> {
+    match (held, taken) {
+        (Some(held), Some(taken)) if !taken.1.replaces(&held.1) => Some(held),
+        (held, None) => held,
+        (_, taken) => taken,
+    }
 }
 
 /// A route recalculated for a part of an order: the record that chose it, and how many of the part's segments had
@@ -1168,8 +1229,8 @@ impl Segments {
 
     /// What a result of the withdrawal of `live`'s part at `at`, counted as its reserve's own (its signature verified),
     /// does to the payer instruction held for it (provider-role 5.0.0): one that says the withdrawal ended (`ends`)
-    /// retires it; any other takes the one it carries, where it passes the contract's check, as it arrived, and keeps
-    /// the one held where it carries none.
+    /// retires it; any other takes the one it carries, where it passes the contract's check, as it arrived, unless the
+    /// one held was made at the same time or later ([`MadeAt::replaces`]), and keeps the one held where it carries none.
     fn take_payer_instruction(
         &mut self,
         live: &Live<'_>,
@@ -1181,16 +1242,25 @@ impl Segments {
             self.payer_instructions.remove(at);
             return;
         }
-        if let Some(instruction) = payer_instruction_in(bytes) {
-            self.payer_instructions.insert(
-                at.clone(),
-                HeldPayerInstruction {
-                    part_at: live.at,
-                    part: live.part.clone(),
-                    instruction,
-                },
-            );
+        let Some((instruction, made_at)) = payer_instruction_made(bytes) else {
+            return;
+        };
+        if self
+            .payer_instructions
+            .get(at)
+            .is_some_and(|held| !made_at.replaces(&held.made_at))
+        {
+            return;
         }
+        self.payer_instructions.insert(
+            at.clone(),
+            HeldPayerInstruction {
+                part_at: live.at,
+                part: live.part.clone(),
+                instruction,
+                made_at,
+            },
+        );
     }
 
     /// What the destination was confirmed as, if the last run of `order` stopped before its last segment because it

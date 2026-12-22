@@ -8,8 +8,9 @@
   withdrawal's result once accepted. Core hands it on unchanged, never rebuilds it and never reads its value; it is no
   part of the quote, so none of its digest. It never carries the payer's or the payee's own key, name or account.
   Absent where none is, never present and empty. Told only while it holds: not once the withdrawal ended, the part
-  was cancelled or recalculated, or its `valid_until` passed on Core's own clock. Fixtures: 2 valid and 3 invalid added (written empty, an unknown
-  kind, a payee's account named), each invalid one breaking one rule. (DEC-4, REQ-ORD-19, REQ-ORD-40)
+  was cancelled or recalculated, or its `valid_until` passed on Core's own clock; of two, the one made later is told.
+  One told while `quoted` is only a preview: the payer doesn't pay until `accepted`. Fixtures: 2 valid and 3 invalid
+  added (written empty, an unknown kind, a payee's account named), each invalid one breaking one rule. (DEC-4, REQ-ORD-19, REQ-ORD-40)
 - Folded into this unreleased major (Rutent's ruling of 2026-12-17, `REQ-ORD-24`, `REQ-ORD-43`; a new value of an output
   enum belongs in a major): a new `wait`, `destination_refused`, for an order whose destination, confirmed again right
   before the last segment would move value, no longer resolves. Nothing moved and the value rests where it is; the order

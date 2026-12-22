@@ -16,9 +16,12 @@
     withdrawal's types; every other result is closed to it), `BesideARefusal`, `BesideADryRunAnswer`, `EmptyValue`,
     `ValueTooLong`, `MalformedValidUntil` and `ValidUntilBeforeMadeAt` (the last is Rust's alone). A status answer's
     carried result is held against its own `made_at`. `ResultBody::payer_instruction()` names a withdrawal's, and a
-    status query's answer's, from the withdrawal result it carries.
+    status query's answer's, from the withdrawal result it carries; its doc says that carried result's own signature
+    must be verified before the instruction is used.
   - `PayerInstruction::holds_at(now)`: whether the instruction still holds at `now`, the platform's own time (equal to
     `valid_until` still holds); `false` on a time either side can't read, so a payer is never shown a stale one.
+  - The README says an instruction is never replaced by one made earlier or at the same time (`made_at`), and that one
+    told while the order is `quoted` is only a preview: the payer doesn't pay until it is `accepted`.
   - The README names the module's conformance duty: Core can't see inside `value`, so carrying only the per-order
     instruction the module created is the module's to keep (`REQ-CPL-11`).
   - Absent, nothing changes: every existing statement and fixture reads and checks as before.

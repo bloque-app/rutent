@@ -78,7 +78,12 @@ part of the quote, so none of its digest. It carries only the per-order instruct
 payer's or the payee's own key, name or account. Absent where none is, never present and empty. It is told only
 while it holds: never once the part's withdrawal has ended (succeeded or failed), once the part is cancelled or
 recalculated, or once its `valid_until` has passed on Core's own clock. A Core that restarts tells it again only from
-the reserve's kept signed statement, verified again.
+the reserve's kept signed statement, verified again. Of two the reserve signed for a part, the one made later is told,
+whatever order they arrived in; one made at the same time as the one told doesn't replace it.
+
+**An instruction told while the order is `quoted` is only a preview: the payer doesn't pay until the order is
+`accepted`.** Nothing moves on a quote, and the instruction a quote shows may differ from the one the accepted order's
+withdrawal hands on.
 
 **A new output variant is breaking.** From release, a new `Status` or `NotTold` tag is a major change: intake holds its
 clients to the closed lists, so a strict client rejects a tag it doesn't know, and the contract does not tell clients to
