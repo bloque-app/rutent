@@ -1194,7 +1194,15 @@ impl Intake {
     /// [`Intake::payer_instructions`] for every order intake holds, from what `segments` hold now: what a Core that
     /// reopened tells from the start, the segments having taken each again from its verified statement.
     pub fn payer_instructions_held(&mut self, segments: &mut crate::segments::Segments) {
-        let _ = segments;
+        let orders: Vec<Id> = self
+            .orders
+            .keys()
+            .filter_map(|order| Id::new(order.as_str()))
+            .collect();
+        for order in orders {
+            let held = segments.payer_instructions(&order);
+            self.payer_instructions(&order, held);
+        }
     }
 
     /// The destination `order` was asked for and the owner the customer accepted it at, for the segments to confirm it
@@ -1667,7 +1675,7 @@ impl Intake {
             && let Some((offered, valid_until)) =
                 shown_in_the_log(desk, order, &kept.request, quote)
         {
-            let payer_instructions: Vec<PartPayerInstruction> = Vec::new();
+            let payer_instructions = payer_instructions_of_kept_yes(desk, &offered);
             kept.status = Status::Quoted {
                 quote: Box::new(offered.quote.clone()),
                 digest: offered.digest.clone(),
@@ -1920,13 +1928,66 @@ impl Intake {
     }
 }
 
+/// What each part's yes asks of the payer, for a quote a reopened Core rebuilt from the log (provider-role 5.0.0): the
+/// payer instruction each reserve's yes carries, read back from the evidence store by the commitment its stated entry
+/// names, its signature verified again against the catalogue at the time the entry was received, made by the reserve
+/// the log attributed it to, and passing the contract's check. A yes that can't be read back or doesn't verify hands
+/// none on (failing closed); its yes still stands as the log holds it.
+fn payer_instructions_of_kept_yes(
+    desk: &mut Desk<'_, '_>,
+    offered: &Offered,
+) -> Vec<PartPayerInstruction> {
+    use rutent_contracts::core_internal::Attribution;
+    let history = desk.recorded.history();
+    let mut told = Vec::new();
+    for (part, yes) in offered.reserve_yes.iter().enumerate() {
+        let Some(Entry::Stated(stated)) = history
+            .iter()
+            .find(|(receipt, _)| receipt == yes)
+            .map(|(_, entry)| entry)
+        else {
+            continue;
+        };
+        let Attribution::Verified { who } = &stated.attribution else {
+            continue;
+        };
+        let Some(bytes) = kept_bytes(&mut *desk.kept, &stated.commitment) else {
+            continue;
+        };
+        let Ok(at) = u64::try_from(stated.received_at.unix_nanos() / 1_000_000_000) else {
+            continue;
+        };
+        let made_by_the_reserve = rutent_contracts::provider_role::member(&bytes, &["maker"])
+            .ok()
+            .flatten()
+            .and_then(|maker| serde_json::from_slice::<String>(maker).ok())
+            .is_some_and(|maker| maker == who.acts.as_str());
+        if !made_by_the_reserve
+            || desk
+                .parts
+                .catalogue
+                .verify_statement(&bytes, rutent_prov::catalogue::Instant(at))
+                .is_err()
+        {
+            continue;
+        }
+        let (Ok(part), Some(instruction)) = (
+            u32::try_from(part),
+            crate::segments::payer_instruction_in(&bytes),
+        ) else {
+            continue;
+        };
+        told.push(PartPayerInstruction { part, instruction });
+    }
+    told
+}
+
 /// The quote of `order` shown under `digest` before Core reopened, rebuilt from the log while its validity stands
 /// (`T-020-61`, item 7): the order's last `shown` entry of that digest, the choice round's record before it (read back from
 /// the evidence store and held to the log's digest), its chosen candidate and its price as intake shows them, held to the
 /// digest; each part's origin reserve's yes, its verified statement about the order before the quote was shown; and the
 /// reserve's hold of it, where the log holds one. `None` where any of it isn't there, the quote rebuilt isn't the one
 /// shown, or its validity has passed (fails closed: the order is quoted again).
-
 fn shown_in_the_log(
     desk: &mut Desk<'_, '_>,
     order: &Id,

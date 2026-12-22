@@ -75,7 +75,10 @@ act, the payer instruction its reserve signed (in its yes, while quoted; in its 
 `{part, instruction}`, the instruction provider-role's `payer_instruction` as the reserve signed it. Core takes it from
 the reserve's statement, checked, and hands it on unchanged; it never rebuilds it and never reads its value. It is no
 part of the quote, so none of its digest. It carries only the per-order instruction the module created, never the
-payer's or the payee's own key, name or account. Absent where none is, never present and empty.
+payer's or the payee's own key, name or account. Absent where none is, never present and empty. It is told only
+while it holds: never once the part's withdrawal has ended (succeeded or failed), once the part is cancelled or
+recalculated, or once its `valid_until` has passed on Core's own clock. A Core that restarts tells it again only from
+the reserve's kept signed statement, verified again.
 
 **A new output variant is breaking.** From release, a new `Status` or `NotTold` tag is a major change: intake holds its
 clients to the closed lists, so a strict client rejects a tag it doesn't know, and the contract does not tell clients to

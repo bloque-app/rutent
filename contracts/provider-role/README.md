@@ -309,6 +309,16 @@ or with the accepted one's `statements` key (which `next` must then list for `ad
     `check_payer_instruction` (`NotAWithdrawal`) refuse it there; every other result's object is closed, so its
     structure refuses it. A refusal carries none (`BesideARefusal`), and a dry run's answer carries its own, never one
     beside it at the result's top (`BesideADryRunAnswer`).
+  - A status query's answer names the instruction of the withdrawal result it carries
+    (`ResultBody::payer_instruction()`), so a payer whose withdrawal's outcome stays unknown keeps getting it.
+  - It is told only while it holds: Core stops handing it on once the withdrawal's outcome is final (succeeded or
+    failed), once its part is cancelled or recalculated, and once `valid_until` has passed on the platform's own clock
+    (`PayerInstruction::holds_at(now)`, which fails closed on a time it can't read), never a time the module states.
+    The statement itself stays as evidence. A Core that reopens takes it again only from the kept signed statement,
+    verified again, and tells none where the statement can't be read back or its signature fails.
+  - **Conformance duty of the module:** Core can check the object's shape and the reserve's signature, but it can't see
+    inside `value`. That the instruction is **only the per-order instruction the module created**, and never the
+    payer's or the payee's own key, name or account, is the module's to keep (`REQ-CPL-11`).
   - Absent, nothing changes: a result without it reads and checks as before.
 
 ## Terms and holds (3.1.0, 4.0.0)

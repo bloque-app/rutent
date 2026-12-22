@@ -620,7 +620,117 @@ impl Segments {
                 }
             };
         self.flights.insert(key_of.clone(), rebuilt);
+        self.payer_instruction_rebuilt(catalogue, history, inputs, reading, handed, &key_of);
         held.map(|operation| Hold::Route(Box::new(operation)))
+    }
+
+    /// The payer instruction a part's withdrawal rebuilt in flight, its outcome not final, still hands the payer
+    /// (provider-role 5.0.0): taken again from the withdrawal's own results the log names, about its order, segment and
+    /// transaction, each read back from the evidence store and judged again, its signature verified, as the judge
+    /// counted it when it was received; never from a field kept apart. They are read in the log's order, as a Core that
+    /// ran on took them: one carrying an instruction that passes the contract's check takes it, one saying the
+    /// withdrawal ended retires it, and one that can't be read back or doesn't verify drops it (failing closed), so a
+    /// payer is never handed an instruction a later statement may have replaced.
+    fn payer_instruction_rebuilt(
+        &mut self,
+        catalogue: &Catalogue,
+        history: &[(Receipt, Entry)],
+        inputs: &[RecordedInput],
+        reading: &mut dyn Reopening,
+        handed: &Handed<'_>,
+        key: &(String, String),
+    ) {
+        let Some(flight) = self.flights.get(key) else {
+            return;
+        };
+        if flight.place != 0 || flight.ended || flight.outcome.as_ref().is_some_and(is_final) {
+            return;
+        }
+        let (transaction, statement) = (flight.transaction.clone(), flight.statement.clone());
+        let Some((record_id, _, plan)) = plan_of(inputs, handed.order, handed.segment) else {
+            return;
+        };
+        let Some(record) = reading.record(&record_id) else {
+            return;
+        };
+        let Some(operation) = operation_of(&record, &plan) else {
+            return;
+        };
+        if operation.kind != rutent_contracts::router_api::OperationKind::Withdrawal {
+            return;
+        }
+        let (Some(cited), Some((part_at, part))) = (
+            sign::cited(&record, operation),
+            part_of(inputs, handed.order, handed.segment),
+        ) else {
+            return;
+        };
+        let units = Units {
+            origin_decimals: operation.from.asset.decimals,
+            out_decimals: operation.to.asset.decimals,
+        };
+        let mut held = None;
+        for (_, entry) in &history[handed.at..] {
+            let Entry::Stated(stated) = entry else {
+                continue;
+            };
+            if stated.what.statement.as_str() != RESULT_SHAPE
+                || stated.about.as_ref().is_none_or(|a| {
+                    a.order.as_ref() != Some(handed.order)
+                        || a.segment.as_ref() != Some(handed.segment)
+                        || a.transaction.as_ref() != Some(&transaction)
+                })
+            {
+                continue;
+            }
+            let at = u64::try_from(stated.received_at.unix_nanos() / 1_000_000_000)
+                .ok()
+                .map(rutent_prov::catalogue::Instant);
+            let judged = match (reading.kept(&stated.commitment), at) {
+                (Some(bytes), Some(at)) => judge(
+                    catalogue,
+                    (
+                        at,
+                        &Began::from_log(
+                            &statement.made_at,
+                            handed.timeline,
+                            handed.at,
+                            statement.protocol_version.as_str(),
+                            at,
+                        ),
+                    ),
+                    handed.provider,
+                    &statement.statement,
+                    cited.terms,
+                    cited.quoted.as_ref(),
+                    units,
+                    &bytes,
+                )
+                .ok()
+                .map(|counted| (counted, bytes)),
+                _ => None,
+            };
+            held = match judged {
+                Some((
+                    Counted::Succeeded { .. }
+                    | Counted::Failed
+                    | Counted::Refused(Refusal::Final(_) | Refusal::LiftsAtKnownTime(_)),
+                    _,
+                ))
+                | None => None,
+                Some((_, bytes)) => super::payer_instruction_in(&bytes).or(held),
+            };
+        }
+        if let Some(instruction) = held {
+            self.payer_instructions.insert(
+                key.clone(),
+                super::HeldPayerInstruction {
+                    part_at,
+                    part,
+                    instruction,
+                },
+            );
+        }
     }
 
     fn read_flight(
@@ -1391,6 +1501,23 @@ fn plan_of(inputs: &[RecordedInput], order: &Id, segment: &Id) -> Option<(Id, us
                     .position(|s| s.segment_id.as_str() == segment.as_str())?;
                 Some((Id::new(record.as_str())?, place, segments[place].clone()))
             })
+        })
+}
+
+/// The part of `order` whose first route holds `segment`: its place in the route chosen, and its id.
+fn part_of(inputs: &[RecordedInput], order: &Id, segment: &Id) -> Option<(usize, Id)> {
+    inputs
+        .iter()
+        .filter(|i| i.subject.order.as_str() == order.as_str())
+        .find_map(|input| match &input.observed {
+            Observed::RouteChosen { parts, .. } => parts.iter().enumerate().find_map(|(at, p)| {
+                p.segments
+                    .iter()
+                    .any(|s| s.segment_id.as_str() == segment.as_str())
+                    .then(|| Some((at, Id::new(p.part_id.as_str())?)))
+                    .flatten()
+            }),
+            _ => None,
         })
 }
 

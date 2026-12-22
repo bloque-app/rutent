@@ -76,6 +76,10 @@ impl ResultBody {
                 ReserveMovementOutcome::DryRunAccepted(a) => a.payer_instruction.as_ref(),
                 _ => r.payer_instruction.as_ref(),
             },
+            Self::StatusQuery(StatusQueryResult {
+                outcome: StatusOutcome::Answered(answered),
+                ..
+            }) => answered.result.statement.payer_instruction(),
             _ => None,
         }
     }
@@ -635,8 +639,9 @@ impl PayerInstruction {
     /// module states: `valid_until` is at or after `now`. A `now` or a `valid_until` that isn't such a time holds
     /// nothing, failing closed.
     pub fn holds_at(&self, now: &str) -> bool {
-        let _ = now;
-        true
+        well_formed_time(now)
+            && well_formed_time(&self.valid_until)
+            && not_before(&self.valid_until, now)
     }
 }
 

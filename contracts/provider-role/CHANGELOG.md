@@ -15,7 +15,12 @@
   - `check_payer_instruction(result)` returns a `Vec<PayerInstructionMismatch>`: `NotAWithdrawal` (a deposit shares a
     withdrawal's types; every other result is closed to it), `BesideARefusal`, `BesideADryRunAnswer`, `EmptyValue`,
     `ValueTooLong`, `MalformedValidUntil` and `ValidUntilBeforeMadeAt` (the last is Rust's alone). A status answer's
-    carried result is held against its own `made_at`. `ResultBody::payer_instruction()` names a withdrawal's.
+    carried result is held against its own `made_at`. `ResultBody::payer_instruction()` names a withdrawal's, and a
+    status query's answer's, from the withdrawal result it carries.
+  - `PayerInstruction::holds_at(now)`: whether the instruction still holds at `now`, the platform's own time (equal to
+    `valid_until` still holds); `false` on a time either side can't read, so a payer is never shown a stale one.
+  - The README names the module's conformance duty: Core can't see inside `value`, so carrying only the per-order
+    instruction the module created is the module's to keep (`REQ-CPL-11`).
   - Absent, nothing changes: every existing statement and fixture reads and checks as before.
   - Valid fixtures: a dry run with a QR payload, a result waiting on the payer with a per-order key, and a succeeded
     result after the payer quoted a reference. Invalid fixtures: twelve that break a schema rule (an unknown kind, an

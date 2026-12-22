@@ -596,11 +596,9 @@ impl Jobs<'_> {
         self.ports_mut().with_segments(&mut |segments, _| {
             instructions = segments.payer_instructions(order);
         });
-        if !instructions.is_empty() {
-            self.ports_mut().with_intake(&mut |intake| {
-                intake.payer_instructions(order, instructions.clone());
-            });
-        }
+        self.ports_mut().with_intake(&mut |intake| {
+            intake.payer_instructions(order, instructions.clone());
+        });
     }
 
     /// Runs `route` of `part` through the segments, the one way a part runs.

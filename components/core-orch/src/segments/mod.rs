@@ -1126,6 +1126,15 @@ impl Segments {
     /// once, so an order that ended leaves nothing behind. The statement it came in stays in the log and the evidence
     /// store, untouched. Its `valid_until` is held at Core's clock where it is told ([`crate::intake::Intake`]).
     pub fn payer_instructions(&mut self, order: &Id) -> Vec<(usize, PayerInstruction)> {
+        let retired: Vec<(String, String)> = self
+            .payer_instructions
+            .iter()
+            .filter(|((o, segment), held)| self.payer_instruction_retired(o, segment, &held.part))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in retired {
+            self.payer_instructions.remove(&key);
+        }
         self.payer_instructions
             .iter()
             .filter(|((o, _), _)| o == order.as_str())
@@ -1139,6 +1148,24 @@ impl Segments {
         self.payer_instructions.len()
     }
 
+    /// Whether the payer instruction held for `segment` of `order`, the withdrawal of `part`, is retired
+    /// ([`Segments::payer_instructions`]).
+    fn payer_instruction_retired(&self, order: &str, segment: &str, part: &Id) -> bool {
+        let Some(flight) = self.flights.get(&(order.to_owned(), segment.to_owned())) else {
+            return true;
+        };
+        let Some(order) = Id::new(order) else {
+            return true;
+        };
+        flight.ended
+            || flight.outcome.as_ref().is_some_and(is_final)
+            || self.ended(&order, part)
+            || self.ended_by_resolution(&order, part)
+            || self
+                .routes_ran(&order)
+                .is_some_and(|(_, later)| later.iter().any(|r| &r.part == part))
+    }
+
     /// What a result of the withdrawal of `live`'s part at `at`, counted as its reserve's own (its signature verified),
     /// does to the payer instruction held for it (provider-role 5.0.0): one that says the withdrawal ended (`ends`)
     /// retires it; any other takes the one it carries, where it passes the contract's check, as it arrived, and keeps
@@ -1150,7 +1177,10 @@ impl Segments {
         bytes: &[u8],
         ends: bool,
     ) {
-        let _ = ends;
+        if ends {
+            self.payer_instructions.remove(at);
+            return;
+        }
         if let Some(instruction) = payer_instruction_in(bytes) {
             self.payer_instructions.insert(
                 at.clone(),
@@ -3762,8 +3792,14 @@ impl Segments {
         segment: &Id,
         bytes: &[u8],
     ) -> bool {
-        let _ = (parts, live, segment, bytes);
-        false
+        let at = (live.order.as_str().to_owned(), segment.as_str().to_owned());
+        match self.judged_late(parts, live, segment, bytes) {
+            Ok((says, _, true)) => {
+                self.take_payer_instruction(live, &at, bytes, says != Says::Unknown);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// A later statement about `segment` of `live`'s order, judged ([`Segments::late_statement`]): what it says, what it
@@ -3853,7 +3889,9 @@ impl Segments {
         // The withdrawal's later word, or its answer to Core's status question, counted as its reserve's own (its
         // signature verified): it hands the payer the instruction it carries, or says the withdrawal ended and retires
         // the one held (provider-role 5.0.0).
-        let _ = withdrawal;
+        if withdrawal {
+            self.take_payer_instruction(live, &at, bytes, says != Says::Unknown);
+        }
         let flight = self.flights.get_mut(&at).ok_or(LateRefused::NotUnknown)?;
         if !flight.late.contains_key(bytes)
             && let Some(kept) = kept
