@@ -3102,6 +3102,102 @@ fn confirm_segment(
     })
 }
 
+/// A confirmed failure whose `failed` result the log can't take ends the segment on the platform first, so the log
+/// attributes the result knowing it ran there; the confirmation tried again ends nothing a second time.
+// verifies: REQ-ORD-1, REQ-AUZ-4, INV-4
+#[test]
+fn confirmation_tried_again_after_a_lost_result_ends_the_segment_once() {
+    let mut world = World::two_parties();
+    let mut core = Core::over(&mut world);
+    world
+        .fleet
+        .world()
+        .script_for(origin_reserve(), "withdrawal", Behaviour::act(Act::Unknown));
+    let _ = core.run(&mut world);
+    let since = carried_since(&core, WITHDRAWAL);
+    let (mut stuck, mut raises) = (Stuck::new(), Raises::default());
+    follow(&core, &mut stuck).expect("its ends are Core's");
+    core.clock.set(since + 2 * DECLARED + 1);
+    assert!(matches!(
+        watch(&mut core, &mut stuck, &mut raises),
+        Ok(Watch::Stuck(_))
+    ));
+    let unknown = core
+        .segments
+        .unknown_move(&id(ORDER), &id(WITHDRAWAL))
+        .expect("the withdrawal's move is of unknown outcome");
+    let transaction = unknown.transaction.as_str().to_owned();
+    let mut policy = PermitsEveryStep::new(&core.log);
+    let alice = staff("desk-a", "alice");
+    let (reported, confirmed) = results_after_the_move(&mut core, Some(WITHDRAWAL), &transaction);
+    assert_eq!(
+        report_segment(
+            &mut core,
+            &mut stuck,
+            &mut policy,
+            WITHDRAWAL,
+            &unknown.mover,
+            Resolved::Failed,
+            &reported
+        ),
+        Ok(Moved::AwaitsConfirmation { report: 1 })
+    );
+    let held = |world: &World| {
+        world
+            .fleet
+            .platform
+            .lifecycle()
+            .segment(&transaction)
+            .is_some()
+    };
+    assert!(held(&world), "unknown, it is in flight");
+    let records = |core: &Core| {
+        count(core, |w| {
+            format!("{w:?}").contains(&format!(
+                "SegmentRecord {{ transaction: {:?}",
+                id(&transaction)
+            ))
+        })
+    };
+    // The `failed` result is the segment's second: the log can't take it, however often it is tried.
+    core.log.borrow_mut().faults.extend(std::iter::repeat_n(
+        (On::LaterResult, Fault::Unavailable),
+        rutent_core_orch::stuck::APPEND_TRIES,
+    ));
+    let confirm = |core: &mut Core, stuck: &mut Stuck, policy: &mut PermitsEveryStep| {
+        confirm_segment(
+            core,
+            stuck,
+            policy,
+            WITHDRAWAL,
+            &alice,
+            (Resolved::Failed, &reported),
+            &confirmed,
+        )
+    };
+    assert!(matches!(
+        confirm(&mut core, &mut stuck, &mut policy),
+        Err(ResolveError::Append(_))
+    ));
+    assert!(!held(&world), "ended before its result");
+    assert_eq!(records(&core), 1);
+    assert!(matches!(
+        confirm(&mut core, &mut stuck, &mut policy),
+        Ok(Moved::CarriedOut {
+            resolved: Resolved::Failed,
+            ..
+        })
+    ));
+    assert!(!held(&world));
+    assert_eq!(records(&core), 1, "ended once");
+    assert_eq!(
+        results_of(&core, &unknown.effect),
+        vec![Outcome::Unanswered {}, Outcome::Failed {}]
+    );
+    core.admitted(&world.catalogue)
+        .expect("the log admits every entry");
+}
+
 /// `AC-6`: a silent `move_value` on a stuck part. The withdrawal's outcome is unknown, so its result is `unanswered`
 /// and the part, declared stuck over time, is decided nothing while its value may still move. Its mover, and only
 /// its mover, reports it failed, naming one provider's result about the segment's transaction made after the move;
