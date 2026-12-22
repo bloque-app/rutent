@@ -1,12 +1,12 @@
 ---
 name: rutent specification
 version: 0.5.0-draft
-status: accepted by the lead on 2026-11-05 (R142); v0.4.1 renames the quoting engine to the router, at the lead's request (R143); v0.4.2 applies the owner's rulings of 2026-11-18 (items recheck-amendments, spec-ac17-not-known, holding-balance-evidence, false-judgement-stuck-bearer, cat5-timing-residual, stuck-same-actor-reaches); v0.5.0-draft changes this document only through amendments in amendments/, records v0.4.2's edits as AMD-001 to AMD-009, applies AMD-010 to AMD-017, and holds AMD-018 to AMD-023 for the owner and lead to rule on. 0.5.0-draft is a draft, not accepted: 0.4.2 stays the accepted version until the owner and lead accept this one
+status: accepted by the lead on 2026-11-05 (R142); v0.4.1 renames the quoting engine to the router, at the lead's request (R143); v0.4.2 applies the owner's rulings of 2026-11-18 (items recheck-amendments, spec-ac17-not-known, holding-balance-evidence, false-judgement-stuck-bearer, cat5-timing-residual, stuck-same-actor-reaches); v0.5.0-draft changes this document only through amendments in amendments/, records v0.4.2's edits as AMD-001 to AMD-009, applies AMD-010 to AMD-017 and AMD-024, and holds AMD-018 to AMD-023 for the owner and lead to rule on. 0.5.0-draft is a draft, not accepted: 0.4.2 stays the accepted version until the owner and lead accept this one
 profile: oss-ledger (project-local stand-in, profile.oss-ledger.md)
 level: STEP-1
 input: PRODUCT.md
 date: 2026-11-05
-updated: 2026-12-14
+updated: 2026-12-21
 amendments:
   - AMD-001 (AC-17 reads "not known"; spec-ac17-not-known): applied, recorded after the fact
   - AMD-002 (REQ-AUD-6, a holding balance kept only as evidence outside the log; holding-balance-evidence): applied, recorded after the fact
@@ -31,6 +31,7 @@ amendments:
   - AMD-021 (REQ-AUD-1: a revoked login's repeated refusals counted, not recorded): held
   - AMD-022 (REQ-ORD-23: a reserve that states one credit twice bears the loss): held
   - AMD-023 (accepted limit of THR-129: the checker is the operator's own staff in v0): held
+  - AMD-024 (REQ-MDL-20: a revoked release's segments move once the operator marks it stale): applied
 ---
 
 # rutent: specification
@@ -217,7 +218,7 @@ Normative. Each has a statement, what it derives from, and how it is verified. `
 | `REQ-MDL-17` | The platform MUST provide a common interface to store and unseal secrets. | `PS-85` | Test through the interface. |
 | `REQ-MDL-18` | The sandboxed part MUST run under stated safety restrictions. | `PS-20` | Test each restriction. |
 | `REQ-MDL-19` | The provider interface MUST stay fixed across module versions. A segment whose version is marked stale MUST run on the newest version available. | `PS-86` | Test: stale version during a segment. |
-| `REQ-MDL-20` | A segment in flight on a revoked version MUST finish on it, unless that version is declared actively exploited. | `PS-86` | Test both cases. |
+| `REQ-MDL-20` | A segment in flight on a revoked version MUST finish on it, unless that version is declared actively exploited, or the operator marks it stale, in which case it moves as `REQ-MDL-19` and `REQ-MDL-5` say and the version stays revoked. | `PS-86` | Test all three cases. |
 | `REQ-MDL-21` | A module MAY call another provider's module only where the route declares it, and each module MUST act on its own credentials. | `PS-85`, `PS-139`, `THR-86` | Test: an undeclared call is refused; a declared one uses the callee's own credentials and is recorded. |
 
 ### `REQ-ORD-*`: requesting and fulfilling an order
