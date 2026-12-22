@@ -193,6 +193,8 @@ struct Fake {
     swaps_the_payer_instruction: bool,
     /// The settled withdrawal's result, as the platform handed it back.
     handed_back: Option<Vec<u8>>,
+    /// The outcome the withdrawal's signed result states, where it isn't `succeeded`.
+    withdrawal_outcome: Option<Value>,
 }
 
 impl Modules for Fake {
@@ -253,6 +255,7 @@ impl Modules for Fake {
                 "fee": { "asset": "COP", "amount": "100000" },
                 "evidence": [{ "grade": 3, "reference": "reserve-bank-co:book-1", "by": "reserve-bank-co" }],
             });
+            let outcome = self.withdrawal_outcome.clone().unwrap_or(outcome);
             let mut body =
                 json!({ "kind": "withdrawal", "transaction": transaction, "outcome": outcome });
             if let Some(instruction) = &self.payer_instruction {
@@ -375,6 +378,7 @@ fn fake() -> Fake {
         payer_instruction: None,
         swaps_the_payer_instruction: false,
         handed_back: None,
+        withdrawal_outcome: None,
     }
 }
 
@@ -778,6 +782,23 @@ fn run_then_late(
     late: impl FnOnce(&Fake) -> Vec<u8>,
     lands_at: u64,
 ) -> Result<rutent_core_orch::segments::Late, rutent_core_orch::segments::LateRefused> {
+    run_then_lates(modules, run_over, late_over, vec![Box::new(late)], lands_at)
+        .0
+        .remove(0)
+}
+
+/// [`run_then_late`], with each of `lates` judged in turn: what each came to, and the segments after the last.
+#[allow(clippy::type_complexity)]
+fn run_then_lates(
+    modules: &mut Fake,
+    run_over: Catalogue,
+    late_over: Catalogue,
+    lates: Vec<Box<dyn FnOnce(&Fake) -> Vec<u8> + '_>>,
+    lands_at: u64,
+) -> (
+    Vec<Result<rutent_core_orch::segments::Late, rutent_core_orch::segments::LateRefused>>,
+    Segments,
+) {
     let record = record_naming_a_call();
     let clock = std::rc::Rc::clone(&modules.clock);
     let mut log = KeptLog(Vec::new(), modules.refuse_read_results);
@@ -844,23 +865,27 @@ fn run_then_late(
         segments.run_part(&mut parts, &live).unwrap();
     }
     clock.0.set(Reading::at(lands_at));
-    let late = late(modules);
-    let mut parts = Parts {
-        clock: &*clock,
-        catalogue: &late_over,
-        log: &mut log,
-        evidence: &mut store,
-        decisions: &mut policy,
-        modules: &mut *modules,
-        uses: &mut NoProxy,
-        grading: &mut ProvidersWord,
-        operator_key: &mut key,
-        fresh: &mut ids,
-        issued: &issued,
-        exposures: &mut exposures,
-        channel: &mut rutent_core_orch::notice::Unbuilt,
-    };
-    segments.late_statement(&mut parts, &live, &plan[0], &late)
+    let mut judged = Vec::new();
+    for late in lates {
+        let late = late(modules);
+        let mut parts = Parts {
+            clock: &*clock,
+            catalogue: &late_over,
+            log: &mut log,
+            evidence: &mut store,
+            decisions: &mut policy,
+            modules: &mut *modules,
+            uses: &mut NoProxy,
+            grading: &mut ProvidersWord,
+            operator_key: &mut key,
+            fresh: &mut ids,
+            issued: &issued,
+            exposures: &mut exposures,
+            channel: &mut rutent_core_orch::notice::Unbuilt,
+        };
+        judged.push(segments.late_statement(&mut parts, &live, &plan[0], &late));
+    }
+    (judged, segments)
 }
 
 /// The live withdrawal names its call to the exchange's conversion and no other: the route check lets that one
@@ -2015,21 +2040,31 @@ fn payer_key() -> Value {
     json!({ "kind": "key", "value": "made-up-per-order-key-0001", "valid_until": "2099-01-01T00:00:00Z" })
 }
 
-/// The withdrawal's result, signed by its reserve, carries a payer instruction: once the result counts as the reserve's
-/// own, the segments hold it for the order's caller, for the part, exactly as signed (its canonical form, which the
-/// reserve's signature covers, is the one held). A result whose instruction was swapped after the reserve signed it
-/// fails the signature check, so it counts for nothing and nothing of it is held (provider-role 5.0.0).
+/// The withdrawal's result, signed by its reserve, says its outcome is unknown, waiting on the payer, and carries a payer
+/// instruction: once the result counts as the reserve's own, the segments hold it for the order's caller, for the part,
+/// exactly as signed (its canonical form, which the reserve's signature covers, is the one held). A result whose
+/// instruction was swapped after the reserve signed it fails the signature check, so it counts for nothing and nothing
+/// of it is held (provider-role 5.0.0).
 // verifies: REQ-ORD-40, REQ-PRT-1
 #[test]
 fn a_withdrawals_signed_payer_instruction_is_held_for_the_caller_as_signed() {
     let mut modules = fake();
     modules.settles_the_withdrawal = true;
+    modules.withdrawal_outcome = Some(json!({ "status": "unknown" }));
     modules.payer_instruction = Some(payer_key());
-    let (ran, _, _, _, segments) = run_series_keeping(
+    let (ran, _, _, _, mut segments) = run_series_keeping(
         &mut modules,
         vec![admitting_with_wallet(Some("per_order"))],
         &mut ProvidersWord,
         &mut Permitting(0),
+    );
+    let Ran::Segments(done) = &ran[0] else {
+        panic!("{:?}", ran[0]);
+    };
+    assert!(
+        matches!(done[0].outcome, SegmentOutcome::Unknown(_)),
+        "{:?}",
+        done[0]
     );
     let held = segments.payer_instructions(&id("ord-1"));
     assert_eq!(held.len(), 1, "{ran:?}");
@@ -2049,9 +2084,10 @@ fn a_withdrawals_signed_payer_instruction_is_held_for_the_caller_as_signed() {
 
     let mut swapped = fake();
     swapped.settles_the_withdrawal = true;
+    swapped.withdrawal_outcome = Some(json!({ "status": "unknown" }));
     swapped.payer_instruction = Some(payer_key());
     swapped.swaps_the_payer_instruction = true;
-    let (ran, _, _, _, segments) = run_series_keeping(
+    let (ran, _, _, _, mut segments) = run_series_keeping(
         &mut swapped,
         vec![admitting_with_wallet(Some("per_order"))],
         &mut ProvidersWord,
@@ -2071,6 +2107,59 @@ fn a_withdrawals_signed_payer_instruction_is_held_for_the_caller_as_signed() {
     assert!(segments.payer_instructions(&id("ord-1")).is_empty());
 }
 
+/// A withdrawal whose signed result says it ended hands the payer nothing more: one that succeeded (the payer paid) and
+/// one that failed (the part is cancelled, `REQ-ORD-40`) each carry an instruction, and neither is held, nor is anything
+/// left behind for the order (provider-role 5.0.0). The statement stays the reserve's evidence in the log.
+// verifies: REQ-ORD-40, REQ-CPL-11
+#[test]
+fn a_withdrawal_that_ended_hands_the_payer_no_instruction() {
+    for (outcome, ended) in [
+        (None, "succeeded"),
+        (
+            Some(json!({
+                "status": "failed",
+                "evidence": [{ "grade": 3, "reference": "reserve-bank-co:book-1", "by": "reserve-bank-co" }],
+            })),
+            "failed",
+        ),
+    ] {
+        let mut modules = fake();
+        modules.settles_the_withdrawal = true;
+        modules.withdrawal_outcome = outcome;
+        modules.payer_instruction = Some(payer_key());
+        let (ran, _, _, _, mut segments) = run_series_keeping(
+            &mut modules,
+            vec![admitting_with_wallet(Some("per_order"))],
+            &mut ProvidersWord,
+            &mut Permitting(0),
+        );
+        assert!(
+            modules.handed_back.is_some(),
+            "{ended}: the reserve answered"
+        );
+        // Settled, the part goes on to the exchange, which the catalogue doesn't list, so the guard stops it there;
+        // failed, the part is cancelled.
+        match ended {
+            "succeeded" => assert!(matches!(ran[0], Ran::Refused { .. }), "{:?}", ran[0]),
+            _ => assert!(
+                matches!(&ran[0], Ran::Segments(done)
+                    if matches!(done[0].outcome, SegmentOutcome::WithdrawalCancelled)),
+                "{:?}",
+                ran[0]
+            ),
+        }
+        assert!(
+            segments.payer_instructions(&id("ord-1")).is_empty(),
+            "{ended}: no instruction is told"
+        );
+        assert_eq!(
+            segments.held_payer_instructions(),
+            0,
+            "{ended}: none left behind"
+        );
+    }
+}
+
 /// A withdrawal's result with no payer instruction leaves the segments holding none for the order: absent means what
 /// it meant before provider-role 5.0.0.
 // verifies: REQ-ORD-40, REQ-PRT-2
@@ -2078,11 +2167,83 @@ fn a_withdrawals_signed_payer_instruction_is_held_for_the_caller_as_signed() {
 fn a_withdrawal_result_without_a_payer_instruction_holds_none() {
     let mut modules = fake();
     modules.settles_the_withdrawal = true;
-    let (_, _, _, _, segments) = run_series_keeping(
+    modules.withdrawal_outcome = Some(json!({ "status": "unknown" }));
+    let (_, _, _, _, mut segments) = run_series_keeping(
         &mut modules,
         vec![admitting_with_wallet(Some("per_order"))],
         &mut ProvidersWord,
         &mut Permitting(0),
     );
     assert!(segments.payer_instructions(&id("ord-1")).is_empty());
+}
+
+/// The withdrawal's reserve's later statement about it, signed by the reserve: `outcome`, carrying `instruction` where
+/// given.
+fn late_withdrawal(modules: &Fake, outcome: Value, instruction: Option<Value>) -> Vec<u8> {
+    let transaction = modules.judged[0].0.clone();
+    let mut body = json!({ "kind": "withdrawal", "transaction": transaction, "outcome": outcome });
+    if let Some(instruction) = instruction {
+        body["payer_instruction"] = instruction;
+    }
+    let envelope = snapshot_support::envelope(
+        &snapshot_support::deployment(),
+        rutent_contracts::provider_role::RESULT_SHAPE,
+        "reserve-bank-co",
+        1_794_200_000,
+        body,
+    );
+    snapshot_support::sign(
+        envelope,
+        &snapshot_support::statements_key("reserve-bank-co", 1),
+    )
+}
+
+/// The withdrawal's outcome is unknown, the platform handing back no answer; the reserve's later statement, signed,
+/// still waiting on the payer, carries the instruction: once it counts as the reserve's word the segments hold it, as
+/// signed. A later one that says the withdrawal failed retires it: nothing is held for the order after it, and the
+/// statements stay the reserve's evidence (provider-role 5.0.0).
+// verifies: REQ-ORD-1, REQ-ORD-40, REQ-PRT-1
+#[test]
+fn a_late_statement_hands_the_payer_its_instruction_and_a_final_one_retires_it() {
+    let mut modules = fake();
+    modules.unknown = true;
+    let (judged, mut segments) = run_then_lates(
+        &mut modules,
+        admitting(),
+        admitting(),
+        vec![Box::new(|m: &Fake| {
+            late_withdrawal(m, json!({ "status": "unknown" }), Some(payer_key()))
+        })],
+        1_794_200_500,
+    );
+    assert!(judged[0].is_ok(), "{judged:?}");
+    let held = segments.payer_instructions(&id("ord-1"));
+    assert_eq!(held.len(), 1, "{judged:?}");
+    assert_eq!(
+        serde_json::to_value(&held[0].1).unwrap(),
+        payer_key(),
+        "held as signed"
+    );
+
+    let mut modules = fake();
+    modules.unknown = true;
+    let failed = json!({
+        "status": "failed",
+        "evidence": [{ "grade": 3, "reference": "reserve-bank-co:book-1", "by": "reserve-bank-co" }],
+    });
+    let (judged, mut segments) = run_then_lates(
+        &mut modules,
+        admitting(),
+        admitting(),
+        vec![
+            Box::new(|m: &Fake| {
+                late_withdrawal(m, json!({ "status": "unknown" }), Some(payer_key()))
+            }),
+            Box::new(move |m: &Fake| late_withdrawal(m, failed, Some(payer_key()))),
+        ],
+        1_794_200_500,
+    );
+    assert!(judged.iter().all(Result::is_ok), "{judged:?}");
+    assert!(segments.payer_instructions(&id("ord-1")).is_empty());
+    assert_eq!(segments.held_payer_instructions(), 0);
 }

@@ -3914,3 +3914,57 @@ fn a_payer_instruction_is_taken_on_a_withdrawals_statement_alone() {
         Err(vec![PayerInstructionMismatch::ValidUntilBeforeMadeAt])
     );
 }
+
+/// A status answer that carries a withdrawal's result whole names that result's payer instruction as its own: the
+/// reserve's answer to Core's status question hands the payer the instruction its result still carries (5.0.0). An
+/// answer that knows nothing names none.
+// verifies: REQ-ORD-1, REQ-ORD-40
+#[test]
+fn a_status_answer_names_the_payer_instruction_of_the_withdrawal_it_carries() {
+    let instruction: PayerInstruction = serde_json::from_value(
+        fixture(
+            "valid",
+            "result-withdrawal-waiting-on-the-payer-with-a-payer-instruction",
+        )["statement"]["payer_instruction"]
+            .clone(),
+    )
+    .unwrap();
+    let mut answered: Statement<ResultBody> = serde_json::from_value(
+        fixture("valid", "answered-status-query-by-the-providers-result")["answer"].clone(),
+    )
+    .unwrap();
+    assert_eq!(answered.statement.payer_instruction(), None);
+    let ResultBody::StatusQuery(status) = &mut answered.statement else {
+        panic!("a status answer");
+    };
+    let StatusOutcome::Answered(carried) = &mut status.outcome else {
+        panic!("answered");
+    };
+    match &mut carried.result.statement {
+        ResultBody::Withdrawal(r) => r.payer_instruction = Some(instruction.clone()),
+        other => panic!("the fixture carries a {other:?}"),
+    }
+    assert_eq!(answered.statement.payer_instruction(), Some(&instruction));
+    let not_known: Statement<ResultBody> =
+        serde_json::from_value(fixture("valid", "result-status-query-not-known")).unwrap();
+    assert_eq!(not_known.statement.payer_instruction(), None);
+}
+
+/// A payer instruction holds up to its `valid_until`, at the platform's own time: at that very second and before, and
+/// no longer one second after. A time that isn't RFC 3339 UTC, on either side, holds nothing (5.0.0).
+// verifies: REQ-ORD-40, REQ-CPL-11
+#[test]
+fn a_payer_instruction_holds_until_its_valid_until_and_not_after() {
+    let instruction = PayerInstruction {
+        kind: PayerInstructionKind::Reference,
+        value: "made-up-reference-0001".to_owned(),
+        valid_until: "2026-11-06T16:04:05Z".to_owned(),
+    };
+    assert!(instruction.holds_at("2026-11-06T15:04:05Z"));
+    assert!(instruction.holds_at("2026-11-06T16:04:05Z"));
+    assert!(!instruction.holds_at("2026-11-06T16:04:06Z"));
+    assert!(!instruction.holds_at("2026-11-06 16:00:00"));
+    let mut malformed = instruction.clone();
+    malformed.valid_until = "tomorrow".to_owned();
+    assert!(!malformed.holds_at("2026-11-06T15:04:05Z"));
+}

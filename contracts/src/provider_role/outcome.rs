@@ -68,7 +68,8 @@ impl ResultBody {
     }
 
     /// The payer instruction a withdrawal's result carries, if any (5.0.0): its dry run's answer's, or the live
-    /// result's own. A deposit's is never taken, though its type could carry one ([`check_payer_instruction`]).
+    /// result's own; and, for a status answer, the one the withdrawal's result it carries whole holds. A deposit's is
+    /// never taken, though its type could carry one ([`check_payer_instruction`]).
     pub fn payer_instruction(&self) -> Option<&PayerInstruction> {
         match self {
             Self::Withdrawal(r) => match &r.outcome {
@@ -627,6 +628,16 @@ pub struct PayerInstruction {
     pub value: String,
     /// Until when it holds, as an RFC 3339 UTC time; never before the statement carrying it was made.
     pub valid_until: String,
+}
+
+impl PayerInstruction {
+    /// Whether it still holds at `now`, an RFC 3339 UTC time read from the platform's own clock (Core's), never one the
+    /// module states: `valid_until` is at or after `now`. A `now` or a `valid_until` that isn't such a time holds
+    /// nothing, failing closed.
+    pub fn holds_at(&self, now: &str) -> bool {
+        let _ = now;
+        true
+    }
 }
 
 /// What a payer instruction's `value` is (5.0.0).

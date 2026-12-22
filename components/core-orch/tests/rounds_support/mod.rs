@@ -250,6 +250,8 @@ pub struct Sim {
     pub payer_instruction: BTreeMap<String, Value>,
     /// Each signed answer given, by provider, as it was sent.
     pub answered: Vec<(String, Vec<u8>)>,
+    /// Reserves whose withdrawal dry run's payer instruction is changed after they signed their answer.
+    pub swaps_payer_instruction: BTreeSet<String>,
 }
 
 impl Sim {
@@ -274,6 +276,7 @@ impl Sim {
             deny: BTreeSet::new(),
             payer_instruction: BTreeMap::new(),
             answered: Vec::new(),
+            swaps_payer_instruction: BTreeSet::new(),
         }
     }
 
@@ -431,7 +434,15 @@ impl Providers for Sim {
         } else {
             1
         };
-        let signed = sign(value, &statements_key(&maker, n));
+        let mut signed = sign(value, &statements_key(&maker, n));
+        if self.swaps_payer_instruction.contains(&provider) {
+            let mut swapped: Value = serde_json::from_slice(&signed).expect("JSON");
+            if swapped["statement"]["outcome"]["payer_instruction"].is_object() {
+                swapped["statement"]["outcome"]["payer_instruction"]["value"] =
+                    "made-up-qr-payload/someone-else".into();
+                signed = serde_json::to_vec(&swapped).expect("JSON");
+            }
+        }
         self.answered.push((provider, signed.clone()));
         Some(signed)
     }

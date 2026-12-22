@@ -85,6 +85,10 @@ pub(super) fn held_record(
         .flatten()
 }
 
+/// What a test's evidence store makes of each kept statement's bytes as a reopened Core reads it back: as kept, changed,
+/// or nothing ([`Core::payer_instructions_reopened`]).
+pub type ReadBack<'a> = dyn FnMut(&Digest, Vec<u8>) -> Option<Vec<u8>> + 'a;
+
 impl Core {
     /// Intake rebuilt from the log as a Core that reopened would rebuild it were the statement kept behind
     /// `commitment` unreadable (a test hook, `T-020-46`): the evidence store answers nothing for it, so an order whose
@@ -115,6 +119,46 @@ impl Core {
             unreadable: commitment,
         };
         self.intake = Intake::reopened(&history, &mut reading);
+    }
+
+    /// The payer instructions a Core that reopened would hold for `order`'s withdrawals (provider-role 5.0.0, a test
+    /// hook), were the evidence store to answer each kept statement as `read` makes of its bytes: as kept, changed, or
+    /// nothing (`None`, a statement that can't be read back). Core's own state is not changed.
+    pub fn payer_instructions_reopened(
+        &mut self,
+        order: &Id,
+        read: &mut ReadBack<'_>,
+    ) -> Vec<(usize, rutent_contracts::provider_role::PayerInstruction)> {
+        struct Altered<'a, 'r> {
+            reading: Reading<'a>,
+            read: &'r mut ReadBack<'r>,
+        }
+        impl Reopening for Altered<'_, '_> {
+            fn record(&self, id: &Id) -> Option<DecisionRecord> {
+                self.reading.record(id)
+            }
+            fn kept(&mut self, commitment: &Digest) -> Option<Vec<u8>> {
+                let bytes = self.reading.kept(commitment)?;
+                (self.read)(commitment, bytes)
+            }
+        }
+        let history = self.log.borrow().view();
+        let mut exposures = Exposures::new();
+        let mut segments = Segments::reopened(
+            &self.clock,
+            &self.catalogue,
+            &history,
+            &mut Altered {
+                reading: Reading {
+                    signed: &self.signer.records,
+                    entries: &history,
+                    kept: &mut self.kept,
+                },
+                read,
+            },
+            &mut exposures,
+        );
+        segments.payer_instructions(order)
     }
 
     /// The value in flight a Core that reopened would hold were none of its decision records readable (a control for

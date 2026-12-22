@@ -619,7 +619,7 @@ impl Segments {
                     return stated_value(history, inputs, reading, handed);
                 }
             };
-        self.flights.insert(key_of, rebuilt);
+        self.flights.insert(key_of.clone(), rebuilt);
         held.map(|operation| Hold::Route(Box::new(operation)))
     }
 

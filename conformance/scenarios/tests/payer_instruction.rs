@@ -1,0 +1,302 @@
+//! A withdrawal's payer instruction, over the assembled Core and its schedule (provider-role 5.0.0): where a payment
+//! method has the payer act, the reserve's withdrawal waits on the payer with its outcome unknown, and its signed result
+//! carries the per-order instruction its module created. Core's tick takes it from the statement, once its signature
+//! verifies, and tells it to the order's caller unchanged; an answer to Core's status question hands it on too (a later
+//! statement is taken the same way, `core-orch`'s `segments` tests); a Core that reopens takes it again from the statement the evidence store kept, verified again; and
+//! the payer is never shown one that its withdrawal's end, or its own `valid_until` at Core's clock, retired.
+
+mod execution_support;
+mod failure_support;
+
+use execution_support::*;
+use failure_support::*;
+use rutent_conformance::sim::{Act, Behaviour};
+use rutent_contracts::intake::PartPayerInstruction;
+use rutent_contracts::provider_role::{
+    PayerInstruction, PayerInstructionKind, canonicalize, member, to_canonical,
+};
+use rutent_contracts::router_api::Id;
+use rutent_core_orch::intake::{Status, Told};
+use rutent_core_orch::segments::SegmentOutcome;
+use rutent_scenarios::assembly::Core;
+use rutent_scenarios::assembly::machine::Reference;
+use rutent_scenarios::harness::Scenario;
+use rutent_scenarios::kit::{AMOUNT, RESERVE, id};
+use rutent_scenarios::on_tick::OnTick;
+
+/// A made-up per-order key the reserve's module created for the order, valid until long after any scenario's clock.
+fn per_order_key() -> PayerInstruction {
+    PayerInstruction {
+        kind: PayerInstructionKind::Key,
+        value: "made-up-per-order-key/0001/\u{e9}\"quoted\"".to_owned(),
+        valid_until: "2099-01-01T00:00:00Z".to_owned(),
+    }
+}
+
+/// The world of one order whose withdrawal waits on the payer: Core, the request, the order and the withdrawal's segment.
+struct Waiting {
+    core: Core,
+    request: Id,
+    order: Id,
+    withdrawal: Id,
+}
+
+/// The order `name` over [`RESERVE`], accepted and run on a tick, its withdrawal answered as `behaviour` says and the
+/// run's own status question refused, so the withdrawal's outcome stays unknown.
+fn waiting(name: &str, behaviour: Behaviour) -> Waiting {
+    let (mut core, session) = core_with("AC-5", &[RESERVE]);
+    let order = accepted(&mut core, within(name, &session, AMOUNT, RESERVE, OTHER));
+    core.world().script_for(RESERVE, "withdrawal", behaviour);
+    core.world()
+        .script_for(RESERVE, "status_query", Behaviour::act(Act::Refuse));
+    let ran = core.ran_on_tick(&order).expect("the order ran");
+    let segments = segments_of(&ran);
+    assert!(
+        matches!(segments[0].outcome, SegmentOutcome::Unknown(_)),
+        "the withdrawal waits: {segments:?}"
+    );
+    Waiting {
+        core,
+        request: id(name),
+        order,
+        withdrawal: segments[0].segment.clone(),
+    }
+}
+
+/// The withdrawal left unknown on its reserve's own signed word, which carries `instruction`.
+fn waiting_on_the_payer(name: &str, instruction: PayerInstruction) -> Waiting {
+    waiting(
+        name,
+        Behaviour {
+            act: Act::Unknown,
+            payer_instruction: Some(instruction),
+            ..Behaviour::default()
+        },
+    )
+}
+
+/// The payer instructions the customer is told of its request now, where it is told the order accepted.
+fn told_instructions(core: &mut Core, request: &Id) -> Vec<PartPayerInstruction> {
+    match core.told_customer(request) {
+        Some(Told::Exists {
+            status: Status::Accepted {
+                payer_instructions, ..
+            },
+            ..
+        }) => payer_instructions,
+        other => panic!("not told accepted: {other:?}"),
+    }
+}
+
+/// The canonical form of the payer instruction the withdrawal's latest result Core kept carries: what its reserve's
+/// signature covers.
+fn as_signed(core: &mut Core, order: &Id, withdrawal: &Id) -> Vec<u8> {
+    let kept = core.kept_result(order, withdrawal).expect("a result kept");
+    canonicalize(
+        member(&kept, &["statement", "payer_instruction"])
+            .unwrap()
+            .expect("the kept result carries a payer instruction"),
+    )
+    .unwrap()
+}
+
+/// Core's schedule asks the reserve again at its cadence, on the first tick it is due.
+fn asked_again(core: &mut Core, withdrawal: &Id) {
+    core.set_status_cadence(RESERVE, 10);
+    for _ in 0..6 {
+        core.clock.advance(10);
+        if core
+            .tick()
+            .statuses
+            .iter()
+            .any(|s| &s.unknown.segment == withdrawal)
+        {
+            return;
+        }
+    }
+    panic!("the reserve was asked again")
+}
+
+/// The scheduled run end to end: the withdrawal waits on the payer, its outcome unknown on the reserve's signed word, and
+/// the tick that ran it tells the order's caller the instruction that word carries, through the run's own path from the
+/// segments to intake, exactly as the reserve signed it: its canonical form is the one inside the signed result the
+/// evidence store kept.
+// verifies: REQ-ORD-40, REQ-ORD-1, REQ-PRT-1
+#[test]
+fn a_tick_tells_the_payer_the_instruction_its_waiting_withdrawal_signed() {
+    let Waiting {
+        mut core,
+        request,
+        order,
+        withdrawal,
+    } = waiting_on_the_payer("req-payer-waits", per_order_key());
+    let told = told_instructions(&mut core, &request);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].part, 0);
+    assert_eq!(
+        to_canonical(&told[0].instruction).unwrap(),
+        as_signed(&mut core, &order, &withdrawal),
+        "told as signed"
+    );
+    // Told again on the next tick, unchanged, while the withdrawal still waits.
+    core.clock.advance(1);
+    core.tick();
+    assert_eq!(told_instructions(&mut core, &request), told);
+}
+
+/// Core restarts while the withdrawal waits on the payer: the reopened Core takes the instruction again from the
+/// statement the evidence store kept, verified again, and tells the caller the same canonical bytes from the start,
+/// before any tick, and after one.
+// verifies: REQ-ORD-40, NFR-6, REQ-PRT-1
+#[test]
+fn a_reopened_core_tells_the_payer_the_same_signed_instruction() {
+    let Waiting {
+        core,
+        request,
+        order,
+        withdrawal,
+    } = waiting_on_the_payer("req-payer-restart", per_order_key());
+    let mut core =
+        Scenario::new("execution", "AC-5", given(&[RESERVE])).reopen(core, 1, &mut Reference);
+    let signed = as_signed(&mut core, &order, &withdrawal);
+    let told = told_instructions(&mut core, &request);
+    assert_eq!(told.len(), 1, "told from the start: {told:?}");
+    assert_eq!(to_canonical(&told[0].instruction).unwrap(), signed);
+    core.clock.advance(1);
+    core.tick();
+    let told = told_instructions(&mut core, &request);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(to_canonical(&told[0].instruction).unwrap(), signed);
+}
+
+/// A reopened Core rebuilds the instruction only from the signed statement itself: where the evidence store can't read
+/// the withdrawal's result back, or answers bytes whose signature doesn't verify (the instruction changed after the
+/// reserve signed it), it holds none, failing closed. As kept, it holds the one the reserve signed.
+// verifies: REQ-ORD-40, REQ-PRT-1, REQ-AUD-13
+#[test]
+fn a_reopened_core_holds_no_instruction_it_cannot_read_back_or_verify() {
+    let Waiting {
+        mut core, order, ..
+    } = waiting_on_the_payer("req-payer-unread", per_order_key());
+    let carries = |bytes: &[u8]| {
+        member(bytes, &["statement", "payer_instruction"])
+            .ok()
+            .flatten()
+            .is_some()
+    };
+    let held = core.payer_instructions_reopened(&order, &mut |_, bytes| Some(bytes));
+    assert_eq!(held, vec![(0, per_order_key())], "as kept");
+    let held = core
+        .payer_instructions_reopened(&order, &mut |_, bytes| (!carries(&bytes)).then_some(bytes));
+    assert!(held.is_empty(), "unreadable: {held:?}");
+    let held = core.payer_instructions_reopened(&order, &mut |_, bytes| {
+        if !carries(&bytes) {
+            return Some(bytes);
+        }
+        let mut changed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        changed["statement"]["payer_instruction"]["value"] = "made-up-key-of-someone-else".into();
+        Some(serde_json::to_vec(&changed).unwrap())
+    });
+    assert!(held.is_empty(), "its signature fails: {held:?}");
+}
+
+/// The withdrawal's own word carried no instruction, but its reserve's answer to Core's status question, at its
+/// cadence, carries one in the result it nests, the withdrawal still waiting on the payer: the tick tells it, as signed.
+// verifies: REQ-ORD-1, REQ-ORD-40, REQ-PRT-1
+#[test]
+fn a_status_answer_hands_the_payer_the_instruction_it_carries() {
+    let Waiting {
+        mut core,
+        request,
+        order,
+        withdrawal,
+    } = waiting("req-payer-status", Behaviour::act(Act::Unknown));
+    assert!(told_instructions(&mut core, &request).is_empty());
+    core.world().script_for(
+        RESERVE,
+        "status_query",
+        Behaviour {
+            payer_instruction: Some(per_order_key()),
+            ..Behaviour::default()
+        },
+    );
+    asked_again(&mut core, &withdrawal);
+    assert!(core.is_unknown(&order, &withdrawal), "it still waits");
+    let told = told_instructions(&mut core, &request);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(
+        to_canonical(&told[0].instruction).unwrap(),
+        as_signed(&mut core, &order, &withdrawal)
+    );
+}
+
+/// Once the reserve answers Core's status question that the withdrawal succeeded (the payer paid), the instruction is
+/// told no more: it is retired, and nothing of it is left held for the order. The statement that carried it stays in
+/// the log as the reserve's evidence.
+// verifies: REQ-ORD-40, REQ-ORD-1, REQ-CPL-11
+#[test]
+fn an_instruction_is_told_no_more_once_its_withdrawal_succeeded() {
+    let Waiting {
+        mut core,
+        request,
+        order,
+        withdrawal,
+    } = waiting_on_the_payer("req-payer-paid", per_order_key());
+    assert_eq!(told_instructions(&mut core, &request).len(), 1);
+    core.world()
+        .script_for(RESERVE, "status_query", Behaviour::default());
+    asked_again(&mut core, &withdrawal);
+    assert!(
+        !core.is_unknown(&order, &withdrawal),
+        "settled on the answer"
+    );
+    let told = core.told_customer(&request);
+    assert!(
+        !serde_json::to_string(&told)
+            .unwrap()
+            .contains("payer_instruction"),
+        "told no more: {told:?}"
+    );
+    assert_eq!(core.held_payer_instructions(), 0, "none left behind");
+    assert!(
+        core.log().entries().iter().any(|(_, e)| matches!(e,
+            rutent_contracts::core_internal::Entry::Stated(s)
+                if s.about.as_ref().and_then(|a| a.segment.as_ref()) == Some(&withdrawal)
+                    && s.what.statement.as_str() == rutent_contracts::provider_role::RESULT_SHAPE)),
+        "the statement stays in the log"
+    );
+}
+
+/// An instruction past its own `valid_until` at Core's clock is told no more, though the withdrawal still waits: the
+/// time is the platform's, never one the module states.
+// verifies: REQ-ORD-40, REQ-CPL-11
+#[test]
+fn an_instruction_is_told_no_more_past_its_validity_at_cores_clock() {
+    let (core, _) = core_with("AC-5", &[RESERVE]);
+    let until = rutent_prov::catalogue::Instant(core.clock.instant().0 + 600)
+        .rfc3339()
+        .expect("a time");
+    drop(core);
+    let Waiting {
+        mut core,
+        request,
+        order,
+        withdrawal,
+    } = waiting_on_the_payer(
+        "req-payer-lapses",
+        PayerInstruction {
+            valid_until: until,
+            ..per_order_key()
+        },
+    );
+    assert_eq!(told_instructions(&mut core, &request).len(), 1, "valid now");
+    core.clock.advance(601);
+    assert!(
+        told_instructions(&mut core, &request).is_empty(),
+        "past its validity, at Core's clock"
+    );
+    assert!(
+        core.is_unknown(&order, &withdrawal),
+        "though it still waits"
+    );
+}

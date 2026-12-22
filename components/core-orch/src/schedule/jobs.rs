@@ -1305,6 +1305,16 @@ impl Duties for Jobs<'_> {
                     }
                 });
                 self.ports.fed();
+                // A late answer kept, judged the withdrawal's reserve's own word, hands the payer the instruction it
+                // carries or retires the one held (provider-role 5.0.0); it records nothing more.
+                if kept.is_ok() {
+                    let actors = self.ports.actors();
+                    let entry = record_entry(&history, &started.record);
+                    let live = started.live(&order, &placed, &actors, entry.as_ref());
+                    self.ports.with_segments(&mut |segments, parts| {
+                        segments.late_payer_instruction(parts, &live, segment, &bytes);
+                    });
+                }
                 // Kept, or refused for good: the platform hands it over no more. One Core couldn't record now (the log
                 // down, the segment's answer not yet taken) stays with the platform, which hands it over again the next
                 // tick, so it is never dropped (`T-020-63`, `NFR-6`).
@@ -1317,6 +1327,7 @@ impl Duties for Jobs<'_> {
                     kept,
                 });
             }
+            self.tell_payer_instructions(&order);
         }
         Late { taken, repeated }
     }

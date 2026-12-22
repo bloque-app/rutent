@@ -155,28 +155,61 @@ fn a_quote_whose_yes_carries_no_payer_instruction_tells_none() {
 }
 
 /// A yes whose payer instruction fails the contract's check (valid until before the answer was made) still stands as
-/// the reserve's yes, but its instruction is never told: Core hands on only what the check passes.
+/// the reserve's yes, and the order is quoted on it, but its instruction is never told: Core hands on only what the
+/// check passes. The same yes with a valid instruction, the control, tells it.
 // verifies: REQ-PRT-1, REQ-CAT-14
 #[test]
 fn a_payer_instruction_failing_the_contracts_check_is_never_told() {
+    for (valid_until, told) in [("2099-01-01T00:00:00Z", 1), ("1970-01-01T00:00:01Z", 0)] {
+        let mut env = Env::new();
+        let mut sim = env.sim();
+        let mut held = instruction();
+        // The test's clock starts 2 000 seconds into 1970, so the second time is before every answer is made.
+        held["valid_until"] = valid_until.into();
+        sim.payer_instruction.insert(RESERVE.into(), held);
+        let order = order_of(
+            &env.open(&mut sim, &order_request("client-req-1", customer()))
+                .unwrap(),
+        );
+        let quoted = env.quote(&mut sim, &order).unwrap();
+        let Status::Quoted {
+            payer_instructions, ..
+        } = status_of(&quoted)
+        else {
+            panic!("{valid_until}: the yes stands, and the order is quoted on it: {quoted:?}");
+        };
+        assert_eq!(
+            payer_instructions.len(),
+            told,
+            "{valid_until}: {payer_instructions:?}"
+        );
+    }
+}
+
+/// A yes whose payer instruction was changed after the reserve signed it is no yes of the reserve's: its signature
+/// fails, so the round keeps no yes, no route stands on it, and nothing of the instruction is told (provider-role 5.0.0).
+// verifies: REQ-PRT-1, REQ-CAT-14
+#[test]
+fn a_payer_instruction_changed_after_the_reserve_signed_its_yes_is_never_told() {
     let mut env = Env::new();
     let mut sim = env.sim();
-    let mut lapsed = instruction();
-    // The test's clock starts 2 000 seconds into 1970, so this is before every answer is made.
-    lapsed["valid_until"] = "1970-01-01T00:00:01Z".into();
-    sim.payer_instruction.insert(RESERVE.into(), lapsed);
+    sim.payer_instruction.insert(RESERVE.into(), instruction());
+    sim.swaps_payer_instruction.insert(RESERVE.into());
     let order = order_of(
         &env.open(&mut sim, &order_request("client-req-1", customer()))
             .unwrap(),
     );
-    let told = env.quote(&mut sim, &order).unwrap();
-    let Status::Quoted {
-        payer_instructions, ..
-    } = status_of(&told)
-    else {
-        panic!("not quoted: {told:?}");
-    };
-    assert!(payer_instructions.is_empty(), "{payer_instructions:?}");
+    let quoted = env.quote(&mut sim, &order).unwrap();
+    assert!(
+        matches!(status_of(&quoted), Status::CantProceed { .. }),
+        "the reserve's yes doesn't verify, so no route stands on it: {quoted:?}"
+    );
+    assert!(
+        !serde_json::to_string(&quoted)
+            .unwrap()
+            .contains("payer_instruction"),
+        "{quoted:?}"
+    );
 }
 
 /// Once accepted, the order is told the payer instruction its withdrawal's signed result carries, as the segments took
