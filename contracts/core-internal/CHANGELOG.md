@@ -7,14 +7,20 @@
   `confirm_outcome` says `done`, its `confirmed_with` is the report's `evidence`, the effect it confirms is a
   `move_value` of the report's order, and that statement is a verified `result` whose maker is that move's `provider`,
   about that segment (`about_the_segment`), and the confirmer neither acts as that provider nor is of the party that
-  makes its statement, as Core refuses a confirmer that is the segment's provider or of its publisher's party. The
+  makes its statement, as Core refuses a confirmer that is the segment's provider or of its publisher's party. A maker
+  the deployment's operator publishes is labelled `operator` on the log, while Core compares the confirmer with the
+  operator's own party, which may be another: for such a maker the confirmer is not of the deployment operator's party
+  either (`DeploymentOperator::party`); makers are not relabelled, so old logs read as they did. Two smaller
+  differences remain, and in each the stricter side wins, so nothing Core refuses is admitted: with no publisher the
+  row still refuses the maker's own party (the provider itself), which Core doesn't compare; and the label is fixed
+  when the statement is appended, while Core reads the publisher when it confirms. The
   other fields stand as they were: another party and another login than the reporter, and no decline of the report. Every other confirmation still needs another statement than the report's,
   by another maker's party, as before: a `failed`, a statement by any other maker cited as the report's own, and every
   stuck resolution (`resolve_stuck`). Core holds what the log can't read before it asks policy: grade 1, a public
   record, whatever the tuple's floor, whose movement reached the registered holding account in force of the node the
   route pays the segment into. Every log admitted before is admitted still, with each entry's verdict unchanged; a log
   holding such a confirmation is refused by the row as it stood, so it is ignorable: no, for a verifier of the log's
-  rows. Fixtures: 1 admission case admitted and 7 refused added. (DEC-4, REQ-AUZ-4)
+  rows. Fixtures: 2 admission cases admitted and 8 refused added. (DEC-4, REQ-AUZ-4)
 - Within the unreleased 4.0.0 (`REQ-OPS-1`, `INV-7`, `INV-8`): the log's admission reads the index it keeps for four more relation rows, and
   walks the history for them no more: `permit-backs-one-effect`, `effect-has-one-result`, `status-is-asked-under-a-fresh-transaction` and
   `nothing-cites-an-erased-statement` each found the entries they weigh by their fields, so each append cost the length of the log. The

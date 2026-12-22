@@ -70,10 +70,10 @@
 //! one its report rests on, by another actor of another party and login (`REQ-AUZ-4`), but only narrowly: the statement
 //! is a verified one by the segment's provider about the move's own transaction, saying it settled
 //! ([`ResolveError::NotTheProvidersOwn`] otherwise). Before anything is graded, and so before any reader is asked, the
-//! node the route's own plan pays the segment into must be an inner node with a registered holding account in force
-//! that has an address ([`ResolveError::NoRegisteredAccountToHoldItTo`] otherwise: a final deposit, a node with no
-//! account in force, an account with no address), since a question naming no address would let a reader tie a
-//! transfer to any. It then grades late at grade 1, a public record Core checked whatever the tuple's floor, whose
+//! node the route's own plan pays the segment into must be an inner node on the operator's public list with a
+//! registered holding account in force that has an address ([`ResolveError::NoRegisteredAccountToHoldItTo`]
+//! otherwise: a final deposit, a node taken off the list, a node with no account in force, an account with no
+//! address), since a question naming no address would let a reader tie a transfer to any. It then grades late at grade 1, a public record Core checked whatever the tuple's floor, whose
 //! movement went to that account's address as it stands now (`Segments::graded_into_its_registered_account`). The
 //! registered side of that comparison never comes from the reader; the destination it is compared with is the
 //! movement's as the reader reported it, so the trust in the reader to report the chain correctly remains, as for any
@@ -86,7 +86,11 @@
 //! the account was registered anew since it moved: before any retry the operator compares the transaction's
 //! destination on the network with the registered account, the whole address (all 40 hex digits on an EVM network),
 //! and where they differ stops and escalates, neither retrying nor registering an account to make it pass. Where the
-//! account was registered anew after the value reached the old one, the recovery is to register the old address again.
+//! account was registered anew after the value reached the old one, the recovery is, in this order: confirm on another
+//! maker's statement, where one exists; only otherwise register the old address again, and only where someone confirms
+//! it is still controlled, it wasn't retired for cause, and the node is taking no new orders, since while it is
+//! registered all new value at that node goes to it; then retry the confirmation, read the result back, and register
+//! the new address again. Where any of those conditions fails, stop and escalate.
 //! A failed is never confirmed on its own report's evidence, nor a stuck resolution's move. Before
 //! the part is declared stuck, the move's own provider's answer to Core's status question that says it settled, and
 //! grades at or above its tuple's floor, settles it by Core alone, on the same path
@@ -591,8 +595,11 @@ pub enum ResolveError {
     NotToTheRegisteredAccount,
     /// A done confirmed on the moving provider's own statement where there is no registered account to hold its movement
     /// to: the node the route's own plan pays the segment into is no inner node (a final deposit, paid out to the route's
-    /// destination), or holds no account in force, or one with no address. Refused before it is graded, so before any
-    /// reader is asked: nothing is recorded, policy is asked nothing, and the report stands (`REQ-AUZ-4`, `REQ-CAT-23`).
+    /// destination), or is no public end (taken off the operator's public list, even after the value moved into its
+    /// account, which stays on record), or holds no account in force, or one with no address. Refused before it is
+    /// graded, so before any reader is asked: nothing is recorded, policy is asked nothing, and the report stands
+    /// (`REQ-AUZ-4`, `REQ-CAT-23`). Listing the node again also opens it to new orders: a decided change, never a quick
+    /// fix.
     NoRegisteredAccountToHoldItTo,
     /// The effect was acted on already (`INV-8`).
     AlreadyActed(Receipt),

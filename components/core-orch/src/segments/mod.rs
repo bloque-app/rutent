@@ -499,8 +499,8 @@ pub(crate) enum NotIntoTheRegisteredAccount {
     /// Core saw the movement and it went elsewhere than the address of the registered holding account in force of the
     /// node the route pays into: the destination the reader reported, or the account the grading names, isn't it.
     Elsewhere,
-    /// There is no registered account to hold the movement to: the node the route pays into is no inner node, or holds
-    /// no account in force, or one with no address.
+    /// There is no registered account to hold the movement to: the node the route pays into is no inner node, or no
+    /// public end (off the operator's public list), or holds no account in force, or one with no address.
     NoAccount,
 }
 
@@ -4113,8 +4113,10 @@ impl Segments {
 
     /// The inner node the route's own plan pays `segment` into, and the canonical address of its registered holding
     /// account in force (`REQ-CAT-23`): `None` where the segment pays into no inner node (a final deposit, paid out to
-    /// the route's destination), or the node holds no account in force, or one with no address. Read from the
-    /// catalogue, never from a reader.
+    /// the route's destination), or the node is no public end (taken off the operator's public list, its holding
+    /// account still on record for the value resting there: `Catalogue::is_public_end`), or the node holds no account
+    /// in force, or one with no address. Read from the catalogue, never from a reader; asked before grading and again
+    /// after it, so both refuse alike.
     pub(crate) fn registered_address_it_pays_into(
         &self,
         parts: &Parts<'_>,
@@ -4134,6 +4136,14 @@ impl Segments {
         let rutent_contracts::provider_role::NodeRef::Inner(node) = node else {
             return None;
         };
+        if !parts
+            .catalogue
+            .is_public_end(&rutent_prov::catalogue::Endpoint::Inner(
+                node.as_str().to_owned(),
+            ))
+        {
+            return None;
+        }
         let address = parts
             .catalogue
             .holding_in_force(node)?

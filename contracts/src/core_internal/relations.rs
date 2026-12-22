@@ -1783,7 +1783,7 @@ pub static RELATIONS: [Relation; 132] = [
             ),
             (
                 "evidence",
-                "an outcome's confirmation cites another statement than its report, by another maker, or a segment's done cites its report's own: the moving provider's verified result about that segment, confirmed by neither that provider nor its statement's party",
+                "an outcome's confirmation cites another statement than its report, by another maker, or a segment's done cites its report's own: the moving provider's verified result about that segment, confirmed by neither that provider nor its statement's party, nor the operator's party where the operator publishes it",
             ),
             ("declined", "a declined report is confirmed by nothing"),
         ],
@@ -1825,7 +1825,13 @@ pub static RELATIONS: [Relation; 132] = [
                             }
                             _ => false,
                         })
-                        || on_the_moving_providers_own_result(request, report, makers.1, h),
+                        || on_the_moving_providers_own_result(
+                            request,
+                            report,
+                            makers.1,
+                            &e.operator.party,
+                            h,
+                        ),
                     !declined(&request.report, None, h),
                 ],
             )
@@ -7002,12 +7008,19 @@ fn moved_by(effect: &VerifiedEntry, reporter: &Actor, history: &History) -> bool
 /// `REQ-AUZ-4`): a `done`, citing the very statement the report named, where the effect is a `move_value` of the
 /// report's order and the statement is a verified result, made by that move's provider, about that segment. It rests on
 /// one maker's word, so the confirmer is neither that provider (`acts`) nor of the party that makes its statement, as
-/// Core refuses a confirmer that is the segment's provider or of its publisher's party. Core holds the rest before it
-/// asks policy: grade 1, the movement into the registered account of the node the route pays into.
+/// Core refuses a confirmer that is the segment's provider or of its publisher's party. A maker the deployment's
+/// operator publishes is labelled `operator` on the log (Core's `presenter`), while Core compares the confirmer with
+/// the operator's own party (`actors.operator.party`), which may be another: for such a maker the confirmer is not of
+/// `operator_party` either. Old logs keep the label; the row reads both. Two smaller differences remain, and in each
+/// the stricter side wins, so nothing Core refuses is admitted: with no publisher, the row still refuses the maker's
+/// own party (its label is the provider itself), which Core doesn't compare; and the label is fixed when the
+/// statement is appended, while Core reads the publisher when it confirms. Core holds the rest before it asks policy:
+/// grade 1, the movement into the registered account of the node the route pays into.
 fn on_the_moving_providers_own_result(
     request: &OutcomeConfirmation,
     report: &OutcomeReport,
     statement: Option<&StatedEntry>,
+    operator_party: &Id,
     history: &History,
 ) -> bool {
     let Some(statement) = statement else {
@@ -7034,6 +7047,8 @@ fn on_the_moving_providers_own_result(
         && maker_provider(statement) == provider
         && request.confirmer.acts != *provider
         && request.confirmer.party != statement.attribution.maker().party
+        && (statement.attribution.maker().party.as_str() != "operator"
+            || request.confirmer.party != *operator_party)
         && about_the_segment(statement, order, segment, history)
 }
 

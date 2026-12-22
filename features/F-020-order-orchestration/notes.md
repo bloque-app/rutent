@@ -4440,8 +4440,10 @@ Branch `f-020/t-020-20-stuck-report-correction`, from `m3` at `ea6c290c`. Edits 
   evidence, for a done only: a verified result by the segment's provider about the move's own transaction
   (`NotTheProvidersOwn` otherwise), confirmed by another party and login than the reporter, and neither by the
   provider nor by its publisher's party. Before grading, and so before any reader is asked, the node the route pays
-  into must hold a registered account in force with an address (`NoRegisteredAccountToHoldItTo`: a final deposit, no
-  account in force, no address), since a question naming no address lets a reader tie a transfer to any. It must then
+  into must be on the operator's public list and hold a registered account in force with an address
+  (`NoRegisteredAccountToHoldItTo`: a final deposit, a node taken off the list, no account in force, no address), since
+  a question naming no address lets a reader tie a transfer to any. Listing a node again also opens it to new orders, so
+  it is a decided change, never a quick fix. It must then
   grade at grade 1 whatever the floor, the movement to that address as it stands now
   (`Segments::graded_into_its_registered_account`). The registered side of the comparison never comes from the reader;
   the destination is the movement's as the reader reported it, so the trust in the reader remains. Core asks the
@@ -4452,8 +4454,12 @@ Branch `f-020/t-020-20-stuck-report-correction`, from `m3` at `ea6c290c`. Edits 
   destination on the network with the registered account, all 40 hex digits on an EVM network, before any retry, and
   where they differ stops and escalates, neither retrying nor registering an account to make it pass
   (`operations/runbooks/stuck-order.md`). Only the address is compared: a new holder at the same address isn't
-  detected. Where the account was registered anew after the value reached the old one, recovery is by registering the
-  old address again.
+  detected. Where the account was registered anew after the value reached the old one, the recovery goes in this order:
+  confirm on another maker's statement, where one exists; only otherwise register the old address again, and only where
+  someone confirms it is still controlled, it wasn't retired for cause, and the node is taking no new orders, since
+  while the old address is registered all new value at that node goes to it; then retry the confirmation, read the
+  result back, and register the new address again. Where any condition fails, stop and escalate. Once such a
+  confirmation is on the log, an older Core refuses that log, so no older Core can be started on it.
 - **A stuck resolution's evidence has an entry behind it** (`Resolutions::evidence_of`, `Stuck::resolve`). Where a
   `deliver` is done, `stuck_resolved`'s evidence id is the id of a `part_evidence` of the order and the part, grade 4,
   `whose` the provider the decision names, resting on the statement the done rests on: the provider's own answer, as
