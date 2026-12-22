@@ -3814,6 +3814,24 @@ impl Segments {
         }
     }
 
+    /// [`Segments::grade_late`], holding the grade to the floor of the segment's tuple too, as an answer Core settles
+    /// on is held ([`Segments::answer_settles`]): a success is confirmed only at or above it (`REQ-AUZ-4`). Below it,
+    /// `Err(None)`.
+    pub(crate) fn grade_late_at_floor(
+        &mut self,
+        parts: &mut Parts<'_>,
+        live: &Live<'_>,
+        segment: &Id,
+        evidence: &Receipt,
+    ) -> Result<(), Option<Short>> {
+        self.grade_late(parts, live, segment, evidence)?;
+        let at = (live.order.as_str().to_owned(), segment.as_str().to_owned());
+        match self.held_to_floor(parts, live, &at) {
+            Ok(true) => Ok(()),
+            Ok(false) | Err(_) => Err(None),
+        }
+    }
+
     /// [`Segments::grade_late`], saying apart a grading that stopped, an append refused say, from an answer that
     /// doesn't settle.
     fn grade_late_on(
@@ -3976,23 +3994,37 @@ impl Segments {
             answered.order.as_str().to_owned(),
             answered.segment.as_str().to_owned(),
         );
-        let place = self.flight(&at).map_err(AnswerUnsettled::Unrecorded)?.place;
-        let graded = self
-            .flight(&at)
+        if !self
+            .held_to_floor(parts, live, &at)
             .map_err(AnswerUnsettled::Unrecorded)?
-            .graded
-            .as_ref()
-            .and_then(|(cites, steps)| {
-                steps.iter().find_map(|step| match step.entry.entry() {
-                    Entry::Verified(v) => match &v.what {
-                        What::Evidence {
-                            evidence, grade, ..
-                        } if evidence == cites => Some(*grade),
-                        _ => None,
-                    },
-                    Entry::Stated(_) => None,
-                })
-            });
+        {
+            return Err(AnswerUnsettled::BelowFloor);
+        }
+        self.confirmed_done(parts, live, answered)
+            .map_err(AnswerUnsettled::Unrecorded)
+    }
+
+    /// Whether the grading held for the segment at `at` is at or above the evidence floor the operator set on its
+    /// tuple (`REQ-ORD-39`); a tuple with no floor is met by none. A grading below it, none of whose entries is
+    /// appended, is dropped.
+    fn held_to_floor(
+        &mut self,
+        parts: &Parts<'_>,
+        live: &Live<'_>,
+        at: &(String, String),
+    ) -> Result<bool, SegmentsError> {
+        let place = self.flight(at)?.place;
+        let graded = self.flight(at)?.graded.as_ref().and_then(|(cites, steps)| {
+            steps.iter().find_map(|step| match step.entry.entry() {
+                Entry::Verified(v) => match &v.what {
+                    What::Evidence {
+                        evidence, grade, ..
+                    } if evidence == cites => Some(*grade),
+                    _ => None,
+                },
+                Entry::Stated(_) => None,
+            })
+        });
         let floor = live
             .record
             .chosen()
@@ -4005,11 +4037,14 @@ impl Segments {
             });
         match (graded, floor) {
             (Some(graded), Some(floor))
-                if !rutent_evidence::GradeExt::is_stronger_than(floor, graded) => {}
+                if !rutent_evidence::GradeExt::is_stronger_than(floor, graded) =>
+            {
+                Ok(true)
+            }
             _ => {
                 // A grading below the floor is kept for nothing: the next answer, or this one once its proof is
                 // public, is graded anew, so proof that firms up over time still settles (#634).
-                let flight = self.flight_mut(&at).map_err(AnswerUnsettled::Unrecorded)?;
+                let flight = self.flight_mut(at)?;
                 let appended = flight
                     .graded
                     .as_ref()
@@ -4019,11 +4054,9 @@ impl Segments {
                     flight.graded_on = None;
                     flight.evidence = None;
                 }
-                return Err(AnswerUnsettled::BelowFloor);
+                Ok(false)
             }
         }
-        self.confirmed_done(parts, live, answered)
-            .map_err(AnswerUnsettled::Unrecorded)
     }
 
     /// Puts `promotion.provider`'s staged release in force, as policy decides, by the decision's caller: only the

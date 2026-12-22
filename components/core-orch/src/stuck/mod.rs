@@ -64,8 +64,9 @@
 //! the segment's input ([`Segments::confirmed_failed`]), the one writer of a segment's results, and the part can be
 //! decided. A move confirmed done is taken only through [`Stuck::confirm_segment_done`]: the provider's late result,
 //! which the segments took ([`Segments::late_statement`]), is graded through `CMP-EVIDENCE` as any settlement is
-//! before anything is asked of policy, and only then do the segments record the final result and the segment's
-//! input ([`Segments::confirmed_done`]); a done that grades to nothing waits, held, and nothing is recorded. Before
+//! and held to its tuple's floor before anything is asked of policy, and only then do the segments record the final
+//! result and the segment's input ([`Segments::confirmed_done`]); a done that grades to nothing yet, or below the
+//! floor, waits, held, and nothing is recorded. Before
 //! the part is declared stuck, the move's own provider's answer to Core's status question that says it settled, and
 //! grades at or above its tuple's floor, settles it by Core alone, on the same path
 //! ([`Segments::answer_settles`], #634); once stuck, only the report and the confirmation do.
@@ -535,8 +536,8 @@ pub enum ResolveError {
     /// The report was declined, so it is confirmed or declined no more, and a new report is not the declined one made
     /// again: its confirmer's decline stands (`REQ-AUZ-4`).
     ReportDeclined,
-    /// A segment's move confirmed done whose provider's late result grades to nothing yet, or which Core took no late
-    /// result of: it settles nothing, and the part stays held, the report standing (`REQ-ORD-1`, `REQ-ORD-33`).
+    /// A segment's move confirmed done whose provider's late result grades to nothing yet or below its tuple's floor,
+    /// or which Core took no late result of: it settles nothing, and the part stays held, the report standing (`REQ-ORD-1`, `REQ-ORD-33`).
     Ungraded(Option<Short>),
     /// The effect was acted on already (`INV-8`).
     AlreadyActed(Receipt),
@@ -1961,9 +1962,10 @@ impl Stuck {
     /// Confirms a segment's reported outcome as [`Stuck::confirm_segment_outcome`] does, and takes it done too
     /// (`REQ-ORD-1`, `REQ-ORD-33`, `T-020-09`): the provider's late result the report named, which the segments took
     /// ([`Segments::late_statement`]) and judged settled, is graded through `CMP-EVIDENCE` as any settlement is, and
-    /// only when it grades is policy asked and the confirmation decided; then the segments record the effect's final
+    /// only when it grades, at or above the evidence floor on the segment's tuple (`REQ-AUZ-4`), is policy asked and the
+    /// confirmation decided; then the segments record the effect's final
     /// result, `done`, and the segment's `segment_settled` on the evidence graded ([`Segments::confirmed_done`]). A
-    /// done that grades to nothing yet, or that rests on no late result Core took, settles nothing
+    /// done that grades to nothing yet or below the floor, or that rests on no late result Core took, settles nothing
     /// ([`ResolveError::Ungraded`]): nothing is recorded, the report stands and the part stays held.
     ///
     /// `history` is taken as the log's own entries, never a caller's, as [`Stuck::follow`]'s `recorded` is: this holds
@@ -2029,8 +2031,8 @@ impl Stuck {
             history,
         )?;
         let outcome = report.outcome;
-        // A done is graded before anything is recorded or policy is asked: one that grades to nothing yet waits, the
-        // report standing, and is tried again with no second confirmation on the log.
+        // A done is graded, and the grade held to its tuple's floor, before anything is recorded or policy is asked: one
+        // that grades to nothing yet, or below the floor, waits, the report standing, and is tried again with no second confirmation on the log.
         if outcome == Resolved::Done {
             let settling = settling
                 .as_deref_mut()
@@ -2038,7 +2040,7 @@ impl Stuck {
             let live = settling.live;
             let (segments, mut segment_parts) = settling.parts(parts);
             segments
-                .grade_late(
+                .grade_late_at_floor(
                     &mut segment_parts,
                     live,
                     confirming.segment,
