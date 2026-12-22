@@ -71,26 +71,31 @@
 //! is a verified one by the segment's provider about the move's own transaction, saying it settled
 //! ([`ResolveError::NotTheProvidersOwn`] otherwise). Before anything is graded, and so before any reader is asked, the
 //! node the route's own plan pays the segment into must be an inner node on the operator's public list with a
-//! registered holding account in force that has an address ([`ResolveError::NoRegisteredAccountToHoldItTo`]
-//! otherwise: a final deposit, a node taken off the list, a node with no account in force, an account with no
-//! address), since a question naming no address would let a reader tie a transfer to any. It then grades late at grade 1, a public record Core checked whatever the tuple's floor, whose
-//! movement went to that account's address as it stands now (`Segments::graded_into_its_registered_account`). The
-//! registered side of that comparison never comes from the reader; the destination it is compared with is the
-//! movement's as the reader reported it, so the trust in the reader to report the chain correctly remains, as for any
-//! public record. Core asks the reader for the transfer into the account in force, so an honest reader ties nothing to
-//! another address, nor to an account replaced since: below grade 1, or on a movement another segment's evidence relies
-//! on, the done waits (`Ungraded`). A movement a reader tied anyway, to another address than it was asked about, is
-//! refused ([`ResolveError::NotToTheRegisteredAccount`]). Either way no evidence entry, no confirmation, no permit and no
-//! result is recorded, though the reads and questions asked may be on the log, policy is asked nothing, and the report
-//! stands. On the provider's own statement, then, `Ungraded` can also mean the value went to another address, or that
-//! the account was registered anew since it moved: before any retry the operator compares the transaction's
-//! destination on the network with the registered account, the whole address (all 40 hex digits on an EVM network),
-//! and where they differ stops and escalates, neither retrying nor registering an account to make it pass. Where the
-//! account was registered anew after the value reached the old one, the recovery is, in this order: confirm on another
-//! maker's statement, where one exists; only otherwise register the old address again, and only where someone confirms
-//! it is still controlled, it wasn't retired for cause, and the node is taking no new orders, since while it is
-//! registered all new value at that node goes to it; then retry the confirmation, read the result back, and register
-//! the new address again. Where any of those conditions fails, stop and escalate.
+//! registered holding account in force that has an address ([`ResolveError::NoRegisteredAccountToHoldItTo`] otherwise:
+//! a final deposit, a node taken off the list, a node with no account in force, an account with no address), since a
+//! question naming no address would let a reader tie a transfer to any. It then grades late at grade 1, a public record
+//! Core checked whatever the tuple's floor, whose movement went to that account's address as it stands now
+//! (`Segments::graded_into_its_registered_account`). The registered side of that comparison never comes from the
+//! reader; the destination it is compared with is the movement's as the reader reported it, so the trust in the reader
+//! to report the chain correctly remains, as for any public record. Core asks the reader for the transfer into the
+//! account in force, so an honest reader ties nothing to another address, nor to an account replaced since: below grade
+//! 1, or on a movement another segment's evidence relies on, the done waits (`Ungraded`). A movement a reader tied
+//! anyway, to another address than it was asked about, is refused ([`ResolveError::NotToTheRegisteredAccount`]). Either
+//! way no evidence entry, no confirmation, no permit and no result is recorded, though the reads and questions asked
+//! may be on the log, policy is asked nothing, and the report stands. On the provider's own statement, then, `Ungraded`
+//! can also mean the value went to another address, or that the account was registered anew since it moved: before any
+//! retry the operator compares the transaction's destination on the network with the registered account, the whole
+//! address (all 40 hex digits on an EVM network), and where they differ stops and escalates, neither retrying nor
+//! registering an account to make it pass. Where the account was registered anew after the value reached the old one,
+//! the one recovery is to confirm on another maker's statement, where one exists; otherwise stop and escalate: nobody
+//! registers the old address again. Core has no node-level control that stops new orders into a node while it stays
+//! listed: taking the node off the operator's public list, or its network off the list of networks, blocks the
+//! confirmation itself ([`ResolveError::NoRegisteredAccountToHoldItTo`], or grading stopping short), and an order
+//! already accepted can still be handed into the node. Taking the providers that pay into the node out of the catalogue
+//! is a coarser lever, which would likely also block the confirmation where one of them is the moving provider. A
+//! node-level pause of intake is a possible future change. Before another holding account is registered for a node, the
+//! operator checks that no movement into it is unsettled (no segment handed in and not settled, no confirmation
+//! pending) and waits if one is: Core doesn't check this.
 //! A failed is never confirmed on its own report's evidence, nor a stuck resolution's move. Before
 //! the part is declared stuck, the move's own provider's answer to Core's status question that says it settled, and
 //! grades at or above its tuple's floor, settles it by Core alone, on the same path
