@@ -1647,6 +1647,94 @@ fn revoked_release_marked_stale_with_a_release_staged_is_confirmed_after_an_uncl
     assert_eq!(s.platform.version_process(RESERVE, "1.0.0"), None);
 }
 
+/// A stale mark never moves segments back to an older version, and that holds across a restart: two segments on the
+/// reserve's `1.0.1`, in force after `1.0.0`; revoking `1.0.1` puts `1.0.0` back in force, and after a restart the
+/// revoked version's stale mark is refused, nothing moving. Once `1.0.0` is revoked too and `1.0.2` is put in force, the
+/// stale mark moves the segments to `1.0.2`, and a further restart reads the same moves back.
+// verifies: NFR-6, INV-8, REQ-MDL-4, REQ-MDL-19
+#[test]
+fn stale_mark_moves_segments_only_to_a_version_put_in_force_after_theirs_across_restarts() {
+    let memory = MemoryRecord::new();
+    let mut s = Signed::on(Box::new(memory.clone()), TestWorld::default());
+    admit_version(&mut s, RESERVE, "1.0.0");
+    admit_version(&mut s, RESERVE, "1.0.1");
+    for n in 1..=2 {
+        assert_eq!(
+            s.platform
+                .begin_segment(RESERVE, &tx(RESERVE, n))
+                .as_deref(),
+            Ok("1.0.1")
+        );
+    }
+    assert_eq!(
+        s.platform.revoke(RESERVE, "1.0.1", "test-operator", AT),
+        Ok(Some("1.0.0".to_owned()))
+    );
+    let world = stop(s);
+
+    let mut s = Signed::on(Box::new(memory.clone()), world);
+    for version in ["1.0.0", "1.0.1"] {
+        let _ = readmitted(&mut s, RESERVE, version);
+    }
+    assert_eq!(s.platform.active_version(RESERVE).as_deref(), Some("1.0.0"));
+    let refused = s.platform.mark_stale(RESERVE, "1.0.1", "test-operator", AT);
+    assert!(refused.is_err(), "{refused:?}");
+    assert_ne!(refused, Err(LifecycleRefusal::AlreadyMarked));
+    let on_their_own = vec![("1.0.1".to_owned(), Vec::new()); 2];
+    let segments = |s: &Signed| -> Vec<(String, Vec<(String, String)>)> {
+        (1..=2)
+            .map(|n| {
+                let segment = s
+                    .platform
+                    .lifecycle()
+                    .segment(tx(RESERVE, n).as_str())
+                    .expect("in flight");
+                (
+                    segment.runs_on.clone(),
+                    segment
+                        .moves
+                        .iter()
+                        .map(|m| (m.from.clone(), m.to.clone()))
+                        .collect(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(segments(&s), on_their_own, "nothing moves back");
+
+    // The older version revoked too, and a newer one in force: the stale mark moves them forward.
+    assert_eq!(
+        s.platform.revoke(RESERVE, "1.0.0", "test-operator", AT),
+        Ok(None)
+    );
+    admit_version(&mut s, RESERVE, "1.0.2");
+    assert_eq!(s.platform.active_version(RESERVE).as_deref(), Some("1.0.2"));
+    assert_eq!(
+        s.platform.mark_stale(RESERVE, "1.0.1", "test-operator", AT),
+        Ok(2)
+    );
+    let moved = vec![
+        (
+            "1.0.2".to_owned(),
+            vec![("1.0.1".to_owned(), "1.0.2".to_owned())]
+        );
+        2
+    ];
+    assert_eq!(segments(&s), moved);
+    let world = stop(s);
+
+    let mut s = Signed::on(Box::new(memory), world);
+    assert_eq!(segments(&s), moved, "read back the same");
+    assert_eq!(
+        s.platform.lifecycle().mark(RESERVE, "1.0.1"),
+        Some(Mark::Revoked)
+    );
+    assert_eq!(
+        s.platform.mark_stale(RESERVE, "1.0.1", "test-operator", AT),
+        Err(LifecycleRefusal::AlreadyMarked)
+    );
+}
+
 /// The answer the platform recorded for an operation is read back from its record after a restart, the module never run
 /// and nothing handed over again (`INV-8`, `NFR-6`, `T-020-61` item 10): what Core reads, as a decided effect, for a segment
 /// whose answer it lost in a stop at a provider that declares neither a status query nor a safe repeat. Another provider's

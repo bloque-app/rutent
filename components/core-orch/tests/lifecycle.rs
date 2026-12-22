@@ -1243,6 +1243,8 @@ struct RevokedWithStranded {
     held: Option<BTreeSet<String>>,
     stale_taken: bool,
     taken_unrecorded: bool,
+    /// The version in force, `2.1.0`, went into force before the revoked one: an older version put back in force.
+    older_in_force: bool,
     calls: Vec<String>,
 }
 
@@ -1255,6 +1257,7 @@ impl RevokedWithStranded {
             held: None,
             stale_taken: false,
             taken_unrecorded: false,
+            older_in_force: false,
             calls: Vec::new(),
         }
     }
@@ -1329,6 +1332,9 @@ impl Releases for RevokedWithStranded {
         }
         if self.staged.is_some() {
             return Err(LifecycleRefusal::StagingInProgress);
+        }
+        if self.older_in_force {
+            return Err(LifecycleRefusal::NoNewerVersion);
         }
         self.stale_taken = true;
         if self.taken_unrecorded {
@@ -1529,6 +1535,40 @@ fn stale_mark_of_a_revoked_version_refused_while_a_release_is_staged_does_not_ho
     assert_eq!(results(&log), [Outcome::Failed {}, Outcome::Done {}]);
 
     // A reopening Core completes it the same way.
+    assert_eq!(
+        Segments::reopen_lifecycle(&mut reopened, &platform, &clock(), &core()),
+        Ok(1)
+    );
+    assert_eq!(results(&reopened), [Outcome::Failed {}]);
+}
+
+/// A stale mark of a revoked version whose segments would move back to an older version put back in force is refused
+/// by the platform; its result never written, Core completes it `failed`, never `done`, by the rule the platform holds
+/// it to, so the confirmation doesn't take it again and the provider isn't held.
+// verifies: NFR-6, REQ-MDL-4, REQ-MDL-19
+#[test]
+fn stale_mark_of_a_revoked_version_with_an_older_version_in_force_is_completed_failed() {
+    let mut platform = RevokedWithStranded {
+        older_in_force: true,
+        ..RevokedWithStranded::new()
+    };
+    let (mut log, mut policy) = stale_mark_of_the_revoked_version_with_no_result(&mut platform);
+    platform.crash();
+    assert!(!platform.stale_taken);
+    let mut reopened = KeptLog(log.0.clone(), None);
+
+    assert_eq!(
+        confirm_held(&mut log, &mut policy, &mut platform),
+        Ok(Changed::Confirmed),
+        "not held"
+    );
+    assert_eq!(
+        platform.calls,
+        ["mark_stale 2.0.0", "confirm"],
+        "not taken again"
+    );
+    assert_eq!(results(&log), [Outcome::Failed {}, Outcome::Done {}]);
+
     assert_eq!(
         Segments::reopen_lifecycle(&mut reopened, &platform, &clock(), &core()),
         Ok(1)
