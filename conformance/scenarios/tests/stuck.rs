@@ -3072,6 +3072,7 @@ fn report_segment(
 #[allow(clippy::too_many_arguments)]
 fn confirm_segment(
     core: &mut Core,
+    modules: &mut dyn rutent_core_orch::segments::Modules,
     stuck: &mut Stuck,
     policy: &mut PermitsEveryStep,
     segment: &str,
@@ -3086,6 +3087,7 @@ fn confirm_segment(
         stuck.confirm_segment_outcome(
             parts,
             policy,
+            modules,
             ConfirmingSegment {
                 order: &order,
                 part: &part,
@@ -3164,25 +3166,27 @@ fn confirmation_tried_again_after_a_lost_result_ends_the_segment_once() {
         (On::LaterResult, Fault::Unavailable),
         rutent_core_orch::stuck::APPEND_TRIES,
     ));
-    let confirm = |core: &mut Core, stuck: &mut Stuck, policy: &mut PermitsEveryStep| {
-        confirm_segment(
-            core,
-            stuck,
-            policy,
-            WITHDRAWAL,
-            &alice,
-            (Resolved::Failed, &reported),
-            &confirmed,
-        )
-    };
+    let confirm =
+        |world: &mut World, core: &mut Core, stuck: &mut Stuck, policy: &mut PermitsEveryStep| {
+            confirm_segment(
+                core,
+                &mut world.fleet.platform,
+                stuck,
+                policy,
+                WITHDRAWAL,
+                &alice,
+                (Resolved::Failed, &reported),
+                &confirmed,
+            )
+        };
     assert!(matches!(
-        confirm(&mut core, &mut stuck, &mut policy),
+        confirm(&mut world, &mut core, &mut stuck, &mut policy),
         Err(ResolveError::Append(_))
     ));
     assert!(!held(&world), "ended before its result");
     assert_eq!(records(&core), 1);
     assert!(matches!(
-        confirm(&mut core, &mut stuck, &mut policy),
+        confirm(&mut world, &mut core, &mut stuck, &mut policy),
         Ok(Moved::CarriedOut {
             resolved: Resolved::Failed,
             ..
@@ -3280,6 +3284,7 @@ fn silent_move_on_a_stuck_part_settles_on_two_actors_word_and_frees_the_part() {
     assert_eq!(
         confirm_segment(
             &mut core,
+            &mut world.fleet.platform,
             &mut stuck,
             &mut policy,
             WITHDRAWAL,
@@ -3292,6 +3297,7 @@ fn silent_move_on_a_stuck_part_settles_on_two_actors_word_and_frees_the_part() {
     assert_eq!(
         confirm_segment(
             &mut core,
+            &mut world.fleet.platform,
             &mut stuck,
             &mut policy,
             WITHDRAWAL,
@@ -3305,6 +3311,7 @@ fn silent_move_on_a_stuck_part_settles_on_two_actors_word_and_frees_the_part() {
     assert!(matches!(
         confirm_segment(
             &mut core,
+            &mut world.fleet.platform,
             &mut stuck,
             &mut policy,
             WITHDRAWAL,
@@ -3924,10 +3931,12 @@ impl Silent {
         );
         let (stuck, policy) = (&mut self.stuck, &mut self.policy);
         let history = self.core.recorded();
+        let modules = &mut self.world.fleet.platform;
         on_parts(&mut self.core, |parts| {
             stuck.confirm_segment_outcome(
                 parts,
                 policy,
+                modules,
                 ConfirmingSegment {
                     order: &order,
                     part: &part,

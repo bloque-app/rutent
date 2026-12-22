@@ -428,6 +428,13 @@ pub struct Settling<'a> {
     pub live: &'a Live<'a>,
 }
 
+/// What a segment's confirmation reaches beyond the stuck orders' own [`Parts`]: the platform the segment ends on, and,
+/// for a done, what its settlement uses.
+enum Reaching<'r, 'a> {
+    Modules(&'r mut dyn Modules),
+    Settling(&'r mut Settling<'a>),
+}
+
 /// A segment's move of unknown outcome to report, the silent `move_value` of `AC-6` (`REQ-AUZ-4`).
 #[derive(Debug, Clone, Copy)]
 pub struct Reporting<'a> {
@@ -1941,7 +1948,8 @@ impl Stuck {
     /// and evidence and its own, another statement by another maker, that follows the move's effect and bears the
     /// outcome out: only by an actor of another party and login than the reporter. Policy decides it
     /// (`StuckOrders::confirm_outcome`), citing the report's receipt; once permitted, the segments record the move's
-    /// final result, `failed`, and the segment's `segment_failed` ([`Segments::confirmed_failed`]): the segment is no
+    /// final result, `failed`, and the segment's `segment_failed`, the segment ending on the platform, `modules`
+    /// ([`Segments::confirmed_failed`]): the segment is no
     /// longer in motion, its value still held, and the part can be decided (`AC-6`). Only failed is taken here: done
     /// settles the segment, which takes graded evidence ([`Stuck::confirm_segment_done`]).
     ///
@@ -1953,10 +1961,17 @@ impl Stuck {
         &mut self,
         parts: &mut Parts<'_>,
         policy: &mut dyn StuckOrders,
+        modules: &mut dyn Modules,
         confirming: ConfirmingSegment<'_>,
         history: &Recorded,
     ) -> Result<Moved, ResolveError> {
-        self.confirm_segment(parts, policy, confirming, None, history)
+        self.confirm_segment(
+            parts,
+            policy,
+            confirming,
+            Reaching::Modules(modules),
+            history,
+        )
     }
 
     /// Confirms a segment's reported outcome as [`Stuck::confirm_segment_outcome`] does, and takes it done too
@@ -1980,7 +1995,13 @@ impl Stuck {
         settling: &mut Settling<'_>,
         history: &Recorded,
     ) -> Result<Moved, ResolveError> {
-        self.confirm_segment(parts, policy, confirming, Some(settling), history)
+        self.confirm_segment(
+            parts,
+            policy,
+            confirming,
+            Reaching::Settling(settling),
+            history,
+        )
     }
 
     fn confirm_segment(
@@ -1988,7 +2009,7 @@ impl Stuck {
         parts: &mut Parts<'_>,
         policy: &mut dyn StuckOrders,
         confirming: ConfirmingSegment<'_>,
-        mut settling: Option<&mut Settling<'_>>,
+        mut reaching: Reaching<'_, '_>,
         history: &Recorded,
     ) -> Result<Moved, ResolveError> {
         self.unresolved(parts.segments, confirming.order, confirming.part)?;
@@ -2034,9 +2055,9 @@ impl Stuck {
         // A done is graded, and the grade held to its tuple's floor, before anything is recorded or policy is asked: one
         // that grades to nothing yet, or below the floor, waits, the report standing, and is tried again with no second confirmation on the log.
         if outcome == Resolved::Done {
-            let settling = settling
-                .as_deref_mut()
-                .ok_or(ResolveError::DoneNeedsEvidence)?;
+            let Reaching::Settling(settling) = &mut reaching else {
+                return Err(ResolveError::DoneNeedsEvidence);
+            };
             let live = settling.live;
             let (segments, mut segment_parts) = settling.parts(parts);
             segments
@@ -2079,7 +2100,9 @@ impl Stuck {
         }
         let result = match outcome {
             Resolved::Done => {
-                let settling = settling.ok_or(ResolveError::DoneNeedsEvidence)?;
+                let Reaching::Settling(settling) = reaching else {
+                    return Err(ResolveError::DoneNeedsEvidence);
+                };
                 let live = settling.live;
                 let (segments, mut segment_parts) = settling.parts(parts);
                 segments.confirmed_done(
@@ -2096,6 +2119,10 @@ impl Stuck {
             _ => parts.segments.confirmed_failed(Confirmed {
                 log: &mut *parts.log,
                 clock: parts.clock,
+                modules: match reaching {
+                    Reaching::Modules(modules) => modules,
+                    Reaching::Settling(settling) => &mut *settling.modules,
+                },
                 fresh: &mut *parts.fresh,
                 core: confirming.core,
                 order: confirming.order,

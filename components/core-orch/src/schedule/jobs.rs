@@ -1173,9 +1173,15 @@ pub fn confirm_reported_outcome(
     };
     let mut moved = None;
     match report.outcome {
-        // A failed outcome takes the path it always took.
-        Resolved::Failed => ports.with_stuck(&mut |stuck, parts, policy, _channel| {
-            moved = Some(stuck.confirm_segment_outcome(parts, policy, confirming, &history));
+        // A failed one needs of the settlement's reach only the platform, which the segment ends on.
+        Resolved::Failed => ports.with_settling(&live, &mut |stuck, parts, policy, settling| {
+            moved = Some(stuck.confirm_segment_outcome(
+                parts,
+                policy,
+                &mut *settling.modules,
+                confirming,
+                &history,
+            ));
         }),
         // A done one is graded through `CMP-EVIDENCE` and settles the segment only on a grade.
         Resolved::Done => ports.with_settling(&live, &mut |stuck, parts, policy, settling| {

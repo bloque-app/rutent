@@ -2994,6 +2994,15 @@ fn a_confirmed_failure_ends_the_segment_and_leaves_its_reversal_owed_and_the_val
     );
     assert_eq!(r.core.exposures().held().count(), held);
     assert_eq!(r.core.exposures().stuck().len(), stuck);
+    // The owed reversal runs on Core's own ticks: asked of the ramp, and completed.
+    for _ in 0..2 {
+        r.core.clock.advance(240);
+        r.core.tick();
+    }
+    assert_eq!(
+        segment_state(&r.core, &r.order, &r.ramp),
+        SegmentState::ReversalComplete
+    );
     admitted(&r.core);
 }
 
