@@ -166,8 +166,28 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
   that does not grade yet, or grades below the evidence floor on the segment's tuple, settles nothing (`Ungraded`): no confirmation, result or settlement is recorded (the statements
   the grading read stay in the log, as any grading keeps them) and the report stands, to be confirmed again once it
   grades.
+- **Done on the provider's own statement.** The confirmer's `statement` may be the report's own evidence, the moving
+  provider's settled answer, for a done only (`REQ-AUZ-4`). It settles the segment only where the provider declares a
+  public record, the answer grades at grade 1 on the network's record, and the movement went to the registered holding
+  account in force of the node the route pays into. The registered side of that comparison comes from the register,
+  never from the reader; the destination it is compared with is the movement's as the reader reported it. What the
+  answer can be:
+  - `NoRegisteredAccountToHoldItTo`: the segment pays into no node with a registered account that has an address (a
+    final deposit, a node with no account in force, an account with no address). Refused before any reader is asked.
+  - `Ungraded`: nothing ties the movement at grade 1. On the provider's own statement this can **also** mean the value
+    went to another address, or that the node's account was registered anew since the value moved, since Core asks the
+    reader for the transfer into the account in force.
+  - `NotToTheRegisteredAccount`: a movement was tied, and its destination isn't the registered account in force.
+  - In each case no evidence entry, no confirmation, no permit and no result is recorded (reads and questions asked may
+    be on the log), policy is asked nothing, and the report stands.
+  - **Before retrying** after `Ungraded` or `NotToTheRegisteredAccount`: look up the reported transaction on the
+    network and compare its destination with the node's registered account, the whole address (all 40 hex digits on an
+    EVM network), never a prefix or suffix. If they differ, **stop and escalate**: don't retry, and don't register an
+    account to make it pass. Where the account was registered anew after the value reached the old one, recovery is to
+    register the old address again, as a decided register change, not to retry.
+  - The check compares addresses only: it does not detect a new holder registered at the same address.
 - **Refused**: the same actor as the mover (`SameParty`, `SameLogin`) or the segment's provider
-  (`ConfirmerIsProvider`); no grant (`not_permitted`); a version or evidence other than the report's now standing
+  (`ConfirmerIsProvider`), on the provider's own statement too; no grant (`not_permitted`); a version or evidence other than the report's now standing
   (`NotTheReport`); a segment whose outcome is not unknown, which a settled one is (`NotUnknown`); an order Core did not
   start (`NotStarted`); a statement that is not taken as evidence. A report is confirmed once: a second confirmation
   settles nothing.

@@ -5914,8 +5914,8 @@ fn failed_on_the_moving_providers_own_statement_is_not_confirmed() {
 }
 
 /// Below grade 1 the provider's own statement settles nothing, whatever the tuple's floor accepts: the reader tied no
-/// movement, so the done is ungraded, nothing is appended and policy is asked nothing. A later proof, a public record
-/// into the registered account, settles it.
+/// movement, so the done is ungraded: no evidence entry, no confirmation, no permit and no result is recorded (the reads and questions asked may be on the log), and policy is asked nothing. A later proof, a public record into the
+/// registered account, settles it.
 // verifies: REQ-AUZ-4, REQ-ORD-39
 #[test]
 fn done_on_its_own_statement_below_grade_1_waits_for_a_proof() {
@@ -5958,7 +5958,7 @@ fn done_on_its_own_statement_below_grade_1_waits_for_a_proof() {
 /// A defence against a faulty reader: a grading at grade 1 whose movement a reader tied to another address than the one it
 /// was asked about, the node's registered holding account, backs nothing on the provider's own statement. Core compares
 /// the movement's destination as the reader reported it with the account in force and refuses it as not to the
-/// registered account: nothing is appended, and the report stands. An honest reader ties nothing there
+/// registered account: no evidence entry, no confirmation, no permit and no result is recorded (the reads and questions asked may be on the log), and the report stands. An honest reader ties nothing there
 /// (`done_on_its_own_public_record_to_another_address_ties_nothing_and_is_ungraded_through_closings_grading`).
 // verifies: REQ-AUZ-4, REQ-CAT-23
 #[test]
@@ -6171,7 +6171,7 @@ fn done_on_its_own_statement_on_a_final_deposit_is_refused_before_grading() {
 }
 
 /// One movement, one segment (`REQ-ORD-38`): a movement the log already holds as another segment's evidence backs
-/// nothing on the provider's own statement. Ungraded, nothing appended, policy asked nothing.
+/// nothing on the provider's own statement. Ungraded: no evidence entry, no confirmation, no permit and no result is recorded (the reads and questions asked may be on the log), and policy is asked nothing.
 // verifies: REQ-AUZ-4, REQ-ORD-38
 #[test]
 fn done_on_its_own_statement_on_another_segments_movement_is_ungraded() {
@@ -6825,7 +6825,7 @@ fn done_on_its_own_public_record_into_an_account_registered_anew_since_is_ungrad
 
 /// Graded through closing's own grading, a movement another segment already took backs nothing here: closing's own
 /// record across orders (`Closing::free_for`, rebuilt from a log whose evidence names the movement for another order's
-/// segment) leaves it untied, so the done is ungraded, nothing is appended and policy is asked nothing.
+/// segment) leaves it untied, so the done is ungraded: no evidence entry, no confirmation, no permit and no result is recorded (the reads and questions asked may be on the log), and policy is asked nothing.
 // verifies: REQ-AUZ-4, REQ-ORD-38
 #[test]
 fn done_on_its_own_public_record_on_a_movement_another_segment_took_is_ungraded_through_closings_grading()

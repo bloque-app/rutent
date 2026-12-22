@@ -496,9 +496,12 @@ pub(crate) enum NotIntoTheRegisteredAccount {
     /// The grading is below grade 1: no public record Core checked, or a movement another segment's evidence relies
     /// on already (`REQ-ORD-38`). A later proof may still settle it.
     Ungraded,
-    /// The movement went elsewhere than the registered holding account of the node the route pays into, as that account
-    /// stands now: another address, an account registered anew since, none in force, or a node that holds none.
+    /// Core saw the movement and it went elsewhere than the address of the registered holding account in force of the
+    /// node the route pays into: the destination the reader reported, or the account the grading names, isn't it.
     Elsewhere,
+    /// There is no registered account to hold the movement to: the node the route pays into is no inner node, or holds
+    /// no account in force, or one with no address.
+    NoAccount,
 }
 
 /// Why a provider's answer to Core's status question settled nothing ([`Segments::answer_settles`]).
@@ -4108,15 +4111,51 @@ impl Segments {
         }
     }
 
+    /// The inner node the route's own plan pays `segment` into, and the canonical address of its registered holding
+    /// account in force (`REQ-CAT-23`): `None` where the segment pays into no inner node (a final deposit, paid out to
+    /// the route's destination), or the node holds no account in force, or one with no address. Read from the
+    /// catalogue, never from a reader.
+    pub(crate) fn registered_address_it_pays_into(
+        &self,
+        parts: &Parts<'_>,
+        live: &Live<'_>,
+        segment: &Id,
+    ) -> Option<(String, String)> {
+        let at = (live.order.as_str().to_owned(), segment.as_str().to_owned());
+        let flight = self.flight(&at).ok()?;
+        let node = live
+            .record
+            .chosen()?
+            .parts
+            .get(live.at)?
+            .operations
+            .get(flight.place)
+            .map(|operation| &operation.to.node)?;
+        let rutent_contracts::provider_role::NodeRef::Inner(node) = node else {
+            return None;
+        };
+        let address = parts
+            .catalogue
+            .holding_in_force(node)?
+            .address
+            .as_deref()
+            .map(rutent_prov::catalogue::canonical_address)?;
+        Some((node.as_str().to_owned(), address))
+    }
+
     /// Whether the grading held for `segment` (graded by [`Segments::grade_late_at_floor`]) backs a done confirmed on
     /// its moving provider's own statement (`REQ-AUZ-4`): the strongest grade, a public record Core checked
-    /// (grade 1), whatever the tuple's floor, whose movement Core tied into the inner node the
-    /// route's own plan names as the segment's `to`, at that node's registered holding account as it stands in force
-    /// now (`REQ-CAT-23`), never the address the reader answered nor an account registered before. The movement is
-    /// compared by its `held`, which closing writes only where it compared the movement's own destination with the
-    /// registered address and found them equal, and the address `held` names is compared again, here, with the account
-    /// in force. A movement `history` holds as another segment's evidence backs nothing (`REQ-ORD-38`). Anything less
-    /// drops the grading, none of whose entries is appended, so a later confirmation is graded anew.
+    /// (grade 1), whatever the tuple's floor, whose movement went to the address of the registered holding account in
+    /// force now (`REQ-CAT-23`) of the inner node the route's own plan names as the segment's `to`
+    /// ([`Segments::registered_address_it_pays_into`]), never an account registered before. The registered side of the
+    /// comparison never comes from the reader; the destination it is compared with is the movement's destination as the
+    /// reader reported it, so the trust in the reader to report the chain correctly remains, as before. The movement is
+    /// compared by its `held`, which closing writes only where it compared that destination with the registered address
+    /// and found them equal, and the address `held` names is compared again, here, with the account in force. Only the
+    /// address is compared: this does not detect a new holder registered at the same address, and the value being at
+    /// the registered address is what the rule protects. A movement `history` holds as another segment's evidence backs
+    /// nothing (`REQ-ORD-38`). Anything less drops the grading, none of whose entries is appended, so a later
+    /// confirmation is graded anew; the reads and questions the grading made may be on the log.
     pub(crate) fn graded_into_its_registered_account(
         &mut self,
         parts: &Parts<'_>,
@@ -4125,7 +4164,7 @@ impl Segments {
         history: &[(Receipt, Entry)],
     ) -> Result<(), NotIntoTheRegisteredAccount> {
         let at = (live.order.as_str().to_owned(), segment.as_str().to_owned());
-        let checked = self.check_its_registered_account(parts, live, &at, history);
+        let checked = self.check_its_registered_account(parts, live, (&at, segment), history);
         if checked.is_err() {
             self.drop_unappended_grading(&at);
         }
@@ -4136,7 +4175,7 @@ impl Segments {
         &self,
         parts: &Parts<'_>,
         live: &Live<'_>,
-        at: &(String, String),
+        (at, segment): (&(String, String), &Id),
         history: &[(Receipt, Entry)],
     ) -> Result<(), NotIntoTheRegisteredAccount> {
         use NotIntoTheRegisteredAccount::{Elsewhere, Ungraded};
@@ -4180,23 +4219,12 @@ impl Segments {
         if theirs {
             return Err(Ungraded);
         }
-        let node = live
-            .record
-            .chosen()
-            .and_then(|chosen| chosen.parts.get(live.at))
-            .and_then(|part| part.operations.get(flight.place))
-            .map(|operation| &operation.to.node);
-        let Some(rutent_contracts::provider_role::NodeRef::Inner(node)) = node else {
-            return Err(Elsewhere);
-        };
+        let (node, registered) = self
+            .registered_address_it_pays_into(parts, live, segment)
+            .ok_or(NotIntoTheRegisteredAccount::NoAccount)?;
+        // Closing writes no `held` where the destination the reader reported isn't the registered address.
         let held = movement.held.as_deref().ok_or(Elsewhere)?;
-        let registered = parts
-            .catalogue
-            .holding_in_force(node)
-            .and_then(|account| account.address.as_deref())
-            .map(rutent_prov::catalogue::canonical_address)
-            .ok_or(Elsewhere)?;
-        if held.node.as_str() != node.as_str()
+        if held.node.as_str() != node
             || rutent_prov::catalogue::canonical_address(held.address.as_str()) != registered
         {
             return Err(Elsewhere);

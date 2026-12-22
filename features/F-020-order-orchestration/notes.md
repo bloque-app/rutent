@@ -4436,6 +4436,24 @@ Branch `f-020/t-020-20-stuck-report-correction`, from `m3` at `ea6c290c`. Edits 
   take is recorded once: a retry records the outcome and asks policy nothing more (`segment_confirmed`, as `INV-8`).
   `report_segment_outcome` now takes a done too (it settles nothing); `confirm_segment_outcome` still takes failed only
   (`DoneNeedsEvidence`). `Settling` carries the ports the stuck orders' `Parts` doesn't hold.
+- **A done on the moving provider's own statement** (`REQ-AUZ-4`, #719). The confirmation may cite the report's own
+  evidence, for a done only: a verified result by the segment's provider about the move's own transaction
+  (`NotTheProvidersOwn` otherwise), confirmed by another party and login than the reporter, and neither by the
+  provider nor by its publisher's party. Before grading, and so before any reader is asked, the node the route pays
+  into must hold a registered account in force with an address (`NoRegisteredAccountToHoldItTo`: a final deposit, no
+  account in force, no address), since a question naming no address lets a reader tie a transfer to any. It must then
+  grade at grade 1 whatever the floor, the movement to that address as it stands now
+  (`Segments::graded_into_its_registered_account`). The registered side of the comparison never comes from the reader;
+  the destination is the movement's as the reader reported it, so the trust in the reader remains. Core asks the
+  reader for the transfer into the account in force, so on this path `Ungraded` can also mean the value went to
+  another address, or the account was registered anew since; a movement a reader tied elsewhere anyway is
+  `NotToTheRegisteredAccount`. Either way no evidence entry, no confirmation, no permit and no result is recorded
+  (reads and questions asked may be on the log), and the report stands. The operator compares the transaction's
+  destination on the network with the registered account, all 40 hex digits on an EVM network, before any retry, and
+  where they differ stops and escalates, neither retrying nor registering an account to make it pass
+  (`operations/runbooks/stuck-order.md`). Only the address is compared: a new holder at the same address isn't
+  detected. Where the account was registered anew after the value reached the old one, recovery is by registering the
+  old address again.
 - **A stuck resolution's evidence has an entry behind it** (`Resolutions::evidence_of`, `Stuck::resolve`). Where a
   `deliver` is done, `stuck_resolved`'s evidence id is the id of a `part_evidence` of the order and the part, grade 4,
   `whose` the provider the decision names, resting on the statement the done rests on: the provider's own answer, as

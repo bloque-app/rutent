@@ -1783,7 +1783,7 @@ pub static RELATIONS: [Relation; 132] = [
             ),
             (
                 "evidence",
-                "an outcome's confirmation cites another statement than its report, by another maker, or a segment's done cites its report's own: the moving provider's verified result about that segment",
+                "an outcome's confirmation cites another statement than its report, by another maker, or a segment's done cites its report's own: the moving provider's verified result about that segment, confirmed by neither that provider nor its statement's party",
             ),
             ("declined", "a declined report is confirmed by nothing"),
         ],
@@ -7000,8 +7000,10 @@ fn moved_by(effect: &VerifiedEntry, reporter: &Actor, history: &History) -> bool
 
 /// Whether a confirmation rests on its report's own evidence as a segment's done may (`outcome-confirmation-rests-on-its-report`,
 /// `REQ-AUZ-4`): a `done`, citing the very statement the report named, where the effect is a `move_value` of the
-/// report's order and the statement is a verified result, made by that move's provider, about that segment. Core holds
-/// the rest before it asks policy: grade 1, the movement into the registered account of the node the route pays into.
+/// report's order and the statement is a verified result, made by that move's provider, about that segment. It rests on
+/// one maker's word, so the confirmer is neither that provider (`acts`) nor of the party that makes its statement, as
+/// Core refuses a confirmer that is the segment's provider or of its publisher's party. Core holds the rest before it
+/// asks policy: grade 1, the movement into the registered account of the node the route pays into.
 fn on_the_moving_providers_own_result(
     request: &OutcomeConfirmation,
     report: &OutcomeReport,
@@ -7030,6 +7032,8 @@ fn on_the_moving_providers_own_result(
         && matches!(statement.attribution, Attribution::Verified { .. })
         && statement.what.statement.as_str() == crate::provider_role::RESULT_SHAPE
         && maker_provider(statement) == provider
+        && request.confirmer.acts != *provider
+        && request.confirmer.party != statement.attribution.maker().party
         && about_the_segment(statement, order, segment, history)
 }
 
