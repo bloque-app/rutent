@@ -5450,3 +5450,178 @@ fn done_below_the_floor_is_refused_and_later_confirmed_after_a_restart_too() {
     assert_eq!(m.decisions(), (1, 1, 0));
     m.admitted();
 }
+
+// A confirmed failure ends the segment on the platform ---------------------------------------------------------------
+
+/// How many segment records of `transaction` the kit's log was handed.
+fn records_of(core: &Core, transaction: &str) -> usize {
+    let wanted = format!("SegmentRecord {{ transaction: {:?}", id(transaction));
+    count(core, |w| format!("{w:?}").contains(&wanted))
+}
+
+/// Core stops after the platform ended the segment and before the log took its `failed` result. Reopened from the log,
+/// it ends the segment again, once, which hands over no second record, and the result lands once.
+// verifies: REQ-ORD-1, REQ-AUZ-4, INV-4
+#[test]
+fn core_stopped_between_the_platform_end_and_the_failed_result_ends_the_segment_again_once() {
+    let mut m = silent_withdrawal();
+    let transaction = m.unknown.transaction.as_str().to_owned();
+    let bob = staff("desk-b", "bob");
+    let failed = m.word(None);
+    let failed = Stated::for_tests(failed.receipt().clone(), Some(Resolved::Failed));
+    let others = m.others();
+    assert_eq!(
+        m.report(Resolved::Failed, &failed),
+        Ok(Moved::AwaitsConfirmation { report: 1 })
+    );
+    m.core.log.borrow_mut().faults.extend(std::iter::repeat_n(
+        (On::LaterResult, Fault::Unavailable),
+        rutent_core_orch::stuck::APPEND_TRIES,
+    ));
+    assert!(matches!(
+        m.confirm_failed(&bob, (Resolved::Failed, 1, &failed), &others),
+        Err(ResolveError::Append(_))
+    ));
+    assert!(
+        m.world
+            .fleet
+            .platform
+            .lifecycle()
+            .segment(&transaction)
+            .is_none(),
+        "the platform ended it"
+    );
+    assert_eq!(records_of(&m.core, &transaction), 1);
+    assert_eq!(
+        results_of(&m.core, &m.unknown.effect),
+        vec![Outcome::Unanswered {}]
+    );
+
+    // Core stops here: its segments and stuck orders are rebuilt from the log alone.
+    reopen_segments(&mut m.core, &m.world.catalogue, &[]);
+    let history = segments_support::handing::recorded_with_receipts(&m.core);
+    m.stuck = Stuck::reopened(
+        &m.core.segments,
+        &*m.core.clock,
+        &history,
+        &mut m.core.exposures,
+    );
+
+    let mut watched = Watched::new(&mut m.world.fleet.platform);
+    let (order, part, segment, actor) = (
+        id(ORDER),
+        id(PART),
+        id(WITHDRAWAL),
+        segments_support::core(),
+    );
+    let history = m.core.recorded();
+    let confirmed = on_parts(&mut m.core, |parts| {
+        m.stuck.confirm_segment_outcome(
+            parts,
+            &mut m.policy,
+            &mut watched,
+            ConfirmingSegment {
+                order: &order,
+                part: &part,
+                segment: &segment,
+                confirmer: &bob,
+                outcome: Resolved::Failed,
+                report: 1,
+                reported_with: failed.receipt(),
+                evidence: &others,
+                core: &actor,
+            },
+            &history,
+        )
+    });
+    assert!(
+        matches!(
+            confirmed,
+            Ok(Moved::CarriedOut {
+                resolved: Resolved::Failed,
+                ..
+            })
+        ),
+        "{confirmed:?}"
+    );
+    assert_eq!(
+        watched.ended,
+        vec![(transaction.clone(), false)],
+        "ended again once, with no record to hand over"
+    );
+    drop(watched);
+    assert_eq!(records_of(&m.core, &transaction), 1, "no second record");
+    assert_eq!(
+        results_of(&m.core, &m.unknown.effect),
+        vec![Outcome::Unanswered {}, Outcome::Failed {}]
+    );
+    assert_eq!(m.decisions(), (1, 1, 0), "confirmed on the decision kept");
+    m.admitted();
+}
+
+/// The floor and the segment's end together: a done graded below the floor is refused, nothing recorded, the report
+/// standing and the segment in flight on the platform. That report declined and the move reported failed, the confirmed
+/// failure ends the segment on the platform, whatever the floor.
+// verifies: REQ-AUZ-4, REQ-ORD-39, REQ-ORD-1
+#[test]
+fn done_below_the_floor_leaves_the_segment_in_flight_and_a_confirmed_failure_ends_it() {
+    use rutent_contracts::provider_role::EvidenceGrade;
+    let mut m = silent_withdrawal();
+    floor_on_the_reserve(&mut m.world, EvidenceGrade::SignedByProvider);
+    let bob = staff("desk-b", "bob");
+    // The reserve's two later words: one that failed, then one that settled.
+    let failed = m.word(None);
+    let failed = Stated::for_tests(failed.receipt().clone(), Some(Resolved::Failed));
+    let settled = m.word(Some(settled_withdrawal_outcome()));
+    let others = m.others();
+    assert_eq!(
+        m.report(Resolved::Done, &settled),
+        Ok(Moved::AwaitsConfirmation { report: 1 })
+    );
+    let transaction = m.unknown.transaction.as_str().to_owned();
+    let held = |m: &Silent| {
+        m.world
+            .fleet
+            .platform
+            .lifecycle()
+            .segment(&transaction)
+            .is_some()
+    };
+    assert_eq!(
+        m.confirm_done(&bob, (Resolved::Done, 1, &settled), &others, &mut Recorded),
+        Err(ResolveError::Ungraded(None))
+    );
+    m.nothing_confirmed();
+    assert!(held(&m), "nothing ended it");
+    assert_eq!(records_of(&m.core, &transaction), 0);
+    assert_eq!(
+        m.report(Resolved::Done, &settled),
+        Err(ResolveError::AlreadyReported),
+        "the report stands"
+    );
+
+    let declined = m.decline(&bob, (Resolved::Done, 1, &settled), &others);
+    assert!(declined.is_ok(), "{declined:?}");
+    assert_eq!(
+        m.report(Resolved::Failed, &failed),
+        Ok(Moved::AwaitsConfirmation { report: 2 })
+    );
+    let confirmed = m.confirm_failed(&bob, (Resolved::Failed, 2, &failed), &others);
+    assert!(
+        matches!(
+            confirmed,
+            Ok(Moved::CarriedOut {
+                resolved: Resolved::Failed,
+                ..
+            })
+        ),
+        "{confirmed:?}"
+    );
+    assert!(!held(&m), "the platform holds it in flight no longer");
+    assert_eq!(records_of(&m.core, &transaction), 1);
+    assert_eq!(
+        results_of(&m.core, &m.unknown.effect),
+        vec![Outcome::Unanswered {}, Outcome::Failed {}]
+    );
+    m.admitted();
+}
