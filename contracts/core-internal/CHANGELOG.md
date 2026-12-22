@@ -1,6 +1,19 @@
 # core-internal changelog
 
 ## 4.0.0
+- Within the unreleased 4.0.0 (`REQ-AUZ-4`, `ADR-0011`, #719): `outcome-confirmation-rests-on-its-report` widens its
+  `evidence` field by one case, with no change to any entry, schema or field name, and the relation count unchanged. A
+  stuck segment's `done` may be confirmed on the report's own evidence, the moving provider's own statement: the
+  `confirm_outcome` says `done`, its `confirmed_with` is the report's `evidence`, the effect it confirms is a
+  `move_value` of the report's order, and that statement is a verified `result` whose maker is that move's `provider`,
+  about that segment (`about_the_segment`). The other fields stand as they were: another party and another login than
+  the reporter, and no decline of the report. Every other confirmation still needs another statement than the report's,
+  by another maker's party, as before: a `failed`, a statement by any other maker cited as the report's own, and every
+  stuck resolution (`resolve_stuck`). Core holds what the log can't read before it asks policy: grade 1, a public
+  record, whatever the tuple's floor, whose movement reached the registered holding account in force of the node the
+  route pays the segment into. Every log admitted before is admitted still, with each entry's verdict unchanged; a log
+  holding such a confirmation is refused by the row as it stood, so it is ignorable: no, for a verifier of the log's
+  rows. Fixtures: 1 admission case admitted and 5 refused added. (DEC-4, REQ-AUZ-4)
 - Within the unreleased 4.0.0 (`REQ-OPS-1`, `INV-7`, `INV-8`): the log's admission reads the index it keeps for four more relation rows, and
   walks the history for them no more: `permit-backs-one-effect`, `effect-has-one-result`, `status-is-asked-under-a-fresh-transaction` and
   `nothing-cites-an-erased-statement` each found the entries they weigh by their fields, so each append cost the length of the log. The

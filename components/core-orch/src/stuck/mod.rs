@@ -66,7 +66,15 @@
 //! which the segments took ([`Segments::late_statement`]), is graded through `CMP-EVIDENCE` as any settlement is
 //! and held to its tuple's floor before anything is asked of policy, and only then do the segments record the final
 //! result and the segment's input ([`Segments::confirmed_done`]); a done that grades to nothing yet, or below the
-//! floor, waits, held, and nothing is recorded. Before
+//! floor, waits, held, and nothing is recorded. A done is confirmed on the moving provider's own statement too, the very
+//! one its report rests on, by another actor of another party and login (`REQ-AUZ-4`), but only narrowly: the statement
+//! is a verified one by the segment's provider about the move's own transaction, saying it settled
+//! ([`ResolveError::NotTheProvidersOwn`] otherwise), and it grades late at grade 1, a public record Core checked whatever
+//! the tuple's floor, whose movement Core tied into the registered holding account, as it stands now, of the node the
+//! route pays the segment into (`Segments::graded_into_its_registered_account`): below grade 1, or on a movement
+//! another segment's evidence relies on, it waits (`Ungraded`); to any other account, or none in force, it is refused
+//! ([`ResolveError::NotToTheRegisteredAccount`]). Either way nothing is recorded, policy is asked nothing and the report
+//! stands. A failed is never confirmed on its own report's evidence, nor a stuck resolution's move. Before
 //! the part is declared stuck, the move's own provider's answer to Core's status question that says it settled, and
 //! grades at or above its tuple's floor, settles it by Core alone, on the same path
 //! ([`Segments::answer_settles`], #634); once stuck, only the report and the confirmation do.
@@ -80,7 +88,8 @@
 //! login than its reporter's), and a declined report is never confirmed. The evidence a report or a confirmation
 //! names is held to the outcome claimed ([`Stated::outcome`]): a report rests on a statement stating the outcome it
 //! reports, a confirmation on one stating the outcome of the report it confirms or, where it is another maker's and
-//! so states none of the move's, on any, for the outcome the report named.
+//! so states none of the move's, on any, for the outcome the report named; a segment's done may rest on the report's
+//! own evidence, held as the silent move's paragraph says.
 //! The order Core follows takes each part's `stuck_resolved` ([`Segments::observe`]), and a part its resolution
 //! ended is never handed over or timed again.
 //!
@@ -134,8 +143,8 @@ use rutent_stm::Stm;
 use crate::recalc::Recalculation;
 use crate::rounds::{Fresh, Issued, OperatorKey};
 use crate::segments::{
-    Confirmed, ConfirmedDone, Grading, Live, Modules, Segments, SegmentsError, Short, StatusError,
-    Uses,
+    Confirmed, ConfirmedDone, Grading, Live, Modules, NotIntoTheRegisteredAccount, Segments,
+    SegmentsError, Short, StatusError, Uses,
 };
 use crate::snapshot::{Clock, Exposures, HoldError, OrchestrationLog, Reading};
 
@@ -466,7 +475,8 @@ pub struct ConfirmingSegment<'a> {
     pub report: u64,
     /// The evidence the report named.
     pub reported_with: &'a Receipt,
-    /// The evidence the confirmation relies on: another statement than the report's, by another maker.
+    /// The evidence the confirmation relies on: another statement than the report's, by another maker; or, for a done
+    /// ([`Stuck::confirm_segment_done`]), the report's own, the moving provider's own settled answer.
     pub evidence: &'a Stated,
     /// Core, which writes the result and the input.
     pub core: &'a Actor,
@@ -545,7 +555,17 @@ pub enum ResolveError {
     ReportDeclined,
     /// A segment's move confirmed done whose provider's late result grades to nothing yet or below its tuple's floor,
     /// or which Core took no late result of: it settles nothing, and the part stays held, the report standing (`REQ-ORD-1`, `REQ-ORD-33`).
+    /// On the moving provider's own statement, below grade 1 too, or on a movement another segment's evidence relies on.
     Ungraded(Option<Short>),
+    /// A done confirmed on the report's own evidence, a statement that isn't the moving provider's own: not a verified
+    /// statement made by the segment's provider about the move's own transaction. Nothing is recorded and policy is
+    /// asked nothing (`REQ-AUZ-4`).
+    NotTheProvidersOwn,
+    /// A done confirmed on the moving provider's own statement whose movement, graded at grade 1, didn't reach the
+    /// registered holding account of the node the route pays into, as that account stands now: another address, an
+    /// account registered anew since the move, none in force, or a node that holds none. No older account stands in
+    /// for it. Nothing is recorded, policy is asked nothing, and the report stands (`REQ-AUZ-4`, `REQ-CAT-23`).
+    NotToTheRegisteredAccount,
     /// The effect was acted on already (`INV-8`).
     AlreadyActed(Receipt),
     /// The source of fresh identifiers repeats ones Core used: no transaction of its own is drawn for the
@@ -1946,7 +1966,8 @@ impl Stuck {
 
     /// Confirms a segment's reported outcome ([`Stuck::report_segment_outcome`]), naming the report's outcome, version
     /// and evidence and its own, another statement by another maker, that follows the move's effect and bears the
-    /// outcome out: only by an actor of another party and login than the reporter. Policy decides it
+    /// outcome out: only by an actor of another party and login than the reporter. A failed is never confirmed on the
+    /// report's own evidence. Policy decides it
     /// (`StuckOrders::confirm_outcome`), citing the report's receipt; once permitted, the segments record the move's
     /// final result, `failed`, and the segment's `segment_failed`, the segment ending on the platform, `modules`
     /// ([`Segments::confirmed_failed`]): the segment is no
@@ -1982,6 +2003,14 @@ impl Stuck {
     /// result, `done`, and the segment's `segment_settled` on the evidence graded ([`Segments::confirmed_done`]). A
     /// done that grades to nothing yet or below the floor, or that rests on no late result Core took, settles nothing
     /// ([`ResolveError::Ungraded`]): nothing is recorded, the report stands and the part stays held.
+    ///
+    /// The confirmer's evidence may be the report's own, the moving provider's own settled answer (`REQ-AUZ-4`): then
+    /// the statement is held to the segment's provider, verified and about the move's own transaction
+    /// ([`ResolveError::NotTheProvidersOwn`]), and the grading to grade 1, whatever the floor, with the movement into
+    /// the registered holding account in force of the node the route pays into; below that it waits
+    /// ([`ResolveError::Ungraded`]), elsewhere it is refused ([`ResolveError::NotToTheRegisteredAccount`]), each before
+    /// policy is asked and again on a retry after policy permitted. Two actors' word holds as on another maker's
+    /// statement.
     ///
     /// `history` is taken as the log's own entries, never a caller's, as [`Stuck::follow`]'s `recorded` is: this holds
     /// only where the assembly passes the log's entries. It holds the evidence to a party the order involves
@@ -2040,17 +2069,30 @@ impl Stuck {
             return Err(ResolveError::NotTheReport);
         }
         bears_out(confirming.evidence, report.outcome)?;
-        on_its_own_statement(
-            confirming.evidence.receipt(),
-            &report.evidence,
-            &unknown.effect,
-        )?;
-        from_a_party(
-            confirming.evidence.receipt(),
-            confirming.order,
-            Some(&report.evidence),
-            history,
-        )?;
+        // The report's own evidence backs only a done, and only where it is the moving provider's own settled answer;
+        // anything else is confirmed on another maker's statement, as before.
+        let own = confirming.evidence.receipt() == &report.evidence;
+        if own {
+            on_the_providers_own_statement(
+                confirming.evidence,
+                report.outcome,
+                &unknown,
+                confirming.order,
+                history,
+            )?;
+        } else {
+            on_its_own_statement(
+                confirming.evidence.receipt(),
+                &report.evidence,
+                &unknown.effect,
+            )?;
+            from_a_party(
+                confirming.evidence.receipt(),
+                confirming.order,
+                Some(&report.evidence),
+                history,
+            )?;
+        }
         let outcome = report.outcome;
         // A done is graded, and the grade held to its tuple's floor, before anything is recorded or policy is asked: one
         // that grades to nothing yet, or below the floor, waits, the report standing, and is tried again with no second confirmation on the log.
@@ -2068,6 +2110,24 @@ impl Stuck {
                     &report.evidence,
                 )
                 .map_err(ResolveError::Ungraded)?;
+            // On the provider's own statement, grade 1 whatever the floor, the movement into the registered account of
+            // the node the route pays into, as it stands now; checked again on every try, a retry after a permitted
+            // confirmation included.
+            if own {
+                segments
+                    .graded_into_its_registered_account(
+                        &segment_parts,
+                        live,
+                        confirming.segment,
+                        history,
+                    )
+                    .map_err(|why| match why {
+                        NotIntoTheRegisteredAccount::Ungraded => ResolveError::Ungraded(None),
+                        NotIntoTheRegisteredAccount::Elsewhere => {
+                            ResolveError::NotToTheRegisteredAccount
+                        }
+                    })?;
+            }
         }
         let permitted = Permitted {
             confirmer: confirming.confirmer.clone(),
@@ -3017,6 +3077,42 @@ fn on_its_own_statement(
         return Err(ResolveError::NoEvidence);
     }
     Ok(())
+}
+
+/// A done confirmed on the report's own evidence (`REQ-AUZ-4`): only a done, on a statement stating it settled, that
+/// follows the move's effect, by a party the order involves, and that is the moving provider's own: a verified
+/// statement its maker made as the segment's provider, about the move's own transaction. A failed, or a statement
+/// stating anything else, is no confirmation on its own report (`NoEvidence`); another maker's, or one not verified,
+/// isn't the provider's own (`NotTheProvidersOwn`). The grade and the account it reached are held after grading.
+fn on_the_providers_own_statement(
+    evidence: &Stated,
+    claimed: Resolved,
+    moved: &crate::segments::UnknownMove,
+    order: &Id,
+    history: &Recorded,
+) -> Result<(), ResolveError> {
+    if claimed != Resolved::Done
+        || evidence.outcome() != Some(Resolved::Done)
+        || !follows(evidence.receipt(), &moved.effect)
+    {
+        return Err(ResolveError::NoEvidence);
+    }
+    from_a_party(evidence.receipt(), order, None, history)?;
+    let statement =
+        party::statement_at(evidence.receipt(), history).ok_or(ResolveError::OutsideTheOrder)?;
+    let about = statement.about.as_ref();
+    let own = matches!(
+        statement.attribution,
+        rutent_contracts::core_internal::Attribution::Verified { .. }
+    ) && statement.attribution.maker().acts == moved.provider
+        && about.is_some_and(|a| {
+            a.order.as_ref() == Some(order) && a.transaction.as_ref() == Some(&moved.transaction)
+        });
+    if own {
+        Ok(())
+    } else {
+        Err(ResolveError::NotTheProvidersOwn)
+    }
 }
 
 /// Whether `evidence` follows `effect` in the one log both receipts are of.

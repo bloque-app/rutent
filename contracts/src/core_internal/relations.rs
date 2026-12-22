@@ -1783,12 +1783,16 @@ pub static RELATIONS: [Relation; 132] = [
             ),
             (
                 "evidence",
-                "an outcome's confirmation cites another statement than its report, by another maker",
+                "an outcome's confirmation cites another statement than its report, by another maker, or a segment's done cites its report's own: the moving provider's verified result about that segment",
             ),
             ("declined", "a declined report is confirmed by nothing"),
         ],
         // Two actors' word: the report is the mover's own decision, the confirmation another actor's, and each rests
-        // on its own statement, made by a different maker. A report its confirmer declined stands no more.
+        // on its own statement, made by a different maker; or, for a segment's move confirmed done, both rest on the
+        // moving provider's own result about the segment, which Core grades at grade 1 to the registered account before
+        // it asks (`REQ-AUZ-4`). The log can't read the grade or the register; it holds what it can: a `move_value`'s
+        // done, its provider's verified result about that segment. A stuck resolution is confirmed on another maker's
+        // statement only. A report its confirmer declined stands no more.
         cites: |e, _| match &e.what {
             What::ConfirmOutcome { request, .. } => alloc::vec![by_receipt(&request.report, 0)],
             _ => none(),
@@ -1814,13 +1818,14 @@ pub static RELATIONS: [Relation; 132] = [
                 &[
                     request.confirmer.party != report.reporter.party,
                     request.confirmer.acts != report.reporter.acts,
-                    report.evidence != request.confirmed_with
+                    (report.evidence != request.confirmed_with
                         && match makers {
                             (Some(a), Some(b)) => {
                                 a != b && a.attribution.maker().party != b.attribution.maker().party
                             }
                             _ => false,
-                        },
+                        })
+                        || on_the_moving_providers_own_result(request, report, makers.1, h),
                     !declined(&request.report, None, h),
                 ],
             )
@@ -6993,12 +6998,48 @@ fn moved_by(effect: &VerifiedEntry, reporter: &Actor, history: &History) -> bool
     }
 }
 
+/// Whether a confirmation rests on its report's own evidence as a segment's done may (`outcome-confirmation-rests-on-its-report`,
+/// `REQ-AUZ-4`): a `done`, citing the very statement the report named, where the effect is a `move_value` of the
+/// report's order and the statement is a verified result, made by that move's provider, about that segment. Core holds
+/// the rest before it asks policy: grade 1, the movement into the registered account of the node the route pays into.
+fn on_the_moving_providers_own_result(
+    request: &OutcomeConfirmation,
+    report: &OutcomeReport,
+    statement: Option<&StatedEntry>,
+    history: &History,
+) -> bool {
+    let Some(statement) = statement else {
+        return false;
+    };
+    let moved = entry_at(&request.effect, history)
+        .and_then(verified)
+        .and_then(effect_action)
+        .map(|(action, _)| action);
+    let Some(Action::MoveValue {
+        order,
+        segment,
+        provider,
+        ..
+    }) = moved
+    else {
+        return false;
+    };
+    request.outcome == MoveOutcome::Done
+        && request.confirmed_with == report.evidence
+        && order == &request.order
+        && matches!(statement.attribution, Attribution::Verified { .. })
+        && statement.what.statement.as_str() == crate::provider_role::RESULT_SHAPE
+        && maker_provider(statement) == provider
+        && about_the_segment(statement, order, segment, history)
+}
+
 /// Whether a report of a stuck resolution rests on the moving provider's own statement, the one its resolution's `by`
 /// names (`REQ-ORD-1`): the holding account's for a hand-on (`T-020-26`), the deliverer's for a `deliver` (`T-020-30`).
 /// A mover could otherwise report the failure of a move on an unrelated maker's word, and have it confirmed on the
 /// provider's own, and a new decision would follow (`THR-70`). A confirmation or a decline needs another maker's party
-/// than the report's (`outcome-confirmation-rests-on-its-report`), so it reads no maker beyond the row's own, and
-/// neither does a report of a `move_value`.
+/// than the report's (`outcome-confirmation-rests-on-its-report`), a segment's done on its report's own evidence aside,
+/// which that row holds to the moving provider's own result; so it reads no maker beyond the row's own, and neither does
+/// a report of a `move_value`.
 fn holders_own(citing: &VerifiedEntry, moved: Option<&Entry>, statement: &StatedEntry) -> bool {
     if !matches!(citing.what, What::ReportOutcome { .. }) {
         return true;
