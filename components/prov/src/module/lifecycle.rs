@@ -1037,7 +1037,286 @@ impl Lifecycle {
 
 #[cfg(test)]
 mod tests {
-    use super::state_readable;
+    use super::{
+        DecisionKind, Lifecycle, LifecycleRefusal, Mark, MoveReason, Placement, Staging,
+        state_readable,
+    };
+    use crate::catalogue::Instant;
+    use rutent_contracts::module_interface::{Identifier, PlatformRefusal};
+
+    const PROVIDER: &str = "a-provider";
+    const OPERATOR: &str = "operator-on-call";
+    const AT: Instant = Instant(1_000);
+
+    fn tx(n: usize) -> Identifier {
+        Identifier::new(format!("tx-{n}")).expect("an identifier")
+    }
+
+    /// `1.0.0` in force with two segments in flight on it, then `1.1.0` put in force beside them, with no staging.
+    fn two_in_flight_on_the_older() -> Lifecycle {
+        let mut lifecycle = Lifecycle::default();
+        lifecycle.set_staging(None);
+        lifecycle.accept(PROVIDER, "1.0.0");
+        lifecycle.started(PROVIDER, "1.0.0", Placement::InForce, AT);
+        for n in 1..=2 {
+            assert_eq!(
+                lifecycle.begin_segment(PROVIDER, &tx(n)).as_deref(),
+                Ok("1.0.0")
+            );
+        }
+        lifecycle.accept(PROVIDER, "1.1.0");
+        let placement = lifecycle.placement(PROVIDER);
+        lifecycle.started(PROVIDER, "1.1.0", placement, AT);
+        assert_eq!(lifecycle.in_force(PROVIDER), Some("1.1.0"));
+        lifecycle
+    }
+
+    /// Where each segment in flight runs, and how many moves its record holds.
+    fn where_segments_run(lifecycle: &Lifecycle) -> Vec<(String, usize)> {
+        (1..=2)
+            .filter_map(|n| lifecycle.segment(tx(n).as_str()))
+            .map(|s| (s.runs_on.clone(), s.moves.len()))
+            .collect()
+    }
+
+    fn marked_stale_decisions(lifecycle: &Lifecycle) -> usize {
+        lifecycle
+            .decisions()
+            .iter()
+            .filter(|d| d.kind == DecisionKind::MarkedStale)
+            .count()
+    }
+
+    /// Segments stranded on a revoked release are moved off it by a stale mark: each moves to the version in force,
+    /// each with its move recorded, the decision is recorded, and the version keeps its `Revoked` mark, which the
+    /// stale mark neither overwrites nor clears.
+    // verifies: REQ-MDL-5, REQ-MDL-19, REQ-MDL-20
+    #[test]
+    fn stale_mark_moves_every_segment_off_a_revoked_version_and_keeps_it_revoked() {
+        let mut lifecycle = two_in_flight_on_the_older();
+        assert_eq!(lifecycle.revoke(PROVIDER, "1.0.0", OPERATOR, AT), Ok(None));
+        let later = Instant(AT.0 + 5);
+
+        assert_eq!(
+            lifecycle.mark_stale(PROVIDER, "1.0.0", OPERATOR, later),
+            Ok(2)
+        );
+
+        for n in 1..=2 {
+            let segment = lifecycle.segment(tx(n).as_str()).expect("in flight");
+            assert_eq!(
+                (segment.began_on.as_str(), segment.runs_on.as_str()),
+                ("1.0.0", "1.1.0")
+            );
+            assert_eq!(segment.moves.len(), 1, "one recorded move");
+            let moved = &segment.moves[0];
+            assert_eq!(
+                (
+                    moved.from.as_str(),
+                    moved.to.as_str(),
+                    moved.reason,
+                    moved.at
+                ),
+                ("1.0.0", "1.1.0", MoveReason::Stale, later)
+            );
+        }
+        assert_eq!(lifecycle.mark(PROVIDER, "1.0.0"), Some(Mark::Revoked));
+        let last = lifecycle.decisions().last().expect("a decision");
+        assert_eq!(
+            (last.kind, last.version.as_str(), last.by.as_str(), last.at),
+            (DecisionKind::MarkedStale, "1.0.0", OPERATOR, later)
+        );
+        assert_eq!(marked_stale_decisions(&lifecycle), 1);
+        // Nothing runs on it any more, so nothing wants a process for it.
+        assert!(!lifecycle.wanted(PROVIDER).contains("1.0.0"));
+        assert!(!lifecycle.runs(PROVIDER, "1.0.0"));
+    }
+
+    /// A version declared exploited is never marked stale: its segments are refused, not moved (`REQ-MDL-20`).
+    // verifies: REQ-MDL-20
+    #[test]
+    fn stale_mark_of_an_exploited_version_is_refused_and_moves_nothing() {
+        let mut lifecycle = two_in_flight_on_the_older();
+        assert_eq!(
+            lifecycle.declare_exploited(PROVIDER, "1.0.0", OPERATOR, AT),
+            Ok(None)
+        );
+        let decisions = lifecycle.decisions().len();
+
+        assert_eq!(
+            lifecycle.mark_stale(PROVIDER, "1.0.0", OPERATOR, AT),
+            Err(LifecycleRefusal::AlreadyMarked)
+        );
+
+        assert_eq!(
+            where_segments_run(&lifecycle),
+            [("1.0.0".to_owned(), 0), ("1.0.0".to_owned(), 0)]
+        );
+        assert_eq!(lifecycle.mark(PROVIDER, "1.0.0"), Some(Mark::Exploited));
+        assert_eq!(lifecycle.decisions().len(), decisions, "nothing recorded");
+        // Revoked first, then declared exploited: refused the same.
+        let mut lifecycle = two_in_flight_on_the_older();
+        lifecycle
+            .revoke(PROVIDER, "1.0.0", OPERATOR, AT)
+            .expect("revoked");
+        lifecycle
+            .declare_exploited(PROVIDER, "1.0.0", OPERATOR, AT)
+            .expect("declared");
+        assert_eq!(
+            lifecycle.mark_stale(PROVIDER, "1.0.0", OPERATOR, AT),
+            Err(LifecycleRefusal::AlreadyMarked)
+        );
+        assert_eq!(
+            where_segments_run(&lifecycle),
+            [("1.0.0".to_owned(), 0), ("1.0.0".to_owned(), 0)]
+        );
+    }
+
+    /// A version is marked stale once: a second stale mark is refused, whether the first found it unmarked or
+    /// revoked, and whether or not it was revoked in between, and moves nothing more.
+    // verifies: REQ-MDL-5, REQ-MDL-19
+    #[test]
+    fn second_stale_mark_is_refused_whether_or_not_the_version_was_revoked() {
+        // Unmarked, then stale twice.
+        let mut lifecycle = two_in_flight_on_the_older();
+        assert_eq!(lifecycle.mark_stale(PROVIDER, "1.0.0", OPERATOR, AT), Ok(2));
+        assert_eq!(
+            lifecycle.mark_stale(PROVIDER, "1.0.0", OPERATOR, AT),
+            Err(LifecycleRefusal::AlreadyMarked)
+        );
+        assert_eq!(marked_stale_decisions(&lifecycle), 1);
+
+        // Revoked, then stale twice.
+        let mut lifecycle = two_in_flight_on_the_older();
+        lifecycle
+            .revoke(PROVIDER, "1.0.0", OPERATOR, AT)
+            .expect("revoked");
+        assert_eq!(lifecycle.mark_stale(PROVIDER, "1.0.0", OPERATOR, AT), Ok(2));
+        assert_eq!(
+            lifecycle.mark_stale(PROVIDER, "1.0.0", OPERATOR, AT),
+            Err(LifecycleRefusal::AlreadyMarked)
+        );
+        assert_eq!(marked_stale_decisions(&lifecycle), 1);
+        assert_eq!(
+            where_segments_run(&lifecycle),
+            [("1.1.0".to_owned(), 1), ("1.1.0".to_owned(), 1)],
+            "one move each, never a second"
+        );
+
+        // Stale, then revoked, which takes the place of the stale mark, then stale again.
+        let mut lifecycle = two_in_flight_on_the_older();
+        assert_eq!(lifecycle.mark_stale(PROVIDER, "1.0.0", OPERATOR, AT), Ok(2));
+        lifecycle
+            .revoke(PROVIDER, "1.0.0", OPERATOR, AT)
+            .expect("revoked");
+        assert_eq!(lifecycle.mark(PROVIDER, "1.0.0"), Some(Mark::Revoked));
+        assert_eq!(
+            lifecycle.mark_stale(PROVIDER, "1.0.0", OPERATOR, AT),
+            Err(LifecycleRefusal::AlreadyMarked)
+        );
+        assert_eq!(marked_stale_decisions(&lifecycle), 1);
+    }
+
+    /// A revoked version is not marked stale while a release is staged, since the mark would move its segments past
+    /// the staging (ADR-0014, `THR-16`), nor where nothing newer is in force; once the staging ends it is.
+    // verifies: REQ-MDL-4, REQ-MDL-19, THR-16
+    #[test]
+    fn stale_mark_of_a_revoked_version_is_refused_while_a_release_is_staged_or_nothing_newer_is_in_force()
+     {
+        let mut lifecycle = two_in_flight_on_the_older();
+        lifecycle
+            .revoke(PROVIDER, "1.0.0", OPERATOR, AT)
+            .expect("revoked");
+        lifecycle.set_staging(Some(Staging::new(50, 0, 0).expect("a policy")));
+        lifecycle.accept(PROVIDER, "1.2.0");
+        lifecycle.started(PROVIDER, "1.2.0", Placement::Staged, AT);
+        assert_eq!(lifecycle.staged(PROVIDER), Some("1.2.0"));
+
+        assert_eq!(
+            lifecycle.mark_stale(PROVIDER, "1.0.0", OPERATOR, AT),
+            Err(LifecycleRefusal::StagingInProgress)
+        );
+        assert_eq!(
+            where_segments_run(&lifecycle),
+            [("1.0.0".to_owned(), 0), ("1.0.0".to_owned(), 0)]
+        );
+        assert_eq!(lifecycle.mark(PROVIDER, "1.0.0"), Some(Mark::Revoked));
+        assert_eq!(marked_stale_decisions(&lifecycle), 0);
+        // The version in force is never marked stale.
+        assert_eq!(
+            lifecycle.mark_stale(PROVIDER, "1.1.0", OPERATOR, AT),
+            Err(LifecycleRefusal::StagingInProgress)
+        );
+
+        // The staging ended, the mark is taken.
+        lifecycle
+            .roll_back(PROVIDER, OPERATOR, AT)
+            .expect("rolled back");
+        assert_eq!(
+            lifecycle.mark_stale(PROVIDER, "1.1.0", OPERATOR, AT),
+            Err(LifecycleRefusal::NoNewerVersion)
+        );
+        assert_eq!(lifecycle.mark_stale(PROVIDER, "1.0.0", OPERATOR, AT), Ok(2));
+
+        // Nothing in force: no newer version to move to.
+        let mut lifecycle = two_in_flight_on_the_older();
+        lifecycle
+            .revoke(PROVIDER, "1.0.0", OPERATOR, AT)
+            .expect("revoked");
+        lifecycle
+            .revoke_in_place(PROVIDER, "1.1.0", OPERATOR, AT)
+            .expect("revoked");
+        assert_eq!(lifecycle.in_force(PROVIDER), None);
+        assert_eq!(
+            lifecycle.mark_stale(PROVIDER, "1.0.0", OPERATOR, AT),
+            Err(LifecycleRefusal::NoNewerVersion)
+        );
+        assert_eq!(
+            where_segments_run(&lifecycle),
+            [("1.0.0".to_owned(), 0), ("1.0.0".to_owned(), 0)]
+        );
+    }
+
+    /// A revoked version marked stale is never put back in force, by a revocation of the version in force or by its
+    /// release starting again, and no new segment begins on it.
+    // verifies: REQ-MDL-4, REQ-MDL-20
+    #[test]
+    fn revoked_version_marked_stale_is_never_reinstated_and_takes_no_new_segment() {
+        let mut lifecycle = two_in_flight_on_the_older();
+        lifecycle
+            .revoke(PROVIDER, "1.0.0", OPERATOR, AT)
+            .expect("revoked");
+        assert_eq!(lifecycle.mark_stale(PROVIDER, "1.0.0", OPERATOR, AT), Ok(2));
+
+        // Revoking the version in force puts nothing back: the version before it is marked.
+        assert_eq!(lifecycle.revoke(PROVIDER, "1.1.0", OPERATOR, AT), Ok(None));
+        assert_eq!(lifecycle.in_force(PROVIDER), None);
+        assert!(
+            !lifecycle
+                .decisions()
+                .iter()
+                .any(|d| d.kind == DecisionKind::Reinstated),
+            "nothing reinstated"
+        );
+        // Its release starting again, as a restarted platform admits it, puts it nowhere.
+        lifecycle.started(PROVIDER, "1.0.0", Placement::InForce, AT);
+        assert_eq!(lifecycle.in_force(PROVIDER), None);
+        assert!(!lifecycle.runs(PROVIDER, "1.0.0"));
+        assert_eq!(
+            lifecycle.begin_segment(PROVIDER, &tx(3)),
+            Err(PlatformRefusal::Unavailable)
+        );
+
+        // With a newer one in force, new segments begin on it, never on the revoked one.
+        lifecycle.accept(PROVIDER, "1.2.0");
+        lifecycle.started(PROVIDER, "1.2.0", Placement::InForce, AT);
+        assert_eq!(
+            lifecycle.begin_segment(PROVIDER, &tx(4)).as_deref(),
+            Ok("1.2.0")
+        );
+        assert_eq!(lifecycle.mark(PROVIDER, "1.0.0"), Some(Mark::Revoked));
+        assert!(!lifecycle.wanted(PROVIDER).contains("1.0.0"));
+    }
 
     /// A transaction reads the shared entries and its own, and never another transaction's, however the key is
     /// spelled.

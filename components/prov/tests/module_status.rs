@@ -607,3 +607,70 @@ fn a_fallback_answer_stands_in_the_record_after_the_platform_reopens() {
     assert_eq!(s.platform.operations_run_on(RESERVE, "1.0.0"), 1);
     assert!(!s.platform.carries("status-question-1"));
 }
+
+/// A segment stranded on a revoked release that no process runs, between the revocation and the operator's stale
+/// mark: a status question about it is refused before any module runs (`Unavailable`), never answered, so nothing says
+/// its outcome failed and it stays unknown, in flight on the revoked release, unmoved. The status question is the
+/// platform's to answer or refuse here; what Core makes of a refused one (it moves nothing, `INV-4`) is Core's. Once
+/// the operator marks the revoked release stale, the segment moves to the version in force, its `Revoked` mark kept.
+// verifies: REQ-ORD-1, INV-4, REQ-MDL-19, REQ-MDL-20
+#[test]
+fn status_question_about_a_segment_on_a_revoked_release_that_runs_nowhere_leaves_it_unknown() {
+    let record = MemoryRecord::new();
+    let mut s = Signed::on(Box::new(record.clone()), TestWorld::default());
+    admit(&mut s, RESERVE, "1.0.0", &["withdrawal", "status_query"]);
+    let about = withdrawal(RESERVE, 1);
+    let about_tx = id(&format!("tx-{RESERVE}-1"));
+    s.platform
+        .begin_segment(RESERVE, &about_tx)
+        .expect("a segment");
+    assert!(matches!(
+        s.platform.handle(RESERVE, &about),
+        Handled::Answered(_)
+    ));
+    admit(&mut s, RESERVE, "2.0.0", &["withdrawal"]);
+    assert_eq!(
+        s.platform.revoke(RESERVE, "1.0.0", "test-operator", AT),
+        Ok(None)
+    );
+    // The platform restarts, and the revoked release isn't admitted again: nothing runs it.
+    let world = std::mem::take(&mut s.platform.world);
+    drop(s);
+    let mut s = Signed::on(Box::new(record), world);
+    admit(&mut s, RESERVE, "2.0.0", &["withdrawal"]);
+    assert_eq!(s.platform.active_version(RESERVE).as_deref(), Some("2.0.0"));
+    assert_eq!(s.platform.version_process(RESERVE, "1.0.0"), None);
+    let segment_before = s.platform.lifecycle().segment(about_tx.as_str()).cloned();
+    let run = s.platform.operations_run(RESERVE);
+
+    assert_eq!(
+        s.platform.status(RESERVE, &id("status-question-1"), &about),
+        Handled::Refused(PlatformRefusal::Unavailable)
+    );
+    assert_eq!(s.platform.operations_run(RESERVE), run, "no module ran");
+    assert_eq!(
+        s.platform.lifecycle().segment(about_tx.as_str()).cloned(),
+        segment_before,
+        "still in flight on the revoked release, unmoved"
+    );
+    assert!(s.platform.carries(about_tx.as_str()));
+    assert!(!s.platform.lifecycle().has_ended(about_tx.as_str()));
+
+    // The operator's stale mark moves it off the revoked release.
+    assert_eq!(
+        s.platform.mark_stale(RESERVE, "1.0.0", "test-operator", AT),
+        Ok(1)
+    );
+    let segment = s
+        .platform
+        .lifecycle()
+        .segment(about_tx.as_str())
+        .expect("in flight");
+    assert_eq!(segment.runs_on, "2.0.0");
+    assert_eq!(segment.moves.len(), 1);
+    assert_eq!(
+        s.platform.lifecycle().mark(RESERVE, "1.0.0"),
+        Some(rutent_prov::module::lifecycle::Mark::Revoked)
+    );
+    assert!(s.platform.carries(about_tx.as_str()));
+}
