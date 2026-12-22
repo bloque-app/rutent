@@ -213,6 +213,7 @@ impl Wallet {
         ResultBody::Deposit(ReserveMovementResult {
             transaction: d.transaction.clone(),
             outcome,
+            payer_instruction: None,
         })
     }
 
@@ -230,6 +231,7 @@ impl Wallet {
         ResultBody::Withdrawal(ReserveMovementResult {
             transaction: w.transaction.clone(),
             outcome,
+            payer_instruction: None,
         })
     }
 

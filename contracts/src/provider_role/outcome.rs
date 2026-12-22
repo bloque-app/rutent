@@ -67,6 +67,18 @@ impl ResultBody {
         }
     }
 
+    /// The payer instruction a withdrawal's result carries, if any (5.0.0): its dry run's answer's, or the live
+    /// result's own. A deposit's is never taken, though its type could carry one ([`check_payer_instruction`]).
+    pub fn payer_instruction(&self) -> Option<&PayerInstruction> {
+        match self {
+            Self::Withdrawal(r) => match &r.outcome {
+                ReserveMovementOutcome::DryRunAccepted(a) => a.payer_instruction.as_ref(),
+                _ => r.payer_instruction.as_ref(),
+            },
+            _ => None,
+        }
+    }
+
     /// The provider's signed terms the result hands back, if it carries any (4.0.0): a withdrawal's, deposit's,
     /// transfer's or conversion's dry-run answer's.
     pub fn terms(&self) -> Option<&Statement<TupleTerms>> {
@@ -180,6 +192,18 @@ pub struct ReserveMovementResult {
     pub transaction: String,
     /// The outcome.
     pub outcome: ReserveMovementOutcome,
+    /// What the payer is to do for this order, where the withdrawal's payment method has the payer act (5.0.0): the
+    /// per-order instruction the module created for it, signed with the rest of the result, so it can't be swapped in
+    /// transit. It never carries the payer's or the payee's own key, name or account. A withdrawal's alone: a deposit's
+    /// result never carries one, nor does a refusal, and a dry run's answer carries its own
+    /// ([`ReserveDryRunAnswer::payer_instruction`]); [`check_payer_instruction`] holds it to that. Absent where the
+    /// payer has nothing to do.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub payer_instruction: Option<PayerInstruction>,
 }
 
 /// The result of a transfer.
@@ -570,6 +594,91 @@ pub struct ReserveDryRunAnswer {
         skip_serializing_if = "Option::is_none"
     )]
     pub terms: Option<Box<Statement<TupleTerms>>>,
+    /// What the payer would be asked to do for this order, where the withdrawal's payment method has the payer act
+    /// (5.0.0): the per-order instruction the module created for it, signed with the rest of the answer. It never
+    /// carries the payer's or the payee's own key, name or account. A withdrawal's alone: a deposit's dry run never
+    /// carries one ([`check_payer_instruction`]). Absent where the payer has nothing to do.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub payer_instruction: Option<PayerInstruction>,
+}
+
+/// The most characters a payer instruction's `value` holds (5.0.0): room for a QR payload, and no more. The schema's
+/// `maxLength` says the same, counted the same way, in Unicode code points.
+pub const PAYER_INSTRUCTION_VALUE_MAX: usize = 1024;
+
+/// What the payer is to do for one order, where a withdrawal's payment method has the payer act (5.0.0): pay to a
+/// per-order key, scan a QR payload, or quote a reference, as the module created it for that order and until when it
+/// holds. It travels inside its provider's signed statement, so it can't be swapped in transit; Core hands it to the
+/// caller as signed, never rebuilds it, and never reads `value`.
+///
+/// It carries only the per-order instruction the module created. It never carries the payer's or the payee's own key,
+/// name or account (`REQ-CPL-11`): a payer's details stay with the provider that received them. The object is closed,
+/// so a field beyond its three is refused. Schema: `urn:rutent:provider-role:common#/$defs/payer_instruction`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PayerInstruction {
+    /// What `value` is.
+    pub kind: PayerInstructionKind,
+    /// The instruction itself, opaque to Core: at least one character, and at most [`PAYER_INSTRUCTION_VALUE_MAX`].
+    pub value: String,
+    /// Until when it holds, as an RFC 3339 UTC time; never before the statement carrying it was made.
+    pub valid_until: String,
+}
+
+/// What a payer instruction's `value` is (5.0.0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PayerInstructionKind {
+    /// A per-order key the payer pays to.
+    Key,
+    /// A QR payload the payer scans.
+    Qr,
+    /// A per-order reference the payer quotes with the payment.
+    Reference,
+}
+
+/// How a result's payer instruction breaks the rules the schema leaves to Rust, or states with it (5.0.0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayerInstructionMismatch {
+    /// It is on a result other than a withdrawal's: a deposit's, which shares the withdrawal's types. Every other
+    /// result's object is closed and has no such field.
+    NotAWithdrawal,
+    /// It is beside a refusal: a refused withdrawal created nothing for the payer.
+    BesideARefusal,
+    /// It is beside a dry run's answer, at the result's top: the answer carries its own.
+    BesideADryRunAnswer,
+    /// Its `value` is empty.
+    EmptyValue,
+    /// Its `value` is longer than [`PAYER_INSTRUCTION_VALUE_MAX`] characters.
+    ValueTooLong,
+    /// Its `valid_until` is no RFC 3339 UTC time in the schema's form.
+    MalformedValidUntil,
+    /// Its `valid_until` is before the statement carrying it was made.
+    ValidUntilBeforeMadeAt,
+}
+
+/// Holds a result's payer instructions to their rules (5.0.0): a withdrawal's alone, never beside a refusal, a dry
+/// run's in its answer, a `value` of 1 to [`PAYER_INSTRUCTION_VALUE_MAX`] characters, and a `valid_until` well formed and
+/// not before the statement's `made_at`. A status answer's carried result is held the same way, against its own
+/// `made_at`. A result with none passes. The kind is held by its type, and its signature outside this pure check.
+pub fn check_payer_instruction(
+    result: &Statement<ResultBody>,
+) -> Result<(), Vec<PayerInstructionMismatch>> {
+    let mut out = Vec::new();
+    payer_instruction_findings(result, &mut out);
+    if out.is_empty() { Ok(()) } else { Err(out) }
+}
+
+fn payer_instruction_findings(
+    result: &Statement<ResultBody>,
+    out: &mut Vec<PayerInstructionMismatch>,
+) {
+    // Red: no rule is held yet.
+    let _ = (result, out);
 }
 
 /// Which amount a quote or operation fixes (`REQ-QTE-1`).

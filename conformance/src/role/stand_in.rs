@@ -431,10 +431,12 @@ fn refuse_outside_role(operation: &Operation, refused: Refused) -> ResultBody {
         Operation::Withdrawal(w) => ResultBody::Withdrawal(ReserveMovementResult {
             transaction: w.transaction.clone(),
             outcome: ReserveMovementOutcome::Refused(refused),
+            payer_instruction: None,
         }),
         Operation::Deposit(d) => ResultBody::Deposit(ReserveMovementResult {
             transaction: d.transaction.clone(),
             outcome: ReserveMovementOutcome::Refused(refused),
+            payer_instruction: None,
         }),
         Operation::Transfer(t) => ResultBody::Transfer(TransferResult {
             transaction: t.transaction.clone(),
@@ -996,6 +998,7 @@ impl Reserve {
                 voided_by: vec![VoidedBy::ValidityPasses, VoidedBy::AmountChanges],
                 settlement_seconds: seconds(self.shape.settles_in.unwrap_or(86_400)),
                 terms: None,
+                payer_instruction: None,
             });
         }
         if std::mem::take(&mut self.fail_next) {
@@ -1091,6 +1094,7 @@ impl Typed for Reserve {
                         inputs: &w.inputs,
                     })
                 },
+                payer_instruction: None,
             }),
             Operation::Deposit(d) => ResultBody::Deposit(ReserveMovementResult {
                 transaction: d.transaction.clone(),
@@ -1103,6 +1107,7 @@ impl Typed for Reserve {
                     dry_run: d.dry_run,
                     inputs: &d.inputs,
                 }),
+                payer_instruction: None,
             }),
             Operation::BalanceVerification(b) => {
                 let outcome = match amount(&b.amount) {
@@ -1258,10 +1263,12 @@ impl Typed for Reserve {
             ResultBody::Withdrawal(r) => ResultBody::Withdrawal(ReserveMovementResult {
                 transaction: r.transaction,
                 outcome: settled,
+                payer_instruction: r.payer_instruction,
             }),
             ResultBody::Deposit(r) => ResultBody::Deposit(ReserveMovementResult {
                 transaction: r.transaction,
                 outcome: settled,
+                payer_instruction: r.payer_instruction,
             }),
             other => other,
         };

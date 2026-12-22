@@ -67,13 +67,21 @@ fn malformed() -> Answered {
 
 /// Core's answer, as the contract shapes it: what the caller is told, or why nothing was.
 /// An order told as accepted, followed to its end where the log says it has one (`T-030-15b`): `delivered`, or `stuck`.
+/// Told accepted still, it keeps the payer instructions Core holds for it, as their reserves signed them.
 fn followed(told: Option<ToldAnswer>, end: impl Fn(&Id) -> Option<Status>) -> Option<ToldAnswer> {
     match told? {
         ToldAnswer::Exists {
             order,
-            status: Status::Accepted { acceptance },
+            status:
+                Status::Accepted {
+                    acceptance,
+                    payer_instructions,
+                },
         } => {
-            let status = end(&order).unwrap_or(Status::Accepted { acceptance });
+            let status = end(&order).unwrap_or(Status::Accepted {
+                acceptance,
+                payer_instructions,
+            });
             Some(ToldAnswer::Exists { order, status })
         }
         other => Some(other),

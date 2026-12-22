@@ -17,7 +17,8 @@ use rutent_contracts::provider_role::{
     StatusMismatch, StatusOutcome, StatusQuery,
 };
 use rutent_contracts::provider_role::{
-    InnerSegments, InnerSegmentsViolation, ReserveRecord, Standing,
+    InnerSegments, InnerSegmentsViolation, PAYER_INSTRUCTION_VALUE_MAX, PayerInstruction,
+    PayerInstructionKind, PayerInstructionMismatch, ReserveRecord, Standing,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -260,6 +261,54 @@ impl AnsweredOperation {
 /// rule it breaks.
 fn schema_rule_fixtures() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
     vec![
+        (
+            "result-withdrawal-payer-instruction-of-an-unknown-kind",
+            vec![("/statement/payer_instruction/kind", "enum")],
+        ),
+        (
+            "result-withdrawal-payer-instruction-with-an-empty-value",
+            vec![("/statement/payer_instruction/value", "minLength")],
+        ),
+        (
+            "result-withdrawal-payer-instruction-with-a-value-over-1024-characters",
+            vec![("/statement/payer_instruction/value", "maxLength")],
+        ),
+        (
+            "result-withdrawal-payer-instruction-valid-until-a-time-outside-utc",
+            vec![("/statement/payer_instruction/valid_until", "pattern")],
+        ),
+        (
+            "result-withdrawal-payer-instruction-naming-the-payees-account",
+            vec![("/statement/payer_instruction", "additionalProperties")],
+        ),
+        (
+            "result-withdrawal-payer-instruction-without-its-validity",
+            vec![("/statement/payer_instruction", "required")],
+        ),
+        (
+            "result-withdrawal-payer-instruction-written-as-null",
+            vec![("/statement/payer_instruction", "type")],
+        ),
+        (
+            "result-withdrawal-refused-carrying-a-payer-instruction",
+            vec![("/statement", "not")],
+        ),
+        (
+            "result-withdrawal-dry-run-carrying-its-payer-instruction-beside-its-answer",
+            vec![("/statement", "not")],
+        ),
+        (
+            "result-deposit-carrying-a-payer-instruction",
+            vec![("/statement", "not")],
+        ),
+        (
+            "result-deposit-dry-run-carrying-a-payer-instruction",
+            vec![("/statement/outcome", "not")],
+        ),
+        (
+            "result-transfer-carrying-a-payer-instruction",
+            vec![("/statement", "additionalProperties")],
+        ),
         (
             "arrival-notice-naming-a-destination-without-who-set-it",
             vec![("/statement/destination", "required")],
@@ -988,7 +1037,12 @@ fn rust_rule_fixtures() -> Vec<(&'static str, String)> {
     let hold = |v: HoldMismatch| format!("{:?}", vec![v]);
     let record = |v: InnerSegmentsMismatch| format!("{:?}", vec![v]);
     let started = |v: HandOnStartMismatch| format!("{:?}", vec![v]);
+    let payer = |v: PayerInstructionMismatch| format!("{:?}", vec![v]);
     vec![
+        (
+            "result-withdrawal-payer-instruction-valid-until-before-it-was-made",
+            payer(PayerInstructionMismatch::ValidUntilBeforeMadeAt),
+        ),
         (
             "answered-hand-on-start-under-another-transaction",
             started(HandOnStartMismatch::AnswersAnotherQuestion),
@@ -1323,7 +1377,8 @@ fn rust_rules(shape: &str, value: &Value) -> Result<(), String> {
             let (versions, at) = own_context(&statement);
             statement
                 .check_context(&statement.deployment, &versions, &at)
-                .map_err(|e| context_rule(&e))
+                .map_err(|e| context_rule(&e))?;
+            provider_role::check_payer_instruction(&statement).map_err(|v| format!("{v:?}"))
         }
         "successive-advertisements" => {
             let bundle: SuccessiveAdvertisements =
@@ -1463,6 +1518,34 @@ fn context_rule(e: &ContextMismatch) -> String {
 /// reject it. Every other schema-rejected fixture must fail to deserialise.
 fn rust_accepts() -> Vec<(&'static str, &'static str)> {
     vec![
+        (
+            "result-withdrawal-payer-instruction-with-an-empty-value",
+            "minLength: a value is a String in Rust, held by check_payer_instruction",
+        ),
+        (
+            "result-withdrawal-payer-instruction-with-a-value-over-1024-characters",
+            "maxLength: a value is a String in Rust, held by check_payer_instruction",
+        ),
+        (
+            "result-withdrawal-payer-instruction-valid-until-a-time-outside-utc",
+            "pattern: a time is a String in Rust, held by check_payer_instruction",
+        ),
+        (
+            "result-withdrawal-refused-carrying-a-payer-instruction",
+            "not: the result's types are shared by every outcome, held by check_payer_instruction",
+        ),
+        (
+            "result-withdrawal-dry-run-carrying-its-payer-instruction-beside-its-answer",
+            "not: the result's types are shared by every outcome, held by check_payer_instruction",
+        ),
+        (
+            "result-deposit-carrying-a-payer-instruction",
+            "not: a deposit shares a withdrawal's types, held by check_payer_instruction",
+        ),
+        (
+            "result-deposit-dry-run-carrying-a-payer-instruction",
+            "not: a deposit shares a withdrawal's types, held by check_payer_instruction",
+        ),
         (
             "operation-hand-on-start-of-a-zero-amount",
             "pattern: amounts are strings in Rust",
@@ -3578,4 +3661,256 @@ fn succeeded_movement_names_its_on_chain_transaction() {
         panic!("succeeded");
     };
     assert_eq!(settled.public_transaction, None);
+}
+
+/// The valid fixtures whose withdrawal carries a payer instruction (5.0.0), with the kind each carries.
+const WITH_A_PAYER_INSTRUCTION: [(&str, PayerInstructionKind); 3] = [
+    (
+        "result-withdrawal-dry-run-accepted-with-a-payer-instruction",
+        PayerInstructionKind::Qr,
+    ),
+    (
+        "result-withdrawal-waiting-on-the-payer-with-a-payer-instruction",
+        PayerInstructionKind::Key,
+    ),
+    (
+        "result-withdrawal-succeeded-after-the-payer-quoted-a-reference",
+        PayerInstructionKind::Reference,
+    ),
+];
+
+/// A withdrawal's dry-run answer and its result each carry the payer instruction the module created for the order,
+/// read through the Rust types unchanged and passing the contract's checks; and the instruction is inside what its
+/// maker signs: the signing input holds its value, and a value changed in transit gives another signing input, so the
+/// maker's signature over the first no longer verifies (5.0.0).
+// verifies: REQ-PRT-1, REQ-CAT-14, REQ-ORD-40
+#[test]
+fn a_withdrawals_payer_instruction_reads_back_unchanged_and_is_covered_by_its_signature() {
+    for (name, kind) in WITH_A_PAYER_INSTRUCTION {
+        let value = fixture("valid", name);
+        let result: Statement<ResultBody> = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            provider_role::check_payer_instruction(&result),
+            Ok(()),
+            "{name}"
+        );
+        let instruction = result
+            .statement
+            .payer_instruction()
+            .unwrap_or_else(|| panic!("{name} carries no payer instruction"));
+        assert_eq!(instruction.kind, kind, "{name}");
+        let as_written = value["statement"]
+            .get("payer_instruction")
+            .or_else(|| value["statement"]["outcome"].get("payer_instruction"))
+            .unwrap();
+        assert_eq!(
+            &serde_json::to_value(instruction).unwrap(),
+            as_written,
+            "{name}: the instruction reads back as written"
+        );
+        assert_eq!(serde_json::to_value(&result).unwrap(), value, "{name}");
+
+        let signed = serde_json::to_vec(&value).unwrap();
+        let input = provider_role::signing_input(&signed).unwrap();
+        let text = String::from_utf8(input.clone()).unwrap();
+        assert!(
+            text.contains(&format!("\"value\":\"{}\"", instruction.value)),
+            "{name}: the signing input holds the instruction's value"
+        );
+        let mut swapped = value.clone();
+        let target = if swapped["statement"].get("payer_instruction").is_some() {
+            &mut swapped["statement"]["payer_instruction"]["value"]
+        } else {
+            &mut swapped["statement"]["outcome"]["payer_instruction"]["value"]
+        };
+        *target = "made-up-key-of-someone-else".into();
+        let swapped_input =
+            provider_role::signing_input(&serde_json::to_vec(&swapped).unwrap()).unwrap();
+        assert_ne!(
+            swapped_input, input,
+            "{name}: a swapped value is outside what the maker signed"
+        );
+    }
+}
+
+/// Absent, a payer instruction means what it meant before 5.0.0: every existing result fixture reads as before, carries
+/// none, and passes the check.
+// verifies: REQ-PRT-2, REQ-ORD-1
+#[test]
+fn a_result_without_a_payer_instruction_reads_and_checks_as_before() {
+    let mut seen = 0;
+    for (name, value) in fixtures("valid") {
+        if shape_of(&name) != "result" || WITH_A_PAYER_INSTRUCTION.iter().any(|(n, _)| *n == name) {
+            continue;
+        }
+        let result: Statement<ResultBody> = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(result.statement.payer_instruction(), None, "{name}");
+        assert_eq!(
+            provider_role::check_payer_instruction(&result),
+            Ok(()),
+            "{name}"
+        );
+        assert!(
+            !serde_json::to_string(&result)
+                .unwrap()
+                .contains("payer_instruction"),
+            "{name} gains no payer instruction through the Rust types"
+        );
+        seen += 1;
+    }
+    assert!(seen > 20, "only {seen} result fixtures");
+}
+
+/// Each payer-instruction rule the schema states and the Rust types can't is held by `check_payer_instruction` too,
+/// with its own finding; a kind of no known name and a field beyond the three (a payee's account) are refused by the
+/// types themselves (5.0.0).
+// verifies: REQ-PRT-1, REQ-CPL-11
+#[test]
+fn a_payer_instruction_breaking_a_rule_is_refused_in_both_layers() {
+    let findings = |name: &str| {
+        let result: Statement<ResultBody> =
+            serde_json::from_value(fixture("invalid", name)).unwrap();
+        provider_role::check_payer_instruction(&result)
+    };
+    for (name, finding) in [
+        (
+            "result-withdrawal-payer-instruction-with-an-empty-value",
+            PayerInstructionMismatch::EmptyValue,
+        ),
+        (
+            "result-withdrawal-payer-instruction-with-a-value-over-1024-characters",
+            PayerInstructionMismatch::ValueTooLong,
+        ),
+        (
+            "result-withdrawal-payer-instruction-valid-until-a-time-outside-utc",
+            PayerInstructionMismatch::MalformedValidUntil,
+        ),
+        (
+            "result-withdrawal-payer-instruction-valid-until-before-it-was-made",
+            PayerInstructionMismatch::ValidUntilBeforeMadeAt,
+        ),
+        (
+            "result-withdrawal-refused-carrying-a-payer-instruction",
+            PayerInstructionMismatch::BesideARefusal,
+        ),
+        (
+            "result-withdrawal-dry-run-carrying-its-payer-instruction-beside-its-answer",
+            PayerInstructionMismatch::BesideADryRunAnswer,
+        ),
+    ] {
+        assert_eq!(findings(name), Err(vec![finding]), "{name}");
+    }
+    // The bound is the schema's, counted the same way: in characters, not bytes.
+    let mut at_the_bound: Statement<ResultBody> = serde_json::from_value(fixture(
+        "valid",
+        "result-withdrawal-waiting-on-the-payer-with-a-payer-instruction",
+    ))
+    .unwrap();
+    let ResultBody::Withdrawal(r) = &mut at_the_bound.statement else {
+        panic!("a withdrawal");
+    };
+    r.payer_instruction.as_mut().unwrap().value = "\u{e9}".repeat(PAYER_INSTRUCTION_VALUE_MAX);
+    assert_eq!(
+        provider_role::check_payer_instruction(&at_the_bound),
+        Ok(())
+    );
+    let instance = serde_json::to_value(&at_the_bound).unwrap();
+    assert!(shape_errors("result", &instance).is_empty());
+    // Valid until the moment it was made is not before it.
+    set_valid_until(&mut at_the_bound, "2026-11-06T15:04:05.000Z");
+    assert_eq!(
+        provider_role::check_payer_instruction(&at_the_bound),
+        Ok(())
+    );
+    for name in [
+        "result-withdrawal-payer-instruction-of-an-unknown-kind",
+        "result-withdrawal-payer-instruction-naming-the-payees-account",
+    ] {
+        assert!(
+            serde_json::from_value::<PayerInstruction>(
+                fixture("invalid", name)["statement"]["payer_instruction"].clone()
+            )
+            .is_err(),
+            "{name}"
+        );
+    }
+}
+
+fn set_valid_until(result: &mut Statement<ResultBody>, at: &str) {
+    if let ResultBody::Withdrawal(r) = &mut result.statement {
+        r.payer_instruction.as_mut().unwrap().valid_until = at.to_owned();
+    }
+}
+
+/// A payer instruction is a withdrawal's alone (5.0.0). A deposit shares a withdrawal's types, so its result admits the
+/// field in Rust and `check_payer_instruction` refuses it, at the result's top and in a dry run's answer, as the schema
+/// does. Every other result's object is closed, so the structure refuses it there: on each valid result fixture of
+/// another kind, a payer instruction added at the statement's top is refused by the schema and by the Rust types. A
+/// status answer's carried withdrawal result is held against its own time made.
+// verifies: REQ-ORD-40, REQ-CAT-9
+#[test]
+fn a_payer_instruction_is_taken_on_a_withdrawals_statement_alone() {
+    for name in [
+        "result-deposit-carrying-a-payer-instruction",
+        "result-deposit-dry-run-carrying-a-payer-instruction",
+    ] {
+        let result: Statement<ResultBody> =
+            serde_json::from_value(fixture("invalid", name)).unwrap();
+        assert_eq!(
+            provider_role::check_payer_instruction(&result),
+            Err(vec![PayerInstructionMismatch::NotAWithdrawal]),
+            "{name}"
+        );
+        assert_eq!(result.statement.payer_instruction(), None, "{name}");
+    }
+    let instruction = fixture(
+        "valid",
+        "result-withdrawal-waiting-on-the-payer-with-a-payer-instruction",
+    )["statement"]["payer_instruction"]
+        .clone();
+    let mut others = 0;
+    for (name, value) in fixtures("valid") {
+        if shape_of(&name) != "result"
+            || matches!(
+                value["statement"]["kind"].as_str(),
+                Some("withdrawal" | "deposit")
+            )
+        {
+            continue;
+        }
+        let mut carrying = value.clone();
+        carrying["statement"]["payer_instruction"] = instruction.clone();
+        assert!(
+            !shape_errors("result", &carrying).is_empty(),
+            "{name} with a payer instruction passes the schema"
+        );
+        assert!(
+            serde_json::from_value::<Statement<ResultBody>>(carrying).is_err(),
+            "{name} with a payer instruction reads into the Rust types"
+        );
+        others += 1;
+    }
+    assert!(others > 10, "only {others} results of other kinds");
+
+    // A status answer carrying a withdrawal's result whose instruction lapsed before it was made.
+    let mut answered: Statement<ResultBody> = serde_json::from_value(
+        fixture("valid", "answered-status-query-by-the-providers-result")["answer"].clone(),
+    )
+    .unwrap();
+    let ResultBody::StatusQuery(status) = &mut answered.statement else {
+        panic!("a status answer");
+    };
+    let StatusOutcome::Answered(carried) = &mut status.outcome else {
+        panic!("answered");
+    };
+    let mut lapsed: PayerInstruction = serde_json::from_value(instruction).unwrap();
+    lapsed.valid_until = "2000-01-01T00:00:00Z".to_owned();
+    match &mut carried.result.statement {
+        ResultBody::Withdrawal(r) | ResultBody::Deposit(r) => r.payer_instruction = Some(lapsed),
+        other => panic!("the fixture carries a {other:?}"),
+    }
+    assert_eq!(
+        provider_role::check_payer_instruction(&answered),
+        Err(vec![PayerInstructionMismatch::ValidUntilBeforeMadeAt])
+    );
 }

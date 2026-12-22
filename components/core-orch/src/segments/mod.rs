@@ -115,7 +115,7 @@ use rutent_contracts::core_internal::{
 };
 use rutent_contracts::module_interface::{Identifier, PlatformRefusal};
 use rutent_contracts::provider_role::{
-    Operation as ProviderOperation, Refusal, SafeInteger, Statement,
+    Operation as ProviderOperation, PayerInstruction, Refusal, SafeInteger, Statement,
 };
 use rutent_contracts::router_api::{Amount, DecisionRecord, Id, PositiveAmount, Timestamp};
 use rutent_contracts::state_machine::{
@@ -913,6 +913,11 @@ pub struct Segments {
     /// until the operator confirms them: read once by the caller ([`Segments::waiting_on_release`]).
     release_waits: BTreeMap<String, (Id, Id)>,
     not_confirmed: BTreeMap<String, Confirmation>,
+    /// The payer instruction each part's withdrawal's signed result carries, by order and part, as it arrived in the
+    /// reserve's statement and passed the contract's check (provider-role 5.0.0): read by the caller for the order's
+    /// caller ([`Segments::payer_instructions`]), never rebuilt nor read here. A later result of the same withdrawal
+    /// carrying one replaces it. A Core that reopens holds none until a result carries one again.
+    payer_instructions: BTreeMap<(String, usize), PayerInstruction>,
     /// A carry-on's result the log couldn't take now, by order and segment: its effect's receipt, its outcome, its time
     /// and the answer the segment takes of what came back, written before anything else is tried for the segment, so a
     /// carry-on effect is never followed by a second one without its result (`T-020-60` item (8), from the check of
@@ -1090,6 +1095,23 @@ impl Segments {
     /// hold, no question, no effect, no transaction claimed; a later run begins it once the provider is confirmed.
     pub fn waiting_on_release(&mut self, order: &Id) -> Option<(Id, Id)> {
         self.release_waits.remove(order.as_str())
+    }
+
+    /// The payer instructions the signed results of `order`'s withdrawals carry, by part, as each reserve signed them
+    /// (provider-role 5.0.0): for the order's caller to hand the payer, unchanged.
+    pub fn payer_instructions(&self, order: &Id) -> Vec<(usize, PayerInstruction)> {
+        self.payer_instructions
+            .iter()
+            .filter(|((o, _), _)| o == order.as_str())
+            .map(|((_, part), instruction)| (*part, instruction.clone()))
+            .collect()
+    }
+
+    /// Takes the payer instruction a part's withdrawal's result carries, where it passes the contract's check, as it
+    /// arrived in the reserve's signed statement (provider-role 5.0.0). One that fails the check is never handed on.
+    fn take_payer_instruction(&mut self, live: &Live<'_>, bytes: &[u8]) {
+        // Red: nothing is taken yet.
+        let _ = (live, bytes, &self.payer_instructions);
     }
 
     /// What the destination was confirmed as, if the last run of `order` stopped before its last segment because it
@@ -3343,6 +3365,11 @@ impl Segments {
             Ok(counted) => counted,
             Err(why) => return Ok(SegmentOutcome::NoResult(why)),
         };
+        // A withdrawal's result, counted as its reserve's own, may carry what the payer is to do: held for the order's
+        // caller as the reserve signed it (provider-role 5.0.0).
+        if first {
+            self.take_payer_instruction(live, &bytes);
+        }
         match counted {
             Counted::Succeeded {
                 handed_on,

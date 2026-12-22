@@ -187,6 +187,12 @@ struct Fake {
     carried: usize,
     /// The platform refuses every operation handed over as not the one its effect permits.
     not_permitted: bool,
+    /// The payer instruction the settled withdrawal's result carries, where set (provider-role 5.0.0).
+    payer_instruction: Option<Value>,
+    /// The settled withdrawal's payer instruction is changed after its reserve signed the result.
+    swaps_the_payer_instruction: bool,
+    /// The settled withdrawal's result, as the platform handed it back.
+    handed_back: Option<Vec<u8>>,
 }
 
 impl Modules for Fake {
@@ -247,8 +253,11 @@ impl Modules for Fake {
                 "fee": { "asset": "COP", "amount": "100000" },
                 "evidence": [{ "grade": 3, "reference": "reserve-bank-co:book-1", "by": "reserve-bank-co" }],
             });
-            let body =
+            let mut body =
                 json!({ "kind": "withdrawal", "transaction": transaction, "outcome": outcome });
+            if let Some(instruction) = &self.payer_instruction {
+                body["payer_instruction"] = instruction.clone();
+            }
             let mut envelope = snapshot_support::envelope(
                 &snapshot_support::deployment(),
                 rutent_contracts::provider_role::RESULT_SHAPE,
@@ -262,10 +271,18 @@ impl Modules for Fake {
             if let Some(at) = self.answers_at {
                 self.clock.0.set(Reading::at(at));
             }
-            return Answered::Bytes(snapshot_support::sign(
+            let mut signed = snapshot_support::sign(
                 envelope,
                 &snapshot_support::statements_key("reserve-bank-co", 1),
-            ));
+            );
+            if self.swaps_the_payer_instruction {
+                let mut swapped: Value = serde_json::from_slice(&signed).unwrap();
+                swapped["statement"]["payer_instruction"]["value"] =
+                    "made-up-key-of-someone-else".into();
+                signed = serde_json::to_vec(&swapped).unwrap();
+            }
+            self.handed_back = Some(signed.clone());
+            return Answered::Bytes(signed);
         }
         if self.unknown {
             return Answered::Refused(PlatformRefusal::OutcomeUnknown);
@@ -355,6 +372,9 @@ fn fake() -> Fake {
         step_between_runs: 0,
         carried: 0,
         not_permitted: false,
+        payer_instruction: None,
+        swaps_the_payer_instruction: false,
+        handed_back: None,
     }
 }
 
@@ -664,6 +684,17 @@ fn run_series(
     grading: &mut dyn Grading,
     policy: &mut dyn Decisions,
 ) -> (Vec<Ran>, Vec<bool>, Vec<usize>, KeptLog) {
+    let (ran, refused, kept, log, _) = run_series_keeping(modules, catalogues, grading, policy);
+    (ran, refused, kept, log)
+}
+
+/// [`run_series`], and the segments as the runs left them.
+fn run_series_keeping(
+    modules: &mut Fake,
+    catalogues: Vec<Catalogue>,
+    grading: &mut dyn Grading,
+    policy: &mut dyn Decisions,
+) -> (Vec<Ran>, Vec<bool>, Vec<usize>, KeptLog, Segments) {
     let record = record_naming_a_call();
     let clock = std::rc::Rc::clone(&modules.clock);
     let modules_step = modules.step_between_runs;
@@ -735,7 +766,7 @@ fn run_series(
         let now = clock.0.get();
         clock.0.set(Reading::at(now.seconds + modules_step));
     }
-    (ran, refused, kept, log)
+    (ran, refused, kept, log, segments)
 }
 
 /// The part run over `run_over`, its first segment left with no outcome known, then a later statement about it judged over
@@ -1977,4 +2008,81 @@ fn a_refused_move_keeps_its_transaction_for_the_next_try_and_the_next_segment_dr
         others.iter().all(|t| *t != first[0]),
         "another segment's move never names it: {asked:?}"
     );
+}
+
+/// A made-up per-order key, valid until long after the withdrawal's result is made.
+fn payer_key() -> Value {
+    json!({ "kind": "key", "value": "made-up-per-order-key-0001", "valid_until": "2099-01-01T00:00:00Z" })
+}
+
+/// The withdrawal's result, signed by its reserve, carries a payer instruction: once the result counts as the reserve's
+/// own, the segments hold it for the order's caller, for the part, exactly as signed (its canonical form, which the
+/// reserve's signature covers, is the one held). A result whose instruction was swapped after the reserve signed it
+/// fails the signature check, so it counts for nothing and nothing of it is held (provider-role 5.0.0).
+// verifies: REQ-ORD-40, REQ-PRT-1
+#[test]
+fn a_withdrawals_signed_payer_instruction_is_held_for_the_caller_as_signed() {
+    let mut modules = fake();
+    modules.settles_the_withdrawal = true;
+    modules.payer_instruction = Some(payer_key());
+    let (ran, _, _, _, segments) = run_series_keeping(
+        &mut modules,
+        vec![admitting_with_wallet(Some("per_order"))],
+        &mut ProvidersWord,
+        &mut Permitting(0),
+    );
+    let held = segments.payer_instructions(&id("ord-1"));
+    assert_eq!(held.len(), 1, "{ran:?}");
+    assert_eq!(held[0].0, 0, "the first part's");
+    let signed = modules.handed_back.as_deref().unwrap();
+    let as_signed = rutent_contracts::provider_role::canonicalize(
+        rutent_contracts::provider_role::member(signed, &["statement", "payer_instruction"])
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        rutent_contracts::provider_role::to_canonical(&held[0].1).unwrap(),
+        as_signed
+    );
+    assert!(segments.payer_instructions(&id("ord-2")).is_empty());
+
+    let mut swapped = fake();
+    swapped.settles_the_withdrawal = true;
+    swapped.payer_instruction = Some(payer_key());
+    swapped.swaps_the_payer_instruction = true;
+    let (ran, _, _, _, segments) = run_series_keeping(
+        &mut swapped,
+        vec![admitting_with_wallet(Some("per_order"))],
+        &mut ProvidersWord,
+        &mut Permitting(0),
+    );
+    let Ran::Segments(ran) = &ran[0] else {
+        panic!("{:?}", ran[0]);
+    };
+    assert!(
+        matches!(
+            ran[0].outcome,
+            SegmentOutcome::NoResult(rutent_core_orch::segments::NotCounted::Unattributable)
+        ),
+        "{:?}",
+        ran[0]
+    );
+    assert!(segments.payer_instructions(&id("ord-1")).is_empty());
+}
+
+/// A withdrawal's result with no payer instruction leaves the segments holding none for the order: absent means what
+/// it meant before provider-role 5.0.0.
+// verifies: REQ-ORD-40, REQ-PRT-2
+#[test]
+fn a_withdrawal_result_without_a_payer_instruction_holds_none() {
+    let mut modules = fake();
+    modules.settles_the_withdrawal = true;
+    let (_, _, _, _, segments) = run_series_keeping(
+        &mut modules,
+        vec![admitting_with_wallet(Some("per_order"))],
+        &mut ProvidersWord,
+        &mut Permitting(0),
+    );
+    assert!(segments.payer_instructions(&id("ord-1")).is_empty());
 }

@@ -122,8 +122,8 @@ use rutent_contracts::core_internal::{
 };
 use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::{
-    Denomination, JUDGEMENT_SHAPE, Judgement, JudgementAnswer, NodeRef, ResultBody, SafeInteger,
-    Statement,
+    Denomination, JUDGEMENT_SHAPE, Judgement, JudgementAnswer, NodeRef, PayerInstruction,
+    ResultBody, SafeInteger, Statement,
 };
 use rutent_contracts::router_api::{
     Candidate, CatalogueSnapshot, DecisionRecord, Distinct, DropReason, Endpoint, FigureValue, Id,
@@ -475,6 +475,11 @@ pub struct Routed {
     /// starts, so the caller takes them for the segments that do ([`crate::quote::TakesTerms`]); the router itself
     /// reads none of them.
     pub terms: Vec<Vec<u8>>,
+    /// The payer instruction each reserve's yes carries, by the yes's receipt (provider-role 5.0.0): only from a yes
+    /// the round kept, made by the reserve asked, whose instruction passes the contract's check
+    /// ([`rutent_contracts::provider_role::check_payer_instruction`]), each as it arrived inside the signed answer. The
+    /// caller hands it on unchanged; the router reads none of it.
+    pub payer_instructions: Vec<(Receipt, PayerInstruction)>,
 }
 
 /// Why a routing stopped. Nothing after the failing step was asked or recorded.
@@ -591,6 +596,7 @@ impl<R: Router> Rounds<R> {
             choices,
             offer,
             terms: terms_handed_back(&run.answers),
+            payer_instructions: payer_instructions_of_yes(&run.answers),
             sent: run.sent,
             refused_checks: run.refused_checks,
         };
@@ -1474,6 +1480,15 @@ fn terms_handed_back(answers: &[Answer]) -> Vec<Vec<u8>> {
         }
     }
     terms
+}
+
+/// The payer instruction each reserve's yes carries (`Routed::payer_instructions`), by the yes's receipt: an answer the
+/// round kept and its snapshot refused none of, Core's own withdrawal dry run in the user's session, made by the reserve
+/// asked, whose instruction passes the contract's check. A yes whose instruction fails it hands none on.
+fn payer_instructions_of_yes(answers: &[Answer]) -> Vec<(Receipt, PayerInstruction)> {
+    // Red: no yes hands its instruction on yet.
+    let _ = answers;
+    Vec::new()
 }
 
 /// A question Core asks one provider alone, outside a round, and what came back (`T-020-56`'s hold request).

@@ -246,6 +246,10 @@ pub struct Sim {
     pub relay: BTreeMap<String, Vec<u8>>,
     /// Verifiers that judge no.
     pub deny: BTreeSet<String>,
+    /// The payer instruction a reserve's accepted withdrawal dry runs carry, where set (provider-role 5.0.0).
+    pub payer_instruction: BTreeMap<String, Value>,
+    /// Each signed answer given, by provider, as it was sent.
+    pub answered: Vec<(String, Vec<u8>)>,
 }
 
 impl Sim {
@@ -268,6 +272,8 @@ impl Sim {
             stale_transaction: BTreeSet::new(),
             relay: BTreeMap::new(),
             deny: BTreeSet::new(),
+            payer_instruction: BTreeMap::new(),
+            answered: Vec::new(),
         }
     }
 
@@ -394,6 +400,12 @@ impl Providers for Sim {
         {
             value["statement"]["outcome"]["terms"] = terms.clone();
         }
+        if let Some(instruction) = self.payer_instruction.get(&provider)
+            && operation["kind"] == "withdrawal"
+            && value["statement"]["outcome"]["status"] == "dry_run_accepted"
+        {
+            value["statement"]["outcome"]["payer_instruction"] = instruction.clone();
+        }
         if let Some(more) = self.overclaim.get(&provider)
             && operation["kind"] == "withdrawal"
             && let Some(out) = value["statement"]["outcome"]["amount_out"].as_str()
@@ -419,7 +431,9 @@ impl Providers for Sim {
         } else {
             1
         };
-        Some(sign(value, &statements_key(&maker, n)))
+        let signed = sign(value, &statements_key(&maker, n));
+        self.answered.push((provider, signed.clone()));
+        Some(signed)
     }
 }
 

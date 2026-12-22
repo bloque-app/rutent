@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use super::Violation;
 use crate::module_interface::Digest;
-use crate::provider_role::{Fee, OuterNode, Reporting, SafeInteger};
+use crate::provider_role::{Fee, OuterNode, PayerInstruction, Reporting, SafeInteger};
 use crate::router_api::{
     Amount, Endpoint, FeeFormula, Id, Objective, PositiveAmount, Timestamp, TupleKey,
 };
@@ -533,6 +533,15 @@ pub enum Status {
             skip_serializing_if = "Option::is_none"
         )]
         valid_until: Option<Timestamp>,
+        /// What the payer would be asked to do, part by part, where a part's reserve's signed yes carries a payer
+        /// instruction (provider-role 5.0.0): each as the reserve signed it, never rebuilt, and not part of the quote
+        /// or its digest. Absent where none does, never present and empty.
+        #[serde(
+            default,
+            deserialize_with = "non_empty_list",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        payer_instructions: Vec<PartPayerInstruction>,
     },
     /// It waits.
     Waiting {
@@ -548,6 +557,15 @@ pub enum Status {
     Accepted {
         /// The acceptance's id.
         acceptance: Id,
+        /// What the payer is to do, part by part, where a part's withdrawal's signed result carries a payer instruction
+        /// (provider-role 5.0.0): each as the reserve signed it, never rebuilt. Absent where none does, never present
+        /// and empty.
+        #[serde(
+            default,
+            deserialize_with = "non_empty_list",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        payer_instructions: Vec<PartPayerInstruction>,
     },
     /// Delivered: the value reached the destination. Added in 2.1.0.
     Delivered {
@@ -585,6 +603,20 @@ pub enum Status {
         #[serde(deserialize_with = "non_empty_list")]
         linked_orders: Vec<Id>,
     },
+}
+
+/// A payer instruction one part's reserve signed, for the caller to hand the payer (provider-role 5.0.0): where the
+/// part's withdrawal's payment method has the payer act, what the module created for that order, as the reserve's signed
+/// statement carries it. Core takes it from the statement, checked, and hands it on unchanged: it never rebuilds it and
+/// never reads `value`. It never carries the payer's or the payee's own key, name or account. Schema:
+/// `urn:rutent:intake:told#/$defs/part_payer_instruction`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartPayerInstruction {
+    /// The part, by index, as the quote's segments name it.
+    pub part: u32,
+    /// The instruction, as the part's reserve signed it.
+    pub instruction: PayerInstruction,
 }
 
 /// Why an order is stuck: intake's own copy of Core's two reasons, in the same spelling. Schema:
