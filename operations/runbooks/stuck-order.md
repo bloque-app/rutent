@@ -179,7 +179,7 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
     `rutent-core-host: tick N: …` line for that tick. If the settings name no metrics directory, there is no such signal:
     don't confirm until one is set.
   - A clean tick doesn't prove that this segment's answer was taken again: a problem with one segment may not be printed
-    as a tick's error.
+    as a tick's error (on `ReportersOwnParty`, see the stop instruction above: don't retry).
 
   What the answer can be:
   - `NoRegisteredAccountToHoldItTo`: the segment pays into no node with a registered account that has an address (a
