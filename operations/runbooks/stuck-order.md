@@ -170,8 +170,18 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
   provider's settled answer, for a done only (`REQ-AUZ-4`). It settles the segment only where the provider declares a
   public record, the answer grades at grade 1 on the network's record, and the movement went to the registered holding
   account in force of the node the route pays into. The registered side of that comparison comes from the register,
-  never from the reader; the destination it is compared with is the movement's as the reader reported it. What the
-  answer can be:
+  never from the reader; the destination it is compared with is the movement's as the reader reported it.
+  - **After any start of Core, wait for one completed schedule tick** before confirming a done on the moving
+    provider's own statement. A confirmation that Core handles before it has taken the provider's kept answer again is
+    refused and settles nothing. If it is refused with `ReportersOwnParty`: **stop and escalate**; don't retry.
+  - The completed tick must be a clean one: in the metrics file `rutent-core-host.prom`, written after each tick,
+    `rutent_metrics_written_unix_seconds` is later than the start, **and** Core's standard error shows no
+    `rutent-core-host: tick N: …` line for that tick. If the settings name no metrics directory, there is no such signal:
+    don't confirm until one is set.
+  - A clean tick doesn't prove that this segment's answer was taken again: a problem with one segment may not be printed
+    as a tick's error (on `ReportersOwnParty`, see the stop instruction above: don't retry).
+
+  What the answer can be:
   - `NoRegisteredAccountToHoldItTo`: the segment pays into no node with a registered account that has an address (a
     final deposit, a node taken off the public list, a node with no account in force, an account with no address).
     Refused before any reader is asked. Listing the node again also opens it to new orders, so it is a decided change,
@@ -199,8 +209,11 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
     segment handed in and not settled, and no confirmation pending. If there is one, wait. Core doesn't check this for
     you.
   - The check compares addresses only: it does not detect a new holder registered at the same address.
-  - Once a confirmation on the provider's own statement is recorded, an older Core refuses that log: no older Core
-    can be started on it.
+  - A confirmation on the provider's own statement, once recorded, stays on the log.
+    An older Core (one without the own-statement confirmation) does not refuse a log holding such a confirmation; never start one on it.
+    The control of #721's upgrade test (CI run 51255721908, head `f903fa382d910c8f05b7ae15201ab553d57d566c`) recorded Core `318191bb`
+    opening such a log with the same state, asking no status question and moving no value over six ticks, keeping the
+    segment settled once, and refusing a second confirmation (`Resolve(NotUnknown)`).
 - **Refused**: the same actor as the mover (`SameParty`, `SameLogin`) or the segment's provider
   (`ConfirmerIsProvider`), on the provider's own statement too; no grant (`not_permitted`); a version or evidence other than the report's now standing
   (`NotTheReport`); a segment whose outcome is not unknown, which a settled one is (`NotUnknown`); an order Core did not
