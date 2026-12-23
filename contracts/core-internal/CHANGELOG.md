@@ -20,12 +20,7 @@
   record, whatever the tuple's floor, whose movement reached the registered holding account in force of the node the
   route pays the segment into. Every log admitted before is admitted still, with each entry's verdict unchanged; a log
   holding such a confirmation is refused by the row as it stood, so it is ignorable: no, for a verifier of the log's
-  rows. Opening a log runs no row, so this refusal is not one an older Core makes on opening.
-  An older Core (one without the own-statement confirmation) does not refuse a log holding such a confirmation; never start one on it.
-  The control of #721's upgrade test (CI run 51255721908, head `f903fa382d910c8f05b7ae15201ab553d57d566c`) recorded Core `318191bb` opening
-  such a log with the same state, asking no status question and moving no value over six ticks, keeping the segment
-  settled once, and refusing a second confirmation (`Resolve(NotUnknown)`).
-  Fixtures: 2 admission cases admitted and 8 refused added. (DEC-4, REQ-AUZ-4)
+  rows. Fixtures: 2 admission cases admitted and 8 refused added. (DEC-4, REQ-AUZ-4)
 - Within the unreleased 4.0.0 (`REQ-OPS-1`, `INV-7`, `INV-8`): the log's admission reads the index it keeps for four more relation rows, and
   walks the history for them no more: `permit-backs-one-effect`, `effect-has-one-result`, `status-is-asked-under-a-fresh-transaction` and
   `nothing-cites-an-erased-statement` each found the entries they weigh by their fields, so each append cost the length of the log. The
