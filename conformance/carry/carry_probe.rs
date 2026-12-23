@@ -356,7 +356,9 @@ fn segment_records(core: &Core, transaction: &str) -> usize {
 }
 
 /// Each release assertion the platform was handed: its sha256, the digest its acceptance is recorded under, and the
-/// assertion as JSON with its parts' binary digests, and the signature over them, set apart.
+/// assertion as JSON with two kinds of value set apart: each part's binary digest (`digest.value`), and the signature
+/// over the statement (`signature.value`). Everything else stays in what is compared: the parts' names, their `format`
+/// and their digests' `algorithm` among it.
 fn assertions(core: &Core) -> Vec<Value> {
     core.fleet()
         .assertions_received()
@@ -364,7 +366,13 @@ fn assertions(core: &Core) -> Vec<Value> {
         .map(|received| {
             let mut assertion: Value =
                 serde_json::from_slice(received).expect("an assertion is JSON");
-            let parts = assertion["statement"]["parts"].take();
+            let mut parts = serde_json::Map::new();
+            let named = assertion["statement"]["parts"]
+                .as_object_mut()
+                .expect("an assertion names its parts");
+            for (name, part) in named {
+                parts.insert(name.clone(), part["digest"]["value"].take());
+            }
             let signature = assertion["signature"]["value"].take();
             json!({
                 "sha256": sha256(received),
@@ -809,7 +817,7 @@ fn read(variant: Variant) {
             .iter()
             .map(|a| &a["rest"])
             .collect::<Vec<_>>(),
-        "the release assertions: the same, but for their binaries' digests and the signature over them"
+        "the release assertions: the same, but for each part's digest value and the signature value"
     );
     let named = |assertions: &[Value]| -> Vec<String> {
         assertions
@@ -826,6 +834,16 @@ fn read(variant: Variant) {
             .collect()
     };
     let (their_named, our_named) = (named(&their_assertions), named(&our_assertions));
+    assert!(
+        !our_assertions.is_empty()
+            && recorded(&their_lines).len() == their_assertions.len()
+            && recorded(&our_lines).len() == our_assertions.len(),
+        "each record holds one acceptance for each assertion handed over, and there are some: {} and {} acceptances, {} and {} assertions",
+        recorded(&their_lines).len(),
+        recorded(&our_lines).len(),
+        their_assertions.len(),
+        our_assertions.len()
+    );
     assert!(
         recorded(&their_lines)
             .iter()
