@@ -178,8 +178,8 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
     `rutent_metrics_written_unix_seconds` is later than the start, **and** Core's standard error shows no
     `rutent-core-host: tick N: …` line for that tick. If the settings name no metrics directory, there is no such signal:
     don't confirm until one is set.
-  - A clean tick doesn't prove that this segment's answer was taken again: a problem with one segment isn't printed as a
-    tick's error. If the confirmation is refused with `ReportersOwnParty`, stop and escalate.
+  - A clean tick doesn't prove that this segment's answer was taken again: a problem with one segment may not be printed
+    as a tick's error.
 
   What the answer can be:
   - `NoRegisteredAccountToHoldItTo`: the segment pays into no node with a registered account that has an address (a
