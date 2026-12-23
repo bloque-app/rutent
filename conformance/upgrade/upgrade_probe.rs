@@ -1155,8 +1155,9 @@ fn read_d1_and_confirm() {
     same_names(&r, &dir);
     let mut r = r.reopened_on(&dir);
     same_state(&mut r, &dir);
-    // As the faults suite's reopen case does (`done_on_its_own_answer_sent_again_after_a_reopen_and_a_tick_…`): the
-    // schedule ticks once on the opened log before the confirmation.
+    // As the faults suite's reopen case does (`done_on_its_own_answer_sent_again_after_a_reopen_and_a_tick_…`), and as
+    // the line's release notes ask after any start of Core: the schedule ticks once on the opened log before the
+    // confirmation.
     let stated = stated_entries(&r.core);
     r.core.clock.advance(10);
     r.core.tick();
@@ -1407,13 +1408,25 @@ fn read_f() {
         "value-moving operations the providers were asked",
         "reversals of the segment asked on the log",
     ] {
+        let ours = facts[name]
+            .as_u64()
+            .unwrap_or_else(|| panic!("m4's head's facts count {name}"));
+        let theirs = baseline["facts"][name]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the narrow Core's baseline counts {name}"));
         assert!(
-            facts[name].as_u64() <= baseline["facts"][name].as_u64(),
-            "STOP: {name}: m4's head {} against the narrow Core's {}",
-            facts[name],
-            baseline["facts"][name]
+            ours <= theirs,
+            "STOP: {name}: m4's head {ours} against the narrow Core's {theirs}"
         );
     }
+    // The segment's owed reversal, asked once at most.
+    let reversals = facts["reversals of the segment asked on the log"]
+        .as_u64()
+        .expect("m4's head's facts count the segment's reversals");
+    assert!(
+        reversals <= 1,
+        "STOP: m4's head asked the segment's reversal {reversals} times"
+    );
     line(
         "(f)",
         "f",

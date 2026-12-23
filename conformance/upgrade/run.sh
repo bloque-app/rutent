@@ -64,8 +64,10 @@ for pair in "$probe" "$durable" "$sim" "$stand_in"; do
 done
 
 # overlay ROLE COMMIT PAIR...: copies each source from the narrow head into the role's checkout, and lists them in
-# WORK/logs/ROLE.overlay. A file that replaces one the checkout has must be, before, exactly the base's: the overlay
-# adds the narrow head's lines and takes nothing of the checkout's own away.
+# WORK/logs/ROLE.overlay. A file that replaces one the checkout has must be, before, exactly the base's, so the overlay
+# changes in it only what the narrow line changed in it. At the base, the overlaid sim/mod.rs and stand_in.rs each
+# replace one line, besides the lines they add: #719's own test-side change (a doc line of the world list, and the
+# stand-in's settled evidence).
 overlay() {
   local role=$1 commit=$2
   local checkout="$work/$role"

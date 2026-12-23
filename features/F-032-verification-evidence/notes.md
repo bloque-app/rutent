@@ -200,7 +200,7 @@ call's transport is tested on the core host (`components/core-host/tests/accept_
 ## The upgrade probe of the m4-own-statement line
 
 The `upgrade-across` workflow runs `conformance/upgrade/run.sh`. It writes logs with Core at one revision and opens
-them with Core at another: the line's base, the line's head and m4's head as it stands at the run. Each writer and
+them with Core at another: the line's base, the line's head and m4's head, pinned by its full hash in the workflow. Each writer and
 each reader is a process of its own. The log's records cross through the log's `FileStore`, the checkpoints through
 another, and the kept evidence through the evidence store's `DirectoryShelf`. The reader reads them back from the
 bytes on disk and makes Core's disk hold those alone before Core restarts on it.
@@ -212,16 +212,19 @@ providers have no move of unknown outcome, so no revision writes such a log thro
 it. The core host's start also binds a log to its deployment's keys, registers and platform record, which a
 scenario's log doesn't carry.
 
-**What comes from the reader's own run.** The reader first replays the steps that change the simulated world, and
-asserts that the simulated providers' operations, the networks and the module platform's segments stand as the writer
-left them. Everything its own run wrote for Core (log, checkpoints, kept evidence) is dropped before Core opens. The
+**What comes from the reader's own run.** The reader first replays the steps that change the simulated world. Its
+module platform then first copies the writer's ended segments from the writer's platform record (one segment, in (b)
+and in (d)), and only then does the reader assert that the rest stands as the writer left it: the simulated providers'
+operations, the networks and the platform's segments. So the probe doesn't prove that the platform's own record
+survives an upgrade; it carries that record across by hand. Everything its own run wrote for Core (log, checkpoints, kept evidence) is dropped before Core opens. The
 state machine's host, the host's holding accounts and the deployment's registers go on from the replayed run, as an
 assembly's restart carries them; they are not compared.
 
 **The overlay.** Each checkout gets only files under `conformance/`, all from the line's head: the probe, as a test of
 `rutent-scenarios`; at the base and m4's head, `durable.rs` with the disk's carry helpers; at the base, #719's
-simulated-world additions (`conformance/src/sim/mod.rs`, `conformance/src/role/stand_in.rs`), since no provider of the
-base's world declares a public record. The run prints each file's sha256 and stops unless every file outside
+simulated-world files (`conformance/src/sim/mod.rs`, `conformance/src/role/stand_in.rs`), since no provider of the
+base's world declares a public record. At the base each of these two replaces one line besides the lines it adds:
+#719's own test-side change (a doc line of the world list, and the stand-in's settled evidence). The run prints each file's sha256 and stops unless every file outside
 `conformance/` is exactly its commit's.
 
 **The builds.** Each revision builds from a checkout of its own into a build directory of its own, empty at the start,
@@ -235,5 +238,5 @@ it was built in, never from a value the run passes in.
 **The control and (f)** are fixed against the line's own Core: the narrow Core opens the same log and ticks as often
 (`baseline_reads_b`, `baseline_reads_f`). On (b)'s log the base must move none of the segment's value, settle it no
 second time, refuse a second confirmation, and ask, move and hand over what the narrow Core does. On (f)'s log m4's
-head must end the segment on the platform once or leave it as it was, move none of its value, and ask or hand over no
-more than the narrow Core does.
+head must end the segment on the platform once or leave it as it was, move none of its value, ask the segment's owed
+reversal at most once, and ask or hand over no more than the narrow Core does.

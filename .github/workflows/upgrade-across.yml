@@ -1,7 +1,7 @@
 name: upgrade-across
 
 # The upgrade probe (conformance/upgrade/): logs written by Core at one revision and opened by Core at another, across
-# the base of the m4-own-statement line, the line's head and m4's head as it stands when the run starts. The cases and
+# the base of the m4-own-statement line, the line's head and m4's head, pinned below by its full hash. The cases and
 # the limits are in conformance/upgrade/upgrade_probe.rs; conformance/upgrade/run.sh runs them.
 #
 # The run reads the repository and nothing else: no secret, a read-only token, every action pinned by its commit.
@@ -30,6 +30,8 @@ env:
   CARGO_INCREMENTAL: 0
   # The line's base: the commit m4-own-statement was cut at.
   BASE: 318191bb746dddeef27e2c80c36f150df22ae27b
+  # m4's head the cases open logs with, by its full hash; moved here, never read from the branch.
+  M4: b8b1d48de273b7625bfe0318695f0236ba89161a
 
 jobs:
   cases:
@@ -40,7 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          # The line's head itself, not a merge of it into its base; every branch, for m4's head and the base.
+          # The line's head itself, not a merge of it into its base; every branch, so m4's pinned head and the base are there.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
@@ -72,12 +74,11 @@ jobs:
         env:
           NARROW: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          m4=$(git rev-parse origin/m4)
           echo "the base: $BASE"
           echo "the line's head: $NARROW"
-          echo "m4's head at run time: $m4"
+          echo "m4's head, pinned: $M4"
           status=0
-          conformance/upgrade/run.sh "$NARROW" "$BASE" "$m4" "$RUNNER_TEMP/upgrade" || status=$?
+          conformance/upgrade/run.sh "$NARROW" "$BASE" "$M4" "$RUNNER_TEMP/upgrade" || status=$?
           {
             echo 'summary<<END_OF_SUMMARY'
             cat "$RUNNER_TEMP/upgrade/summary.txt" 2>/dev/null || true
