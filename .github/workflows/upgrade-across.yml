@@ -5,7 +5,9 @@ name: upgrade-across
 # the limits are in conformance/upgrade/upgrade_probe.rs; conformance/upgrade/run.sh runs them.
 #
 # The run reads the repository and nothing else: no secret, a read-only token, every action pinned by its commit.
-# `upgrade-across` is the gate: it fails unless the cases ran and every case printed its summary line.
+# Each revision is built from a checkout of its own at its commit, into a build directory of its own, empty at the
+# start, with no cache. `upgrade-across` is the gate: it fails unless the cases ran and every case printed its summary
+# line.
 
 on:
   pull_request:
@@ -25,6 +27,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
   # The line's base: the commit m4-own-statement was cut at.
   BASE: 318191bb746dddeef27e2c80c36f150df22ae27b
 
@@ -58,14 +61,17 @@ jobs:
           echo "CLANG=$clang" >> "$GITHUB_ENV"
       - name: Allow unprivileged user namespaces on this runner
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Three revisions build into three build directories of their own (conformance/upgrade/run.sh): room for them.
+      - name: Free disk space for three build directories
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h "$RUNNER_TEMP"
       - name: The cases, across the three revisions
         id: probe
         shell: bash
         env:
           NARROW: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          # The three checkouts build into one target directory, as a local build does: what they share is built once.
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
           m4=$(git rev-parse origin/m4)
           echo "the base: $BASE"
           echo "the line's head: $NARROW"
@@ -97,7 +103,7 @@ jobs:
           fi
           missing=0
           for case in "(a)" "(b)" "(c)" "(d)" "(e)" "(f)" "control"; do
-            if ! printf '%s\n' "$SUMMARY" | grep -qF "UPGRADE-CASE $case at "; then
+            if ! printf '%s\n' "$SUMMARY" | grep -qF "UPGRADE-CASE $case "; then
               echo "no summary line for case $case" >&2
               missing=1
             fi

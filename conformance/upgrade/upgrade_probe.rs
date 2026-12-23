@@ -76,9 +76,27 @@ fn root() -> PathBuf {
     )
 }
 
-/// The commit this revision's checkout is at, as the run names it.
+/// The commit of the checkout this binary was built in, as that checkout's own `git rev-parse HEAD` says: read from
+/// the place the binary was compiled at, never from a value the run passes in.
 fn commit() -> String {
-    std::env::var("RUTENT_UPGRADE_COMMIT").unwrap_or_else(|_| "unnamed".to_owned())
+    let built_in = env!("CARGO_MANIFEST_DIR");
+    let out = std::process::Command::new("git")
+        .args(["-C", built_in, "rev-parse", "HEAD"])
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "the checkout at {built_in} names its commit"
+    );
+    let commit = String::from_utf8(out.stdout)
+        .expect("UTF-8")
+        .trim()
+        .to_owned();
+    assert!(
+        commit.len() == 40 && commit.chars().all(|c| c.is_ascii_hexdigit()),
+        "a full commit: {commit}"
+    );
+    commit
 }
 
 fn case_dir(name: &str) -> PathBuf {
@@ -358,6 +376,12 @@ impl Reported {
     fn reopened_on(mut self, dir: &Path) -> Self {
         let core = self.core;
         self.core = reopened_on(core, self.ramp_provider, dir);
+        // The report as the writer's log holds it: the evidence store salts what it keeps, so the replay's own log
+        // hashes its records otherwise.
+        let meta = read_meta(dir);
+        self.version = meta["version"].as_u64().expect("the report's version");
+        self.statement =
+            serde_json::from_value(meta["statement"].clone()).expect("the report's statement");
         self
     }
 }
@@ -579,7 +603,7 @@ fn read_json(path: &Path) -> Value {
 /// Writes what Core keeps on `core`'s disk to `dir`, through the log's file store and the evidence store's directory
 /// shelf, with the world's fingerprint and the case's names; then restarts this Core on its own disk and writes the
 /// state it holds.
-fn export(mut r: Reported, dir: &Path, case: &str) -> Reported {
+fn export(mut r: Reported, dir: &Path, case: &str, continues: Option<&str>) -> Reported {
     assert!(!dir.exists(), "{} is written once", dir.display());
     std::fs::create_dir_all(dir).expect("the case's directory");
     let disk = r.core.disk().clone();
@@ -610,10 +634,12 @@ fn export(mut r: Reported, dir: &Path, case: &str) -> Reported {
         &json!({
             "case": case,
             "written_by": commit(),
+            "continues_a_log_written_by": continues.map(|first| read_meta(&case_dir(first))["written_by"].clone()),
             "order": r.order.as_str(),
             "ramp": r.ramp.as_str(),
             "ramp_provider": r.ramp_provider,
             "version": r.version,
+            "statement": serde_json::to_value(&r.statement).expect("JSON"),
             "records": disk.records().len(),
         }),
     );
@@ -638,12 +664,7 @@ fn read_meta(dir: &Path) -> Value {
 /// `core`, its replayed world asserted to stand as the writer's of `dir` left it, restarted on the writer's files
 /// alone, read back from disk through the same stores.
 fn reopened_on(mut core: Core, ramp: &str, dir: &Path) -> Core {
-    let theirs = read_json(&dir.join("world.json"));
-    assert_eq!(
-        world_print(&mut core, ramp),
-        theirs,
-        "the replayed providers, networks and platform stand as the writer left them"
-    );
+    world_as_left(&mut core, ramp, dir);
     let records = FileStore::open(dir.join("log.jsonl"))
         .expect("the log's file")
         .records()
@@ -678,6 +699,16 @@ fn reopened_on(mut core: Core, ramp: &str, dir: &Path) -> Core {
     core
 }
 
+/// That the replayed providers, networks and platform stand as the writer of `dir` left them.
+fn world_as_left(core: &mut Core, ramp: &str, dir: &Path) {
+    let theirs = read_json(&dir.join("world.json"));
+    assert_eq!(
+        world_print(core, ramp),
+        theirs,
+        "the replayed providers, networks and platform stand as the writer left them"
+    );
+}
+
 /// That the reader's replay names the writer's order and segment.
 fn same_names(r: &Reported, dir: &Path) {
     let meta = read_meta(dir);
@@ -709,8 +740,28 @@ fn is_carried_out(moved: &Result<Moved, StepError>, resolved: Resolved) -> bool 
     matches!(moved, Ok(Moved::CarriedOut { resolved: r, .. }) if *r == resolved)
 }
 
-fn line(case: &str, text: &str) {
-    println!("UPGRADE-CASE {case} at {}: {text}", commit());
+/// Who wrote the log in `dir` and, where it continued another, who wrote that one; and who opened it: this binary.
+fn hands(dir: &str) -> String {
+    let meta = read_meta(&case_dir(dir));
+    let written = meta["written_by"].as_str().expect("its writer").to_owned();
+    let continued = match meta["continues_a_log_written_by"].as_str() {
+        Some(first) => format!(", continuing a log written by {first}"),
+        None => String::new(),
+    };
+    format!(
+        "log written by {written}{continued}, opened by {}",
+        commit()
+    )
+}
+
+/// A case's summary line, the one the workflow's gate looks for.
+fn line(case: &str, dir: &str, text: &str) {
+    println!("UPGRADE-CASE {case} ({}): {text}", hands(dir));
+}
+
+/// A step a case's line doesn't stand for alone.
+fn step(case: &str, dir: &str, text: &str) {
+    println!("UPGRADE-STEP {case} ({}): {text}", hands(dir));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -725,7 +776,7 @@ fn write_a() {
         r.core.is_unknown(&r.order, &r.ramp),
         "reported, not confirmed"
     );
-    export(r, &case_dir("a"), "a");
+    export(r, &case_dir("a"), "a", None);
 }
 
 /// (d), written: a done report on the ramp's own answer, its movement on the public network, never confirmed.
@@ -738,7 +789,7 @@ fn write_d1() {
         r.core.is_unknown(&r.order, &r.ramp),
         "reported, not confirmed"
     );
-    export(r, &case_dir("d1"), "d1");
+    export(r, &case_dir("d1"), "d1", None);
 }
 
 /// (e), written: the ramp's transfer of unknown outcome, not yet declared stuck.
@@ -747,7 +798,7 @@ fn write_d1() {
 fn write_e0() {
     let r = not_reported("req-upgrade-e");
     assert!(r.core.is_unknown(&r.order, &r.ramp));
-    export(r, &case_dir("e0"), "e0");
+    export(r, &case_dir("e0"), "e0", None);
 }
 
 /// (c), read: the narrow Core's log with no own-statement confirmation opens on the base with the same state.
@@ -762,6 +813,7 @@ fn read_c() {
     assert!(r.core.is_unknown(&r.order, &r.ramp), "the report stands");
     line(
         "(c)",
+        "c",
         &format!(
             "the narrow Core's log with no own-statement confirmation opened on the base with the same state ({} entries by kind)",
             state["entries_by_kind"]
@@ -784,6 +836,7 @@ fn read_e1() {
     same_state(&mut r, &dir);
     line(
         "(e)",
+        "e1",
         "the narrow Core opened the base's log and used it (a tick declared the part stuck and reported it); the base opened it again with the same state",
     );
 }
@@ -895,13 +948,16 @@ fn replay_b() -> Reported {
 
 /// The control: what the base does with the narrow Core's log holding an own-statement confirmation, (b)'s. Whether
 /// it opens; the segment's state; status questions, movements and hand-overs over six ticks; a second confirmation.
-/// The facts are fixed in [`CONTROL`]: a run that finds others fails.
+/// Fixed: it moves none of the segment's value and settles it no second time; a second confirmation is refused; and over
+/// the ticks it asks, moves and hands over what the narrow Core itself does on the same log ([`baseline_reads_b`]).
 #[test]
 #[ignore = "run by conformance/upgrade/run.sh"]
 fn control_reads_b() {
     let dir = case_dir("b");
-    let r = replay_b();
+    let mut r = replay_b();
     same_names(&r, &dir);
+    // Checked before the opening, so a replay that strays isn't taken for a log that doesn't open.
+    world_as_left(&mut r.core, r.ramp_provider, &dir);
     let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r.reopened_on(&dir)));
     let mut facts = Vec::new();
     match opened {
@@ -926,24 +982,59 @@ fn control_reads_b() {
     for (name, value) in &facts {
         println!("UPGRADE-CONTROL {name}: {value}");
     }
-    let found: Value = facts
-        .iter()
-        .map(|(n, v)| (n.clone(), v.clone()))
-        .collect::<serde_json::Map<_, _>>()
-        .into();
-    let fixed: Value = serde_json::from_str(CONTROL).expect("the control's facts");
-    assert_eq!(
-        found, fixed,
-        "the base does with (b)'s log what the control fixed"
+    let found: serde_json::Map<String, Value> = facts.into_iter().collect();
+    let baseline = read_json(&root().join("b-baseline.json"));
+    println!(
+        "UPGRADE-CONTROL the narrow Core's own baseline on the same log ({}): {}",
+        baseline["by"].as_str().unwrap_or(""),
+        baseline["facts"]
     );
+    assert_eq!(found["opens"], json!("yes"), "the base opens (b)'s log");
+    let moved = &found["movements and hand-overs over the ticks"];
+    assert_eq!(
+        moved["moves of the segment's value on the log"],
+        json!(0),
+        "STOP: the base moved the segment's value on (b)'s log"
+    );
+    let settled = &found["segment_settled inputs of the segment"];
+    assert_eq!(
+        (&settled["on opening"], &settled["at the end"]),
+        (&json!(1), &json!(1)),
+        "STOP: the base settled the segment a second time"
+    );
+    for (name, said) in [(
+        "a second confirmation on the provider's own statement",
+        "refused",
+    )] {
+        assert!(
+            found[name].as_str().is_some_and(|f| f.starts_with(said)),
+            "{name}: {}",
+            found[name]
+        );
+    }
+    for name in [
+        "segment after opening",
+        "segment after six ticks",
+        "status questions over the ticks",
+        "movements and hand-overs over the ticks",
+        "segment_settled inputs of the segment",
+    ] {
+        assert_eq!(
+            found[name], baseline["facts"][name],
+            "{name}: the base does what the narrow Core does on the same log"
+        );
+    }
     line(
         "control",
-        "the base's handling of (b)'s log matched the control's fixed facts",
+        "b",
+        &format!(
+            "the base opened (b)'s log with the same state; over six ticks it asked, moved and handed over what the narrow Core does ({moved}); settled once; a second confirmation refused"
+        ),
     );
 }
 
-/// The baseline: what the narrow Core itself does with (b)'s log, over the same ticks and the same second confirmation.
-/// Printed only, beside the control's facts.
+/// The baseline: what the narrow Core itself does with (b)'s log, over the same ticks and the same second confirmation,
+/// kept for [`control_reads_b`].
 #[test]
 #[ignore = "run by conformance/upgrade/run.sh"]
 fn baseline_reads_b() {
@@ -952,13 +1043,15 @@ fn baseline_reads_b() {
     same_names(&r, &dir);
     let mut r = r.reopened_on(&dir);
     same_state(&mut r, &dir);
-    for (name, value) in observe(&mut r) {
+    let facts: serde_json::Map<String, Value> = observe(&mut r).into_iter().collect();
+    for (name, value) in &facts {
         println!("UPGRADE-BASELINE {name}: {value}");
     }
+    write_json(
+        &root().join("b-baseline.json"),
+        &json!({ "by": commit(), "facts": facts }),
+    );
 }
-
-/// What the base was found to do with (b)'s log, as the control prints it.
-const CONTROL: &str = "{}";
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The narrow head's side: the readers of (a), (d) and (e), and the writers of (b), (c), (d)'s second log, (e)'s second
@@ -983,6 +1076,7 @@ fn read_a() {
     assert_eq!(settled_inputs(&r.core, &r.ramp), 0);
     line(
         "(a)",
+        "a",
         "the base's log opened on the narrow Core with the same state; a confirmation below the floor settled nothing",
     );
 }
@@ -1022,9 +1116,10 @@ fn read_d1_and_confirm() {
     );
     assert_eq!(settled_inputs(&r.core, &r.ramp), 1, "still settled once");
     assert_eq!(confirmations(&r.core), 1);
-    export(r, &case_dir("d2"), "d2");
-    line(
-        "(d) narrow",
+    export(r, &case_dir("d2"), "d2", Some("d1"));
+    step(
+        "(d)",
+        "d1",
         "the base's never-confirmed done opened on the narrow Core and was confirmed on the provider's own statement at grade 1; settled once; a second confirmation refused",
     );
 }
@@ -1047,7 +1142,7 @@ fn read_e0_and_use() {
     );
     r.version = version;
     r.statement = Some(statement);
-    export(r, &case_dir("e1"), "e1");
+    export(r, &case_dir("e1"), "e1", Some("e0"));
 }
 
 /// (b), written: a done confirmed on the moving provider's own statement at grade 1.
@@ -1059,7 +1154,7 @@ fn write_b() {
     let confirmed = r.confirm_own();
     assert!(is_carried_out(&confirmed, Resolved::Done), "{confirmed:?}");
     assert_eq!(settled_inputs(&r.core, &r.ramp), 1);
-    export(r, &case_dir("b"), "b");
+    export(r, &case_dir("b"), "b", None);
 }
 
 /// (c), written: a done report below the floor, and a confirmation on another maker's statement the floor refused.
@@ -1070,7 +1165,7 @@ fn write_c() {
     let refused = r.confirm_other();
     assert!(format!("{refused:?}").contains("Ungraded"), "{refused:?}");
     assert!(r.core.is_unknown(&r.order, &r.ramp));
-    export(r, &case_dir("c"), "c");
+    export(r, &case_dir("c"), "c", None);
 }
 
 /// (f), written: a failure confirmed on another maker's statement. On this line the segment stays in flight on the
@@ -1089,7 +1184,7 @@ fn write_f() {
         in_flight_on_the_platform(&r.core, &transaction),
         "on this line a confirmed failure doesn't end the segment on the platform"
     );
-    export(r, &case_dir("f"), "f");
+    export(r, &case_dir("f"), "f", None);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1114,6 +1209,7 @@ fn read_b() {
     assert_eq!(settled_inputs(&r.core, &r.ramp), 1, "settled once");
     line(
         "(b)",
+        "b",
         "the narrow Core's log with an own-statement confirmation opened on m4's head with the same state; a second confirmation refused",
     );
 }
@@ -1138,29 +1234,14 @@ fn read_d2() {
     assert_eq!(settled_inputs(&r.core, &r.ramp), 1, "still settled once");
     line(
         "(d)",
+        "d2",
         "the base's never-confirmed done, confirmed by the narrow Core on the provider's own statement, opened on m4's head with the same state; settled once; a second confirmation refused",
     );
 }
 
-/// What m4's head does with a segment whose failure the narrow Core confirmed without ending it on the platform.
-#[derive(Debug, PartialEq, Eq)]
-enum FailedSegment {
-    /// m4 ends it on the platform, once.
-    EndedOnce,
-    /// m4 leaves it as it was, in flight on the platform.
-    LeftAsItWas,
-}
-
-/// (f), read: the narrow Core's confirmed failure on m4's head. m4 either ends the segment on the platform exactly
-/// once or leaves it as it was, and moves no value for it either way.
-#[test]
-#[ignore = "run by conformance/upgrade/run.sh"]
-fn read_f() {
-    let dir = case_dir("f");
-    let r = reported_failed("req-upgrade-f");
-    same_names(&r, &dir);
-    let mut r = r.reopened_on(&dir);
-    same_state(&mut r, &dir);
+/// What a Core opened on (f)'s log does over six ticks of 30 seconds: the segment on the platform, and what it moved
+/// and handed over.
+fn ticked_f(r: &mut Reported) -> Value {
     let transaction = moved_under(&mut r.core, &r.order, &r.ramp);
     let opened = (
         in_flight_on_the_platform(&r.core, &transaction),
@@ -1176,47 +1257,105 @@ fn read_f() {
         r.core.clock.advance(30);
         r.core.tick();
     }
-    let in_flight = in_flight_on_the_platform(&r.core, &transaction);
-    let ended = ended_on_the_platform(&r.core, &transaction);
     let after = (
         decided_of(&r.core, &r.ramp),
         value_moves(&r.core),
         value_operations(&mut r.core, QUICK),
         segment_records(&r.core, &transaction),
     );
-    let facts = json!({
+    json!({
         "on opening: in flight, ended": [opened.0, opened.1],
-        "after six ticks: in flight, ended": [in_flight, ended],
+        "after six ticks: in flight, ended": [
+            in_flight_on_the_platform(&r.core, &transaction),
+            ended_on_the_platform(&r.core, &transaction),
+        ],
         "segment records the ticks handed the log": after.3 - before.3,
         "moves of the segment's value on the log": after.0.0 - before.0.0,
         "reversals of the segment asked on the log": after.0.1 - before.0.1,
         "moves of value on the log, every segment": after.1 - before.1,
         "value-moving operations the providers were asked": after.2 - before.2,
         "segment": segment_state_of(&r.core, &r.order, &r.ramp),
-    });
-    println!("UPGRADE-F facts: {facts}");
-    let did = match (in_flight, ended, after.3 - before.3) {
-        (false, true, 1) => FailedSegment::EndedOnce,
-        (true, false, 0) => FailedSegment::LeftAsItWas,
+    })
+}
+
+/// What m4's head does with a segment whose failure the narrow Core confirmed without ending it on the platform.
+#[derive(Debug, PartialEq, Eq)]
+enum FailedSegment {
+    /// m4 ends it on the platform, once.
+    EndedOnce,
+    /// m4 leaves it as it was, in flight on the platform.
+    LeftAsItWas,
+}
+
+/// (f), read: the narrow Core's confirmed failure on m4's head. m4 either ends the segment on the platform exactly
+/// once or leaves it as it was; either way it moves none of the segment's value, and asks, moves and hands over no more
+/// than the narrow Core itself does on the same log over the same ticks ([`baseline_reads_f`]).
+#[test]
+#[ignore = "run by conformance/upgrade/run.sh"]
+fn read_f() {
+    let dir = case_dir("f");
+    let r = reported_failed("req-upgrade-f");
+    same_names(&r, &dir);
+    let mut r = r.reopened_on(&dir);
+    same_state(&mut r, &dir);
+    let facts = ticked_f(&mut r);
+    let baseline = read_json(&root().join("f-baseline.json"));
+    println!("UPGRADE-F m4's head: {facts}");
+    println!(
+        "UPGRADE-F the narrow Core's own baseline on the same log ({}): {}",
+        baseline["by"].as_str().unwrap_or(""),
+        baseline["facts"]
+    );
+    let did = match (
+        &facts["after six ticks: in flight, ended"],
+        &facts["segment records the ticks handed the log"],
+    ) {
+        (v, n) if *v == json!([false, true]) && *n == json!(1) => FailedSegment::EndedOnce,
+        (v, n) if *v == json!([true, false]) && *n == json!(0) => FailedSegment::LeftAsItWas,
         other => panic!(
-            "STOP: m4's head did neither with the confirmed failure (in flight, ended, segment records): {other:?}"
+            "STOP: m4's head did neither with the confirmed failure (in flight and ended, segment records): {other:?}"
         ),
     };
-    assert_eq!(after.0.0, before.0.0, "no new move of the segment's value");
-    assert_eq!(after.1, before.1, "no new move of value at all");
     assert_eq!(
-        after.2, before.2,
-        "no value-moving operation asked of a provider"
+        facts["moves of the segment's value on the log"],
+        json!(0),
+        "STOP: m4's head moved the segment's value again"
     );
-    assert_eq!(
-        did, EXPECTED_F,
-        "m4's head does what this case was fixed to"
-    );
+    for name in [
+        "moves of value on the log, every segment",
+        "value-moving operations the providers were asked",
+        "reversals of the segment asked on the log",
+    ] {
+        assert!(
+            facts[name].as_u64() <= baseline["facts"][name].as_u64(),
+            "STOP: {name}: m4's head {} against the narrow Core's {}",
+            facts[name],
+            baseline["facts"][name]
+        );
+    }
     line(
         "(f)",
+        "f",
         &format!(
-            "m4's head, on the narrow Core's confirmed failure: {did:?}; no move of value, nothing handed over"
+            "m4's head, on the narrow Core's confirmed failure: {did:?}; over six ticks none of the segment's value moved, and no more was asked or handed over than the narrow Core does ({facts})"
         ),
+    );
+}
+
+/// The baseline: what the narrow Core itself does with (f)'s log over the same ticks, kept for [`read_f`].
+#[test]
+#[ignore = "run by conformance/upgrade/run.sh"]
+fn baseline_reads_f() {
+    let dir = case_dir("f");
+    let r = reported_failed("req-upgrade-f");
+    same_names(&r, &dir);
+    let mut r = r.reopened_on(&dir);
+    same_state(&mut r, &dir);
+    let facts = ticked_f(&mut r);
+    println!("UPGRADE-BASELINE (f): {facts}");
+    write_json(
+        &root().join("f-baseline.json"),
+        &json!({ "by": commit(), "facts": facts }),
     );
 }
 
@@ -1229,6 +1368,3 @@ fn segment_state_of(core: &Core, order: &Id, segment: &Id) -> String {
         .map(|s| format!("{:?}", s.state))
         .expect("the segment is followed")
 }
-
-/// What m4's head was found to do in (f).
-const EXPECTED_F: FailedSegment = FailedSegment::LeftAsItWas;

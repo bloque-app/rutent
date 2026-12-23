@@ -223,3 +223,17 @@ assembly's restart carries them; they are not compared.
 simulated-world additions (`conformance/src/sim/mod.rs`, `conformance/src/role/stand_in.rs`), since no provider of the
 base's world declares a public record. The run prints each file's sha256 and stops unless every file outside
 `conformance/` is exactly its commit's.
+
+**The builds.** Each revision builds from a checkout of its own into a build directory of its own, empty at the start,
+with no cache: a target directory shared between checkouts lets cargo take one checkout's artifacts as fresh for
+another, and a run would then compare a revision with itself. So the run is CI only. For each revision it prints the
+checkout's own commit (its `git rev-parse HEAD`, checked against the one expected), the test binary's path (checked to
+lie inside that revision's build directory) and its sha256. It stops unless the checkout is clean but for the overlay.
+Each case's line names the commits that wrote and opened its log, as the probe's binary reads them from the checkout
+it was built in, never from a value the run passes in.
+
+**The control and (f)** are fixed against the line's own Core: the narrow Core opens the same log and ticks as often
+(`baseline_reads_b`, `baseline_reads_f`). On (b)'s log the base must move none of the segment's value, settle it no
+second time, refuse a second confirmation, and ask, move and hand over what the narrow Core does. On (f)'s log m4's
+head must end the segment on the platform once or leave it as it was, move none of its value, and ask or hand over no
+more than the narrow Core does.
