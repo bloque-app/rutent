@@ -324,9 +324,8 @@ impl Shelf for ShelfDisk {
 }
 
 /// What a disk holds carried through files: a Core's log, its checkpoints and its evidence store's statements written
-/// through the core's own stores and read back, for a Core of the same revision to open on them, or, in the upgrade
-/// probe (`conformance/upgrade/`), one of another revision in another process. These read what the disk holds and
-/// replace it, nothing else.
+/// through the core's own stores and read back, for a Core to open on them. These read what the disk holds and replace
+/// it, nothing else.
 impl Disk {
     /// Every record the checkpoint store holds, oldest first.
     pub fn checkpoint_records(&self) -> Vec<Vec<u8>> {

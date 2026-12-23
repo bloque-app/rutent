@@ -3087,8 +3087,17 @@ fn operations_asked(core: &mut Core) -> usize {
 /// operator sees of it:
 ///
 /// - The tick: nothing an error is made of (`rutent_core_host::timer::errors` reads `late[].kept`, `pairs`, `notified`
-///   and `checkpoints`): no `Err` in any of them, and nothing in `late` for the segment. So the core host writes no
-///   tick error for it, and a clean tick doesn't prove the kept answer was taken again.
+///   and `checkpoints`): no `Err` in any of them. `late` holds nothing for the segment, but `late` is filled by the
+///   late answers the platform holds (`Job::LateAnswers`), not by this retake, so that says nothing of it. The tick's
+///   stuck reports ran (`Job::StuckReports`, the job whose `report_kept_for` makes the retake), and so did the
+///   comparison of pairs, the notices and the checkpoints, each clean. The core host writes no tick error for it, and
+///   a clean tick doesn't prove the kept answer was taken again.
+///
+/// What this test doesn't prove: that the retake ran and was refused. A retake that succeeded would leave the round
+/// the same, since the move is already reported (`report_kept_for` goes on past it), and the confirmation below is
+/// refused on the key by itself (`judged_late`), whether the retake ran or not. Putting the original key back to show
+/// it isn't possible: the log's key register keeps a dropped statements key dropped (`components/core-audit/src/log/keys.rs`
+/// 762-783, `check_key_history`), so Core's entry point answers `NotAccepted` to an advertisement that lists it again.
 /// - The confirmation on the provider's own statement: refused as no evidence, the statement unattributable
 ///   (`NotConfirmed::NotEvidence(LateRefused::Unattributable)`), since the same check refuses it as refused the retake
 ///   (`judged_late`). No entry is written, no value moves, and the move's outcome stays unknown.
@@ -3125,6 +3134,30 @@ fn own_statement_kept_answer_not_taken_again_after_its_key_is_retired_leaves_no_
 
     r.core.clock.advance(10);
     let round = r.core.tick();
+    {
+        use rutent_core_orch::schedule::Job;
+        assert!(round.did(Job::StuckReports), "{:?}", round.ran);
+        // The comparison of pairs, the notices and the checkpoints are each due on this tick, the first after the
+        // reopen, and each ran clean.
+        for job in [Job::WritePairs, Job::Notify, Job::Checkpoints] {
+            assert!(round.did(job), "{job:?} ran: {:?}", round.ran);
+        }
+        assert!(
+            matches!(round.pairs, Some(Ok(_))),
+            "pairs: {:?}",
+            round.pairs
+        );
+        assert!(
+            matches!(round.notified, Some(Ok(_))),
+            "notified: {:?}",
+            round.notified
+        );
+        assert!(
+            matches!(round.checkpoints, Some(Ok(_))),
+            "checkpoints: {:?}",
+            round.checkpoints
+        );
+    }
     for late in &round.late {
         assert!(late.kept.is_ok(), "a late answer not kept: {late:?}");
     }
@@ -3133,7 +3166,7 @@ fn own_statement_kept_answer_not_taken_again_after_its_key_is_retired_leaves_no_
             .late
             .iter()
             .any(|late| late.order == r.order && late.segment == r.ramp),
-        "the late answers taken hold nothing for the segment: {:?}",
+        "the late answers taken hold nothing for the segment (filled by the late answers, not this retake): {:?}",
         round.late
     );
     assert!(
@@ -3598,4 +3631,41 @@ fn a_report_is_not_confirmed_after_its_order_ended() {
     refused(&error, "Resolve(");
     assert_eq!(r.confirmations(), 1, "still the one");
     assert_eq!(entries(&r.core).len(), log, "nothing more is recorded");
+}
+
+/// A shelf that holds an erasure isn't carried: `Disk::hold_only` refuses it, and the disk's records, checkpoints and
+/// shelf stay as they were.
+// verifies: INV-4
+#[test]
+fn a_shelf_with_an_erasure_is_refused_and_the_disk_is_left_as_it_was() {
+    let r = reported_done_by(PROOF);
+    let disk = r.core.disk().clone();
+    let (records, checkpoints) = (disk.records(), disk.checkpoint_records());
+    let mut shelf = disk.shelf_contents().expect("the shelf");
+    let before = format!("{shelf:?}");
+    assert!(shelf.erased.is_empty(), "nothing erased yet");
+    let first = shelf
+        .kept
+        .first()
+        .expect("a statement kept")
+        .kept
+        .commitment
+        .value
+        .clone();
+    shelf.erased.push(first);
+    let refusal = disk
+        .hold_only(Vec::new(), Vec::new(), &shelf)
+        .expect_err("a shelf with an erasure is refused");
+    assert!(refusal.contains("1 erasures"), "{refusal}");
+    assert_eq!(disk.records(), records, "the log's records as they were");
+    assert_eq!(
+        disk.checkpoint_records(),
+        checkpoints,
+        "the checkpoints as they were"
+    );
+    assert_eq!(
+        format!("{:?}", disk.shelf_contents().expect("the shelf")),
+        before,
+        "the shelf as it was"
+    );
 }
