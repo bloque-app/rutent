@@ -264,15 +264,8 @@ impl Core {
         report: rutent_core_orch::schedule::ReportNamed<'_>,
         other: &[u8],
     ) -> Result<rutent_core_orch::stuck::Moved, super::StepError> {
-        let confirmed = rutent_core_orch::schedule::confirm_reported_outcome(
-            &mut Due(self),
-            order,
-            segment,
-            confirmer,
-            report,
-            other,
-        );
-        self.feed()?;
+        let confirmed = self
+            .confirm_reported_outcome_as_core_answers(order, segment, confirmer, report, other)?;
         confirmed.map_err(|why| match why {
             rutent_core_orch::schedule::NotConfirmed::Refused(why) => {
                 super::StepError::Resolve(why)
@@ -285,6 +278,35 @@ impl Core {
             }
             _ => super::StepError::NotNow("the statement is taken as evidence"),
         })
+    }
+
+    /// [`Core::confirm_reported_outcome`], with Core's own answer as its entry point gives it: why it wasn't confirmed,
+    /// whole, where [`Core::confirm_reported_outcome`] says only that the statement wasn't taken as evidence.
+    ///
+    /// # Errors
+    ///
+    /// Where what Core recorded isn't fed to the engine.
+    pub fn confirm_reported_outcome_as_core_answers(
+        &mut self,
+        order: &Id,
+        segment: &Id,
+        confirmer: &Actor,
+        report: rutent_core_orch::schedule::ReportNamed<'_>,
+        other: &[u8],
+    ) -> Result<
+        Result<rutent_core_orch::stuck::Moved, rutent_core_orch::schedule::NotConfirmed>,
+        super::StepError,
+    > {
+        let confirmed = rutent_core_orch::schedule::confirm_reported_outcome(
+            &mut Due(self),
+            order,
+            segment,
+            confirmer,
+            report,
+            other,
+        );
+        self.feed()?;
+        Ok(confirmed)
     }
 
     /// Reads the records of the private node `node` about the transactions `about`, of each provider of its publisher that

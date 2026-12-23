@@ -2936,7 +2936,7 @@ fn reopened_through_files(core: Core, dir: &std::path::Path) -> Core {
         contents.kept.len(),
         "every kept statement is read back"
     );
-    disk.hold_only(records.clone(), checkpoints, &kept.kept)
+    disk.hold_only(records.clone(), checkpoints, &kept)
         .expect("held");
     let scenario = Scenario::new("execution", "AC-5", given(&[IN, EXCHANGE, PROOF, OUT]));
     let core = scenario.restart(core, 1, &mut Reference);
@@ -3069,6 +3069,130 @@ fn own_statement_confirmation_before_the_kept_answer_is_taken_again_is_refused_u
         confirmed_so_far(&r),
         (1, false, 1, 1),
         "nothing settled twice"
+    );
+    admitted(&r.core);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The operations the providers of the route were asked, all of them.
+fn operations_asked(core: &mut Core) -> usize {
+    [IN, EXCHANGE, PROOF, OUT]
+        .into_iter()
+        .map(|provider| core.world().journal(provider).len())
+        .sum()
+}
+
+/// A kept answer Core can't take again: after a reopen, the provider retires the key it signed its answer with, so the
+/// tick's retake of the kept answer (`report_kept_for`, `late_kept`) is refused, and skipped with nothing said. What an
+/// operator sees of it:
+///
+/// - The tick: nothing an error is made of (`rutent_core_host::timer::errors` reads `late[].kept`, `pairs`, `notified`
+///   and `checkpoints`): no `Err` in any of them, and nothing in `late` for the segment. So the core host writes no
+///   tick error for it, and a clean tick doesn't prove the kept answer was taken again.
+/// - The confirmation on the provider's own statement: refused as no evidence, the statement unattributable
+///   (`NotConfirmed::NotEvidence(LateRefused::Unattributable)`), since the same check refuses it as refused the retake
+///   (`judged_late`). No entry is written, no value moves, and the move's outcome stays unknown.
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn own_statement_kept_answer_not_taken_again_after_its_key_is_retired_leaves_no_tick_error_and_the_confirmation_refused()
+ {
+    let dir = files_dir("own-statement-not-retaken");
+    let mut r = reported_done_by(PROOF);
+    movement_made_public(&mut r.core, PROOF, &r.order, &r.ramp);
+    let bob = desk("desk-b", "bob");
+    let own = r
+        .core
+        .kept_result(&r.order, &r.ramp)
+        .expect("the provider's own answer, kept");
+    r.core = reopened_through_files(r.core, &dir);
+    listed(&r.core, &bob, true);
+    let retired = r
+        .core
+        .retire_statements_key(PROOF)
+        .expect("the provider's advertisement with another statements key");
+    assert!(
+        matches!(
+            retired,
+            rutent_core_orch::settings::listing::Advertised::Listed(_)
+        ),
+        "{retired:?}"
+    );
+    let before = (
+        confirmed_so_far(&r),
+        effects(&r.core),
+        operations_asked(&mut r.core),
+    );
+
+    r.core.clock.advance(10);
+    let round = r.core.tick();
+    for late in &round.late {
+        assert!(late.kept.is_ok(), "a late answer not kept: {late:?}");
+    }
+    assert!(
+        !round
+            .late
+            .iter()
+            .any(|late| late.order == r.order && late.segment == r.ramp),
+        "the late answers taken hold nothing for the segment: {:?}",
+        round.late
+    );
+    assert!(
+        !matches!(round.pairs, Some(Err(_))),
+        "pairs: {:?}",
+        round.pairs
+    );
+    assert!(
+        !matches!(round.notified, Some(Err(_))),
+        "notified: {:?}",
+        round.notified
+    );
+    assert!(
+        !matches!(round.checkpoints, Some(Err(_))),
+        "checkpoints: {:?}",
+        round.checkpoints
+    );
+    assert!(r.core.is_unknown(&r.order, &r.ramp), "the report stands");
+
+    let (stated, written) = (stated_entries(&r.core), r.core.log().entries().len());
+    let statement = r.statement.clone();
+    let refusal = r
+        .core
+        .confirm_reported_outcome_as_core_answers(
+            &r.order,
+            &r.ramp,
+            &bob,
+            rutent_core_orch::schedule::ReportNamed {
+                outcome: r.outcome,
+                version: r.version,
+                evidence: &statement,
+            },
+            &own,
+        )
+        .expect("fed")
+        .expect_err("refused");
+    assert!(
+        matches!(
+            refusal,
+            rutent_core_orch::schedule::NotConfirmed::NotEvidence(
+                rutent_core_orch::segments::LateRefused::Unattributable
+            )
+        ),
+        "refused as no evidence, the statement unattributable: {refusal:?}"
+    );
+    assert_eq!(stated_entries(&r.core), stated, "no stated entry");
+    assert_eq!(r.core.log().entries().len(), written, "no entry on the log");
+    assert_eq!(
+        (
+            confirmed_so_far(&r),
+            effects(&r.core),
+            operations_asked(&mut r.core),
+        ),
+        before,
+        "nothing confirmed or settled, and no value moved or asked"
+    );
+    assert!(
+        r.core.is_unknown(&r.order, &r.ramp),
+        "the move's outcome is still unknown"
     );
     admitted(&r.core);
     let _ = std::fs::remove_dir_all(&dir);

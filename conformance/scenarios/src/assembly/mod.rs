@@ -2529,6 +2529,29 @@ impl Core {
         Ok(advertised)
     }
 
+    /// The installed provider `provider` retires the key it signed its statements with: its advertisement, made again
+    /// now with another statements key ([`Fleet::advertisement_with_another_statements_key`]), handed to Core's entry
+    /// point as [`Core::receive_advertisement`] hands any. A statement signed with the old key is no longer one the
+    /// catalogue verifies: the key must be in force in the advertisement it holds now.
+    ///
+    /// # Errors
+    ///
+    /// As Core's entry point refuses it.
+    pub fn retire_statements_key(
+        &mut self,
+        provider: &str,
+    ) -> Result<rutent_core_orch::settings::listing::Advertised, AssemblyError> {
+        let made_at = self
+            .clock
+            .instant()
+            .rfc3339()
+            .ok_or_else(|| AssemblyError::Listing("the clock reads no time".to_owned()))?;
+        let (bytes, spec) = self
+            .fleet
+            .advertisement_with_another_statements_key(provider, &made_at);
+        self.receive_advertisement(&bytes, &spec)
+    }
+
     /// The deployment's register names the test worlds' stand-in holder ([`kit::LEDGER_HOLDER`]) as the account of each
     /// private node `ad` declares, in the asset its tuples hold there, unless the register names an account there
     /// already: the holding check then reads every node the catalogue lists a holder at (`T-020-60`).

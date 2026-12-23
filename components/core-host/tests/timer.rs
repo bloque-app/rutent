@@ -1362,3 +1362,41 @@ fn call_queued_before_the_loop_starts_is_answered_only_after_the_first_tick_retu
     drop(queue);
     drop(transport);
 }
+
+/// What the core host writes as a tick's errors is read from four fields of the round alone (`timer::errors`): the
+/// late answers' `kept`, `pairs`, `notified` and `checkpoints`. A round in which none holds an `Err`, as the tick of
+/// a stuck move whose kept answer Core couldn't take again leaves it (`simulated_faults.rs`,
+/// `own_statement_kept_answer_not_taken_again_after_its_key_is_retired_*`), gives no error: a clean tick doesn't prove
+/// the kept answer was taken again. The same round with one late answer not kept gives one.
+// verifies: REQ-AUD-14
+#[test]
+fn a_round_with_no_err_in_what_the_errors_read_gives_no_tick_error() {
+    use rutent_core_orch::schedule::LateTaken;
+    let id = |text: &str| rutent_contracts::router_api::Id::new(text).expect("an id");
+    let receipt: rutent_contracts::core_internal::Receipt = serde_json::from_value(json!({
+        "log": "log-1",
+        "index": 7,
+        "entry": { "algorithm": "sha-256", "value": "ab".repeat(32) },
+    }))
+    .expect("a receipt");
+    let clean = Round {
+        late: vec![LateTaken {
+            order: id("ord-1"),
+            segment: id("p1-s1"),
+            kept: Ok(receipt),
+        }],
+        pairs: Some(Ok(0)),
+        notified: Some(Ok(0)),
+        checkpoints: Some(Ok(0)),
+        ..Round::default()
+    };
+    assert_eq!(timer::errors(&clean), Vec::<String>::new());
+    assert_eq!(timer::errors(&Round::default()), Vec::<String>::new());
+    let mut one_not_kept = clean.clone();
+    one_not_kept.late.push(LateTaken {
+        order: id("ord-2"),
+        segment: id("p1-s1"),
+        kept: Err("the log is down".to_owned()),
+    });
+    assert_eq!(timer::errors(&one_not_kept).len(), 1);
+}

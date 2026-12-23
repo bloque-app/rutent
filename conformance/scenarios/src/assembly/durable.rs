@@ -345,19 +345,26 @@ impl Disk {
             .map_err(|e| format!("the evidence shelf couldn't be loaded: {e:?}"))
     }
 
-    /// Makes this disk hold only `records` in the log's store, `checkpoints` in the checkpoint store and `kept` on the
-    /// evidence store's shelf: whatever it held before is dropped, so a Core opened on it reads these alone. A shelf
-    /// with an erasure isn't carried: the probe's logs have none.
+    /// Makes this disk hold only `records` in the log's store, `checkpoints` in the checkpoint store and the statements
+    /// `shelf` keeps on the evidence store's shelf: whatever it held before is dropped, so a Core opened on it reads
+    /// these alone. Erasures are not carried, so a `shelf` that holds one is refused and nothing is changed.
     ///
     /// # Errors
     ///
-    /// If a statement can't be put on the shelf.
+    /// If `shelf` holds an erasure, or a statement can't be put on the shelf.
     pub fn hold_only(
         &self,
         records: Vec<Vec<u8>>,
         checkpoints: Vec<Vec<u8>>,
-        kept: &[Shelved],
+        shelf: &ShelfContents,
     ) -> Result<(), String> {
+        if !shelf.erased.is_empty() {
+            return Err(format!(
+                "the shelf holds {} erasures, which aren't carried",
+                shelf.erased.len()
+            ));
+        }
+        let kept = &shelf.kept;
         let mut shelf = MemoryShelf::new();
         for one in kept {
             shelf
