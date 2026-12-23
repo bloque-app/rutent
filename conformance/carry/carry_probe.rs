@@ -808,6 +808,9 @@ fn read(variant: Variant) {
         .as_array()
         .expect("this replay's assertions")
         .clone();
+    // RED: one part's `format` changed in what is compared.
+    let mut our_assertions = our_assertions;
+    our_assertions[0]["rest"]["statement"]["parts"]["sandboxed"]["format"] = json!("red-format");
     assert_eq!(
         our_assertions
             .iter()
