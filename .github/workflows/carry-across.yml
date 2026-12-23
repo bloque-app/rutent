@@ -17,6 +17,7 @@ on:
       - .github/workflows/carry-across.yml
       - conformance/carry/**
       - conformance/scenarios/src/sim/fleet.rs
+      - conformance/scenarios/src/kit.rs
   push:
     branches:
       - test/carry-platform-record

@@ -451,6 +451,16 @@ impl Fleet {
         self.restart_platform_with(false, carried)
     }
 
+    /// What the platform's record file holds now, as the running platform has written it.
+    ///
+    /// # Panics
+    ///
+    /// If the record file can't be read.
+    pub fn record_now(&self) -> Vec<u8> {
+        std::fs::read(self.record.path())
+            .unwrap_or_else(|e| panic!("the platform's record reads: {e}"))
+    }
+
     fn restart_platform_with(&mut self, unclean: bool, carried: Option<&[u8]>) -> RecordCarried {
         let read = |path: &std::path::Path| {
             std::fs::read(path).unwrap_or_else(|e| panic!("the platform's record reads: {e}"))

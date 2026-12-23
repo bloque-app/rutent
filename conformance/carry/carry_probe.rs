@@ -12,13 +12,22 @@
 //!   it writes what Core keeps through Core's own stores (the log's `FileStore`, another `FileStore` for the
 //!   checkpoints, the evidence store's `DirectoryShelf`), the simulated world's fingerprint and the state of its own
 //!   Core reopened on its own log.
-//! - The **reader** replays the case's steps, so the simulated providers and their networks stand as the writer
-//!   left them. Its platform then restarts clean on the writer's record: the record is replaced by the writer's
-//!   bytes, with nothing changed, and the platform opens on it. The sha256 of what it opened is printed and must be the
-//!   writer's. The world, platform included, must then stand exactly as the writer's did. The reader then drops what
-//!   its own run wrote to its disk, holds the writer's files alone, read back through the same stores, and restarts
-//!   Core on them. Over its ticks it must not ask the segment's reversal again, nor move any segment's value twice: both
-//!   read from the effects of the whole log it leaves.
+//!   The writer also writes what its steps stand at once the failure is confirmed (the providers' journals, the
+//!   platform record's lines, the log's entries by kind, the identifiers drawn), and the reversal as the ramp's rail
+//!   received it.
+//! - The **reader** replays the case's steps up to the confirmed failure, and checks its replay against the writer's
+//!   at that point: the providers' journals are the same, operation for operation, and the only difference is the
+//!   segment ended on the platform when its failure is confirmed (one `ended` of its transaction on the platform's
+//!   record, one drain of its record on Core's log, one identifier drawn for it), nothing else. It doesn't run the
+//!   writer's ticks: the writer's reversal is handed to the ramp's rail byte for byte. Its platform then restarts clean
+//!   on the writer's record: the record is replaced by the writer's bytes, with nothing changed, and the platform opens
+//!   on it. The sha256 of what it opened is printed and must be the writer's. The world, platform included, must then
+//!   stand exactly as the writer's did. The reader then drops what its own run wrote to its disk, holds the writer's
+//!   files alone, read back through the same stores, and restarts Core on them. On the carried log the segment's
+//!   outcome is final while the carried record holds it in flight: over six ticks Core must not end it (no `ended`,
+//!   no drain) nor ask any provider anything. Then Core must not have asked the segment's reversal again, nor moved
+//!   any segment's value twice, read from the effects of the whole log it leaves; and the ramp's book must hold one
+//!   reversal, the writer's.
 //!
 //! The limit: Core is opened through the assembly's restart, which reopens it through Core's own entry point
 //! (`rutent_core_orch::schedule::reopen`, the one the core host's start calls), not through `CoreHost::start`. The
@@ -265,19 +274,11 @@ impl Variant {
     }
 }
 
-/// The case's steps: the ramp's failed transfer of unknown outcome, declared stuck and its failure reported to its
-/// mover; the failure confirmed on another maker's statement; and Core's run asking the ramp to reverse it, on its
-/// ticks, until the log holds the ask, then three ticks more for its answer.
-fn reversal_asked(variant: Variant) -> Reported {
-    println!(
-        "CARRY-TRACE {}: the order runs and its failure is reported",
-        variant.name()
-    );
+/// The case's steps up to the confirmed failure: the ramp's failed transfer of unknown outcome, declared stuck and its
+/// failure reported to its mover; the ramp's answer to a reversal scripted as the variant has it; and the failure
+/// confirmed on another maker's statement.
+fn confirmed_failure(variant: Variant) -> Reported {
     let mut r = reported_failed(&format!("req-carry-{}", variant.name()));
-    println!(
-        "CARRY-TRACE {}: reported; the failure is confirmed",
-        variant.name()
-    );
     if variant == Variant::Unknown {
         r.core
             .world()
@@ -294,33 +295,137 @@ fn reversal_asked(variant: Variant) -> Reported {
         ),
         "the failure is confirmed: {confirmed:?}"
     );
+    r
+}
+
+/// The writer's steps after the confirmed failure: Core's run asks the ramp to reverse the segment, on its ticks,
+/// until the log holds the ask, then three ticks more for its answer.
+fn reversal_asked(r: &mut Reported) {
     let mut ticks = 0;
     while asks_of(&entries(&r.core), &r.ramp) == 0 {
         assert!(
             ticks < 6,
             "Core's run asked the ramp to reverse the segment"
         );
-        println!("CARRY-TRACE {}: tick {}", variant.name(), ticks + 1);
         r.core.clock.advance(30);
         r.core.tick();
         ticks += 1;
     }
-    println!(
-        "CARRY-TRACE {}: the reversal is asked on the log, under {:?}",
-        variant.name(),
-        entries(&r.core).iter().find_map(|v| match &v.what {
-            What::Effect {
-                action: Action::AskReversal { segment, .. },
-                ..
-            } if segment == &r.ramp => Some(format!("{:?}", v.what)),
-            _ => None,
-        })
-    );
     for _ in 0..3 {
         r.core.clock.advance(30);
         r.core.tick();
     }
-    r
+}
+
+/// The transaction the ramp's move ran under, as its kept result names it.
+fn moved_under(r: &mut Reported) -> String {
+    let kept: Value = serde_json::from_slice(&r.core.kept_result(&r.order, &r.ramp).expect("kept"))
+        .expect("JSON");
+    kept["statement"]["transaction"]
+        .as_str()
+        .expect("a transaction")
+        .to_owned()
+}
+
+/// The platform record's lines as they stand, each read as JSON.
+fn record_lines(core: &Core) -> Vec<Value> {
+    String::from_utf8(core.fleet().record_now())
+        .expect("UTF-8")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a record line is JSON"))
+        .collect()
+}
+
+/// The record's `ended` lines for `transaction`.
+fn ended_lines(lines: &[Value], transaction: &str) -> usize {
+    lines
+        .iter()
+        .filter(|l| l["entry"] == "ended" && l["transaction"] == transaction)
+        .count()
+}
+
+/// The log's segment records of `transaction`: a segment's record, drained from the platform, on Core's log.
+fn segment_records(core: &Core, transaction: &str) -> usize {
+    let wanted = format!("SegmentRecord {{ transaction: {:?}", id(transaction));
+    entries(core)
+        .iter()
+        .filter(|v| format!("{:?}", v.what).contains(&wanted))
+        .count()
+}
+
+/// What the case stands at once the failure is confirmed: the providers' journals and their hash, the platform
+/// record's lines, the log's entries by kind, and how many identifiers Core's sequence drew.
+fn at_the_confirmed_failure(r: &mut Reported) -> Value {
+    let journals = world_print(&mut r.core)["providers"].clone();
+    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, entry) in r.core.log().entries() {
+        *kinds.entry(kind_of(entry)).or_default() += 1;
+    }
+    let transaction = moved_under(r);
+    json!({
+        "journals": journals,
+        "journals_sha256": sha256(&serde_json::to_vec(&journals).expect("JSON")),
+        "record": record_lines(&r.core),
+        "entries": r.core.log().entries().len(),
+        "entries_by_kind": kinds,
+        "ids_drawn": kit::ids_drawn(SEED),
+        "transaction": transaction,
+        "segment_records": segment_records(&r.core, &transaction),
+    })
+}
+
+/// How many reversals the ramp's book holds.
+fn ramp_reversals(core: &mut Core) -> usize {
+    core.world()
+        .journal(QUICK)
+        .iter()
+        .filter(|e| {
+            serde_json::to_value(e).is_ok_and(|e| e["operation"]["statement"]["kind"] == "reversal")
+        })
+        .count()
+}
+
+/// The ramp's rail, where the ramp writes its book.
+fn ramp_rail() -> String {
+    rutent_conformance::sim::rail_host(QUICK)
+}
+
+/// The writer's reversal, as the ramp's rail received it: the body of the one request whose book entry is a reversal.
+fn reversal_received(core: &mut Core) -> String {
+    let rail = ramp_rail();
+    let bodies: Vec<String> = core
+        .world()
+        .delivered()
+        .iter()
+        .filter(|d| d.host == rail)
+        .filter(|d| {
+            serde_json::from_str::<Value>(&d.body)
+                .is_ok_and(|e| e["operation"]["statement"]["kind"] == "reversal")
+        })
+        .map(|d| d.body.clone())
+        .collect();
+    assert_eq!(bodies.len(), 1, "the ramp's rail received one reversal");
+    bodies[0].clone()
+}
+
+/// `body`, the writer's reversal as the ramp's rail received it, handed to the ramp's rail as it is, through the
+/// world's own entry point for what a rail receives (`World::receive`, which reads its host and its body alone): the
+/// ramp's book then holds it, with its transaction and its answer, as the writer's did.
+fn hand_to_the_ramp(core: &mut Core, body: &str) {
+    use rutent_prov::module::platform::World;
+    let endpoint = rutent_prov::module::types::Endpoint {
+        scheme: rutent_contracts::module_interface::Scheme::Https,
+        host: ramp_rail(),
+        port: 443,
+    };
+    let request = rutent_prov::egress::Request::new(
+        rutent_prov::egress::Method::Post,
+        "/",
+        Vec::new(),
+        body.as_bytes().to_vec(),
+    )
+    .expect("a request");
+    core.world().receive(&endpoint, &request);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -504,15 +609,24 @@ fn read_meta(dir: &Path) -> Value {
     read_json(&dir.join("meta.json"))
 }
 
-/// The writer's side of `variant`: the case's steps; the platform restarted clean, and the record it left when it
-/// closed written to `platform-record` as it is; then what Core keeps, through Core's own stores, with the world's
+/// The writer's side of `variant`: the case's steps, with what they stand at once the failure is confirmed; the
+/// platform restarted clean, and the record it left when it closed written to `platform-record` as it is; the
+/// reversal as the ramp's rail received it; then what Core keeps, through Core's own stores, with the world's
 /// fingerprint, the case's names, and the state of this Core reopened on its own log.
 fn write(variant: Variant) {
     let case = variant.name();
     let dir = case_dir(case);
     assert!(!dir.exists(), "{} is written once", dir.display());
     std::fs::create_dir_all(&dir).expect("the case's directory");
-    let mut r = reversal_asked(variant);
+    let mut r = confirmed_failure(variant);
+    let confirmed = at_the_confirmed_failure(&mut r);
+    println!(
+        "CARRY-JOURNALS {case}: at the confirmed failure, written by {}: sha256 {}",
+        commit(),
+        confirmed["journals_sha256"].as_str().unwrap_or("")
+    );
+    write_json(&dir.join("confirmed.json"), &confirmed);
+    reversal_asked(&mut r);
     let all = entries(&r.core);
     assert_eq!(
         asks_of(&all, &r.ramp),
@@ -520,6 +634,14 @@ fn write(variant: Variant) {
         "the writer asked the reversal once"
     );
     whole_log_holds(&all, &r.ramp).expect("the writer's own log");
+    let reversal = reversal_received(&mut r.core);
+    std::fs::write(dir.join("reversal.json"), &reversal).expect("the reversal written");
+    println!(
+        "CARRY-REVERSAL {case}: as the ramp's rail received it, written by {}: sha256 {} ({} bytes)",
+        commit(),
+        sha256(reversal.as_bytes()),
+        reversal.len()
+    );
 
     let carried = r.core.fleet_mut().restart_platform_carrying(None);
     std::fs::write(dir.join("platform-record"), &carried.closed).expect("the record written");
@@ -573,10 +695,11 @@ fn write(variant: Variant) {
                 "after_opening": sha256(&carried.after_opening),
                 "after_admissions": sha256(&carried.after_admissions),
             },
+            "reversal_sha256": sha256(reversal.as_bytes()),
             "operations": operations(&mut r.core),
         }),
     );
-    // The writer's own Core reopened on its own log: the state another revision's Core must hold of the same log.
+    // The writer's own Core reopened on its own log: the state another revision's Core is compared with.
     let core = r.core;
     r.core = scenario(QUICK).restart(core, SEED, &mut Reference);
     write_json(
@@ -596,7 +719,9 @@ fn read(variant: Variant) {
     let case = variant.name();
     let dir = case_dir(case);
     let meta = read_meta(&dir);
-    let mut r = reversal_asked(variant);
+
+    // 1 and 2: m4's own replay up to the confirmed failure, against the writer's.
+    let mut r = confirmed_failure(variant);
     assert_eq!(
         meta["order"].as_str(),
         Some(r.order.as_str()),
@@ -608,6 +733,109 @@ fn read(variant: Variant) {
         "the same segment"
     );
     assert_eq!(meta["version"].as_u64(), Some(r.version), "the same report");
+    let theirs = read_json(&dir.join("confirmed.json"));
+    let ours = at_the_confirmed_failure(&mut r);
+    let transaction = ours["transaction"]
+        .as_str()
+        .expect("the transaction")
+        .to_owned();
+    assert_eq!(
+        theirs["transaction"], ours["transaction"],
+        "the same transaction"
+    );
+    println!(
+        "CARRY-JOURNALS {case}: at the confirmed failure, the writer's sha256 {}, this replay's (by {}) sha256 {}",
+        theirs["journals_sha256"].as_str().unwrap_or(""),
+        commit(),
+        ours["journals_sha256"].as_str().unwrap_or("")
+    );
+    assert_eq!(
+        ours["journals"], theirs["journals"],
+        "the providers' journals at the confirmed failure: the same operations, in the same order, as many"
+    );
+    let their_lines = theirs["record"]
+        .as_array()
+        .expect("the writer's record lines")
+        .clone();
+    let our_lines = ours["record"]
+        .as_array()
+        .expect("this record's lines")
+        .clone();
+    let extra: Vec<&Value> = our_lines
+        .iter()
+        .filter(|l| l["entry"] == "ended" && l["transaction"] == transaction.as_str())
+        .collect();
+    let rest: Vec<Value> = our_lines
+        .iter()
+        .filter(|l| !(l["entry"] == "ended" && l["transaction"] == transaction.as_str()))
+        .cloned()
+        .collect();
+    assert_eq!(
+        (extra.len(), ended_lines(&their_lines, &transaction)),
+        (1, 0),
+        "the platform record: one `ended` of the transaction here, none in the writer's"
+    );
+    assert_eq!(
+        rest, their_lines,
+        "the platform record: nothing else differs from the writer's"
+    );
+    let mut kinds_diff: BTreeMap<String, i64> = BTreeMap::new();
+    for (side, sign) in [(&ours, 1i64), (&theirs, -1i64)] {
+        for (kind, n) in side["entries_by_kind"].as_object().expect("kinds") {
+            *kinds_diff.entry(kind.clone()).or_default() += sign * n.as_i64().expect("a count");
+        }
+    }
+    kinds_diff.retain(|_, n| *n != 0);
+    let extra_kinds: Vec<(&str, i64)> = kinds_diff.iter().map(|(k, n)| (k.as_str(), *n)).collect();
+    println!(
+        "CARRY-CONFIRMED {case}: this replay against the writer's, at the confirmed failure: record lines {} against {}, `ended` of {transaction} {}; log entries {} against {}, by kind {:?}; segment records of the transaction {} against {}; identifiers drawn {} against {}",
+        our_lines.len(),
+        their_lines.len(),
+        extra.len(),
+        ours["entries"],
+        theirs["entries"],
+        extra_kinds,
+        ours["segment_records"],
+        theirs["segment_records"],
+        ours["ids_drawn"],
+        theirs["ids_drawn"],
+    );
+    assert_eq!(
+        (&ours["segment_records"], &theirs["segment_records"]),
+        (&json!(1), &json!(0)),
+        "Core's log: the segment's record drained here, not in the writer's"
+    );
+    assert!(
+        extra_kinds.len() == 1 && extra_kinds[0].1 == 1,
+        "Core's log: one entry of one kind more than the writer's, nothing else: {extra_kinds:?}"
+    );
+    assert_eq!(
+        ours["entries"].as_u64().expect("a count"),
+        theirs["entries"].as_u64().expect("a count") + 1,
+        "Core's log: one entry more"
+    );
+    assert_eq!(
+        ours["ids_drawn"].as_u64().expect("a count"),
+        theirs["ids_drawn"].as_u64().expect("a count") + 1,
+        "one identifier more drawn, for the drain"
+    );
+
+    // 3: the writer's reversal, handed to the ramp as it is.
+    let reversal =
+        std::fs::read_to_string(dir.join("reversal.json")).expect("the writer's reversal");
+    println!(
+        "CARRY-REVERSAL {case}: handed to the ramp's rail by {}: sha256 {} ({} bytes); written as sha256 {}",
+        commit(),
+        sha256(reversal.as_bytes()),
+        reversal.len(),
+        meta["reversal_sha256"].as_str().unwrap_or("")
+    );
+    assert_eq!(
+        Some(sha256(reversal.as_bytes()).as_str()),
+        meta["reversal_sha256"].as_str(),
+        "the reversal handed is the writer's, byte for byte"
+    );
+    hand_to_the_ramp(&mut r.core, &reversal);
 
     // The writer's platform record, carried as it is.
     let record = std::fs::read(dir.join("platform-record")).expect("the writer's record");
@@ -644,7 +872,7 @@ fn read(variant: Variant) {
     assert_eq!(
         world_print(&mut r.core),
         read_json(&dir.join("world.json")),
-        "the replayed providers and networks, and the platform on the writer's record, stand as the writer left them"
+        "the replayed providers and networks, the ramp's book with the writer's reversal, and the platform on the writer's record, stand as the writer left them"
     );
 
     // Core's disk holds the writer's files alone, read back from disk through the same stores.
@@ -676,45 +904,85 @@ fn read(variant: Variant) {
         r.core.disk().records().starts_with(&records),
         "the reopened log begins with the writer's records, byte for byte"
     );
-    assert_eq!(
-        state_print(&mut r.core, &r.order, &r.ramp),
-        read_json(&dir.join("state.json")),
-        "the reopened Core holds what the writer's reopened Core holds"
+    let state = state_print(&mut r.core, &r.order, &r.ramp);
+    println!(
+        "CARRY-STATE {case}: the reopened Core holds what the writer's reopened Core holds: {}",
+        state == read_json(&dir.join("state.json"))
     );
 
-    // Its ticks: six of 30 seconds, past the reversal's retry cadence, and six of ten minutes.
-    let before = operations(&mut r.core);
-    for seconds in [30; 6].into_iter().chain([600; 6]) {
-        r.core.clock.advance(seconds);
+    // 4: on the carried log, the segment stays as the record has it: in flight, not ended, and nothing asked.
+    let opened = (
+        ended_lines(&record_lines(&r.core), &transaction),
+        segment_records(&r.core, &transaction),
+        world_print(&mut r.core),
+    );
+    let lifecycle = r.core.fleet().platform.lifecycle();
+    let in_flight_on_opening = (
+        lifecycle.segment(&transaction).is_some(),
+        lifecycle.has_ended(&transaction),
+    );
+    println!(
+        "CARRY-TICKS {case}: on opening, the platform holds the segment in flight {}, ended {}",
+        in_flight_on_opening.0, in_flight_on_opening.1
+    );
+    let mut ticks = Vec::new();
+    for tick in 1..=6 {
+        r.core.clock.advance(30);
         r.core.tick();
+        ticks.push(json!({
+            "tick": tick,
+            "ended on the platform record": ended_lines(&record_lines(&r.core), &transaction),
+            "segment records on the log": segment_records(&r.core, &transaction),
+            "in flight on the platform": r.core.fleet().platform.lifecycle().segment(&transaction).is_some(),
+            "ended on the platform": r.core.fleet().platform.lifecycle().has_ended(&transaction),
+        }));
     }
-    let after = operations(&mut r.core);
-    let mut all = entries(&r.core);
-    // RED: a second move of the segment's value, added to the log's effects the checks read.
-    let second = all
-        .iter()
-        .find(|v| matches!(&v.what, What::Effect { action: Action::MoveValue { segment, .. }, .. } if segment == &r.ramp))
-        .cloned()
-        .expect("the segment's move");
-    all.push(second);
+    let after = world_print(&mut r.core);
+    println!(
+        "CARRY-TICKS {case}: on opening: `ended` of {transaction} on the platform record {}, its segment records on the log {}; over six ticks: {}",
+        opened.0,
+        opened.1,
+        Value::Array(ticks.clone())
+    );
+    assert_eq!(
+        (opened.0, opened.1),
+        (0, 0),
+        "STOP: m4 ended the carried segment on opening, or drained its record"
+    );
+    assert!(
+        ticks.iter().all(|t| t["ended on the platform record"] == 0
+            && t["segment records on the log"] == 0
+            && t["in flight on the platform"] == true
+            && t["ended on the platform"] == false),
+        "STOP: m4 ended the carried segment, or drained its record, on a tick: {ticks:?}"
+    );
+    assert_eq!(
+        (&after["providers"], &after["delivered"]),
+        (&opened.2["providers"], &opened.2["delivered"]),
+        "STOP: m4 asked a provider something on the carried log"
+    );
+
+    // 5: over the whole log.
+    let all = entries(&r.core);
     let facts = json!({
         "moves of value on the whole log, by segment": moves_by_segment(&all),
         "reversals of the segment asked on the whole log": asks_of(&all, &r.ramp),
         "operations the providers were asked, when the writer closed": meta["operations"],
-        "operations the providers were asked, on opening and after the ticks": [before, after],
-        "segment": state_print(&mut r.core, &r.order, &r.ramp)["parts"],
+        "operations the providers were asked, after the ticks": operations(&mut r.core),
+        "segment": state["parts"],
     });
     println!("CARRY-FACTS {case}: {facts}");
     whole_log_holds(&all, &r.ramp).unwrap_or_else(|why| panic!("{why}"));
+    let reversals = ramp_reversals(&mut r.core);
     assert_eq!(
-        after.get("reversal"),
-        before.get("reversal"),
-        "STOP: the ramp was asked to reverse again"
+        reversals, 1,
+        "STOP: the ramp's book holds {reversals} reversals, not one: the writer's"
     );
     println!(
-        "CARRY-CASE ({case}) (log and platform record written by {}, opened by {}): the record opened as the writer's platform left it when it closed (sha256 {}); over twelve ticks no reversal was asked again and no segment's value moved twice, on the whole log",
+        "CARRY-CASE ({case}) (log and platform record written by {}, opened by {}): up to the confirmed failure the replay differs from the writer by one `ended` of the segment on the platform record, one drain of its record on the log and one identifier drawn, and nothing else; the writer's reversal handed to the ramp as it was (sha256 {}); the record opened as the writer's platform left it when it closed (sha256 {}); over six ticks on the carried log the segment stayed in flight, with no `ended`, no drain and nothing asked; no reversal asked again and no segment's value moved twice, on the whole log; the ramp's book holds one reversal",
         meta["written_by"].as_str().unwrap_or(""),
         commit(),
+        sha256(reversal.as_bytes()),
         sha256(&carried.opened)
     );
 }

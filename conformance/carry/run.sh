@@ -61,7 +61,8 @@ sha() {
 probe="$head:conformance/carry/carry_probe.rs conformance/scenarios/tests/carry_probe.rs"
 fleet="$head:conformance/scenarios/src/sim/fleet.rs conformance/scenarios/src/sim/fleet.rs"
 durable="$writer:conformance/scenarios/src/assembly/durable.rs conformance/scenarios/src/assembly/durable.rs"
-# The trace run only: the kit with each identifier drawn printed, the same file in both revisions before the overlay.
+# The kit with a count of the identifiers each seed drew (`kit::ids_drawn`), which the reader compares with the writer's
+# at the confirmed failure. Both revisions hold the same kit before the overlay.
 kit="$head:conformance/scenarios/src/kit.rs conformance/scenarios/src/kit.rs"
 
 echo "== the overlay"
@@ -193,7 +194,7 @@ probe_test() {
   echo "== $role: $test"
   (
     cd "$work/$role/conformance/scenarios"
-    RUTENT_CARRY_DIR="$work/cases" RUTENT_CARRY_TRACE_IDS=1 RUST_BACKTRACE=0 \
+    RUTENT_CARRY_DIR="$work/cases" RUST_BACKTRACE=0 \
       "$(cat "$work/logs/$role.binary")" --ignored --exact "$test" --nocapture --test-threads 1
   ) 2>&1 | tee -a "$work/logs/$role.log"
 }
