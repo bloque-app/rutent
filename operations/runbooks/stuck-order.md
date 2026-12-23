@@ -170,8 +170,14 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
   provider's settled answer, for a done only (`REQ-AUZ-4`). It settles the segment only where the provider declares a
   public record, the answer grades at grade 1 on the network's record, and the movement went to the registered holding
   account in force of the node the route pays into. The registered side of that comparison comes from the register,
-  never from the reader; the destination it is compared with is the movement's as the reader reported it. What the
-  answer can be:
+  never from the reader; the destination it is compared with is the movement's as the reader reported it.
+  - **After any start of Core, wait for one completed schedule tick** before confirming a done on the moving
+    provider's own statement. A confirmation made earlier is refused and settles nothing. If it is refused with
+    `ReportersOwnParty`: **stop and escalate**; don't retry.
+  - A completed tick shows in the metrics file `rutent-core-host.prom`, written after each tick where the settings name
+    a metrics directory: `rutent_metrics_written_unix_seconds` is later than the start.
+
+  What the answer can be:
   - `NoRegisteredAccountToHoldItTo`: the segment pays into no node with a registered account that has an address (a
     final deposit, a node taken off the public list, a node with no account in force, an account with no address).
     Refused before any reader is asked. Listing the node again also opens it to new orders, so it is a decided change,
