@@ -211,6 +211,7 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
   - The check compares addresses only: it does not detect a new holder registered at the same address.
   - A confirmation on the provider's own statement, once recorded, stays on the log.
     An older Core (one without the own-statement confirmation) does not refuse a log holding such a confirmation; never start one on it.
+    Core doesn't check the rows over entries already on a log it opens, so an older Core does open such a log; starting one on it is forbidden.
     The control of #721's upgrade test (CI run 51255721908, head `f903fa382d910c8f05b7ae15201ab553d57d566c`) recorded Core `318191bb`
     opening such a log with the same state, asking no status question and moving no value over six ticks, keeping the
     segment settled once, and refusing a second confirmation (`Resolve(NotUnknown)`).
