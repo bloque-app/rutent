@@ -105,10 +105,14 @@ held "$work/base" "$base"
 held "$work/narrow" "$narrow"
 held "$work/m4" "$m4"
 
-# build ROLE: builds the probe in the role's checkout, once, and records where its test binary is.
+# build ROLE: builds the probe in the role's checkout and keeps its test binary under WORK/bin. Cargo names a workspace
+# member's artifacts by the member, not by where it is, and takes one as fresh when no source file is newer than it.
+# The three checkouts share a target directory, so each touches its own files before it builds, and the binary is
+# copied out before the next build writes over it.
 build() {
   local role=$1
   echo "== $role: building the probe"
+  find "$work/$role" -name .git -prune -o -type f -exec touch {} +
   (
     cd "$work/$role"
     $cargo_run cargo test -p rutent-scenarios --test upgrade_probe --no-run --message-format=json-render-diagnostics
@@ -119,8 +123,9 @@ build() {
     echo "the probe's test binary for $role wasn't found" >&2
     exit 1
   fi
-  echo "$binary" > "$work/logs/$role.binary"
-  echo "   $binary"
+  mkdir -p "$work/bin"
+  cp "$binary" "$work/bin/$role"
+  printf '   %s  %s\n' "$(sha < "$work/bin/$role")" "$role"
 }
 
 # probe_test ROLE COMMIT TEST: one test of the probe, alone, in a process of its own, from the role's checkout.
@@ -130,11 +135,15 @@ probe_test() {
   (
     cd "$work/$role/conformance/scenarios"
     RUTENT_UPGRADE_DIR="$work/cases" RUTENT_UPGRADE_COMMIT="$commit" \
-      "$(cat "$work/logs/$role.binary")" --ignored --exact "$test" --nocapture --test-threads 1
+      "$work/bin/$role" --ignored --exact "$test" --nocapture --test-threads 1
   ) 2>&1 | tee -a "$work/logs/$role.log"
 }
 
 for role in base narrow m4; do build "$role"; done
+if [ "$(for role in base narrow m4; do sha < "$work/bin/$role"; done | sort -u | wc -l)" -ne 3 ]; then
+  echo "two revisions built the same probe binary" >&2
+  exit 1
+fi
 
 for test in write_a write_d1 write_e0; do probe_test base "$base" "$test"; done
 for test in read_a read_d1_and_confirm read_e0_and_use write_b baseline_reads_b write_c write_f; do
