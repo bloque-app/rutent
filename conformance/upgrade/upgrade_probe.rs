@@ -351,11 +351,36 @@ impl Reported {
 
     /// The confirmation on the moving provider's own answer, the report's own statement.
     fn confirm_own(&mut self) -> Result<Moved, StepError> {
-        let own = self
-            .core
-            .kept_result(&self.order, &self.ramp)
-            .expect("the provider's own answer, kept");
+        let own = self.own_statement();
         self.confirm_naming(&own)
+    }
+
+    /// The bytes of the statement the report rests on, the moving provider's own: the stated entry at the report's
+    /// receipt, as the evidence store keeps it.
+    fn own_statement(&self) -> Vec<u8> {
+        let at = self.statement.as_ref().expect("a report");
+        let commitment = self
+            .core
+            .log()
+            .entries()
+            .iter()
+            .find_map(|(receipt, entry)| match entry {
+                Entry::Stated(s) if receipt == at => Some(s.commitment.clone()),
+                _ => None,
+            })
+            .expect("the report's statement is a stated entry of the log");
+        let kept = self.core.disk().shelf_contents().expect("the shelf").kept;
+        let held = kept
+            .iter()
+            .find(|k| k.kept.commitment == commitment)
+            .expect("the evidence store keeps it");
+        rutent_core_audit::log::kept::from_base64url(held.kept.bytes.as_str()).expect("its bytes")
+    }
+
+    /// Whether the segment's latest kept result is the statement the report rests on.
+    fn report_rests_on_the_kept_result(&mut self) -> bool {
+        let own = self.own_statement();
+        self.core.kept_result(&self.order, &self.ramp).as_deref() == Some(own.as_slice())
     }
 
     /// The confirmation on another maker's statement: the ramp's kept result restated and signed by the order's
@@ -398,10 +423,7 @@ fn kind_of(entry: &Entry) -> String {
     match entry {
         Entry::Verified(v) => {
             let text = format!("{:?}", v.what);
-            text.split(|c: char| c == ' ' || c == '{' || c == '(')
-                .next()
-                .unwrap_or("")
-                .to_owned()
+            text.split([' ', '{', '(']).next().unwrap_or("").to_owned()
         }
         Entry::Stated(_) => "Stated".to_owned(),
         #[allow(unreachable_patterns)]
@@ -768,6 +790,7 @@ fn step(case: &str, dir: &str, text: &str) {
 // The base's side (318191bb): the writers of (a), (d) and (e), the readers of (c) and (e), and the control.
 
 /// (a), written: a done report on the ramp's own answer, below the floor, waiting for a confirmation.
+// verifies: INV-4, REQ-ORD-39
 #[test]
 #[ignore = "run by conformance/upgrade/run.sh"]
 fn write_a() {
@@ -780,6 +803,7 @@ fn write_a() {
 }
 
 /// (d), written: a done report on the ramp's own answer, its movement on the public network, never confirmed.
+// verifies: INV-4, REQ-AUZ-4, REQ-ORD-33
 #[test]
 #[ignore = "run by conformance/upgrade/run.sh"]
 fn write_d1() {
@@ -793,6 +817,7 @@ fn write_d1() {
 }
 
 /// (e), written: the ramp's transfer of unknown outcome, not yet declared stuck.
+// verifies: INV-4, REQ-ORD-1
 #[test]
 #[ignore = "run by conformance/upgrade/run.sh"]
 fn write_e0() {
@@ -802,6 +827,7 @@ fn write_e0() {
 }
 
 /// (c), read: the narrow Core's log with no own-statement confirmation opens on the base with the same state.
+// verifies: INV-4, REQ-ORD-39
 #[test]
 #[ignore = "run by conformance/upgrade/run.sh"]
 fn read_c() {
@@ -822,6 +848,7 @@ fn read_c() {
 }
 
 /// (e), read: the log the narrow Core opened and used opens on the base again with the same state.
+// verifies: INV-4, REQ-ORD-1
 #[test]
 #[ignore = "run by conformance/upgrade/run.sh"]
 fn read_e1() {
@@ -950,6 +977,7 @@ fn replay_b() -> Reported {
 /// it opens; the segment's state; status questions, movements and hand-overs over six ticks; a second confirmation.
 /// Fixed: it moves none of the segment's value and settles it no second time; a second confirmation is refused; and over
 /// the ticks it asks, moves and hands over what the narrow Core itself does on the same log ([`baseline_reads_b`]).
+// verifies: INV-4, REQ-AUZ-4, REQ-ORD-33
 #[test]
 #[ignore = "run by conformance/upgrade/run.sh"]
 fn control_reads_b() {
@@ -1002,16 +1030,14 @@ fn control_reads_b() {
         (&json!(1), &json!(1)),
         "STOP: the base settled the segment a second time"
     );
-    for (name, said) in [(
-        "a second confirmation on the provider's own statement",
-        "refused",
-    )] {
-        assert!(
-            found[name].as_str().is_some_and(|f| f.starts_with(said)),
-            "{name}: {}",
-            found[name]
-        );
-    }
+    let second = "a second confirmation on the provider's own statement";
+    assert!(
+        found[second]
+            .as_str()
+            .is_some_and(|f| f.starts_with("refused")),
+        "{second}: {}",
+        found[second]
+    );
     for name in [
         "segment after opening",
         "segment after six ticks",
@@ -1035,6 +1061,7 @@ fn control_reads_b() {
 
 /// The baseline: what the narrow Core itself does with (b)'s log, over the same ticks and the same second confirmation,
 /// kept for [`control_reads_b`].
+// verifies: INV-4, REQ-AUZ-4, REQ-ORD-33
 #[test]
 #[ignore = "run by conformance/upgrade/run.sh"]
 fn baseline_reads_b() {
@@ -1059,6 +1086,7 @@ fn baseline_reads_b() {
 
 /// (a), read: the base's log opens on the narrow Core with the same state, and the evidence-floor rule holds for the
 /// report waiting on it: a confirmation on another maker's statement, graded below the floor, settles nothing.
+// verifies: INV-4, REQ-ORD-39
 #[test]
 #[ignore = "run by conformance/upgrade/run.sh"]
 fn read_a() {
@@ -1084,6 +1112,7 @@ fn read_a() {
 /// (d), the case the line exists for: the base's log with a done reported and never confirmed opens on the narrow
 /// Core, which confirms it on the provider's own statement at grade 1. The segment settles once; a second
 /// confirmation is refused. The log, as the narrow Core left it, is written for m4's head.
+// verifies: INV-4, REQ-AUZ-4, REQ-ORD-33
 #[test]
 #[ignore = "run by conformance/upgrade/run.sh"]
 fn read_d1_and_confirm() {
@@ -1093,10 +1122,11 @@ fn read_d1_and_confirm() {
     same_names(&r, &dir);
     let mut r = r.reopened_on(&dir);
     same_state(&mut r, &dir);
+    let rests = r.report_rests_on_the_kept_result();
     let confirmed = r.confirm_own();
     assert!(
         is_carried_out(&confirmed, Resolved::Done),
-        "confirmed on its own statement: {confirmed:?}"
+        "confirmed on its own statement: {confirmed:?} (the report rests on the segment's latest kept result: {rests})"
     );
     assert!(
         entries(&r.core).iter().any(|v| matches!(
@@ -1126,6 +1156,7 @@ fn read_d1_and_confirm() {
 
 /// (e), used: the base's log of a transfer of unknown outcome opens on the narrow Core with the same state, and the
 /// narrow Core uses it: its schedule declares the part stuck and reports the failure. Written for the base.
+// verifies: INV-4, REQ-ORD-1
 #[test]
 #[ignore = "run by conformance/upgrade/run.sh"]
 fn read_e0_and_use() {
@@ -1146,6 +1177,7 @@ fn read_e0_and_use() {
 }
 
 /// (b), written: a done confirmed on the moving provider's own statement at grade 1.
+// verifies: INV-4, REQ-AUZ-4, REQ-ORD-33
 #[test]
 #[ignore = "run by conformance/upgrade/run.sh"]
 fn write_b() {
@@ -1158,6 +1190,7 @@ fn write_b() {
 }
 
 /// (c), written: a done report below the floor, and a confirmation on another maker's statement the floor refused.
+// verifies: INV-4, REQ-ORD-39
 #[test]
 #[ignore = "run by conformance/upgrade/run.sh"]
 fn write_c() {
@@ -1170,6 +1203,7 @@ fn write_c() {
 
 /// (f), written: a failure confirmed on another maker's statement. On this line the segment stays in flight on the
 /// platform.
+// verifies: INV-4, REQ-ORD-1
 #[test]
 #[ignore = "run by conformance/upgrade/run.sh"]
 fn write_f() {
@@ -1192,6 +1226,7 @@ fn write_f() {
 
 /// (b), read: the narrow Core's log with an own-statement confirmation opens on m4's head with the same state; a
 /// second confirmation is refused.
+// verifies: INV-4, REQ-AUZ-4, REQ-ORD-33
 #[test]
 #[ignore = "run by conformance/upgrade/run.sh"]
 fn read_b() {
@@ -1216,6 +1251,7 @@ fn read_b() {
 
 /// (d), read: the log the narrow Core confirmed on opens on m4's head with the same state: settled once, a second
 /// confirmation refused.
+// verifies: INV-4, REQ-AUZ-4, REQ-ORD-33
 #[test]
 #[ignore = "run by conformance/upgrade/run.sh"]
 fn read_d2() {
@@ -1290,6 +1326,7 @@ enum FailedSegment {
 /// (f), read: the narrow Core's confirmed failure on m4's head. m4 either ends the segment on the platform exactly
 /// once or leaves it as it was; either way it moves none of the segment's value, and asks, moves and hands over no more
 /// than the narrow Core itself does on the same log over the same ticks ([`baseline_reads_f`]).
+// verifies: INV-4, REQ-ORD-1
 #[test]
 #[ignore = "run by conformance/upgrade/run.sh"]
 fn read_f() {
@@ -1343,6 +1380,7 @@ fn read_f() {
 }
 
 /// The baseline: what the narrow Core itself does with (f)'s log over the same ticks, kept for [`read_f`].
+// verifies: INV-4, REQ-ORD-1
 #[test]
 #[ignore = "run by conformance/upgrade/run.sh"]
 fn baseline_reads_f() {
