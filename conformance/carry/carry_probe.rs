@@ -1052,7 +1052,14 @@ fn read(variant: Variant) {
     );
 
     // 5: over the whole log.
-    let all = entries(&r.core);
+    let mut all = entries(&r.core);
+    // RED: a second move of the segment's value, added to the log's effects the checks read.
+    let second = all
+        .iter()
+        .find(|v| matches!(&v.what, What::Effect { action: Action::MoveValue { segment, .. }, .. } if segment == &r.ramp))
+        .cloned()
+        .expect("the segment's move");
+    all.push(second);
     let facts = json!({
         "moves of value on the whole log, by segment": moves_by_segment(&all),
         "reversals of the segment asked on the whole log": asks_of(&all, &r.ramp),
@@ -1062,8 +1069,6 @@ fn read(variant: Variant) {
     });
     println!("CARRY-FACTS {case}: {facts}");
     whole_log_holds(&all, &r.ramp).unwrap_or_else(|why| panic!("{why}"));
-    // RED: the writer's reversal handed to the ramp a second time, so its book holds two.
-    hand_to_the_ramp(&mut r.core, &reversal);
     let reversals = ramp_reversals(&mut r.core);
     assert_eq!(
         reversals, 1,
