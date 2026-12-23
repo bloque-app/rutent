@@ -1062,6 +1062,8 @@ fn read(variant: Variant) {
     });
     println!("CARRY-FACTS {case}: {facts}");
     whole_log_holds(&all, &r.ramp).unwrap_or_else(|why| panic!("{why}"));
+    // RED: the writer's reversal handed to the ramp a second time, so its book holds two.
+    hand_to_the_ramp(&mut r.core, &reversal);
     let reversals = ramp_reversals(&mut r.core);
     assert_eq!(
         reversals, 1,
