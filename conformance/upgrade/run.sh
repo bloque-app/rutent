@@ -96,7 +96,7 @@ for role in base narrow m4; do
     narrow) commit=$narrow ;;
     m4) commit=$m4 ;;
   esac
-  git -C "$here" worktree add --detach "$work/$role" "$commit" > /dev/null
+  git -C "$here" worktree add --quiet --detach "$work/$role" "$commit"
 done
 overlay "$work/base" "$base" "$probe" "$durable" "$sim" "$stand_in"
 overlay "$work/narrow" "$narrow" "$probe"
@@ -105,16 +105,36 @@ held "$work/base" "$base"
 held "$work/narrow" "$narrow"
 held "$work/m4" "$m4"
 
-# probe ROLE COMMIT TEST: one test of the probe, alone, in the role's checkout.
+# build ROLE: builds the probe in the role's checkout, once, and records where its test binary is.
+build() {
+  local role=$1
+  echo "== $role: building the probe"
+  (
+    cd "$work/$role"
+    $cargo_run cargo test -p rutent-scenarios --test upgrade_probe --no-run --message-format=json-render-diagnostics
+  ) > "$work/logs/$role.build.json"
+  local binary
+  binary=$(grep -o '"executable":"[^"]*upgrade_probe[^"]*"' "$work/logs/$role.build.json" | tail -n 1 | cut -d'"' -f4)
+  if [ -z "$binary" ] || [ ! -x "$binary" ]; then
+    echo "the probe's test binary for $role wasn't found" >&2
+    exit 1
+  fi
+  echo "$binary" > "$work/logs/$role.binary"
+  echo "   $binary"
+}
+
+# probe_test ROLE COMMIT TEST: one test of the probe, alone, in a process of its own, from the role's checkout.
 probe_test() {
   local role=$1 commit=$2 test=$3
   echo "== $role ($commit): $test"
   (
-    cd "$work/$role"
+    cd "$work/$role/conformance/scenarios"
     RUTENT_UPGRADE_DIR="$work/cases" RUTENT_UPGRADE_COMMIT="$commit" \
-      $cargo_run cargo test -p rutent-scenarios --test upgrade_probe -- --ignored --exact "$test" --nocapture
+      "$(cat "$work/logs/$role.binary")" --ignored --exact "$test" --nocapture --test-threads 1
   ) 2>&1 | tee -a "$work/logs/$role.log"
 }
+
+for role in base narrow m4; do build "$role"; done
 
 for test in write_a write_d1 write_e0; do probe_test base "$base" "$test"; done
 for test in read_a read_d1_and_confirm read_e0_and_use write_b baseline_reads_b write_c write_f; do
