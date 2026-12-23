@@ -275,6 +275,19 @@ pub struct Fleet {
     seeds: BTreeMap<u8, String>,
 }
 
+/// What the platform's record file held at each point of a restart ([`Fleet::restart_platform_carrying`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordCarried {
+    /// What the platform that stopped left, once it was gone.
+    pub closed: Vec<u8>,
+    /// What the platform opened on: `closed`, or the record carried in its place.
+    pub opened: Vec<u8>,
+    /// What the record held once the platform had opened on it.
+    pub after_opening: Vec<u8>,
+    /// What the record held once the deployment's releases were handed to the platform again.
+    pub after_admissions: Vec<u8>,
+}
+
 /// The file the platform's record is kept in, in a directory of its own, removed with the fleet (`T-024-21`).
 struct RecordFile {
     dir: std::path::PathBuf,
@@ -422,6 +435,26 @@ impl Fleet {
     ///
     /// If the record can't be opened again or the platform refuses it.
     pub fn restart_platform(&mut self, unclean: bool) {
+        self.restart_platform_with(unclean, None);
+    }
+
+    /// The platform stops, closing whole as a clean restart's does, and opens again on its record, as
+    /// [`Fleet::restart_platform`] does it: with `carried`, the record is first replaced, byte for byte, by `carried`,
+    /// a record another process's platform left when it closed. What the record file held at each point.
+    ///
+    /// Test support, for carrying a platform's record from one revision's run to another's (`conformance/carry/`).
+    ///
+    /// # Panics
+    ///
+    /// As [`Fleet::restart_platform`], and if the record file can't be read or written.
+    pub fn restart_platform_carrying(&mut self, carried: Option<&[u8]>) -> RecordCarried {
+        self.restart_platform_with(false, carried)
+    }
+
+    fn restart_platform_with(&mut self, unclean: bool, carried: Option<&[u8]>) -> RecordCarried {
+        let read = |path: &std::path::Path| {
+            std::fs::read(path).unwrap_or_else(|e| panic!("the platform's record reads: {e}"))
+        };
         let world = std::mem::take(&mut self.platform.world);
         if unclean {
             self.broken.store(true, Ordering::SeqCst);
@@ -440,6 +473,12 @@ impl Fleet {
             )
             .expect("a placeholder platform"),
         ));
+        let closed = read(&self.record.path());
+        if let Some(carried) = carried {
+            std::fs::write(self.record.path(), carried)
+                .unwrap_or_else(|e| panic!("the platform's record is replaced: {e}"));
+        }
+        let opened = read(&self.record.path());
         self.broken = Arc::new(AtomicBool::new(false));
         self.platform = Self::opened(
             &self.context,
@@ -452,10 +491,17 @@ impl Fleet {
             &self.wall_time,
             self.staging,
         );
+        let after_opening = read(&self.record.path());
         for (received, binaries) in self.admissions.clone() {
             let _ = self
                 .platform
                 .admit(&received, &binaries, &mut self.catalogue, ADMITTED_AT);
+        }
+        RecordCarried {
+            closed,
+            opened,
+            after_opening,
+            after_admissions: read(&self.record.path()),
         }
     }
 

@@ -1,0 +1,116 @@
+name: carry-across
+
+# The carried platform record (conformance/carry/): a log and the module platform's record, written by Core at the
+# writer's revision and opened by Core at m4's head, both pinned below by their full hashes. The case and its limits are
+# in conformance/carry/carry_probe.rs; conformance/carry/run.sh runs it.
+#
+# The run reads the repository and nothing else: no secret, a read-only token, every action pinned by its commit.
+# Each revision is built from a checkout of its own at its commit, into a build directory of its own, empty at the
+# start, with no cache. `carry-across` is the gate: it fails unless the cases ran and every case printed its summary
+# line.
+
+on:
+  pull_request:
+    branches:
+      - m4
+    paths:
+      - .github/workflows/carry-across.yml
+      - conformance/carry/**
+      - conformance/scenarios/src/sim/fleet.rs
+  push:
+    branches:
+      - test/carry-platform-record
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # The writer: the m4-own-statement line's head, by its full hash.
+  WRITER: 23e577c9846250563b9180d63f805a5cb2632672
+  # The reader: m4's head, by its full hash; moved here, never read from the branch.
+  READER: 087d4dd6ba8bbb2bd18a5ad30d1af90f34de7e9f
+
+jobs:
+  cases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    outputs:
+      summary: ${{ steps.probe.outputs.summary }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The branch's head itself, not a merge of it into its base; every branch, so both pinned revisions are there.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: 1.98.0
+          targets: riscv32imac-unknown-none-elf,wasm32-unknown-unknown
+      # As ci.yml's test job: the scenarios' module guests need a clang that targets wasm32, and the platform starts its
+      # children in user namespaces of their own.
+      - name: Toolchain for the module tests' guests
+        run: |
+          clang=$(command -v clang-18 || command -v clang || true)
+          if [[ -z "$clang" ]] || ! "$clang" -print-targets | grep -qw wasm32; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+            clang=$(command -v clang)
+          fi
+          echo "CLANG=$clang" >> "$GITHUB_ENV"
+      - name: Allow unprivileged user namespaces on this runner
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Two revisions build into two build directories of their own (conformance/carry/run.sh): room for them.
+      - name: Free disk space for two build directories
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h "$RUNNER_TEMP"
+      - name: The cases, across the two revisions
+        id: probe
+        shell: bash
+        env:
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          echo "this branch's head: $HEAD"
+          echo "the writer, pinned: $WRITER"
+          echo "the reader, pinned: $READER"
+          status=0
+          conformance/carry/run.sh "$HEAD" "$WRITER" "$READER" "$RUNNER_TEMP/carry" || status=$?
+          {
+            echo 'summary<<END_OF_SUMMARY'
+            cat "$RUNNER_TEMP/carry/summary.txt" 2>/dev/null || true
+            echo 'END_OF_SUMMARY'
+          } >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+  carry-across:
+    needs: cases
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every case ran and printed its line
+        shell: bash
+        env:
+          RESULT: ${{ needs.cases.result }}
+          SUMMARY: ${{ needs.cases.outputs.summary }}
+        run: |
+          printf '%s\n' "$SUMMARY"
+          if [ "$RESULT" != "success" ]; then
+            echo "the cases ended $RESULT" >&2
+            exit 1
+          fi
+          missing=0
+          for case in "(answered)" "(unknown)"; do
+            if ! printf '%s\n' "$SUMMARY" | grep -qF "CARRY-CASE $case "; then
+              echo "no summary line for case $case" >&2
+              missing=1
+            fi
+          done
+          exit "$missing"
