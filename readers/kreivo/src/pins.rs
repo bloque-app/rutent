@@ -328,11 +328,11 @@ mod tests {
 
     // verifies: DEC-28
     #[test]
-    fn the_pinned_relay_checkpoint_is_the_two_source_one_of_2026_12_13() {
+    fn the_pinned_relay_checkpoint_is_the_block_the_two_sources_agreed_on() {
         // The checkpoint's finalised header hashes to the block the two sources agreed on, and the pin dates it.
         let pins = parse(PINS).expect("the committed pins parse");
         let pin = pin_of(&pins, "kusama-light.json").unwrap();
-        assert_eq!(pin.checkpoint_at, rfc3339_seconds("2026-12-20T22:53:20Z"));
+        assert_eq!(pin.checkpoint_at, rfc3339_seconds("2026-12-23T16:11:18Z"));
         let spec: serde_json::Value = serde_json::from_str(KUSAMA_SPEC).unwrap();
         let header = spec["lightSyncState"]["finalizedBlockHeader"]
             .as_str()
@@ -346,7 +346,7 @@ mod tests {
         let hash: String = hash.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(
             hash,
-            "8dcef629ee93915bd1b101881750c0ee52785db55c30da9c64d90e7ee2d6aad9"
+            "9c07ae6da147ec563d157d9230ff001002bb520f8ff6112374eeab2555ed2908"
         );
     }
 
