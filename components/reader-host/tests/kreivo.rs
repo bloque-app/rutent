@@ -50,6 +50,23 @@ fn pinned_genesis() -> GenesisHash {
     GenesisHash::new(line.split_whitespace().last().expect("its genesis")).expect("a genesis hash")
 }
 
+/// Fails, saying so, once the committed relay checkpoint is 7 or more days old: the reader as committed then refuses
+/// at its pins precheck and dials nothing, which would otherwise read as a fault of the network or the host.
+fn the_committed_checkpoint_is_under_seven_days_old() {
+    let made = PINS
+        .lines()
+        .find(|l| l.starts_with("kusama-light.json "))
+        .and_then(|l| l.split_whitespace().nth(2))
+        .expect("the relay checkpoint's time");
+    // Both are `YYYY-MM-DDTHH:MM:SS`, then a suffix, so their first 19 characters order as the times do.
+    let seven_days_ago = timestamp_before(Duration::from_secs(7 * 86_400));
+    assert!(
+        made[..19] > seven_days_ago.as_str()[..19],
+        "the committed relay checkpoint (readers/kreivo/specs/PINS, made {made}) is 7 or more days old and has to \
+         be renewed: the reader refuses it at start, so this test cannot run its no-network case"
+    );
+}
+
 /// The reader whose binary `variable` names, as a light client, with `start_within` for its start-up checks. It is not
 /// started again within the test, so that what the host says once it gave up stays said.
 fn kreivo_reader(variable: &str, start_within: Duration) -> ReaderConfig {
@@ -156,6 +173,7 @@ fn the_host_never_takes_it(rig: &Rig, reader: &ReaderConfig, give_up: Duration) 
 #[test]
 #[ignore = "needs RUTENT_KREIVO_READER, a build of readers/kreivo: the jail-probes workflow runs this"]
 fn kreivo_reader_under_the_host_with_no_network_starts_and_says_its_check_got_no_answer() {
+    the_committed_checkpoint_is_under_seven_days_old();
     // The reader waits 120 s for each answer of its light client (`CALL_TIMEOUT`); the host gives it longer.
     let start_within = Duration::from_secs(180);
     let reader = kreivo_reader("RUTENT_KREIVO_READER", start_within);
