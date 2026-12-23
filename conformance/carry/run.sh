@@ -61,9 +61,11 @@ sha() {
 probe="$head:conformance/carry/carry_probe.rs conformance/scenarios/tests/carry_probe.rs"
 fleet="$head:conformance/scenarios/src/sim/fleet.rs conformance/scenarios/src/sim/fleet.rs"
 durable="$writer:conformance/scenarios/src/assembly/durable.rs conformance/scenarios/src/assembly/durable.rs"
+# The trace run only: the kit with each identifier drawn printed, the same file in both revisions before the overlay.
+kit="$head:conformance/scenarios/src/kit.rs conformance/scenarios/src/kit.rs"
 
 echo "== the overlay"
-for pair in "$probe" "$fleet" "$durable"; do
+for pair in "$probe" "$fleet" "$durable" "$kit"; do
   # shellcheck disable=SC2086 # each pair splits into its source and its target
   set -- $pair
   printf '%s  %s\n' "$(git -C "$here" show "$1" | sha)" "$1"
@@ -136,8 +138,8 @@ if [ "$(git -C "$work/writer" rev-parse "$writer:conformance/scenarios/src/sim/f
   echo "the writer's fleet isn't the reader's: the overlay would change it otherwise than this line does" >&2
   exit 1
 fi
-overlay writer "$writer" "$probe" "$fleet"
-overlay reader "$reader" "$probe" "$fleet" "$durable"
+overlay writer "$writer" "$probe" "$fleet" "$kit"
+overlay reader "$reader" "$probe" "$fleet" "$durable" "$kit"
 held writer "$writer"
 held reader "$reader"
 
@@ -191,7 +193,7 @@ probe_test() {
   echo "== $role: $test"
   (
     cd "$work/$role/conformance/scenarios"
-    RUTENT_CARRY_DIR="$work/cases" \
+    RUTENT_CARRY_DIR="$work/cases" RUTENT_CARRY_TRACE_IDS=1 RUST_BACKTRACE=0 \
       "$(cat "$work/logs/$role.binary")" --ignored --exact "$test" --nocapture --test-threads 1
   ) 2>&1 | tee -a "$work/logs/$role.log"
 }
@@ -200,7 +202,7 @@ status=0
 for test in write_answered write_unknown; do probe_test writer "$test" || status=1; done
 for test in read_answered read_unknown; do probe_test reader "$test" || status=1; done
 
-grep -h -e '^CARRY-' "$work"/logs/*.log > "$work/summary.txt" || true
+grep -h -e '^CARRY-' "$work"/logs/*.log | grep -v -e '^CARRY-ID ' > "$work/summary.txt" || true
 echo "== summary"
 cat "$work/summary.txt"
 for case in "(answered)" "(unknown)"; do

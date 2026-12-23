@@ -183,6 +183,7 @@ pub const START: u64 = WORLD_AT.0 + 2 * 86_400 + 3_600;
 pub struct Seeded {
     state: u64,
     drawn: BTreeSet<u64>,
+    seed: u64,
 }
 
 impl Seeded {
@@ -191,6 +192,7 @@ impl Seeded {
         Self {
             state: seed,
             drawn: BTreeSet::new(),
+            seed,
         }
     }
 
@@ -214,10 +216,43 @@ impl Fresh for Seeded {
         loop {
             let n = self.next_u64();
             if self.drawn.insert(n) {
-                return id(&format!("id-{n:016x}"));
+                let drawn = format!("id-{n:016x}");
+                trace_draw(self.seed, self.drawn.len(), &drawn);
+                return id(&drawn);
             }
         }
     }
+}
+
+/// Where `RUTENT_CARRY_TRACE_IDS` is set (`conformance/carry/run.sh`'s trace run only): one line per identifier drawn,
+/// with the sequence's seed, the draw's place in it, and the frames of the code that asked for it.
+fn trace_draw(seed: u64, n: usize, drawn: &str) {
+    if std::env::var_os("RUTENT_CARRY_TRACE_IDS").is_none() {
+        return;
+    }
+    let trace = std::backtrace::Backtrace::force_capture().to_string();
+    // Each frame of the repository's own code, as `name (path:line)`, innermost first, the trace itself left out.
+    let mut callers: Vec<String> = Vec::new();
+    let mut name = String::new();
+    for line in trace.lines().map(str::trim) {
+        if let Some(at) = line.strip_prefix("at ") {
+            let place = ["components/", "conformance/"]
+                .iter()
+                .find_map(|root| at.find(root).map(|i| &at[i..]));
+            if let Some(place) = place
+                && !place.starts_with("conformance/scenarios/src/kit.rs")
+                && callers.len() < 10
+            {
+                callers.push(format!("{name} ({place})"));
+            }
+        } else if let Some((_, frame)) = line.split_once(": ") {
+            name = frame.to_owned();
+        }
+    }
+    println!(
+        "CARRY-ID seed {seed:016x} #{n} {drawn} <- {}",
+        callers.join(" <- ")
+    );
 }
 
 /// Fresh identifiers, counted from 1: `id-0001`, `id-0002`, and so on.

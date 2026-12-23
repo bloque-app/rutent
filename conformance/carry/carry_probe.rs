@@ -269,7 +269,15 @@ impl Variant {
 /// mover; the failure confirmed on another maker's statement; and Core's run asking the ramp to reverse it, on its
 /// ticks, until the log holds the ask, then three ticks more for its answer.
 fn reversal_asked(variant: Variant) -> Reported {
+    println!(
+        "CARRY-TRACE {}: the order runs and its failure is reported",
+        variant.name()
+    );
     let mut r = reported_failed(&format!("req-carry-{}", variant.name()));
+    println!(
+        "CARRY-TRACE {}: reported; the failure is confirmed",
+        variant.name()
+    );
     if variant == Variant::Unknown {
         r.core
             .world()
@@ -292,10 +300,22 @@ fn reversal_asked(variant: Variant) -> Reported {
             ticks < 6,
             "Core's run asked the ramp to reverse the segment"
         );
+        println!("CARRY-TRACE {}: tick {}", variant.name(), ticks + 1);
         r.core.clock.advance(30);
         r.core.tick();
         ticks += 1;
     }
+    println!(
+        "CARRY-TRACE {}: the reversal is asked on the log, under {:?}",
+        variant.name(),
+        entries(&r.core).iter().find_map(|v| match &v.what {
+            What::Effect {
+                action: Action::AskReversal { segment, .. },
+                ..
+            } if segment == &r.ramp => Some(format!("{:?}", v.what)),
+            _ => None,
+        })
+    );
     for _ in 0..3 {
         r.core.clock.advance(30);
         r.core.tick();
