@@ -18,7 +18,9 @@
 //! - The **reader** replays the case's steps up to the confirmed failure, and checks its replay against the writer's
 //!   at that point: the providers' journals are the same, operation for operation, and the only difference is the
 //!   segment ended on the platform when its failure is confirmed (one `ended` of its transaction on the platform's
-//!   record, one drain of its record on Core's log, one identifier drawn for it), nothing else. It doesn't run the
+//!   record, one drain of its record on Core's log, one identifier drawn for it), nothing else on Core's side. Each
+//!   revision builds its own module binaries, so each release assertion names other binary digests and its acceptance
+//!   is recorded under another digest: that is checked to be all that differs in the assertions. It doesn't run the
 //!   writer's ticks: the writer's reversal is handed to the ramp's rail byte for byte. Its platform then restarts clean
 //!   on the writer's record: the record is replaced by the writer's bytes, with nothing changed, and the platform opens
 //!   on it. The sha256 of what it opened is printed and must be the writer's. The world, platform included, must then
@@ -353,6 +355,27 @@ fn segment_records(core: &Core, transaction: &str) -> usize {
         .count()
 }
 
+/// Each release assertion the platform was handed: its sha256, the digest its acceptance is recorded under, and the
+/// assertion as JSON with its parts' binary digests, and the signature over them, set apart.
+fn assertions(core: &Core) -> Vec<Value> {
+    core.fleet()
+        .assertions_received()
+        .iter()
+        .map(|received| {
+            let mut assertion: Value =
+                serde_json::from_slice(received).expect("an assertion is JSON");
+            let parts = assertion["statement"]["parts"].take();
+            let signature = assertion["signature"]["value"].take();
+            json!({
+                "sha256": sha256(received),
+                "parts": parts,
+                "signature": signature,
+                "rest": assertion,
+            })
+        })
+        .collect()
+}
+
 /// What the case stands at once the failure is confirmed: the providers' journals and their hash, the platform
 /// record's lines, the log's entries by kind, and how many identifiers Core's sequence drew.
 fn at_the_confirmed_failure(r: &mut Reported) -> Value {
@@ -369,6 +392,7 @@ fn at_the_confirmed_failure(r: &mut Reported) -> Value {
         "entries": r.core.log().entries().len(),
         "entries_by_kind": kinds,
         "ids_drawn": kit::ids_drawn(SEED),
+        "assertions": assertions(&r.core),
         "transaction": transaction,
         "segment_records": segment_records(&r.core, &transaction),
     })
@@ -765,11 +789,76 @@ fn read(variant: Variant) {
         .iter()
         .filter(|l| l["entry"] == "ended" && l["transaction"] == transaction.as_str())
         .collect();
+    // Each revision builds its own module binaries, so each release assertion names other binary digests, and is
+    // recorded under another digest: the record's `accepted` lines differ in `assertion_digest` alone. Each is
+    // checked to be its own revision's assertion, and the assertions to differ in their binaries alone.
+    let their_assertions = theirs["assertions"]
+        .as_array()
+        .expect("the writer's assertions")
+        .clone();
+    let our_assertions = ours["assertions"]
+        .as_array()
+        .expect("this replay's assertions")
+        .clone();
+    assert_eq!(
+        our_assertions
+            .iter()
+            .map(|a| &a["rest"])
+            .collect::<Vec<_>>(),
+        their_assertions
+            .iter()
+            .map(|a| &a["rest"])
+            .collect::<Vec<_>>(),
+        "the release assertions: the same, but for their binaries' digests and the signature over them"
+    );
+    let named = |assertions: &[Value]| -> Vec<String> {
+        assertions
+            .iter()
+            .map(|a| a["sha256"].as_str().expect("a digest").to_owned())
+            .collect()
+    };
+    let recorded = |lines: &[Value]| -> Vec<String> {
+        lines
+            .iter()
+            .filter_map(|l| l["accepted"].as_array())
+            .flatten()
+            .map(|a| a["assertion_digest"].as_str().expect("a digest").to_owned())
+            .collect()
+    };
+    let (their_named, our_named) = (named(&their_assertions), named(&our_assertions));
+    assert!(
+        recorded(&their_lines)
+            .iter()
+            .all(|d| their_named.contains(d))
+            && recorded(&our_lines).iter().all(|d| our_named.contains(d)),
+        "each acceptance on each record is of its own revision's assertion"
+    );
+    let binaries_differ = our_assertions
+        .iter()
+        .zip(&their_assertions)
+        .filter(|(o, t)| o["parts"] != t["parts"])
+        .count();
+    println!(
+        "CARRY-RELEASES {case}: {} release assertions, {binaries_differ} of them naming other binaries in this revision; assertions as the writer's record accepts them {:?}, as this record does {:?}",
+        our_assertions.len(),
+        recorded(&their_lines),
+        recorded(&our_lines)
+    );
+    let without_digest = |line: &Value| -> Value {
+        let mut line = line.clone();
+        if let Some(accepted) = line["accepted"].as_array_mut() {
+            for a in accepted {
+                a["assertion_digest"] = Value::Null;
+            }
+        }
+        line
+    };
     let rest: Vec<Value> = our_lines
         .iter()
         .filter(|l| !(l["entry"] == "ended" && l["transaction"] == transaction.as_str()))
-        .cloned()
+        .map(without_digest)
         .collect();
+    let their_lines: Vec<Value> = their_lines.iter().map(without_digest).collect();
     assert_eq!(
         (extra.len(), ended_lines(&their_lines, &transaction)),
         (1, 0),
@@ -777,7 +866,7 @@ fn read(variant: Variant) {
     );
     assert_eq!(
         rest, their_lines,
-        "the platform record: nothing else differs from the writer's"
+        "the platform record: nothing else differs from the writer's, but each acceptance's assertion digest"
     );
     let mut kinds_diff: BTreeMap<String, i64> = BTreeMap::new();
     for (side, sign) in [(&ours, 1i64), (&theirs, -1i64)] {

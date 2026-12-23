@@ -451,6 +451,14 @@ impl Fleet {
         self.restart_platform_with(false, carried)
     }
 
+    /// Each release assertion handed to the platform, as it was received, in the order they were handed over.
+    pub fn assertions_received(&self) -> Vec<&[u8]> {
+        self.admissions
+            .iter()
+            .map(|(received, _)| received.as_slice())
+            .collect()
+    }
+
     /// What the platform's record file holds now, as the running platform has written it.
     ///
     /// # Panics
