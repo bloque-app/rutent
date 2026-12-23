@@ -459,6 +459,15 @@ fn settled_inputs(core: &Core, segment: &Id) -> usize {
         .count()
 }
 
+/// How many stated entries the log holds.
+fn stated_entries(core: &Core) -> usize {
+    core.log()
+        .entries()
+        .iter()
+        .filter(|(_, e)| matches!(e, Entry::Stated(_)))
+        .count()
+}
+
 /// How many confirmations of a reported outcome the log holds.
 fn confirmations(core: &Core) -> usize {
     entries(core)
@@ -1122,11 +1131,18 @@ fn read_d1_and_confirm() {
     same_names(&r, &dir);
     let mut r = r.reopened_on(&dir);
     same_state(&mut r, &dir);
+    // As the faults suite's reopen case does (`done_on_its_own_answer_sent_again_after_a_reopen_and_a_tick_…`): the
+    // schedule ticks once on the opened log before the confirmation.
+    let stated = stated_entries(&r.core);
+    r.core.clock.advance(10);
+    r.core.tick();
+    let ticked = stated_entries(&r.core) - stated;
+    assert!(r.core.is_unknown(&r.order, &r.ramp), "the report stands");
     let rests = r.report_rests_on_the_kept_result();
     let confirmed = r.confirm_own();
     assert!(
         is_carried_out(&confirmed, Resolved::Done),
-        "confirmed on its own statement: {confirmed:?} (the report rests on the segment's latest kept result: {rests})"
+        "confirmed on its own statement: {confirmed:?} (the tick stated {ticked} entries; the report rests on the segment's latest kept result: {rests})"
     );
     assert!(
         entries(&r.core).iter().any(|v| matches!(
@@ -1258,6 +1274,10 @@ fn read_d2() {
     let dir = case_dir("d2");
     let mut r = reported_done(PROOF, "req-upgrade-d");
     movement_made_public(&mut r.core, PROOF, &r.order, &r.ramp);
+    // The narrow Core's restart on the base's log and its tick, replayed for the world.
+    let mut r = r.restarted();
+    r.core.clock.advance(10);
+    r.core.tick();
     same_names(&r, &dir);
     let mut r = r.reopened_on(&dir);
     same_state(&mut r, &dir);
