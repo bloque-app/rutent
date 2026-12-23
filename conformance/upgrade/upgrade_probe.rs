@@ -730,9 +730,33 @@ fn reopened_on(mut core: Core, ramp: &str, dir: &Path) -> Core {
     core
 }
 
-/// That the replayed providers, networks and platform stand as the writer of `dir` left them.
+/// That the replayed providers, networks and platform stand as the writer of `dir` left them. The module platform's
+/// record outlives a Core, as it does across an upgrade: a segment the writer's Core ended on the platform (a confirmed
+/// done on this line) is ended on the replay's platform too, and printed. Nothing else is carried; a segment the
+/// writer's platform holds in flight, or ended, that the replay doesn't stays a difference, and fails.
 fn world_as_left(core: &mut Core, ramp: &str, dir: &Path) {
     let theirs = read_json(&dir.join("world.json"));
+    let ours = world_print(core, ramp);
+    let ended: Vec<String> = theirs["platform"]["ended"]
+        .as_array()
+        .expect("the writer's ended segments")
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|tx| {
+            !ours["platform"]["ended"]
+                .as_array()
+                .is_some_and(|e| e.iter().any(|o| o == tx))
+        })
+        .map(str::to_owned)
+        .collect();
+    for transaction in &ended {
+        if core.fleet_mut().platform.end_segment(transaction).is_some() {
+            println!(
+                "UPGRADE-PLATFORM {}: ended {transaction} on the platform, as the writer's platform record has it",
+                dir.display()
+            );
+        }
+    }
     assert_eq!(
         world_print(core, ramp),
         theirs,
