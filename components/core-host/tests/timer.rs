@@ -1285,10 +1285,9 @@ fn backup_due_while_ticks_overrun_the_period_runs_between_the_ticks() {
 
 /// A call already waiting when the serving loop starts, as a confirmation sent while the host was starting would be, is
 /// answered only after the loop's first tick has returned: [`timer::serve_with`] runs the first tick before it looks at
-/// the transport, on the same thread. That first tick is the one in which Core, reopened on its log, takes again what
-/// it kept; so a call queued before it is answered by a Core that has. The call here is any operator call: the core
-/// host's test deployment runs no stuck order (`stuck_calls.rs`), so this holds the order of the tick and the answer,
-/// not a confirmation's outcome, which `simulated_faults.rs` holds through Core's own reopening.
+/// the transport, on the same thread. The call here is any operator call: the core host's test deployment runs no
+/// stuck order (`stuck_calls.rs`), so this holds the order of the tick and the answer, not what the tick did nor a
+/// confirmation's outcome.
 // verifies: REQ-AUD-14, REQ-AUZ-4
 #[test]
 fn call_queued_before_the_loop_starts_is_answered_only_after_the_first_tick_returns() {
@@ -1364,13 +1363,11 @@ fn call_queued_before_the_loop_starts_is_answered_only_after_the_first_tick_retu
 }
 
 /// What the core host writes as a tick's errors is read from four fields of the round alone (`timer::errors`): the
-/// late answers' `kept`, `pairs`, `notified` and `checkpoints`. A round in which none holds an `Err`, as the tick of
-/// a stuck move whose kept answer Core couldn't take again leaves it (`simulated_faults.rs`,
-/// `own_statement_kept_answer_not_taken_again_after_its_key_is_retired_*`), gives no error: a clean tick doesn't prove
-/// the kept answer was taken again. The same round with one late answer not kept gives one.
+/// late answers' `kept`, `pairs`, `notified` and `checkpoints`. A round in which none of the four holds an `Err` gives
+/// no error, as does an empty round; the same round with one late answer not kept gives one.
 // verifies: REQ-AUD-14
 #[test]
-fn a_round_with_no_err_in_what_the_errors_read_gives_no_tick_error() {
+fn a_round_with_no_err_in_late_kept_pairs_notified_or_checkpoints_gives_no_tick_error() {
     use rutent_core_orch::schedule::LateTaken;
     let id = |text: &str| rutent_contracts::router_api::Id::new(text).expect("an id");
     let receipt: rutent_contracts::core_internal::Receipt = serde_json::from_value(json!({

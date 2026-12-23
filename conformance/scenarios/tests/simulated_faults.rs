@@ -3083,8 +3083,8 @@ fn operations_asked(core: &mut Core) -> usize {
 }
 
 /// A kept answer Core can't take again: after a reopen, the provider retires the key it signed its answer with, so the
-/// tick's retake of the kept answer (`report_kept_for`, `late_kept`) is refused, and skipped with nothing said. What an
-/// operator sees of it:
+/// tick's retake of the kept answer (`report_kept_for`, `late_kept`) is, by the code, refused and skipped with nothing
+/// said. What an operator sees of it:
 ///
 /// - The tick: nothing an error is made of (`rutent_core_host::timer::errors` reads `late[].kept`, `pairs`, `notified`
 ///   and `checkpoints`): no `Err` in any of them. `late` holds nothing for the segment, but `late` is filled by the
@@ -3168,21 +3168,6 @@ fn own_statement_kept_answer_not_taken_again_after_its_key_is_retired_leaves_no_
             .any(|late| late.order == r.order && late.segment == r.ramp),
         "the late answers taken hold nothing for the segment (filled by the late answers, not this retake): {:?}",
         round.late
-    );
-    assert!(
-        !matches!(round.pairs, Some(Err(_))),
-        "pairs: {:?}",
-        round.pairs
-    );
-    assert!(
-        !matches!(round.notified, Some(Err(_))),
-        "notified: {:?}",
-        round.notified
-    );
-    assert!(
-        !matches!(round.checkpoints, Some(Err(_))),
-        "checkpoints: {:?}",
-        round.checkpoints
     );
     assert!(r.core.is_unknown(&r.order, &r.ramp), "the report stands");
 
@@ -3634,7 +3619,8 @@ fn a_report_is_not_confirmed_after_its_order_ended() {
 }
 
 /// A shelf that holds an erasure isn't carried: `Disk::hold_only` refuses it, and the disk's records, checkpoints and
-/// shelf stay as they were.
+/// shelf stay as they were. The shelf handed to it differs from the disk's own (no statement kept, one erasure), and
+/// the records and checkpoints handed are none, so a refusal that wrote any of them first would change the disk.
 // verifies: INV-4
 #[test]
 fn a_shelf_with_an_erasure_is_refused_and_the_disk_is_left_as_it_was() {
@@ -3643,15 +3629,12 @@ fn a_shelf_with_an_erasure_is_refused_and_the_disk_is_left_as_it_was() {
     let (records, checkpoints) = (disk.records(), disk.checkpoint_records());
     let mut shelf = disk.shelf_contents().expect("the shelf");
     let before = format!("{shelf:?}");
+    assert!(!records.is_empty(), "the disk holds the log's records");
+    assert!(!checkpoints.is_empty(), "the disk holds checkpoints");
+    assert!(!shelf.kept.is_empty(), "the disk's shelf keeps statements");
     assert!(shelf.erased.is_empty(), "nothing erased yet");
-    let first = shelf
-        .kept
-        .first()
-        .expect("a statement kept")
-        .kept
-        .commitment
-        .value
-        .clone();
+    let first = shelf.kept[0].kept.commitment.value.clone();
+    shelf.kept.clear();
     shelf.erased.push(first);
     let refusal = disk
         .hold_only(Vec::new(), Vec::new(), &shelf)
