@@ -1052,14 +1052,7 @@ fn read(variant: Variant) {
     );
 
     // 5: over the whole log.
-    let mut all = entries(&r.core);
-    // RED: a second move of the segment's value, added to the log's effects the checks read.
-    let second = all
-        .iter()
-        .find(|v| matches!(&v.what, What::Effect { action: Action::MoveValue { segment, .. }, .. } if segment == &r.ramp))
-        .cloned()
-        .expect("the segment's move");
-    all.push(second);
+    let all = entries(&r.core);
     let facts = json!({
         "moves of value on the whole log, by segment": moves_by_segment(&all),
         "reversals of the segment asked on the whole log": asks_of(&all, &r.ramp),
