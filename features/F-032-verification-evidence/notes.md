@@ -196,3 +196,30 @@ call's transport is tested on the core host (`components/core-host/tests/accept_
 - **The deployment didn't start on `m4` from #392's merge**: `make` didn't write `T-030-16`'s `releases` section. #399
   fixed it (`m4`'s run 47322771962 passed), and #400's `deployment-settings` job checks what `make` writes on every
   change.
+
+## The upgrade probe of the m4-own-statement line
+
+The `upgrade-across` workflow runs `conformance/upgrade/run.sh`. It writes logs with Core at one revision and opens
+them with Core at another: the line's base, the line's head and m4's head as it stands at the run. Each writer and
+each reader is a process of its own. The log's records cross through the log's `FileStore`, the checkpoints through
+another, and the kept evidence through the evidence store's `DirectoryShelf`. The reader reads them back from the
+bytes on disk and makes Core's disk hold those alone before Core restarts on it.
+
+**The limit.** Core opens through the assembly's restart, which reopens it through Core's own entry point
+(`rutent_core_orch::schedule::reopen`, the one the core host's start calls), not through `CoreHost::start`. These
+cases need a stuck segment of unknown outcome, and the standalone deployment runs no stuck order: its simulated
+providers have no move of unknown outcome, so no revision writes such a log through the core host without changing
+it. The core host's start also binds a log to its deployment's keys, registers and platform record, which a
+scenario's log doesn't carry.
+
+**What comes from the reader's own run.** The reader first replays the steps that change the simulated world, and
+asserts that the simulated providers' operations, the networks and the module platform's segments stand as the writer
+left them. Everything its own run wrote for Core (log, checkpoints, kept evidence) is dropped before Core opens. The
+state machine's host, the host's holding accounts and the deployment's registers go on from the replayed run, as an
+assembly's restart carries them; they are not compared.
+
+**The overlay.** Each checkout gets only files under `conformance/`, all from the line's head: the probe, as a test of
+`rutent-scenarios`; at the base and m4's head, `durable.rs` with the disk's carry helpers; at the base, #719's
+simulated-world additions (`conformance/src/sim/mod.rs`, `conformance/src/role/stand_in.rs`), since no provider of the
+base's world declares a public record. The run prints each file's sha256 and stops unless every file outside
+`conformance/` is exactly its commit's.

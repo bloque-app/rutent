@@ -322,3 +322,57 @@ impl Shelf for ShelfDisk {
         self.0.shelf.borrow_mut().load()
     }
 }
+
+/// What a disk holds carried to another process: the upgrade probe (`conformance/upgrade/`) writes a Core's log, its
+/// checkpoints and its evidence store's statements to files through the core's own stores, and a Core of another
+/// revision, in another process, opens on them. These read what the disk holds and replace it, nothing else.
+impl Disk {
+    /// Every record the checkpoint store holds, oldest first.
+    pub fn checkpoint_records(&self) -> Vec<Vec<u8>> {
+        self.checkpoints.borrow().clone()
+    }
+
+    /// The evidence store's shelf as it stands: every statement kept, with its place, and the commitments erased.
+    ///
+    /// # Errors
+    ///
+    /// If the shelf can't be loaded.
+    pub fn shelf_contents(&self) -> Result<ShelfContents, String> {
+        self.shelf
+            .borrow_mut()
+            .load()
+            .map_err(|e| format!("the evidence shelf couldn't be loaded: {e:?}"))
+    }
+
+    /// Makes this disk hold only `records` in the log's store, `checkpoints` in the checkpoint store and `kept` on the
+    /// evidence store's shelf: whatever it held before is dropped, so a Core opened on it reads these alone. A shelf
+    /// with an erasure isn't carried: the probe's logs have none.
+    ///
+    /// # Errors
+    ///
+    /// If a statement can't be put on the shelf.
+    pub fn hold_only(
+        &self,
+        records: Vec<Vec<u8>>,
+        checkpoints: Vec<Vec<u8>>,
+        kept: &[Shelved],
+    ) -> Result<(), String> {
+        let mut shelf = MemoryShelf::new();
+        for one in kept {
+            shelf
+                .put(one)
+                .map_err(|e| format!("a kept statement wasn't shelved: {e:?}"))?;
+        }
+        *self.records.borrow_mut() = records;
+        *self.checkpoints.borrow_mut() = checkpoints;
+        *self.shelf.borrow_mut() = shelf;
+        Ok(())
+    }
+}
+
+impl super::Core {
+    /// The disk this Core's log, checkpoints and evidence store are on.
+    pub fn disk(&self) -> &Disk {
+        &self.disk
+    }
+}

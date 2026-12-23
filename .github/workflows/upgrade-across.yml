@@ -1,0 +1,105 @@
+name: upgrade-across
+
+# The upgrade probe (conformance/upgrade/): logs written by Core at one revision and opened by Core at another, across
+# the base of the m4-own-statement line, the line's head and m4's head as it stands when the run starts. The cases and
+# the limits are in conformance/upgrade/upgrade_probe.rs; conformance/upgrade/run.sh runs them.
+#
+# The run reads the repository and nothing else: no secret, a read-only token, every action pinned by its commit.
+# `upgrade-across` is the gate: it fails unless the cases ran and every case printed its summary line.
+
+on:
+  pull_request:
+    branches:
+      - m4-own-statement
+  push:
+    branches:
+      - m4-own-statement
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # The line's base: the commit m4-own-statement was cut at.
+  BASE: 318191bb746dddeef27e2c80c36f150df22ae27b
+
+jobs:
+  cases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    outputs:
+      summary: ${{ steps.probe.outputs.summary }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The line's head itself, not a merge of it into its base; every branch, for m4's head and the base.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: 1.98.0
+          targets: riscv32imac-unknown-none-elf,wasm32-unknown-unknown
+      # As ci.yml's test job: the scenarios' module guests need a clang that targets wasm32, and the platform starts its
+      # children in user namespaces of their own.
+      - name: Toolchain for the module tests' guests
+        run: |
+          clang=$(command -v clang-18 || command -v clang || true)
+          if [[ -z "$clang" ]] || ! "$clang" -print-targets | grep -qw wasm32; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+            clang=$(command -v clang)
+          fi
+          echo "CLANG=$clang" >> "$GITHUB_ENV"
+      - name: Allow unprivileged user namespaces on this runner
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: The cases, across the three revisions
+        id: probe
+        shell: bash
+        env:
+          NARROW: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          # The three checkouts build into one target directory, as a local build does: what they share is built once.
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          m4=$(git rev-parse origin/m4)
+          echo "the base: $BASE"
+          echo "the line's head: $NARROW"
+          echo "m4's head at run time: $m4"
+          status=0
+          conformance/upgrade/run.sh "$NARROW" "$BASE" "$m4" "$RUNNER_TEMP/upgrade" || status=$?
+          {
+            echo 'summary<<END_OF_SUMMARY'
+            cat "$RUNNER_TEMP/upgrade/summary.txt" 2>/dev/null || true
+            echo 'END_OF_SUMMARY'
+          } >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+  upgrade-across:
+    needs: cases
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every case ran and printed its line
+        shell: bash
+        env:
+          RESULT: ${{ needs.cases.result }}
+          SUMMARY: ${{ needs.cases.outputs.summary }}
+        run: |
+          printf '%s\n' "$SUMMARY"
+          if [ "$RESULT" != "success" ]; then
+            echo "the cases ended $RESULT" >&2
+            exit 1
+          fi
+          missing=0
+          for case in "(a)" "(b)" "(c)" "(d)" "(e)" "(f)" "control"; do
+            if ! printf '%s\n' "$SUMMARY" | grep -qF "UPGRADE-CASE $case at "; then
+              echo "no summary line for case $case" >&2
+              missing=1
+            fi
+          done
+          exit "$missing"
