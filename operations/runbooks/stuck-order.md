@@ -199,8 +199,11 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
     segment handed in and not settled, and no confirmation pending. If there is one, wait. Core doesn't check this for
     you.
   - The check compares addresses only: it does not detect a new holder registered at the same address.
-  - Once a confirmation on the provider's own statement is recorded, an older Core refuses that log: no older Core
-    can be started on it.
+  - A confirmation on the provider's own statement, once recorded, stays on the log.
+    An older Core (one without the own-statement confirmation) does not refuse a log holding such a confirmation; never start one on it.
+    The control of #721's upgrade test (CI run 51255721908, head `f903fa382d910c8f05b7ae15201ab553d57d566c`) recorded Core `318191bb`
+    opening such a log with the same state, asking no status question and moving no value over six ticks, keeping the
+    segment settled once, and refusing a second confirmation (`Resolve(NotUnknown)`).
 - **Refused**: the same actor as the mover (`SameParty`, `SameLogin`) or the segment's provider
   (`ConfirmerIsProvider`), on the provider's own statement too; no grant (`not_permitted`); a version or evidence other than the report's now standing
   (`NotTheReport`); a segment whose outcome is not unknown, which a settled one is (`NotUnknown`); an order Core did not

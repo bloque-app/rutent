@@ -4462,8 +4462,11 @@ Branch `f-020/t-020-20-stuck-report-correction`, from `m3` at `ea6c290c`. Edits 
   pay into the node out of the catalogue is a coarser lever, which would likely also block the confirmation where one of
   them is the moving provider. A node-level pause of intake is a possible future change. Before another holding account
   is registered for a node, the operator checks that no movement into it is unsettled (no segment handed in and not
-  settled, no confirmation pending) and waits if one is: Core doesn't check this. Once such a confirmation is on the
-  log, an older Core refuses that log, so no older Core can be started on it.
+  settled, no confirmation pending) and waits if one is: Core doesn't check this.
+  An older Core (one without the own-statement confirmation) does not refuse a log holding such a confirmation; never start one on it.
+  The control of #721's upgrade test (CI run 51255721908, head `f903fa382d910c8f05b7ae15201ab553d57d566c`) recorded Core `318191bb` opening
+  such a log with the same state, asking no status question and moving no value over six ticks, keeping the segment
+  settled once, and refusing a second confirmation (`Resolve(NotUnknown)`).
 - **A stuck resolution's evidence has an entry behind it** (`Resolutions::evidence_of`, `Stuck::resolve`). Where a
   `deliver` is done, `stuck_resolved`'s evidence id is the id of a `part_evidence` of the order and the part, grade 4,
   `whose` the provider the decision names, resting on the statement the done rests on: the provider's own answer, as
