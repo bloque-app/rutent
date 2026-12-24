@@ -269,6 +269,9 @@ struct Context {
     provider: String,
     version: String,
     declaration: Declaration,
+    /// The digests the platform computed of both parts of the release handling it, from its admission record: what an
+    /// operator-named private destination is opened for, beside the provider's identifier.
+    program: Option<Parts<Digest>>,
     operation: Statement<Operation>,
     transaction: String,
     serving: Option<OutsideRequest>,
@@ -1996,6 +1999,7 @@ impl<W: World> Platform<W> {
             return refused();
         };
         let declaration = context.declaration.clone();
+        let program = context.program.clone();
         let due = self.wall(context.due);
         let secrets = context
             .resolved
@@ -2016,6 +2020,7 @@ impl<W: World> Platform<W> {
             secrets: &secrets,
             started_at: &started_at,
             due: Some(due),
+            program: program.as_ref(),
         };
         let method = match wire.method.as_str() {
             "get" => Method::Get,
@@ -2465,10 +2470,19 @@ impl<W: World> Platform<W> {
         };
         let ran_as = (provider.to_owned(), version.clone());
         let mut ran = false;
+        // The running release's parts, as the platform received and digested them: a version names one release.
+        let program = self.providers.get(provider).and_then(|slot| {
+            slot.accepted
+                .iter()
+                .rev()
+                .find(|a| a.declaration().version.as_str() == version)
+                .map(|a| a.received.clone())
+        });
         self.stack.push(Context {
             provider: provider.to_owned(),
             version,
             declaration,
+            program,
             operation: operation.clone(),
             transaction: handled_as
                 .as_ref()

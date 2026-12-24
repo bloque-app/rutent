@@ -391,6 +391,8 @@ impl ReaderEgress {
                 secrets: &[],
                 started_at: &started_at,
                 due: self.due(serving),
+                // A reader names no program: no operator-named private destination opens here.
+                program: None,
             };
             let mut log = ToRecords(&*self.records);
             match self.egress.send(&call, endpoint, request, &mut log) {

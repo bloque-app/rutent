@@ -383,6 +383,35 @@ pub struct Platform {
     /// a mapped name's: a test profile's power, refused at start under production.
     #[serde(default)]
     pub extra_ca: Option<PathBuf>,
+    /// An operator-named private destination (`rutent_prov::egress::PrivateDestination`): the one destination a
+    /// provider's outbound call may reach at a private address, opened here by the host's operator and never by a
+    /// declaration. Left out, there is none, and the egress layer reaches no private address.
+    #[serde(default)]
+    pub private_destination: Option<PrivateDestination>,
+}
+
+/// An operator-named private destination: one exact host and port over HTTPS, for one provider's release by its
+/// identifier and both its parts' digests, reaching only addresses inside `ranges`, and verified only against
+/// `roots`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrivateDestination {
+    /// The provider's identifier.
+    pub provider: String,
+    /// The digests of both parts of the release it opens for, as the platform computes them at admission: another
+    /// release, of this provider or of one admitted under its name, doesn't inherit it.
+    pub program:
+        rutent_contracts::module_interface::Parts<rutent_contracts::module_interface::Digest>,
+    /// The exact host name the release declares, and the name its peer is verified for.
+    pub host: String,
+    /// The port.
+    pub port: u16,
+    /// The address blocks every address the name resolves to must fall inside, `address/prefix length`. Loopback,
+    /// link-local and the cloud metadata addresses are never reached, whatever a block covers.
+    pub ranges: Vec<String>,
+    /// The PEM file of the certificate authorities its peer must chain to: this destination's alone, trusted for no
+    /// other. Missing or empty, the destination doesn't open.
+    pub roots: PathBuf,
 }
 
 impl Platform {

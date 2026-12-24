@@ -34,7 +34,8 @@ use rutent_core_orch::rounds::Providers;
 use rutent_core_orch::segments::{Answered, Asks, Modules, NotTheOneItPermits, Uses};
 use rutent_prov::catalogue::Instant;
 use rutent_prov::egress::{
-    MappedDialer, MappedNames, NameMap, SystemResolver, ThreadedResolver, TlsConnector,
+    DirectDialer, MappedDialer, MappedNames, NameMap, OpenedDestination, PrivateDestination,
+    SystemResolver, ThreadedResolver, TlsConnector,
 };
 use rutent_prov::module::children::Paths;
 use rutent_prov::module::lifecycle::{LifecycleRefusal, SegmentRecord, Staging};
@@ -107,6 +108,55 @@ pub fn egress_roots(settings: &settings::Platform) -> Result<Vec<u8>, PlatformRe
         roots.extend(read(extra)?);
     }
     Ok(roots)
+}
+
+/// The operator-named private destination `settings` open, if they name one (`rutent_prov::egress::PrivateDestination`),
+/// verified only against its own roots file: never `egress_roots`, never a test profile's `extra_ca`.
+///
+/// Its roots file missing, unreadable, empty or holding no usable certificate leaves it closed: the host starts with
+/// no private destination, says so on its standard error, and trusts no other store for it.
+///
+/// # Errors
+///
+/// Where the destination's settings are malformed: a provider that isn't an identifier, a host that isn't one exact
+/// name, port 0, no range, or a range that isn't a block.
+pub fn private_destination(
+    settings: &settings::Platform,
+) -> Result<Option<OpenedDestination>, PlatformRefused> {
+    use rutent_contracts::module_interface::{AddressBlock, Host};
+    let Some(setting) = &settings.private_destination else {
+        return Ok(None);
+    };
+    let refused = |what: &str| PlatformRefused(format!("the private destination: {what}"));
+    let provider = Identifier::new(setting.provider.clone())
+        .ok_or_else(|| refused("the provider is not an identifier"))?;
+    let host = Host::new(setting.host.clone()).ok_or_else(|| refused("the host is empty"))?;
+    let port = std::num::NonZeroU16::new(setting.port).ok_or_else(|| refused("port 0"))?;
+    let ranges = setting
+        .ranges
+        .iter()
+        .map(|range| {
+            AddressBlock::new(range.clone()).ok_or_else(|| refused("a range is not a block"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let destination =
+        PrivateDestination::new(provider, setting.program.clone(), host, port, ranges)
+            .map_err(|e| refused(&e.to_string()))?;
+    let closed = |why: String| {
+        eprintln!(
+            "rutent-core-host: the private destination stays closed: its roots {}: {why}",
+            setting.roots.display()
+        );
+        Ok(None)
+    };
+    let roots = match std::fs::read(&setting.roots) {
+        Ok(roots) => roots,
+        Err(e) => return closed(e.to_string()),
+    };
+    match OpenedDestination::over_roots(destination, &roots, DirectDialer) {
+        Ok(opened) => Ok(Some(opened)),
+        Err(e) => closed(e.to_string()),
+    }
 }
 
 /// The production world `settings` describe, for the deployment `envelope` names: the proxy's settings read and checked,
@@ -210,12 +260,16 @@ pub fn world(
             ))
         }
     };
-    Ok(rutent_prov::proxy::ProductionWorld::with_state(
+    let world = rutent_prov::proxy::ProductionWorld::with_state(
         proxy,
         ThreadedResolver::new(names.resolver(SystemResolver)),
         connector,
         state,
-    ))
+    );
+    Ok(match private_destination(settings)? {
+        Some(opened) => world.with_private(opened),
+        None => world,
+    })
 }
 
 /// The platform `settings` describe, over `world`, on its record: created empty where there is none, opened where

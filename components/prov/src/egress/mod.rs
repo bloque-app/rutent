@@ -12,7 +12,9 @@
 //! - **The address (`B-17`).** The host is resolved once per connection, through a [`NameResolver`]. Every
 //!   address it gives must lie within the destination's declared addresses, and the [`Connector`] is handed the
 //!   checked address, never the name to resolve again. A name re-resolved to an undeclared address between two
-//!   calls, or between two hops of one, is refused, and that address receives nothing.
+//!   calls, or between two hops of one, is refused, and that address receives nothing. No declared destination
+//!   reaches a private address; the one exception is the host operator's own, an operator-named private
+//!   destination ([`PrivateDestination`]), written in the host's settings and never in a declaration.
 //! - **TLS (`B-18`).** The connector verifies the peer for the declared host. A failed check is refused, never
 //!   retried on another address and never downgraded.
 //! - **The record (`REQ-MDL-8`).** Every call leaves one [`OutboundCallRecord`] in a [`CallLog`], refused calls
@@ -28,6 +30,7 @@
 mod connector;
 mod layer;
 mod names;
+mod private;
 mod resolve;
 mod tls;
 
@@ -42,6 +45,9 @@ pub use layer::{
     Call, CallLog, Egress, Endpoint, MAX_HOPS, MAX_RESPONSE_BYTES, Outcome, Refusal, kept_headers,
 };
 pub use names::{MappedDialer, MappedNames, NameMap, NameMapRefused};
+pub use private::{
+    InvalidPrivateDestination, NEVER_OPENED, OpenedDestination, PRIVATE_USE, PrivateDestination,
+};
 pub use resolve::{
     Lookup, LookupRefused, MAX_LOOKUPS_IN_FLIGHT, NameResolver, SystemResolver, ThreadedResolver,
 };

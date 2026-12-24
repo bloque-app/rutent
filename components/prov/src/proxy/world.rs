@@ -119,6 +119,18 @@ impl<R: Resolver, N: NameResolver, C: Connector, S: StateStore> ProductionWorld<
         }
     }
 
+    /// The same world, with `opened` as its egress layer's one operator-named private destination
+    /// ([`Egress::with_private`]). A world has none unless the host's operator opens one.
+    pub fn with_private(mut self, opened: egress::OpenedDestination) -> Self {
+        self.egress = self.egress.with_private(opened);
+        self
+    }
+
+    /// The operator-named private destination the egress layer holds, if any.
+    pub fn private(&self) -> Option<&egress::OpenedDestination> {
+        self.egress.private()
+    }
+
     /// The store of each provider's state.
     pub fn state(&self) -> &S {
         &self.state
