@@ -74,12 +74,38 @@ for pair in "$probe" "$fleet" "$durable" "$kit"; do
 done
 
 reader_fleet=$(git -C "$here" rev-parse "$reader:conformance/scenarios/src/sim/fleet.rs")
-fleet_taken=$(git -C "$here" diff --numstat "$reader:conformance/scenarios/src/sim/fleet.rs" \
-  "$head:conformance/scenarios/src/sim/fleet.rs" | cut -f2)
-if [ "${fleet_taken:-0}" != "0" ]; then
-  echo "HEAD's fleet takes $fleet_taken lines away from the reader's: the overlay would change the reader's" >&2
+# HEAD's fleet only adds to the reader's: git compares the two, and its one numstat line must count no line deleted. A
+# reader's line changed counts as one deleted and one added, so this covers a line changed as well as one taken away.
+# The check fails, rather than passes, when it can't read: a side missing, git failing, no line or more than one, a
+# count that isn't a number (a binary file gives `-`), or another path.
+fleet_path=conformance/scenarios/src/sim/fleet.rs
+fleet_reader="$reader:$fleet_path"
+fleet_head="$head:$fleet_path"
+for side in "$fleet_reader" "$fleet_head"; do
+  if ! git -C "$here" cat-file -e "$side" 2>/dev/null; then
+    echo "the fleet check can't read $side: there is no such file" >&2
+    exit 1
+  fi
+done
+if ! fleet_numstat=$(git -C "$here" diff --numstat "$fleet_reader" "$fleet_head"); then
+  echo "the fleet check can't compare $fleet_reader with $fleet_head: git diff failed" >&2
   exit 1
 fi
+fleet_lines=$(printf '%s' "$fleet_numstat" | awk 'END { print NR }')
+if [ "$fleet_lines" != "1" ]; then
+  echo "the fleet check expected one numstat line comparing the reader's fleet with HEAD's, and got $fleet_lines" >&2
+  exit 1
+fi
+IFS=$'\t' read -r fleet_added fleet_deleted fleet_named <<< "$fleet_numstat"
+if ! [[ $fleet_added =~ ^[0-9]+$ && $fleet_deleted =~ ^[0-9]+$ ]] || [ "$fleet_named" != "$fleet_path" ]; then
+  echo "the fleet check can't read git's numstat line: $fleet_numstat" >&2
+  exit 1
+fi
+if [ "$fleet_deleted" -ne 0 ]; then
+  echo "HEAD's fleet deletes or changes $fleet_deleted of the reader's lines: the overlay would change the reader's" >&2
+  exit 1
+fi
+echo "== the fleet: HEAD's adds $fleet_added lines to the reader's, and deletes or changes none"
 reader_durable=$(git -C "$here" show "$reader:conformance/scenarios/src/assembly/durable.rs" | wc -c)
 if ! cmp -s <(git -C "$here" show "$writer:conformance/scenarios/src/assembly/durable.rs" | head -c "$reader_durable") \
   <(git -C "$here" show "$reader:conformance/scenarios/src/assembly/durable.rs"); then
