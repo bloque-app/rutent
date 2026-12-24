@@ -1634,3 +1634,30 @@ fn make_takes_the_deadline_and_the_admission_bound_up_to_their_limits() {
         let _ = std::fs::remove_dir_all(base);
     }
 }
+
+/// `--providers` is a test run's: with a production network list it is refused before anything is written. The same list
+/// alone still makes.
+// verifies: REQ-OPS-4
+#[test]
+fn make_refuses_providers_with_a_production_network_list() {
+    let list = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../networks/production.json")
+        .display()
+        .to_string();
+    let (base, dir, output) = cli(
+        "providers-production",
+        Some(r#"["made-up-one"]"#),
+        &["--networks", &list],
+    );
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "it was taken");
+    assert!(
+        said.contains("--providers") && said.contains("production list"),
+        "{said}"
+    );
+    assert!(!dir.exists(), "something was written");
+    let _ = std::fs::remove_dir_all(base);
+
+    let (base, _) = cli_made("production-alone", None, &["--networks", &list]);
+    let _ = std::fs::remove_dir_all(base);
+}
