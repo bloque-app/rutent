@@ -150,7 +150,9 @@ pub fn check_pause(statement: &Statement<Pause>) -> Result<(), Vec<PauseViolatio
 /// Holds a pause or lift arriving to what Core already holds of the same provider's same pause id: a pause arriving
 /// after that id's lift is refused, whenever it was made; a pause repeated whole is a safe repeat and passes; a pause
 /// restated with other content under one id is refused. Statements of other providers or other ids pass, and a lift
-/// arriving after its pause is [`check_lift`]'s. Core holds each pause it takes against every one it holds.
+/// arriving after its pause is [`check_lift`]'s. Core holds each pause it takes against every one it holds. A repeat is
+/// the same statement, key and deployment, whatever its `made_at`: the `made_at` that counts is the one of the first
+/// statement Core held under that id, and a repeat moves nothing, the pause's start included.
 pub fn check_pause_arrival(
     held: &Statement<Pause>,
     arriving: &Statement<Pause>,

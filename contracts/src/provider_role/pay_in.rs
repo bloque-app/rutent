@@ -138,6 +138,23 @@ pub struct FundingContext {
     pub public_node: bool,
     /// The tuple's evidence floor (`REQ-ORD-39`): the weakest grade that counts.
     pub floor: EvidenceGrade,
+    /// What Core holds funds the order: a pay-in under the order's instructions, the arrival that opened it, or the
+    /// holder's own account under the authorisation Core holds for it ([`check_withdrawal_funds_its_order`]).
+    pub funded_by: OrderFunding,
+}
+
+/// What Core holds funds an order (7.0.0), so a withdrawal for it may name only that funding
+/// ([`check_withdrawal_funds_its_order`]). Schema: `urn:rutent:provider-role:pay-in-confirmation#/$defs/order_funding`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OrderFunding {
+    /// The order is paid in at the reserve under instructions Core asked for: only a pay-in under them funds it
+    /// ([`check_withdrawal_funding`]).
+    PayIn,
+    /// An arrival opened the order (`REQ-ORD-13`): only that arrival, by its notice's transaction, funds it.
+    Arrival(ArrivalFunding),
+    /// The holder's own account funds the order, under the authorisation Core holds for it (`REQ-AUZ-3`).
+    Account(AccountFunding),
 }
 
 /// The operator's request that a reserve issue pay-in instructions for one order (7.0.0). Never a dry run, and it
@@ -634,8 +651,9 @@ pub enum PayInAnswerMismatch {
 }
 
 /// Holds a reserve's answer to a pay-in instructions request or confirmation question: the reserve asked's own, under
-/// the question's transaction, and, where it carries a statement, that statement bound to what was asked. The
-/// signatures are verified outside this pure check.
+/// the question's transaction, and, where it carries a statement, that statement bound to what was asked. A
+/// `confirmed` answer is also held to the instructions Core holds by [`check_confirmed_payment`], which this check,
+/// given only the question, can't see. The signatures are verified outside this pure check.
 pub fn check_pay_in_answer(
     question: &Statement<Operation>,
     answer: &Statement<ResultBody>,
@@ -717,6 +735,13 @@ pub enum FundingMismatch {
     NotALiveWithdrawal,
     /// The withdrawal names no funding, or another kind than a pay-in.
     NotFundedByAPayIn,
+    /// The withdrawal names another kind of funding than the one Core holds for its order: for example an order paid
+    /// in by instructions, withdrawn under the holder's account ([`check_withdrawal_funds_its_order`]).
+    AnotherKindThanItsOrder,
+    /// It names another arrival than the one that opened its order.
+    AnotherArrivalThanItsOrder,
+    /// It names another authorisation than the one Core holds for its order.
+    AnotherAuthorisationThanItsOrder,
     /// The pay-in it names isn't confirmed: the answer is not confirmed, rejected or refused. A claim that someone
     /// paid is never value.
     PayInNotConfirmed,
@@ -756,8 +781,10 @@ pub enum FundingMismatch {
 /// Holds a live withdrawal to the pay-in it spends (`REQ-ORD-46`): the reserve's instructions, for the order Core holds
 /// for the withdrawal's transaction; its answer confirming a pay-in under them, with the instructions' method and
 /// check; and the withdrawal naming that pay-in, all one reserve's, with one asset, amount, outer node and inner node,
-/// the pay-in arriving while the instructions held. On a public network the confirmation names its movement and is
-/// never checked by hand, whatever its method; and its best evidence is at or above the tuple's floor. Signatures are
+/// the pay-in arriving while the instructions held, for an order Core holds as paid in
+/// ([`check_withdrawal_funds_its_order`]). On a public network the confirmation names its movement and is never
+/// checked by hand, whatever its method; and its best evidence is at or above the tuple's floor, a confirmation
+/// checked by hand counting as grade 4 whatever its evidence claims, so this check holds that by itself. Signatures are
 /// verified outside this pure check; that a reader saw the movement is Core's to hold before the withdrawal, and that
 /// no other withdrawal spent the pay-in is Core's log's ([`check_funding_spent_once`], [`check_one_pay_in`]).
 pub fn check_withdrawal_funding(
@@ -777,6 +804,7 @@ pub fn check_withdrawal_funding(
     let Some(Funding::PayIn(PayInFunding { pay_in })) = &w.funding else {
         return Err(alloc::vec![FundingMismatch::NotFundedByAPayIn]);
     };
+    check_withdrawal_funds_its_order(context, withdrawal).map_err(|m| alloc::vec![m])?;
     let PayInConfirmationOutcome::Confirmed(confirmed) = &answered.outcome else {
         return Err(alloc::vec![FundingMismatch::PayInNotConfirmed]);
     };
@@ -831,15 +859,137 @@ pub fn check_withdrawal_funding(
     if context.public_node && (c.checked == PayInCheck::ByHand || i.checked == PayInCheck::ByHand) {
         out.push(FundingMismatch::ByHandOnAPublicNode);
     }
+    // A confirmation checked by hand is the reserve's bare word, grade 4, whatever grade its evidence claims.
+    let by_hand = c.checked == PayInCheck::ByHand || i.checked == PayInCheck::ByHand;
     if c.evidence
         .iter()
-        .map(|piece| piece.grade)
+        .map(|piece| {
+            if by_hand {
+                piece.grade.max(EvidenceGrade::Statement)
+            } else {
+                piece.grade
+            }
+        })
         .min()
         .is_none_or(|best| best > context.floor)
     {
         out.push(FundingMismatch::BelowTheFloor);
     }
     if out.is_empty() { Ok(()) } else { Err(out) }
+}
+
+/// Holds a live withdrawal to the funding Core holds for its order (`REQ-ORD-46`, `REQ-ORD-13`, `REQ-AUZ-3`; 7.0.0):
+/// an order paid in by instructions is withdrawn only by a pay-in (which [`check_withdrawal_funding`] holds to those
+/// instructions), an order an arrival opened only by that arrival, and an order of the holder's own account only
+/// under the authorisation Core holds for it. It sees only what Core gives it in `context.funded_by`; what it can't
+/// see is listed in the provider-role README as Core's.
+pub fn check_withdrawal_funds_its_order(
+    context: &FundingContext,
+    withdrawal: &Statement<Operation>,
+) -> Result<(), FundingMismatch> {
+    let Operation::Withdrawal(w) = &withdrawal.statement else {
+        return Err(FundingMismatch::NotALiveWithdrawal);
+    };
+    if w.dry_run {
+        return Err(FundingMismatch::NotALiveWithdrawal);
+    }
+    match (&context.funded_by, &w.funding) {
+        (OrderFunding::PayIn, Some(Funding::PayIn(_))) => Ok(()),
+        (OrderFunding::Arrival(held), Some(Funding::Arrival(named))) => {
+            if held == named {
+                Ok(())
+            } else {
+                Err(FundingMismatch::AnotherArrivalThanItsOrder)
+            }
+        }
+        (OrderFunding::Account(held), Some(Funding::Account(named))) => {
+            if held == named {
+                Ok(())
+            } else {
+                Err(FundingMismatch::AnotherAuthorisationThanItsOrder)
+            }
+        }
+        _ => Err(FundingMismatch::AnotherKindThanItsOrder),
+    }
+}
+
+/// How a confirmed pay-in differs from the instructions it names (`REQ-ORD-45`; 7.0.0): money did arrive, but not
+/// what the instructions asked. Such an answer is never accepted as `confirmed` and never lost: Core records what
+/// arrived, as the confirmation states it, and raises it to the operator, as it does a rejection
+/// ([`check_confirmed_payment`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaymentDiffers {
+    /// The answer, or the confirmation it carries, isn't the instructions' reserve's.
+    OfAnotherReserve,
+    /// The confirmation is under other instructions.
+    OtherInstructions,
+    /// It arrived after the instructions expired: a late payment.
+    PaidLate,
+    /// Less arrived than the instructions ask: a short payment.
+    PaidShort,
+    /// More arrived than the instructions ask: an over payment.
+    PaidOver,
+    /// Its amount isn't a positive decimal integer, so it can't be compared.
+    AmountUnreadable,
+    /// Another asset arrived.
+    AnotherAsset,
+    /// It arrived at another outer node, or for another inner node.
+    AnotherEnd,
+}
+
+/// Holds a reserve's `confirmed` answer to the instructions Core holds for it (`REQ-ORD-45`; 7.0.0), naming each way
+/// the payment differs. Core runs it on every confirmed answer before it counts one: an answer it refuses is never
+/// counted as confirmed, and since money arrived, Core records what arrived and raises it to the operator, never as
+/// `not_confirmed`. An answer that isn't `confirmed` passes: its own class says what happened
+/// ([`check_pay_in_answer`]).
+pub fn check_confirmed_payment(
+    instructions: &Statement<PayInInstructions>,
+    answer: &Statement<ResultBody>,
+) -> Result<(), Vec<PaymentDiffers>> {
+    let ResultBody::PayInConfirmation(answered) = &answer.statement else {
+        return Ok(());
+    };
+    let PayInConfirmationOutcome::Confirmed(confirmed) = &answered.outcome else {
+        return Ok(());
+    };
+    let (i, c) = (&instructions.statement, &confirmed.confirmation.statement);
+    let mut out = Vec::new();
+    if [
+        answer.maker.as_str(),
+        confirmed.confirmation.maker.as_str(),
+        c.provider.as_str(),
+    ]
+    .iter()
+    .any(|maker| *maker != instructions.maker || *maker != i.provider)
+    {
+        out.push(PaymentDiffers::OfAnotherReserve);
+    }
+    if c.instructions != i.instructions {
+        out.push(PaymentDiffers::OtherInstructions);
+    }
+    if !not_before(&i.expires_at, &c.arrived_at) {
+        out.push(PaymentDiffers::PaidLate);
+    }
+    match compare_amounts(&c.amount, &i.amount) {
+        Some(core::cmp::Ordering::Less) => out.push(PaymentDiffers::PaidShort),
+        Some(core::cmp::Ordering::Greater) => out.push(PaymentDiffers::PaidOver),
+        Some(core::cmp::Ordering::Equal) => {}
+        None => out.push(PaymentDiffers::AmountUnreadable),
+    }
+    if c.asset != i.asset {
+        out.push(PaymentDiffers::AnotherAsset);
+    }
+    if c.origin != i.origin || c.destination != i.destination {
+        out.push(PaymentDiffers::AnotherEnd);
+    }
+    if out.is_empty() { Ok(()) } else { Err(out) }
+}
+
+/// Compares two positive decimal integer strings with no leading zero, by value; `None` if either isn't one.
+fn compare_amounts(a: &str, b: &str) -> Option<core::cmp::Ordering> {
+    let readable =
+        |x: &str| !x.is_empty() && !x.starts_with('0') && x.bytes().all(|d| d.is_ascii_digit());
+    (readable(a) && readable(b)).then(|| a.len().cmp(&b.len()).then_with(|| a.cmp(b)))
 }
 
 /// Two withdrawals that would spend one funding.

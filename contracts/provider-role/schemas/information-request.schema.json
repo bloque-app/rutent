@@ -143,12 +143,34 @@
       }
     },
     "accepted_schemas": {
-      "description": "The schema ids and versions the operator has accepted for the request's provider, from Core's settings (REQ-CAT-25): a request naming any other is shown to no one.",
+      "description": "The schemas the operator has accepted for the request's provider, from Core's settings (REQ-CAT-25), each bound to the digest of its content as Core computed it at acceptance: a request naming any other, or one whose schema's content now digests otherwise, is shown to no one.",
       "type": "array",
       "uniqueItems": true,
       "maxItems": 64,
       "items": {
-        "$ref": "#/$defs/schema_ref"
+        "$ref": "#/$defs/schema_digest"
+      }
+    },
+    "schema_digest": {
+      "description": "A schema's id and version bound to its content: the lowercase hex SHA-256 of the RFC 8785 canonical JSON of the declared entry {about, id, schema, version}, computed by Core from the declaration it holds, never taken from the provider.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "version",
+        "digest"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "version": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/safe_integer"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
       }
     }
   }

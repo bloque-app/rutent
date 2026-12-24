@@ -2,7 +2,10 @@
   "context": {
     "order": "ord-1",
     "public_node": true,
-    "floor": 3
+    "floor": 3,
+    "funded_by": {
+      "kind": "pay_in"
+    }
   },
   "instructions": {
     "deployment": {

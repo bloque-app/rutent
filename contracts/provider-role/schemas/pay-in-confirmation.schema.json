@@ -92,7 +92,8 @@
       "required": [
         "order",
         "public_node",
-        "floor"
+        "floor",
+        "funded_by"
       ],
       "properties": {
         "order": {
@@ -106,8 +107,35 @@
         "floor": {
           "description": "The tuple's evidence floor (REQ-ORD-39): the confirmation's best evidence must grade at or above it.",
           "$ref": "urn:rutent:provider-role:common#/$defs/evidence_grade"
+        },
+        "funded_by": {
+          "description": "What Core holds funds the withdrawal's order: a pay-in under the order's instructions, the arrival that opened it, or the holder's own account under the authorisation Core holds for it.",
+          "$ref": "#/$defs/order_funding"
         }
       }
+    },
+    "order_funding": {
+      "description": "What funds an order, by kind, as Core holds it (REQ-ORD-46): a withdrawal for the order may name only that funding.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "pay_in"
+            }
+          }
+        },
+        {
+          "$ref": "urn:rutent:provider-role:operation#/$defs/funding_arrival"
+        },
+        {
+          "$ref": "urn:rutent:provider-role:operation#/$defs/funding_account"
+        }
+      ]
     }
   }
 }

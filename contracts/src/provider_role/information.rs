@@ -31,7 +31,7 @@ use super::envelope::{Statement, StatementShape};
 use super::operation::Operation;
 use super::outcome::{NoDetail, Refused};
 use super::types::SafeInteger;
-use super::validate::{made_after, not_before, seconds_between, well_formed_time};
+use super::validate::{RuleViolation, made_after, not_before, seconds_between, well_formed_time};
 
 /// The `shape` of a provider's request for information.
 pub const INFORMATION_REQUEST_SHAPE: &str = "urn:rutent:provider-role:information-request";
@@ -81,8 +81,18 @@ pub const REFUSED_FIELD_WORDS: [&str; 24] = [
 ];
 
 /// The phrases a declared schema's property names may not contain anywhere, once lower-cased with every character
-/// that isn't a letter or digit taken out: what [`REFUSED_FIELD_WORDS`] can't catch as one word.
-pub const REFUSED_FIELD_PHRASES: [&str; 17] = [
+/// that isn't a letter or digit taken out: what [`REFUSED_FIELD_WORDS`] can't catch as one word. A password, passcode,
+/// PIN code, CVV or secret is refused inside a longer name too (`passwords`, `userpassword`, `pin_code`, `cardcvv`,
+/// `clientsecret`), while ordinary names (`shipping_address`, `postcode`) pass.
+pub const REFUSED_FIELD_PHRASES: [&str; 25] = [
+    "password",
+    "passwd",
+    "passcode",
+    "passphrase",
+    "pincode",
+    "cardpin",
+    "cvv",
+    "secret",
     "cardnumber",
     "cardno",
     "creditcard",
@@ -148,6 +158,28 @@ pub struct SchemaRef {
     pub id: String,
     /// Its version.
     pub version: SafeInteger,
+}
+
+/// A schema's id and version bound to its content (7.0.0): what the operator accepted for a provider, or what Core saw a
+/// provider declare. `digest` is the lowercase hex SHA-256 of [`information_schema_content`], computed by Core from the
+/// declaration it holds, never taken from the provider. Schema:
+/// `urn:rutent:provider-role:information-request#/$defs/schema_digest`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SchemaDigest {
+    /// The schema's id.
+    pub id: String,
+    /// Its version.
+    pub version: SafeInteger,
+    /// The lowercase hex SHA-256 of its content.
+    pub digest: String,
+}
+
+/// The defined form a schema's digest is taken over (`REQ-CAT-25`; 7.0.0): the RFC 8785 canonical JSON of the whole
+/// declared entry, `{"about", "id", "schema", "version"}`, as the advertisement states it. So a change to any field,
+/// text, option, bound or kind under one id and version changes the digest. `None` if it has no canonical form.
+pub fn information_schema_content(entry: &InformationSchema) -> Option<Vec<u8>> {
+    to_canonical(entry).ok()
 }
 
 /// What a request is about, by `kind`.
@@ -293,9 +325,10 @@ pub enum InformationSchemaViolation {
         /// Where.
         at: String,
     },
-    /// A `title`, a `description` or an enumeration's option isn't plain text: it holds a link (`://`, `www.`,
-    /// `mailto:`, `javascript:`), markup (`<`, `>`, `](`), a control character or a bidirectional override, at the
-    /// path. It is shown to a person as plain text only.
+    /// A `title`, a `description` or an enumeration's option isn't plain text: it holds a link (`//`, `www.`, a URI
+    /// scheme such as `mailto:`, `tel:` or `data:`, or a bare host name), markup (`<`, `>`, `](`), a control character,
+    /// or a bidirectional, zero-width or invisible format character, at the path. It is shown to a person as plain text
+    /// only.
     TextNotPlain {
         /// Where.
         at: String,
@@ -306,8 +339,8 @@ pub enum InformationSchemaViolation {
         /// Where.
         at: String,
     },
-    /// A `pattern` uses what a linear-time matcher doesn't run: a backreference, a lookaround, an atomic group or a
-    /// possessive quantifier, at the path. Every pattern must also compile in that matcher at publishing.
+    /// A `pattern` uses what a linear-time matcher doesn't run: a backreference, a lookaround, an atomic group, a
+    /// conditional, a recursion or subroutine call, or a possessive quantifier, at the path. Every pattern must also compile in that matcher at publishing.
     PatternNotLinearTime {
         /// Where.
         at: String,
@@ -478,14 +511,48 @@ fn plain(
     }
 }
 
-/// Whether `text` is plain text a person can be shown: no control or bidirectional character, no markup, no link.
+/// Whether `text` is plain text a person can be shown: no control, bidirectional, zero-width or invisible format
+/// character, no markup, and no link: no `//`, `www.`, URI scheme a viewer follows (`mailto:`, `javascript:`, `tel:`,
+/// `data:`, `sms:`, `file:`) or bare host name such as `pay.example` or `pay.example/x`.
 fn plain_text(text: &str) -> bool {
     let lower = text.to_lowercase();
-    !(text.chars().any(|c| {
-        c.is_control() || matches!(c, '<' | '>' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    }) || ["://", "www.", "mailto:", "javascript:", "]("]
-        .iter()
-        .any(|mark| lower.contains(mark)))
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '<' | '>'
+                    | '\u{061c}'
+                    | '\u{180e}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2060}'..='\u{2069}'
+                    | '\u{feff}'
+            )
+    };
+    let scheme = |token: &str| {
+        let token = token.trim_start_matches(|c: char| !c.is_alphanumeric());
+        ["mailto:", "javascript:", "tel:", "data:", "sms:", "file:"]
+            .iter()
+            .any(|s| token.starts_with(s))
+    };
+    !(text.chars().any(hidden)
+        || ["//", "www.", "]("].iter().any(|mark| lower.contains(mark))
+        || lower.contains("javascript:")
+        || lower
+            .split_whitespace()
+            .any(|token| scheme(token) || names_a_host(token)))
+}
+
+/// Whether a word names a host: a dot between a letter or digit and two letters, as in `pay.example`; not `e.g.`,
+/// `1.5` or `No. 4`.
+fn names_a_host(token: &str) -> bool {
+    let t: Vec<char> = token.chars().collect();
+    (1..t.len()).any(|i| {
+        t[i] == '.'
+            && t[i - 1].is_alphanumeric()
+            && t.get(i + 1).is_some_and(char::is_ascii_alphabetic)
+            && t.get(i + 2).is_some_and(char::is_ascii_alphabetic)
+    })
 }
 
 /// Whether a property's name asks for card data, a password, a one-time code or a key.
@@ -519,10 +586,12 @@ fn sensitive(name: &str) -> bool {
             .any(|phrase| joined.contains(phrase))
 }
 
-/// Whether a pattern uses only what a linear-time matcher runs: no backreference (`\1` to `\9`, `\k`), no
-/// lookaround (`(?=`, `(?!`, `(?<=`, `(?<!`), no atomic group (`(?>`) and no possessive quantifier (`*+`, `++`,
-/// `?+`, `}+`). It reads escapes and character classes, so `\(?=` and `[(?=]` are literal. That the pattern compiles
-/// in that matcher is the publishing platform's to check as well.
+/// Whether a pattern uses only what a linear-time matcher runs: no backreference (`\1` to `\9`, `\k`, `\g`), no
+/// lookaround (`(?=`, `(?!`, `(?<=`, `(?<!`), no atomic group (`(?>`), no conditional (`(?(`), no recursion or
+/// subroutine call (`(?R)`, `(?1)`, `(?+1)`, `(?-1)`, `(?&n)`, `(?P>n)`, `(?P=n)`) and no possessive quantifier (`*+`,
+/// `++`, `?+`, `}+`). It reads escapes and character classes, so `\(?=` and `[(?=]` are literal. It is a syntactic
+/// bar, not a parser: that the pattern compiles in that matcher is the publishing platform's to check as well, and
+/// that compile refuses what this list leaves out.
 fn linear_time(pattern: &str) -> bool {
     let chars: Vec<char> = pattern.chars().collect();
     let mut i = 0;
@@ -533,7 +602,9 @@ fn linear_time(pattern: &str) -> bool {
         if c == '\\' {
             match chars.get(i + 1) {
                 None => return false,
-                Some(d) if !in_class && (('1'..='9').contains(d) || *d == 'k') => return false,
+                Some(d) if !in_class && (('1'..='9').contains(d) || matches!(d, 'k' | 'g')) => {
+                    return false;
+                }
                 Some(_) => {}
             }
             i += 2;
@@ -562,7 +633,13 @@ fn linear_time(pattern: &str) -> bool {
             }
             '(' if chars.get(i + 1) == Some(&'?') => {
                 match (chars.get(i + 2), chars.get(i + 3)) {
+                    // Lookaround and atomic groups.
                     (Some('=' | '!' | '>'), _) | (Some('<'), Some('=' | '!')) => return false,
+                    // Conditionals, recursion and subroutine calls: `(?(`, `(?R)`, `(?&n)`, `(?P>n)`, `(?P=n)`,
+                    // `(?1)`, `(?+1)`, `(?-1)`.
+                    (Some('(' | 'R' | '&'), _) | (Some('P'), Some('>' | '=')) => return false,
+                    (Some(d), _) if d.is_ascii_digit() => return false,
+                    (Some('+' | '-'), Some(d)) if d.is_ascii_digit() => return false,
                     _ => {}
                 }
                 after_quantifier = false;
@@ -638,6 +715,10 @@ pub enum InformationMismatch {
     SchemaNotDeclared,
     /// The request names a schema id and version the operator hasn't accepted: no request with it is shown to anyone.
     SchemaNotAccepted,
+    /// The operator accepted that id and version with other content than its provider now declares under it: for
+    /// example a schema dropped from an advertisement and declared again with other fields. No request with it is
+    /// shown to anyone.
+    AcceptedUnderOtherContent,
     /// The request is about another kind of subject than its schema.
     AboutAnotherKind,
     /// `expires_at` is no time in the schema's form, or is before the request was made.
@@ -661,13 +742,16 @@ pub enum InformationMismatch {
 }
 
 /// Holds a provider's request to its rules: its own, naming a schema its provider declares (`declared`, from the
-/// advertisement Core holds) and the operator has accepted for that provider by id and version (`accepted`, from
-/// Core's settings), about the same kind of subject, and expiring after it was made and within
-/// [`INFORMATION_REQUEST_MAX_SECONDS`].
+/// advertisement Core holds) and the operator has accepted for that provider (`accepted`, from Core's settings), with
+/// the content it accepted: the digest Core computes now, with `sha256_hex`, of the declared entry's
+/// [`information_schema_content`] must be the accepted one, whatever the advertisements in between said. It is about
+/// the same kind of subject, and expires after it was made and within [`INFORMATION_REQUEST_MAX_SECONDS`].
+/// `sha256_hex` is Core's SHA-256, giving lowercase hex; the contract defines what it is taken over.
 pub fn check_information_request(
     request: &Statement<InformationRequest>,
     declared: &[InformationSchema],
-    accepted: &[SchemaRef],
+    accepted: &[SchemaDigest],
+    sha256_hex: &dyn Fn(&[u8]) -> String,
 ) -> Result<(), Vec<InformationMismatch>> {
     let mut out = Vec::new();
     let held = &request.statement;
@@ -682,10 +766,19 @@ pub fn check_information_request(
         Some(entry) if entry.about != held.about.about() => {
             out.push(InformationMismatch::AboutAnotherKind);
         }
-        Some(_) if !accepted.contains(&held.schema) => {
-            out.push(InformationMismatch::SchemaNotAccepted);
-        }
-        Some(_) => {}
+        Some(entry) => match accepted
+            .iter()
+            .find(|a| a.id == held.schema.id && a.version == held.schema.version)
+        {
+            None => out.push(InformationMismatch::SchemaNotAccepted),
+            Some(a) => {
+                if !information_schema_content(entry)
+                    .is_some_and(|bytes| sha256_hex(&bytes).eq_ignore_ascii_case(&a.digest))
+                {
+                    out.push(InformationMismatch::AcceptedUnderOtherContent);
+                }
+            }
+        },
     }
     if !well_formed_time(&held.expires_at) || !made_after(&held.expires_at, &request.made_at) {
         out.push(InformationMismatch::ExpiresBeforeMade);
@@ -695,6 +788,63 @@ pub fn check_information_request(
         out.push(InformationMismatch::ExpiresBeyondItsBound);
     }
     if out.is_empty() { Ok(()) } else { Err(out) }
+}
+
+/// Holds a provider's declared schemas to every id and version Core ever saw it declare (`REQ-CAT-25`; 7.0.0): one id
+/// and version is one content for good, so one that reappears with other content is refused, even after an
+/// advertisement that dropped it (`InformationSchemaChangedUnderItsVersion`, by its index in `declared`). `seen` is
+/// Core's history: the digest of every id and version the provider declared in any advertisement Core admitted, kept
+/// while the provider is admitted and never dropped when an advertisement drops the schema. [`validate_successor`]
+/// compares only two advertisements in a row; this compares with that history.
+///
+/// [`validate_successor`]: super::validate_successor
+pub fn check_information_schemas_against_history(
+    seen: &[SchemaDigest],
+    declared: &[InformationSchema],
+    sha256_hex: &dyn Fn(&[u8]) -> String,
+) -> Result<(), Vec<RuleViolation>> {
+    let out: Vec<RuleViolation> = declared
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            seen.iter()
+                .filter(|held| held.id == entry.id && held.version == entry.version)
+                .any(|held| {
+                    !information_schema_content(entry)
+                        .is_some_and(|bytes| sha256_hex(&bytes).eq_ignore_ascii_case(&held.digest))
+                })
+        })
+        .map(|(schema, _)| RuleViolation::InformationSchemaChangedUnderItsVersion { schema })
+        .collect();
+    if out.is_empty() { Ok(()) } else { Err(out) }
+}
+
+/// One information request id restated (7.0.0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InformationRestated {
+    /// One provider stated one request id twice with other content, another key or another deployment: a request is
+    /// bound to its id, as pauses and pay-in instructions are, and a change is a new request under a new id.
+    RestatedUnderOneId,
+}
+
+/// Holds two requests of one provider under one id to one request (`REQ-CAT-25`; 7.0.0): the same statement, key and
+/// deployment, so a repeat is a repeat and anything else is refused. Requests of other providers or ids pass. The
+/// first one Core held, with its `made_at`, is the request; a repeat moves nothing.
+pub fn check_one_information_request(
+    earlier: &Statement<InformationRequest>,
+    later: &Statement<InformationRequest>,
+) -> Result<(), InformationRestated> {
+    let (a, b) = (&earlier.statement, &later.statement);
+    if earlier.maker != later.maker || a.provider != b.provider || a.request != b.request {
+        return Ok(());
+    }
+    if a != b
+        || earlier.signature.key != later.signature.key
+        || earlier.deployment != later.deployment
+    {
+        return Err(InformationRestated::RestatedUnderOneId);
+    }
+    Ok(())
 }
 
 /// Holds an answer to the request it answers: to the provider that asked, naming the request, its subject and its

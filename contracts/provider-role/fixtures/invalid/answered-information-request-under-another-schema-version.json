@@ -70,7 +70,8 @@
   "accepted": [
     {
       "id": "mobile-payment-made",
-      "version": 1
+      "version": 1,
+      "digest": "b60bc12951ec99d23def35f213fce7ffda92af4c28b07722d355786041e12e47"
     }
   ],
   "request": {

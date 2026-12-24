@@ -12,6 +12,10 @@ use rutent_contracts::provider_role::{
     RuleViolation, Statement, StatementShape, Terms, TermsViolation, TransferOutcome, TupleTerms,
 };
 use rutent_contracts::provider_role::{
+    AccountFunding, ArrivalFunding, EvidenceGrade, Funding, InformationRestated, OrderFunding,
+    PaymentDiffers,
+};
+use rutent_contracts::provider_role::{
     DepositDestination, HandOnStartMismatch, HoldMismatch, HoldOutcome, HoldRequest,
     InnerSegmentsMismatch, InnerSegmentsOutcome, InnerSegmentsQuery, ProtocolVersions,
     StatusMismatch, StatusOutcome, StatusQuery,
@@ -20,7 +24,7 @@ use rutent_contracts::provider_role::{
     FundingContext, FundingMismatch, InformationMismatch, InformationRequest, InformationSchema,
     InformationSchemaViolation, InstructionsRestated, ObservationMismatch, Pause, PauseViolation,
     PayInAnswerMismatch, PayInConfirmation, PayInInstructions, PayInRestated, PayInViolation,
-    SchemaRef, SpendMismatch,
+    SchemaDigest, SpendMismatch,
 };
 use rutent_contracts::provider_role::{
     InnerSegments, InnerSegmentsViolation, PAYER_INSTRUCTION_VALUE_MAX, PayerInstruction,
@@ -213,7 +217,7 @@ const ANSWERED_INFORMATION_REQUEST_MEMBERS: [(&str, &str); 4] = [
 #[serde(deny_unknown_fields)]
 struct AnsweredInformationRequest {
     schema: InformationSchema,
-    accepted: Vec<SchemaRef>,
+    accepted: Vec<SchemaDigest>,
     request: Statement<InformationRequest>,
     answer: Statement<Operation>,
 }
@@ -230,6 +234,7 @@ impl AnsweredInformationRequest {
             &self.request,
             std::slice::from_ref(&self.schema),
             &self.accepted,
+            &sha256_hex,
         )
         .map_err(|v| format!("{v:?}"))?;
         provider_role::check_information_answer(&self.request, &self.answer)
@@ -1488,6 +1493,18 @@ fn rust_rule_fixtures() -> Vec<(&'static str, String)> {
             asked(InformationMismatch::SchemaNotAccepted),
         ),
         (
+            "answered-information-request-under-a-schema-dropped-and-redeclared-with-other-fields",
+            asked(InformationMismatch::AcceptedUnderOtherContent),
+        ),
+        (
+            "funded-withdrawal-against-a-hand-checked-pay-in-claiming-grade-1-against-a-floor-of-1",
+            funding(FundingMismatch::BelowTheFloor),
+        ),
+        (
+            "funded-withdrawal-for-an-order-an-arrival-opened",
+            funding(FundingMismatch::AnotherKindThanItsOrder),
+        ),
+        (
             "advertisement-information-schema-with-a-link-in-a-description",
             subset(InformationSchemaViolation::TextNotPlain {
                 at: at("/properties/reference/description"),
@@ -2301,7 +2318,7 @@ fn rust_accepts() -> Vec<(&'static str, &'static str)> {
         ),
         (
             "operation-observation-asking-a-references-status-naming-none",
-            "if/then: the reference is optional in Rust, held by check_observation_answer's question",
+            "if/then: the reference is optional in Rust; only the schema holds it, as it holds the fields' count and uniqueness",
         ),
         (
             "operation-information-answer-with-a-document-that-is-no-object",
@@ -2508,6 +2525,91 @@ fn rust_accepts() -> Vec<(&'static str, &'static str)> {
             "pattern: amounts are strings in Rust",
         ),
     ]
+}
+
+/// The SHA-256 Core takes a schema's digest with, as lowercase hex (FIPS 180-4). The crate takes the function from its
+/// caller, so the tests carry their own rather than a new dependency; the fixtures' digests, made by another
+/// implementation, and the standard's test vectors check it.
+fn sha256_hex(bytes: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut message = bytes.to_vec();
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend_from_slice(&((bytes.len() as u64) * 8).to_be_bytes());
+    for block in message.chunks(64) {
+        let mut w = [0u32; 64];
+        for (i, word) in block.chunks(4).enumerate() {
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (state, add) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *state = state.wrapping_add(add);
+        }
+    }
+    h.iter().map(|word| format!("{word:08x}")).collect()
+}
+
+/// The tests' SHA-256 gives the standard's answers (FIPS 180-4's examples, and the empty message).
+// verifies: REQ-CAT-25
+#[test]
+fn the_tests_sha_256_gives_the_standards_answers() {
+    assert_eq!(
+        sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    );
 }
 
 fn contract_dir() -> PathBuf {
@@ -5475,5 +5577,664 @@ fn an_unbounded_observation_is_invalid_and_its_answer_carries_no_amount_or_addre
     assert_rule_rejects(
         "answered-observation-carrying-a-field-not-asked",
         &format!("{:?}", vec![ObservationMismatch::FieldNotAsked]),
+    );
+}
+
+// ---- The clean review's rules (7.0.0): each test fails when its rule is removed.
+
+/// A valid fixture, read into its Rust type.
+fn valid_as<T: DeserializeOwned>(name: &str) -> T {
+    serde_json::from_value(fixture("valid", name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// A valid fixture with the values at the given JSON pointers replaced, read into its Rust type.
+fn changed<T: DeserializeOwned>(name: &str, changes: &[(&str, Value)]) -> T {
+    let mut value = fixture("valid", name);
+    for (at, to) in changes {
+        *value
+            .pointer_mut(at)
+            .unwrap_or_else(|| panic!("{name} has no {at}")) = to.clone();
+    }
+    serde_json::from_value(value).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+const FUNDED: &str = "funded-withdrawal-against-its-confirmed-pay-in";
+const CONFIRMED_STATEMENT: &str = "/confirmation/statement/outcome/confirmation/statement";
+
+fn funding_findings(bundle: &FundedWithdrawal) -> Result<(), Vec<FundingMismatch>> {
+    provider_role::check_withdrawal_funding(
+        &bundle.context,
+        &bundle.instructions,
+        &bundle.confirmation,
+        &bundle.withdrawal,
+    )
+}
+
+fn has<T: PartialEq + std::fmt::Debug>(found: Result<(), Vec<T>>, rule: T) {
+    match found {
+        Err(found) if found.contains(&rule) => {}
+        other => panic!("expected {rule:?}, got {other:?}"),
+    }
+}
+
+/// A withdrawal spends a pay-in only under the instructions its confirmation names, between the same ends.
+// verifies: REQ-ORD-46
+#[test]
+fn a_withdrawal_spends_a_pay_in_only_under_its_own_instructions_and_between_its_ends() {
+    assert_eq!(funding_findings(&valid_as(FUNDED)), Ok(()));
+    let other_instructions: FundedWithdrawal = changed(
+        FUNDED,
+        &[(
+            &format!("{CONFIRMED_STATEMENT}/instructions"),
+            "ins-2".into(),
+        )],
+    );
+    has(
+        funding_findings(&other_instructions),
+        FundingMismatch::AnotherInstructions,
+    );
+    for (at, to) in [
+        (
+            "/withdrawal/statement/destination",
+            Value::from("other-ledger"),
+        ),
+        (
+            "/withdrawal/statement/origin",
+            serde_json::json!({"network": "other-rail"}),
+        ),
+    ] {
+        let other_end: FundedWithdrawal = changed(FUNDED, &[(at, to)]);
+        has(funding_findings(&other_end), FundingMismatch::AnotherEnd);
+    }
+}
+
+/// A pay-in answer is the asked reserve's, under the question's transaction.
+// verifies: REQ-ORD-44, REQ-ORD-45
+#[test]
+fn a_pay_in_answer_is_the_asked_reserves_under_its_question() {
+    for name in [
+        "answered-pay-in-by-its-confirmation",
+        "answered-pay-in-by-its-instructions",
+    ] {
+        let check = |bundle: QuestionAndAnswer| {
+            provider_role::check_pay_in_answer(&bundle.question, &bundle.answer)
+        };
+        assert_eq!(check(valid_as(name)), Ok(()), "{name}");
+        has(
+            check(changed(
+                name,
+                &[("/answer/maker", "another-reserve".into())],
+            )),
+            PayInAnswerMismatch::OfAnotherReserve,
+        );
+        has(
+            check(changed(
+                name,
+                &[("/answer/statement/transaction", "tx-other".into())],
+            )),
+            PayInAnswerMismatch::AnswersAnotherQuestion,
+        );
+    }
+}
+
+const ANSWERED_INFORMATION: &str = "answered-information-request-valid-against-its-schema";
+
+fn request_findings(bundle: &AnsweredInformationRequest) -> Result<(), Vec<InformationMismatch>> {
+    provider_role::check_information_request(
+        &bundle.request,
+        std::slice::from_ref(&bundle.schema),
+        &bundle.accepted,
+        &sha256_hex,
+    )
+}
+
+fn answer_findings(bundle: &AnsweredInformationRequest) -> Result<(), Vec<InformationMismatch>> {
+    provider_role::check_information_answer(&bundle.request, &bundle.answer)
+}
+
+/// An information request is its provider's, about its schema's kind of subject, and expires after it was made; its
+/// answer answers that request, goes to that provider, is about that subject, and is bounded.
+// verifies: REQ-CAT-25
+#[test]
+fn an_information_request_and_its_answer_are_held_to_each_other() {
+    let base: AnsweredInformationRequest = valid_as(ANSWERED_INFORMATION);
+    assert_eq!(request_findings(&base), Ok(()));
+    assert_eq!(answer_findings(&base), Ok(()));
+    let request = |changes: &[(&str, Value)]| {
+        request_findings(&changed::<AnsweredInformationRequest>(
+            ANSWERED_INFORMATION,
+            changes,
+        ))
+    };
+    let answer = |changes: &[(&str, Value)]| {
+        answer_findings(&changed::<AnsweredInformationRequest>(
+            ANSWERED_INFORMATION,
+            changes,
+        ))
+    };
+    has(
+        request(&[("/request/maker", "another-provider".into())]),
+        InformationMismatch::OfAnotherProvider,
+    );
+    has(
+        request(&[(
+            "/request/statement/about",
+            serde_json::json!({"kind": "holder", "holder": "subj-77f2"}),
+        )]),
+        InformationMismatch::AboutAnotherKind,
+    );
+    has(
+        request(&[(
+            "/request/statement/expires_at",
+            "2026-12-24T15:00:00Z".into(),
+        )]),
+        InformationMismatch::ExpiresBeforeMade,
+    );
+    has(
+        answer(&[("/answer/statement/request", "req-2".into())]),
+        InformationMismatch::AnswersAnotherRequest,
+    );
+    has(
+        answer(&[("/answer/statement/provider", "another-provider".into())]),
+        InformationMismatch::ToAnotherProvider,
+    );
+    has(
+        answer(&[(
+            "/answer/statement/about",
+            serde_json::json!({"kind": "order", "order": "ord-2"}),
+        )]),
+        InformationMismatch::AboutAnotherSubject,
+    );
+    has(
+        answer(&[(
+            "/answer/statement/answer/reference",
+            "0".repeat(provider_role::INFORMATION_ANSWER_MAX_BYTES)
+                .into(),
+        )]),
+        InformationMismatch::AnswerTooLarge,
+    );
+}
+
+/// An observation's answer is its provider's, under its question's transaction, and seen no later than it was made.
+// verifies: REQ-CAT-26
+#[test]
+fn an_observation_answer_is_its_providers_for_its_question_and_not_seen_after_it() {
+    let name = "answered-observation-of-what-it-asked";
+    let check = |bundle: QuestionAndAnswer| {
+        provider_role::check_observation_answer(&bundle.question, &bundle.answer)
+    };
+    assert_eq!(check(valid_as(name)), Ok(()));
+    has(
+        check(changed(
+            name,
+            &[("/answer/maker", "another-reserve".into())],
+        )),
+        ObservationMismatch::OfAnotherProvider,
+    );
+    has(
+        check(changed(
+            name,
+            &[("/answer/statement/transaction", "tx-other".into())],
+        )),
+        ObservationMismatch::AnswersAnotherQuestion,
+    );
+    has(
+        check(changed(
+            name,
+            &[(
+                "/answer/statement/outcome/last_seen_at",
+                "2026-12-24T15:00:09Z".into(),
+            )],
+        )),
+        ObservationMismatch::SeenAfterTheAnswer,
+    );
+}
+
+/// A lift names the pause it lifts, and a pause's expected end comes after the pause was made.
+// verifies: REQ-CAT-24
+#[test]
+fn a_lift_names_its_pause_and_an_expected_end_comes_after_the_pause() {
+    let lifted: PausedAndLifted = changed(
+        "paused-and-lifted-by-its-provider",
+        &[("/lifted/statement/pause", "pause-2".into())],
+    );
+    has(
+        provider_role::check_lift(&lifted.paused, &lifted.lifted),
+        PauseViolation::LiftsAnotherPause,
+    );
+    let pause: Statement<Pause> = changed(
+        "pause-for-maintenance-with-an-expected-end",
+        &[("/statement/expected_end", "2026-12-24T13:00:00Z".into())],
+    );
+    has(
+        provider_role::check_pause(&pause),
+        PauseViolation::ExpectedEndBeforeItWasMade,
+    );
+}
+
+/// Pay-in instructions name a bounded, non-empty method value and a well-formed expiry after they were made; a
+/// confirmation carries evidence.
+// verifies: REQ-ORD-44, REQ-ORD-45
+#[test]
+fn pay_in_instructions_and_confirmations_hold_their_own_rules() {
+    let name = "pay-in-instructions-for-a-mobile-payment";
+    let check = |changes: &[(&str, Value)]| {
+        provider_role::check_pay_in_instructions(&changed::<Statement<PayInInstructions>>(
+            name, changes,
+        ))
+    };
+    assert_eq!(check(&[]), Ok(()));
+    has(
+        check(&[("/statement/method/value", "".into())]),
+        PayInViolation::EmptyValue,
+    );
+    has(
+        check(&[(
+            "/statement/method/value",
+            "x".repeat(provider_role::PAY_IN_METHOD_VALUE_MAX + 1)
+                .into(),
+        )]),
+        PayInViolation::ValueTooLong,
+    );
+    has(
+        check(&[("/statement/expires_at", "soon".into())]),
+        PayInViolation::MalformedExpiry,
+    );
+    has(
+        check(&[("/statement/expires_at", "2026-12-24T14:00:00Z".into())]),
+        PayInViolation::ExpiresBeforeMade,
+    );
+    let without_evidence: Statement<PayInConfirmation> = changed(
+        "pay-in-confirmation-checked-automatically",
+        &[("/statement/evidence", serde_json::json!([]))],
+    );
+    has(
+        provider_role::check_pay_in_confirmation(&without_evidence),
+        PayInViolation::NoEvidence,
+    );
+}
+
+/// A declared schema's object lists at most 32 properties, and an advertisement declares at most eight schemas.
+// verifies: REQ-CAT-25
+#[test]
+fn an_information_schema_lists_at_most_32_properties_and_an_advertisement_at_most_8_schemas() {
+    let mut entry = valid_as::<AnsweredInformationRequest>(ANSWERED_INFORMATION).schema;
+    let properties = entry.schema["properties"]
+        .as_object_mut()
+        .expect("properties");
+    for n in 0..=provider_role::INFORMATION_SCHEMA_PROPERTIES_MAX {
+        properties.insert(format!("extra_{n}"), serde_json::json!({"type": "boolean"}));
+    }
+    assert!(
+        provider_role::check_information_schema(&entry)
+            .iter()
+            .any(|v| matches!(v, InformationSchemaViolation::TooManyProperties { .. })),
+        "{:?}",
+        provider_role::check_information_schema(&entry)
+    );
+    let nine: Statement<Advertisement> = serde_json::from_value(fixture(
+        "invalid",
+        "advertisement-declaring-nine-information-schemas",
+    ))
+    .expect("deserialises");
+    has(
+        provider_role::validate_statement(&nine),
+        RuleViolation::TooManyInformationSchemas,
+    );
+}
+
+/// A confirmation checked by hand is grade 4 inside the funding check itself, whatever its evidence claims: claiming
+/// grade 1 against a floor of 1 is refused, with no other check run first; under floor 4 it counts.
+// verifies: REQ-ORD-45, REQ-ORD-39
+#[test]
+fn a_by_hand_confirmation_is_grade_4_inside_the_funding_check_whatever_it_claims() {
+    let mut bundle: FundedWithdrawal = serde_json::from_value(fixture(
+        "invalid",
+        "funded-withdrawal-against-a-hand-checked-pay-in-claiming-grade-1-against-a-floor-of-1",
+    ))
+    .expect("deserialises");
+    assert_eq!(
+        funding_findings(&bundle),
+        Err(vec![FundingMismatch::BelowTheFloor])
+    );
+    bundle.context.floor = EvidenceGrade::Statement;
+    assert_eq!(funding_findings(&bundle), Ok(()));
+}
+
+/// An arrival funds only the order it opened, an account authorisation only the order Core holds it for, and an
+/// order paid in by instructions only a pay-in: it can't be withdrawn under the holder's account.
+// verifies: REQ-ORD-46, REQ-ORD-13, REQ-AUZ-3
+#[test]
+fn arrival_and_account_funding_are_tied_to_their_order() {
+    let context = |funded_by: OrderFunding| FundingContext {
+        order: "ord-1".to_owned(),
+        public_node: false,
+        floor: EvidenceGrade::SignedByProvider,
+        funded_by,
+    };
+    let arrival = |transaction: &str| {
+        OrderFunding::Arrival(ArrivalFunding {
+            transaction: transaction.to_owned(),
+        })
+    };
+    let account = |authorisation: &str| {
+        OrderFunding::Account(AccountFunding {
+            authorisation: authorisation.to_owned(),
+        })
+    };
+    let by_arrival: Statement<Operation> =
+        valid_as("operation-withdrawal-funded-by-the-arrival-that-opened-its-order");
+    let by_account: Statement<Operation> =
+        valid_as("operation-withdrawal-funded-by-the-holders-own-account");
+    let check = provider_role::check_withdrawal_funds_its_order;
+    assert_eq!(
+        check(&context(arrival("credit-88231")), &by_arrival),
+        Ok(())
+    );
+    assert_eq!(
+        check(&context(arrival("credit-99999")), &by_arrival),
+        Err(FundingMismatch::AnotherArrivalThanItsOrder)
+    );
+    assert_eq!(
+        check(&context(OrderFunding::PayIn), &by_arrival),
+        Err(FundingMismatch::AnotherKindThanItsOrder)
+    );
+    assert_eq!(
+        check(&context(account("auth-holder-1")), &by_account),
+        Ok(())
+    );
+    assert_eq!(
+        check(&context(account("auth-holder-2")), &by_account),
+        Err(FundingMismatch::AnotherAuthorisationThanItsOrder)
+    );
+    assert_eq!(
+        check(&context(OrderFunding::PayIn), &by_account),
+        Err(FundingMismatch::AnotherKindThanItsOrder)
+    );
+    // A pay-in for an order an arrival opened is refused inside the funding check too.
+    let mut funded: FundedWithdrawal = valid_as(FUNDED);
+    funded.context.funded_by = arrival("credit-88231");
+    assert_eq!(
+        funding_findings(&funded),
+        Err(vec![FundingMismatch::AnotherKindThanItsOrder])
+    );
+    assert!(matches!(
+        &by_account.statement,
+        Operation::Withdrawal(w) if matches!(w.funding, Some(Funding::Account(_)))
+    ));
+}
+
+/// A `confirmed` answer that differs from its instructions is named by how it differs: late, short or over (one
+/// unit below or above), another asset or end, other instructions, another reserve. It is never counted as
+/// confirmed, and Core records what arrived and raises it. An answer that isn't `confirmed` passes.
+// verifies: REQ-ORD-45
+#[test]
+fn a_confirmed_payment_that_differs_from_its_instructions_is_named_by_how() {
+    let check = |bundle: FundedWithdrawal| {
+        provider_role::check_confirmed_payment(&bundle.instructions, &bundle.confirmation)
+    };
+    assert_eq!(check(valid_as(FUNDED)), Ok(()));
+    let at = |field: &str| format!("{CONFIRMED_STATEMENT}/{field}");
+    for (field, to, differs) in [
+        (
+            "arrived_at",
+            Value::from("2026-12-24T15:30:01Z"),
+            PaymentDiffers::PaidLate,
+        ),
+        ("amount", Value::from("149999"), PaymentDiffers::PaidShort),
+        ("amount", Value::from("150001"), PaymentDiffers::PaidOver),
+        ("amount", Value::from("15000"), PaymentDiffers::PaidShort),
+        ("amount", Value::from("1500000"), PaymentDiffers::PaidOver),
+        ("asset", Value::from("USD"), PaymentDiffers::AnotherAsset),
+        (
+            "destination",
+            Value::from("other-ledger"),
+            PaymentDiffers::AnotherEnd,
+        ),
+        (
+            "origin",
+            serde_json::json!({"network": "other-rail"}),
+            PaymentDiffers::AnotherEnd,
+        ),
+        (
+            "instructions",
+            Value::from("ins-2"),
+            PaymentDiffers::OtherInstructions,
+        ),
+    ] {
+        assert_eq!(
+            check(changed(FUNDED, &[(&at(field), to.clone())])),
+            Err(vec![differs]),
+            "{field} {to}"
+        );
+    }
+    // Exactly on time is on time.
+    assert_eq!(
+        check(changed(
+            FUNDED,
+            &[(&at("arrived_at"), "2026-12-24T15:30:00Z".into())]
+        )),
+        Ok(())
+    );
+    has(
+        check(changed(
+            FUNDED,
+            &[("/confirmation/maker", "another-reserve".into())],
+        )),
+        PaymentDiffers::OfAnotherReserve,
+    );
+    let not_confirmed: FundedWithdrawal = changed(
+        FUNDED,
+        &[(
+            "/confirmation/statement/outcome",
+            serde_json::json!({"status": "not_confirmed"}),
+        )],
+    );
+    assert_eq!(check(not_confirmed), Ok(()));
+}
+
+/// A password, passcode, PIN code, CVV or secret is refused inside a longer property name too, and ordinary names
+/// still pass.
+// verifies: REQ-CAT-25
+#[test]
+fn refused_names_are_matched_inside_longer_names_and_ordinary_names_pass() {
+    let entry = valid_as::<AnsweredInformationRequest>(ANSWERED_INFORMATION).schema;
+    let named = |name: &str| {
+        let mut entry = entry.clone();
+        let properties = entry.schema["properties"]
+            .as_object_mut()
+            .expect("properties");
+        properties.insert(
+            name.to_owned(),
+            serde_json::json!({"type": "string", "maxLength": 16}),
+        );
+        provider_role::check_information_schema(&entry)
+    };
+    for name in [
+        "passwords",
+        "userpassword",
+        "my_password",
+        "passcode_hint",
+        "pincode",
+        "pin_code",
+        "cardpin",
+        "card_cvv",
+        "cvvnumber",
+        "clientsecret",
+        "client_secret_value",
+    ] {
+        assert_eq!(
+            named(name),
+            vec![InformationSchemaViolation::SensitiveField {
+                at: format!("/properties/{name}")
+            }],
+            "{name}"
+        );
+    }
+    for name in [
+        "shipping_address",
+        "postcode",
+        "spin_count",
+        "company_name",
+        "opinion",
+        "description_of_goods",
+    ] {
+        assert_eq!(named(name), vec![], "{name}");
+    }
+}
+
+/// Text a person is shown holds no bare host, link scheme or hidden mark; ordinary prose with dots and colons passes.
+// verifies: REQ-CAT-25
+#[test]
+fn plain_text_refuses_bare_hosts_schemes_and_hidden_marks() {
+    let entry = valid_as::<AnsweredInformationRequest>(ANSWERED_INFORMATION).schema;
+    let described = |text: &str| {
+        let mut entry = entry.clone();
+        entry.schema["properties"]["reference"]["description"] = text.into();
+        provider_role::check_information_schema(&entry)
+    };
+    for text in [
+        "See pay.example/x for it.",
+        "Ask at pay.example.",
+        "Open //host/path.",
+        "Call tel:+580000000.",
+        "data:text/html,hello",
+        "(mailto:help)",
+        "Left\u{200e}to right",
+        "Right\u{200f}to left",
+        "Arabic\u{061c}mark",
+        "Zero\u{200b}width",
+    ] {
+        assert_eq!(
+            described(text),
+            vec![InformationSchemaViolation::TextNotPlain {
+                at: "/properties/reference/description".to_owned()
+            }],
+            "{text:?}"
+        );
+    }
+    for text in [
+        "The reference, e.g. 00123456.",
+        "At most 1.5 times the amount.",
+        "Your hotel: the one you stay at.",
+        "No. 4 on the receipt.",
+    ] {
+        assert_eq!(described(text), vec![], "{text:?}");
+    }
+}
+
+/// A pattern uses no conditional, recursion, subroutine call or `\g` reference either.
+// verifies: REQ-CAT-25
+#[test]
+fn a_pattern_uses_no_conditional_recursion_or_subroutine() {
+    let entry = valid_as::<AnsweredInformationRequest>(ANSWERED_INFORMATION).schema;
+    let patterned = |pattern: &str| {
+        let mut entry = entry.clone();
+        entry.schema["properties"]["reference"]["pattern"] = pattern.into();
+        provider_role::check_information_schema(&entry)
+    };
+    for pattern in [
+        r"^(a)?(?(1)b|c)$",
+        r"^(a(?R)?b)$",
+        r"^(?<n>a)(?&n)$",
+        r"^(?P<n>a)(?P>n)$",
+        r"^(?P<n>a)(?P=n)$",
+        r"^(a)(?1)$",
+        r"^(a)(?-1)$",
+        r"^(a)\g1$",
+    ] {
+        assert_eq!(
+            patterned(pattern),
+            vec![InformationSchemaViolation::PatternNotLinearTime {
+                at: "/properties/reference".to_owned()
+            }],
+            "{pattern}"
+        );
+    }
+    for pattern in [r"^(?i)[a-z]{1,8}$", r"^(?-i:[A-Z]){2}$", r"^[(?R)]{1,4}$"] {
+        assert_eq!(patterned(pattern), vec![], "{pattern}");
+    }
+}
+
+/// One information request id is one request: a repeat is the same statement, key and deployment; another schema,
+/// expiry or key under it is refused.
+// verifies: REQ-CAT-25
+#[test]
+fn one_information_request_id_is_one_request() {
+    let name = "information-request-about-an-order";
+    let base: Statement<InformationRequest> = valid_as(name);
+    let check = |later: Statement<InformationRequest>| {
+        provider_role::check_one_information_request(&base, &later)
+    };
+    assert_eq!(check(valid_as(name)), Ok(()));
+    assert_eq!(
+        check(changed(
+            name,
+            &[("/made_at", "2026-12-24T15:02:00Z".into())]
+        )),
+        Ok(())
+    );
+    for (at, to) in [
+        ("/statement/expires_at", Value::from("2026-12-25T16:00:00Z")),
+        ("/statement/schema/version", Value::from(2)),
+        (
+            "/signature/key",
+            Value::from("T1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW4"),
+        ),
+    ] {
+        assert_eq!(
+            check(changed(name, &[(at, to)])),
+            Err(InformationRestated::RestatedUnderOneId),
+            "{at}"
+        );
+    }
+    assert_eq!(
+        check(changed(name, &[("/statement/request", "req-9".into())])),
+        Ok(())
+    );
+}
+
+/// One schema id and version is one content for good: the operator's acceptance is bound to its digest, so a schema
+/// dropped and declared again with other fields is shown to no one, and Core's history of every declared digest
+/// refuses it when it reappears.
+// verifies: REQ-CAT-25
+#[test]
+fn a_schema_id_and_version_is_one_content_for_good() {
+    let base: AnsweredInformationRequest = valid_as(ANSWERED_INFORMATION);
+    let content = provider_role::information_schema_content(&base.schema).expect("canonical");
+    let seen = vec![SchemaDigest {
+        id: base.schema.id.clone(),
+        version: base.schema.version,
+        digest: sha256_hex(&content),
+    }];
+    assert_eq!(
+        base.accepted, seen,
+        "the fixture's digest is the defined one"
+    );
+    let mut redeclared = base.schema.clone();
+    redeclared.schema["properties"]["note"] =
+        serde_json::json!({"type": "string", "maxLength": 64});
+    let history = |declared: &[InformationSchema]| {
+        provider_role::check_information_schemas_against_history(&seen, declared, &sha256_hex)
+    };
+    assert_eq!(history(std::slice::from_ref(&base.schema)), Ok(()));
+    assert_eq!(
+        history(&[base.schema.clone(), redeclared.clone()]),
+        Err(vec![
+            RuleViolation::InformationSchemaChangedUnderItsVersion { schema: 1 }
+        ])
+    );
+    let mut next_version = redeclared.clone();
+    next_version.version = 2u64.try_into().expect("a safe integer");
+    assert_eq!(history(&[next_version]), Ok(()));
+    let request = provider_role::check_information_request(
+        &base.request,
+        std::slice::from_ref(&redeclared),
+        &base.accepted,
+        &sha256_hex,
+    );
+    assert_eq!(
+        request,
+        Err(vec![InformationMismatch::AcceptedUnderOtherContent])
     );
 }
