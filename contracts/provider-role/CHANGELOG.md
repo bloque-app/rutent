@@ -43,11 +43,13 @@
     instructions expired. On a public network (`FundingContext.public_node`) the confirmation names its movement
     whatever method it states (`PublicPayInWithoutItsTransaction`) and is never checked by hand
     (`ByHandOnAPublicNode`); its best evidence is at or above the tuple's floor (`FundingContext.floor`,
-    `BelowTheFloor`). `check_funding_spent_once(first, second)` refuses two withdrawals naming one funding, of any
-    kind, under two transactions (`FundingSpentTwice`), and one transaction naming two requests
-    (`TransactionReused`). `check_pay_in_answer` holds an answer to its question.
+    `BelowTheFloor`). `check_funding_spent_once(first, second)` refuses two withdrawals naming one funding under two
+    transactions (`FundingSpentTwice`), and one transaction naming two requests (`TransactionReused`). A pay-in's id
+    is the reserve's per-credit reference (`REQ-ORD-23`), the one an arrival notice of that credit carries as its
+    `transaction`, so one credit is one funding whether named as a pay-in or as an arrival (`Funding::credit`); an
+    account authorisation is no credit, and stands apart. `check_pay_in_answer` holds an answer to its question.
   - Ignorable: no. Every object it adds to is closed, and a 7.0.0 withdrawal without `funding` is refused. (DEC-4,
-    DEC-13, DEC-20, AMD-025, REQ-ORD-44, REQ-ORD-45, REQ-ORD-46, INV-8)
+    DEC-13, DEC-20, AMD-025, REQ-ORD-23, REQ-ORD-44, REQ-ORD-45, REQ-ORD-46, INV-8)
 - A provider's pause and its lift (`AMD-025`, `REQ-CAT-24`): a new statement shape, `urn:rutent:provider-role:pause`,
   `Pause` tagged by `status`: `paused` names the provider, the pause's own id, its reason by class only
   (`maintenance`, `upstream_unavailable`, `capacity`, `compliance`, `funding`) and an optional, informative
@@ -64,10 +66,10 @@
     `check_information_schema`): a closed object at the root, whose properties are bounded strings (`maxLength` 1 to
     1024, `pattern` at most 128 characters), integers, booleans, string enumerations or closed objects, at most three
     objects deep and 32 properties each; no `$ref`, `$id`, `$defs`, `$anchor` or any other keyword, so no remote
-    reference and no recursion; at most 8192 bytes of canonical JSON. Its `title` and `description`s are plain text,
-    with no link or markup (`TextNotPlain`); no property name asks for card data, a password, a one-time code or a key
-    (`SensitiveField`, by the closed lists `REFUSED_FIELD_WORDS` and `REFUSED_FIELD_PHRASES`); no `pattern` uses a
-    backreference, lookaround, atomic group or possessive quantifier (`PatternNotLinearTime`); `required` names only
+    reference and no recursion; at most 8192 bytes of canonical JSON. Its `title`, `description`s and enumeration
+    options are plain text, with no link or markup (`TextNotPlain`); no property name asks for card data, a password,
+    a one-time code or a key (`SensitiveField`, by the closed lists `REFUSED_FIELD_WORDS` and
+    `REFUSED_FIELD_PHRASES`); no `pattern` uses a backreference, lookaround, atomic group or possessive quantifier (`PatternNotLinearTime`); `required` names only
     properties the object has (`RequiredNotAProperty`).
   - A new statement shape, `urn:rutent:provider-role:information-request` (`InformationRequest {request, provider,
     about, schema, expires_at}`): the provider's request about an order or a holder, naming one declared schema by id
@@ -83,7 +85,7 @@
   the fields asked (`FieldNotAsked`), for the node asked (`AnotherNode`), and no address, credential or amount fits
   it. It is the provider's word about its node, never evidence of value, and no decision rests on it
   (`check_observation_answer`). Adds a protection. Ignorable: no. (DEC-4, DEC-20, AMD-025, REQ-CAT-26)
-- Fixtures: 142 new ones, valid and invalid, for each new shape and bundle (`funded-withdrawal`, which carries Core's
+- Fixtures: 144 new ones, valid and invalid, for each new shape and bundle (`funded-withdrawal`, which carries Core's
   `context` as `pay-in-confirmation#/$defs/funding_context`; `withdrawals-against-one-funding`,
   `pay-in-instructions-pair`, `pay-in-confirmations-pair`, `paused-and-lifted`, `pauses-in-arrival-order`,
   `answered-information-request`, `answered-observation`, `answered-pay-in`). The new fixtures carry `protocol_version` `7.0.0`, the one older
