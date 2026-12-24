@@ -1,6 +1,7 @@
 //! What `rutent-standalone make` writes, read back from the run's files.
 
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
 use rutent_standalone::make::make;
 use rutent_standalone::run::{Plan, Ports, Run, StateMachine};
@@ -1342,4 +1343,282 @@ fn the_command_line_refuses_a_fork_that_is_not_on_loopback() {
     assert!(!out.status.success(), "{said}");
     assert!(said.contains("is not a loopback address"), "{said}");
     assert!(!programs.join("run/reader-host.json").exists());
+}
+
+/// The supervisor's binary, which the command line's flags are read by.
+const SUPERVISOR: &str = env!("CARGO_BIN_EXE_rutent-standalone");
+
+/// `rutent-standalone make` on the purpose-built store with `flags`, in a fresh directory: that directory, the run's
+/// (`run` under it) and what the command answered. `providers`, where given, is written to a file `--providers` names.
+fn cli(name: &str, providers: Option<&str>, flags: &[&str]) -> (PathBuf, PathBuf, Output) {
+    let base = std::env::temp_dir()
+        .canonicalize()
+        .expect("the temporary directory")
+        .join(format!(
+            "rutent-standalone-cli-{name}-{}",
+            std::process::id()
+        ));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("bin")).expect("the directory");
+    let dir = base.join("run");
+    let mut command = Command::new(SUPERVISOR);
+    command
+        .arg("make")
+        .arg(&dir)
+        .arg("--bin")
+        .arg(base.join("bin"))
+        .args(["--key-store-image", "key-store:0@sha256:00"])
+        .args(["--state-machine", "purpose-built"])
+        .args(flags);
+    if let Some(list) = providers {
+        std::fs::write(base.join("providers.json"), list).expect("the list");
+        command.arg("--providers").arg(base.join("providers.json"));
+    }
+    let output = command.output().expect("the supervisor");
+    (base, dir, output)
+}
+
+/// [`cli`], which must make the run.
+fn cli_made(name: &str, providers: Option<&str>, flags: &[&str]) -> (PathBuf, PathBuf) {
+    let (base, dir, output) = cli(name, providers, flags);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (base, dir)
+}
+
+/// The JSON in the run's file `file`.
+fn read_json(dir: &Path, file: &str) -> Value {
+    serde_json::from_slice(&std::fs::read(dir.join(file)).expect(file)).expect("JSON")
+}
+
+/// A run made without `--providers` and with no other optional flag holds the files `tests/golden/plain-run` names and no
+/// other, and each settings file byte for byte, once what differs from run to run (paths, keys, a fingerprint, a time)
+/// is replaced by its name. It holds the two bounds' defaults too.
+// verifies: REQ-OPS-4
+#[test]
+fn make_without_providers_writes_these_bytes() {
+    let (base, dir) = cli_made("golden", None, &[]);
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/plain-run");
+
+    let settings = read_json(&dir, "settings.json");
+    let text = |value: &Value| value.as_str().expect("text").to_owned();
+    let supervisor = Path::new(SUPERVISOR);
+    let replaced = [
+        (supervisor.display().to_string(), "SUPERVISOR"),
+        (
+            supervisor
+                .with_file_name("rutent-cutover")
+                .display()
+                .to_string(),
+            "CUTOVER",
+        ),
+        (base.display().to_string(), "BASE"),
+        (
+            text(&read_json(&dir, "proxy.json")["deployment"]["operator_key"]),
+            "OPERATOR_KEY",
+        ),
+        (
+            text(&settings["operator_ca"]["intermediates"][0]),
+            "INTERMEDIATE",
+        ),
+        (text(&settings["checkpoints"]["first"]), "FIRST"),
+        (
+            text(&read_json(&dir, "harness.json")["checker"]["key"]),
+            "CHECKPOINTS_KEY",
+        ),
+        (
+            text(&read_json(&dir, "run.json")["key_store_container"]),
+            "CONTAINER",
+        ),
+    ];
+    for file in [
+        "harness.json",
+        "proxy.json",
+        "reader-host.json",
+        "reader-key-store.json",
+        "revoked.json",
+        "run.json",
+        "settings.json",
+    ] {
+        let mut written = std::fs::read_to_string(dir.join(file)).expect(file);
+        for (value, name) in &replaced {
+            written = written.replace(value, name);
+        }
+        let expected = std::fs::read_to_string(golden.join(file)).expect(file);
+        assert_eq!(written, expected, "{file}");
+    }
+
+    let mut held: Vec<String> = files(&dir)
+        .into_iter()
+        .map(|(path, _)| path.strip_prefix(&dir).unwrap().display().to_string())
+        .collect();
+    held.sort();
+    let expected = std::fs::read_to_string(golden.join("files.txt")).expect("files.txt");
+    assert_eq!(held, expected.lines().collect::<Vec<_>>());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// `--providers FILE` lets the providers it names join a run made without `--sim-guests`: the proxy gives each the
+/// providers' role, the run holds that role's token (which `up` makes in the key store with its policy) and the settings
+/// name it, the operator holds the permissions a join needs, and the run is under the test profile. Nothing simulated
+/// comes with it.
+// verifies: REQ-OPS-4
+#[test]
+fn make_with_providers_lets_the_named_providers_join() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (base, dir) = cli_made("providers", Some(r#"["made-up-one","made.up_2"]"#), &[]);
+    let proxy = read_json(&dir, "proxy.json");
+    assert_eq!(proxy["roles"]["providers"]["keys"], "rutent/providers/keys");
+    assert_eq!(
+        proxy["providers"],
+        serde_json::json!({ "made-up-one": "providers", "made.up_2": "providers" })
+    );
+    let settings = read_json(&dir, "settings.json");
+    let token = dir.join("secrets/providers.token");
+    assert_eq!(
+        settings["platform"]["tokens"],
+        serde_json::json!({ "providers": token })
+    );
+    assert_eq!(
+        std::fs::metadata(&token).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let permissions = settings["registers"]["permissions"].to_string();
+    for permission in [
+        "change:grant",
+        "change:accept_module",
+        "change:confirm_releases",
+        "change:withdraw_release",
+        "change:revoke_release",
+        "change:declare_exploited",
+        "setting:evidence_floor",
+        "setting:cadence",
+    ] {
+        assert!(permissions.contains(permission), "{permission}");
+    }
+    assert_eq!(settings["platform"]["profile"], "test");
+    assert!(settings["platform"].get("egress_names").is_none());
+    assert!(!dir.join("secrets/sim-providers.json").exists());
+    assert!(!dir.join("providers").exists());
+    assert!(!dir.join("certs/launch-origin.pem").exists());
+    assert!(
+        read_json(&dir, "harness.json")
+            .get("sim_providers")
+            .is_none()
+    );
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// With `--sim-guests` as well, the named providers join beside the simulated ones, in the same role.
+// verifies: REQ-OPS-4
+#[test]
+fn make_with_providers_and_sim_guests_holds_both() {
+    let guests = std::env::temp_dir().display().to_string();
+    let (base, dir) = cli_made(
+        "both",
+        Some(r#"["made-up-one"]"#),
+        &["--sim-guests", &guests],
+    );
+    let providers = read_json(&dir, "proxy.json")["providers"].clone();
+    for provider in [
+        "made-up-one",
+        "sim-reserve-settled",
+        "sim-join-exchange",
+        "launch-stub",
+    ] {
+        assert_eq!(providers[provider], "providers", "{provider}");
+    }
+    let settings = read_json(&dir, "settings.json");
+    let grants = settings["registers"]["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["permission"] == "change:grant")
+        .count();
+    assert_eq!(grants, 1);
+    assert!(settings["platform"]["egress_names"].is_object());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// A list `--providers` can't take is refused, saying why, before anything of the run is written: an empty one, one
+/// naming a provider twice or a simulated provider's id, one naming something that is no provider id (an identifier of
+/// the contracts that is also one plain path segment, as the proxy's settings hold a provider), and a file that is no
+/// list of ids.
+// verifies: REQ-OPS-4, REQ-MDL-9
+#[test]
+fn make_refuses_a_provider_list_it_cant_take() {
+    let long = format!(r#"["{}"]"#, "a".repeat(129));
+    let refused: [(&str, &str); 14] = [
+        ("[]", "names no provider"),
+        (r#"["made-up-one","made-up-one"]"#, "twice"),
+        (r#"["sim-reserve-settled"]"#, "simulated provider"),
+        (r#"["sim-join-exchange"]"#, "simulated provider"),
+        (r#"["launch-stub"]"#, "simulated provider"),
+        (r#"[""]"#, "not a provider id"),
+        (r#"["-lead"]"#, "not a provider id"),
+        (r#"[".."]"#, "not a provider id"),
+        (r#"["a/b"]"#, "not a provider id"),
+        (r#"["a b"]"#, "not a provider id"),
+        (r#"["a:b"]"#, "not a provider id"),
+        (&long, "not a provider id"),
+        (r#"{"made-up-one":1}"#, "providers.json"),
+        ("[1]", "providers.json"),
+    ];
+    for (case, (list, reason)) in refused.into_iter().enumerate() {
+        let (base, dir, output) = cli(&format!("refused-{case}"), Some(list), &[]);
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{list} was taken");
+        assert!(said.contains(reason), "{list}: {said}");
+        assert!(!dir.exists(), "{list}: something was written");
+        let _ = std::fs::remove_dir_all(base);
+    }
+    // The longest id there may be is taken.
+    let longest = format!(r#"["{}"]"#, "a".repeat(128));
+    let (base, _) = cli_made("longest", Some(&longest), &[]);
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// `--deadline-ms` and `--max-admission-bytes` set the platform's deadline and the largest admission's body, up to
+/// 120000 ms and 64 MiB; more, or zero, is refused before anything is written.
+// verifies: REQ-OPS-4
+#[test]
+fn make_takes_the_deadline_and_the_admission_bound_up_to_their_limits() {
+    for (name, deadline, bytes) in [("low", "1", "1"), ("high", "120000", "67108864")] {
+        let (base, dir) = cli_made(
+            name,
+            None,
+            &["--deadline-ms", deadline, "--max-admission-bytes", bytes],
+        );
+        let settings = read_json(&dir, "settings.json");
+        assert_eq!(settings["platform"]["deadline_ms"].to_string(), deadline);
+        assert_eq!(
+            settings["releases"]["max_admission_bytes"].to_string(),
+            bytes
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+    for (case, (flag, value)) in [
+        ("--deadline-ms", "120001"),
+        ("--deadline-ms", "0"),
+        ("--deadline-ms", "soon"),
+        ("--max-admission-bytes", "67108865"),
+        ("--max-admission-bytes", "0"),
+        ("--max-admission-bytes", "-1"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (base, dir, output) = cli(&format!("bound-{case}"), None, &[flag, value]);
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{flag} {value} was taken");
+        assert!(
+            said.contains(flag) && said.contains("from 1 to"),
+            "{flag} {value}: {said}"
+        );
+        assert!(!dir.exists(), "{flag} {value}: something was written");
+        let _ = std::fs::remove_dir_all(base);
+    }
 }
