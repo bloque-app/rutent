@@ -146,10 +146,10 @@ fn sim_chain(run: &Run, plan: &Plan) -> Result<Managed, Failed> {
 /// engineer's ruling of 2026-12-08): it runs release binaries alone.
 pub(crate) fn no_stand_ins(run: &Run, plan: &Plan) -> Result<(), Failed> {
     let manifest = run.path(crate::make::STAND_INS);
-    if plan.sim_reader.is_none() && manifest.exists() {
+    if plan.sim_reader.is_none() && plan.sim_kreivo.is_none() && manifest.exists() {
         return Err(format!(
             "a production-profile run refuses any stand-ins manifest, and {} is in it: only a run made with --sim-reader \
-             has one",
+             or --sim-kreivo-reader has one",
             manifest.display()
         ));
     }

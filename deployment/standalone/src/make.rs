@@ -5,6 +5,7 @@ use rcgen::ExtendedKeyUsagePurpose::{ClientAuth, ServerAuth};
 use serde_json::{Value, json};
 
 use crate::ca;
+use crate::networks::{SIM_KREIVO_READER, SIMULATED};
 use crate::run::{CORE_NAME, HOST_NAME, Plan, READER_HOST, Run, SIM_CHAIN, StateMachine};
 use crate::util::{
     Failed, base64url, failed, now, private_dir, random, rfc3339, write, write_secret,
@@ -93,6 +94,14 @@ pub const SIM_READER_ENTRY: &str = "sim-reader.json";
 pub const SIM_PEER_PUBLIC: &str = "203.0.113.7";
 /// The network's p2p port, which the reader's rule names.
 pub const SIM_PEER_PORT: u16 = 30333;
+/// Where a `--sim-kreivo-reader` run writes its entry, for `add-network` after `up`.
+pub const SIM_KREIVO_ENTRY: &str = "sim-kreivo-reader.json";
+/// The one address the simulated reader of Kreivo asks for (`readers/kreivo/examples/sim-kreivo-reader.rs`), in
+/// TEST-NET-3: this run's `sim_dial` maps it to the local fork.
+pub const SIM_KREIVO_ADDRESS: &str = "203.0.113.9:8000";
+/// Kreivo's genesis hash, which a local fork of it carries too (`readers/kreivo/specs/PINS`).
+pub const KREIVO_GENESIS: &str =
+    "0xc710a5f16adc17bcd212cff0aedcbf1c1212a043cdc0fb2dcba861efe5305b01";
 /// The EVM reader's program, `T-031-03`'s, which a network list names (`T-030-11`).
 pub const EVM_READER: &str = "evm-reader";
 /// The reader host's name on its certificate that a listing names: a DNS name of two labels, as Core's listing holds.
@@ -510,25 +519,13 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     // writes its entry, without a statement key, at `RUN/sim-reader.json`, and configures, seeds and lists nothing of it
     // here.
     let mut host_profile = json!({});
+    // The programs a test run runs that aren't release binaries, each by its process, and the addresses its reader
+    // host's dialer maps to loopback.
+    let mut programs = Vec::new();
+    let mut sim_dial = Vec::new();
     if let Some(sim) = &plan.sim_reader {
-        // The stand-ins, hashed from the files themselves: the sim chain, and the simulated reader the reader host starts
-        // as its child. One that isn't built stops make.
-        let mut stand_ins = Vec::new();
-        for (process, program) in [
-            (SIM_CHAIN, sim.chain_program()),
-            (READER_HOST, sim.program.clone()),
-        ] {
-            let path = std::fs::canonicalize(&program)
-                .map_err(|e| failed(format!("{} (a stand-in, built?)", program.display()), e))?;
-            let bytes = std::fs::read(&path).map_err(|e| failed(path.display().to_string(), e))?;
-            stand_ins.push(
-                json!({ "process": process, "path": path, "sha256": crate::util::sha256(&bytes) }),
-            );
-        }
-        write(
-            &run.path(STAND_INS),
-            pretty(&json!({ "profile": "test", "stand_ins": stand_ins }))?,
-        )?;
+        programs.push((SIM_CHAIN, sim.chain_program()));
+        programs.push((READER_HOST, sim.program.clone()));
         let genesis = format!(
             "0x{}",
             crate::util::sha256(format!("rutent-sim-genesis/{SIM_NETWORK}").as_bytes())
@@ -552,11 +549,65 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 },
             }))?,
         )?;
-        // The one setting every host with a test-only power checks, and the one address it maps, exactly.
-        host_profile = json!({
-            "profile": "test",
-            "sim_dial": [{ "address": format!("{SIM_PEER_PUBLIC}:{SIM_PEER_PORT}"), "to": sim.chain_peer }],
-        });
+        // The one address it maps, exactly.
+        sim_dial.push(
+            json!({ "address": format!("{SIM_PEER_PUBLIC}:{SIM_PEER_PORT}"), "to": sim.chain_peer }),
+        );
+    }
+    // The simulated reader of a local fork of Kreivo (**simulated: trusts one local node, checks no proofs**): its entry,
+    // for `add-network` after `up`, which makes it a statement key of this run's alone. `add-network` lists it with the
+    // `assets` the run writes into the entry.
+    if let Some(sim) = &plan.sim_kreivo {
+        if sim
+            .program
+            .file_name()
+            .is_none_or(|f| f != SIM_KREIVO_READER)
+        {
+            return Err(format!(
+                "--sim-kreivo-reader {} is not the {SIM_KREIVO_READER} example",
+                sim.program.display()
+            ));
+        }
+        if list.as_ref().is_some_and(|l| l.deployment != "test") {
+            return Err("--sim-kreivo-reader is a test run's: not a production list's".to_owned());
+        }
+        programs.push((READER_HOST, sim.program.clone()));
+        write(
+            &run.path(SIM_KREIVO_ENTRY),
+            pretty(&json!({
+                "name": SIM_KREIVO_READER,
+                "network": "sim-kreivo",
+                "version": "0.1.0",
+                "identity": { "kind": "genesis_hash", "hash": KREIVO_GENESIS },
+                "trust": { "rule": "light_client" },
+                "program": sim.program,
+                "args": [],
+                "light_client": {
+                    "ports": [{ "protocol": "p2p", "port": 8000 }],
+                    "max_connections": 2,
+                },
+                "note": SIMULATED,
+            }))?,
+        )?;
+        sim_dial.push(json!({ "address": SIM_KREIVO_ADDRESS, "to": sim.node }));
+    }
+    if !programs.is_empty() {
+        // The stand-ins, hashed from the files themselves. One that isn't built stops make.
+        let mut stand_ins = Vec::new();
+        for (process, program) in programs {
+            let path = std::fs::canonicalize(&program)
+                .map_err(|e| failed(format!("{} (a stand-in, built?)", program.display()), e))?;
+            let bytes = std::fs::read(&path).map_err(|e| failed(path.display().to_string(), e))?;
+            stand_ins.push(
+                json!({ "process": process, "path": path, "sha256": crate::util::sha256(&bytes) }),
+            );
+        }
+        write(
+            &run.path(STAND_INS),
+            pretty(&json!({ "profile": "test", "stand_ins": stand_ins }))?,
+        )?;
+        // The one setting every host with a test-only power checks.
+        host_profile = json!({ "profile": "test", "sim_dial": sim_dial });
     }
     if !reader_seeds.is_empty() {
         write_secret(
@@ -780,6 +831,11 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
             settings["platform"]["egress_names"][sim_chain_name(SIM_NETWORK)] =
                 json!(sim.chain_ingest().to_string());
         }
+    }
+    // The simulated reader of Kreivo trusts one node and checks no proofs: a run with it is a test run for Core too,
+    // whatever else it has.
+    if plan.sim_kreivo.is_some() {
+        settings["platform"]["profile"] = json!("test");
     }
     write(&run.path("settings.json"), pretty(&settings)?)?;
 

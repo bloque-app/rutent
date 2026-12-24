@@ -127,6 +127,19 @@ pub struct Plan {
     /// chain's. A run made without it is a production-profile run, and its reader host refuses any such mapping.
     #[serde(default)]
     pub sim_reader: Option<SimReader>,
+    /// The simulated reader of a local fork of Kreivo (`--sim-kreivo-reader`, `--sim-kreivo-node`): a test run's alone,
+    /// **simulated: trusts one local node, checks no proofs**. The reader host then runs under the `test` profile.
+    #[serde(default)]
+    pub sim_kreivo: Option<SimKreivo>,
+}
+
+/// The simulated reader of Kreivo and the local fork it reads (`Plan::sim_kreivo`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimKreivo {
+    /// The reader program: the Kreivo reader package's `sim-kreivo-reader` example.
+    pub program: PathBuf,
+    /// The local fork's JSON-RPC endpoint, on loopback, which the reader host's dialer maps the reader's one address to.
+    pub node: std::net::SocketAddr,
 }
 
 /// The simulated reader's program and the sim chain it reads (`Plan::sim_reader`).

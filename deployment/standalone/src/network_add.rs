@@ -17,7 +17,10 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::make::{READER_BOUND, READER_HOST_OWN, READER_HOST_SETTING, READER_SUBJECT, public_key};
+use crate::make::{
+    READER_BOUND, READER_HOST_OWN, READER_HOST_SETTING, READER_SUBJECT, STAND_INS, public_key,
+};
+use crate::networks::{SIM_KREIVO_READER, SIMULATED};
 use crate::run::Run;
 use crate::util::{Failed, base64url, failed, random, write, write_secret};
 
@@ -27,7 +30,7 @@ const ADDED: &str = "networks.added";
 const REQUIRED: [&str; 7] = [
     "name", "network", "version", "identity", "trust", "program", "args",
 ];
-const ALLOWED: [&str; 9] = [
+const ALLOWED: [&str; 10] = [
     "name",
     "network",
     "version",
@@ -37,7 +40,42 @@ const ALLOWED: [&str; 9] = [
     "args",
     "light_client",
     "assets",
+    "note",
 ];
+
+/// The file name `program` is given by, and the one of the file it leads to once every link is followed.
+fn file_names(program: &Path) -> Vec<String> {
+    let followed = std::fs::canonicalize(program).ok();
+    [Some(program), followed.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter_map(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Refuses `program` unless its bytes are still the ones `make` hashed into the run's stand-ins.
+fn as_hashed(run: &Run, program: &Path) -> Result<(), Failed> {
+    let manifest = run.path(STAND_INS);
+    let listed: Value = serde_json::from_slice(
+        &std::fs::read(&manifest).map_err(|e| failed(manifest.display(), e))?,
+    )
+    .map_err(|e| failed(manifest.display(), e))?;
+    let path = std::fs::canonicalize(program).map_err(|e| failed(program.display(), e))?;
+    let bytes = std::fs::read(&path).map_err(|e| failed(path.display(), e))?;
+    let now = json!(crate::util::sha256(&bytes));
+    let held = listed["stand_ins"].as_array().is_some_and(|all| {
+        all.iter()
+            .any(|s| s["path"] == json!(path) && s["sha256"] == now)
+    });
+    if !held {
+        return Err(format!(
+            "{}: not the bytes the run hashed ({STAND_INS})",
+            program.display()
+        ));
+    }
+    Ok(())
+}
 
 /// Whether `program` is a binary of the release in `bin`: an absolute path straight under it, with no `.` or `..`, and,
 /// where it exists, still under it once every link is followed.
@@ -50,6 +88,15 @@ fn in_the_release(bin: &Path, program: &str) -> Result<(), Failed> {
                 std::path::Component::RootDir | std::path::Component::Normal(_)
             )
         });
+    // By the name given and by the file a link leads to.
+    if file_names(path)
+        .iter()
+        .any(|file| file.starts_with("sim-") || file.starts_with("sim_"))
+    {
+        return Err(format!(
+            "{program} is a simulated program, which a production-profile run never runs"
+        ));
+    }
     let outside = || {
         format!(
             "{program} isn't a binary of the run's release ({}): a production-profile run runs release binaries alone",
@@ -96,10 +143,35 @@ pub fn prepare(run: &Run, entry: &Path) -> Result<(Value, String, String), Faile
     if let Some(unknown) = fields.keys().find(|f| !ALLOWED.contains(&f.as_str())) {
         return Err(format!("{}: unknown field {unknown}", entry.display()));
     }
-    // A production-profile run runs release binaries alone (the engineer's review of #607): no stand-ins manifest, and
-    // a program in the run's release directory.
     let plan = run.plan()?;
-    if plan.sim_reader.is_none() {
+    let program = Path::new(reader["program"].as_str().unwrap_or_default());
+    // The simulated reader of Kreivo is the run's own program alone, at the path the run was made with: its bytes are the
+    // ones the run hashed, and its entry says what it is. Every other program is held to the run's rule below.
+    let own = plan
+        .sim_kreivo
+        .as_ref()
+        .is_some_and(|s| s.program == program);
+    if own {
+        as_hashed(run, program)?;
+        if reader["note"].as_str() != Some(SIMULATED) {
+            return Err(format!(
+                "{}: its note says what it is: `{SIMULATED}`",
+                entry.display()
+            ));
+        }
+    } else if file_names(program)
+        .iter()
+        .any(|name| name == SIM_KREIVO_READER)
+    {
+        return Err(format!(
+            "{}: {SIM_KREIVO_READER} runs only in a run made with --sim-kreivo-reader, from the run's own program path",
+            entry.display()
+        ));
+    }
+    // A production-profile run runs release binaries alone (the engineer's review of #607): no stand-ins manifest, and
+    // a program in the run's release directory. So does every program of a run with the simulated reader of Kreivo but
+    // that reader.
+    if !own && plan.sim_reader.is_none() {
         crate::no_stand_ins(run, &plan)?;
         in_the_release(
             &plan.bin,
@@ -138,6 +210,10 @@ pub fn prepare(run: &Run, entry: &Path) -> Result<(Value, String, String), Faile
     let assets = reader
         .as_object_mut()
         .and_then(|fields| fields.remove("assets"));
+    // What the entry says the program is, for the run's record: not the reader host's configuration either.
+    let note = reader
+        .as_object_mut()
+        .and_then(|fields| fields.remove("note"));
     let seed = base64url(&random::<32>()?);
     let statement_key = public_key(&seed)?;
     reader["statement_key"] = json!(statement_key);
@@ -184,11 +260,11 @@ pub fn prepare(run: &Run, entry: &Path) -> Result<(Value, String, String), Faile
             Err(back) => format!("{e}; the seeds couldn't be put back: {back}"),
         });
     }
-    Ok((
-        json!({ "network": network, "listing": listing }),
-        name,
-        seed,
-    ))
+    let mut told = json!({ "network": network, "listing": listing });
+    if let Some(note) = note {
+        told["note"] = note;
+    }
+    Ok((told, name, seed))
 }
 
 /// The SHA-256 of the run's root certificate's DER, as a listing names the CA the reader's leaf chains to.
@@ -265,6 +341,12 @@ pub fn add_network(run: &Run, entry: &Path) -> Result<Value, Failed> {
     Ok(told)
 }
 
+/// What Core is sent of what [`prepare`] made: the network and its listing alone, never the entry's note.
+fn to_core(prepared: &Value) -> Value {
+    let network = json!({ "network": prepared["network"], "listing": prepared["listing"] });
+    json!({ "role": "operator", "network": network })
+}
+
 /// The steps after [`prepare`], each failure naming its step.
 fn list(
     run: &Run,
@@ -281,7 +363,7 @@ fn list(
     reached.key_written = true;
     reached.reader_restarted = true;
     crate::restart(run, crate::run::READER_HOST).map_err(stopped("reader host"))?;
-    let body = json!({ "role": "operator", "network": listing });
+    let body = to_core(listing);
     // An answer that never came back (the client failed, or said nothing Core answers) doesn't say Core didn't list
     // it: the roll-back below still runs, and the operator is told to look first.
     const MAY_HAVE: &str = "Core may have listed it; check its networks before adding it again";
@@ -298,7 +380,11 @@ fn list(
             listing["network"]
         ));
     }
-    Ok(json!({ "network": listing["network"], "done": answer["done"] }))
+    let mut told = json!({ "network": listing["network"], "done": answer["done"] });
+    if !listing["note"].is_null() {
+        told["note"] = listing["note"].clone();
+    }
+    Ok(told)
 }
 
 /// Takes back what an add that stopped after [`prepare`] changed, and says so after `cause`.
@@ -352,4 +438,43 @@ fn roll_back(
         said.push_str(&format!("; the roll-back failed: {}", failures.join("; ")));
     }
     said
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // verifies: DEC-28
+    #[test]
+    fn core_is_sent_the_network_and_its_listing_without_the_entrys_note() {
+        let prepared =
+            json!({ "network": "n", "listing": { "version": "0.1.0" }, "note": SIMULATED });
+        assert_eq!(
+            to_core(&prepared),
+            json!({ "role": "operator", "network": { "network": "n", "listing": { "version": "0.1.0" } } })
+        );
+    }
+
+    // verifies: DEC-28
+    #[test]
+    fn a_link_in_the_release_under_another_name_hides_no_sim_program() {
+        let bin = std::env::temp_dir().join(format!("rutent-add-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bin);
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("sim_reader"), b"a simulated reader").unwrap();
+        std::os::unix::fs::symlink(bin.join("sim_reader"), bin.join("rutent-other-reader"))
+            .unwrap();
+        let link = bin.join("rutent-other-reader");
+        assert!(in_the_release(&bin, link.to_str().unwrap()).is_err());
+    }
+
+    // verifies: DEC-28
+    #[test]
+    fn a_production_profile_run_refuses_a_sim_program_even_beside_its_release_binaries() {
+        let bin = Path::new("/release/bin");
+        assert!(in_the_release(bin, "/release/bin/rutent-evm-reader").is_ok());
+        for program in ["/release/bin/sim-kreivo-reader", "/release/bin/sim_reader"] {
+            assert!(in_the_release(bin, program).is_err(), "{program}");
+        }
+    }
 }

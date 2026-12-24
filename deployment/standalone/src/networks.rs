@@ -13,9 +13,19 @@ use serde::{Deserialize, Serialize};
 /// What a value a template hasn't got yet is written as.
 pub const TBD: &str = "TBD";
 
-/// The reader programs a list may name: the EVM reader (`T-031-03`), Kreivo's light client (`T-031-02`) and the test run's
-/// sim reader (`T-030-02`).
-pub const PROGRAMS: [&str; 3] = ["evm-reader", "kreivo-reader", "sim-reader"];
+/// The TEST-ONLY simulated reader of a local fork of Kreivo: [`SIMULATED`].
+pub const SIM_KREIVO_READER: &str = "sim-kreivo-reader";
+/// What the simulated reader of Kreivo is, which its source, its list entry and a run's record of it all say.
+pub const SIMULATED: &str = "simulated: trusts one local node, checks no proofs";
+
+/// The reader programs a list may name: the EVM reader (`T-031-03`), Kreivo's light client (`T-031-02`), the test run's
+/// sim reader (`T-030-02`) and [`SIM_KREIVO_READER`].
+pub const PROGRAMS: [&str; 4] = [
+    "evm-reader",
+    "kreivo-reader",
+    "sim-reader",
+    SIM_KREIVO_READER,
+];
 
 /// Whether `endpoint` is an RPC pool endpoint the reader contract takes: `https`, a host with a dot that is no IP literal
 /// (decimal or hexadecimal, v4 or v6), an optional port, and no user, key, path, query or fragment.
@@ -209,6 +219,9 @@ pub struct Reader {
     pub program: String,
     /// Its version.
     pub version: String,
+    /// What the program is, where the list must say it: [`SIMULATED`] for [`SIM_KREIVO_READER`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// How a reader stands behind its answers.
@@ -335,11 +348,19 @@ impl List {
                     network.reader.program
                 )));
             }
-            // The simulated reader is a test list's alone: a production list never names it.
-            if network.reader.program == "sim-reader" && self.deployment != "test" {
-                return refuse(at(
-                    "its reader runs `sim-reader`, which only a `test` list may name",
-                ));
+            // A simulated reader is a test list's alone: a production list never names a `sim-...` program.
+            if network.reader.program.starts_with("sim-") && self.deployment != "test" {
+                return refuse(at(&format!(
+                    "its reader runs `{}`, which only a `test` list may name",
+                    network.reader.program
+                )));
+            }
+            if network.reader.program == SIM_KREIVO_READER
+                && network.reader.note.as_deref() != Some(SIMULATED)
+            {
+                return refuse(at(&format!(
+                    "a list naming `{SIM_KREIVO_READER}` says so in its reader's note: `{SIMULATED}`"
+                )));
             }
             if !readers.insert(network.reader.name.as_str()) {
                 return refuse(at(
@@ -824,6 +845,23 @@ reason=settled":"{token}"}}"#
         let production_sim = sim.replace(r#""deployment":"test""#, r#""deployment":"production""#);
         let refused = List::parse(&production_sim).unwrap_err().0;
         assert!(refused.contains("only a `test` list"), "{refused}");
+        // Nor any other program named `sim-...`: a production list never names the simulated reader of Kreivo, however
+        // well formed its entry.
+        let kreivo = format!(
+            r#"{{"deployment":"test","networks":[{{"network":"k","identity":{{"kind":"genesis_hash","hash":"0x{}"}},"reader":{{"name":"r","program":"sim-kreivo-reader","version":"0.1.0","note":"simulated: trusts one local node, checks no proofs"}},"trust":{{"rule":"light_client"}}}}]}}"#,
+            "c7".repeat(32)
+        );
+        let production_kreivo =
+            kreivo.replace(r#""deployment":"test""#, r#""deployment":"production""#);
+        let refused = List::parse(&production_kreivo).map(|_| ()).unwrap_err().0;
+        assert!(refused.contains("only a `test` list"), "{refused}");
+        // A test list may name it, saying what it is.
+        assert!(List::parse(&kreivo).is_ok(), "{:?}", List::parse(&kreivo));
+        let unsaid = kreivo.replace(
+            r#","note":"simulated: trusts one local node, checks no proofs""#,
+            "",
+        );
+        assert!(List::parse(&unsaid).is_err(), "a list says what it is");
         // A program outside the set.
         assert!(
             List::parse(
