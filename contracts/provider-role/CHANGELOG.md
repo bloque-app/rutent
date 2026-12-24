@@ -106,11 +106,14 @@
   - `check_one_information_request(earlier, later)` refuses other content under one request id
     (`InformationRestated::RestatedUnderOneId`).
   - `REFUSED_FIELD_PHRASES` adds `password`, `passwd`, `passcode`, `passphrase`, `pincode`, `cardpin`, `cvv` and
-    `secret`, matched anywhere in a name with its separators removed. Plain text also refuses `//`, a bare host name,
-    the `tel:`, `data:`, `sms:` and `file:` schemes, U+200E, U+200F, U+061C, U+180E, U+00AD, U+E0000 to U+E007F, zero-width and invisible format
-    characters. A pattern also refuses conditionals, recursion, subroutine calls and `\g`.
-  - (DEC-4, DEC-20, AMD-025, REQ-ORD-13, REQ-ORD-45, REQ-ORD-46, REQ-AUZ-3, REQ-CAT-25)
-- Fixtures: 147 new ones, valid and invalid, for each new shape and bundle (`funded-withdrawal`, which carries Core's
+    `secret`, matched anywhere in a name with its separators removed. Plain text also refuses `//`, a bare host name
+    (its dot `.`, U+3002, U+FF0E or U+FF61; its ending in any script after `.` or U+FF0E), a numeric address followed
+    by a path or a port, the `tel:`, `data:`, `sms:` and `file:` schemes, and every `Cf` and default-ignorable
+    character of Unicode 16.0.0. A pattern also refuses conditionals, recursion, subroutine calls and `\g`.
+  - An outcome's and a pay-in confirmation's `evidence` (the shared `result#/$defs/outcome_evidence`) holds at most
+    16 pieces (`maxItems`). No outcome, fixture or provider in this repository carries more than two.
+  - (DEC-4, DEC-20, AMD-025, REQ-ORD-13, REQ-ORD-33, REQ-ORD-45, REQ-ORD-46, REQ-AUZ-3, REQ-CAT-25)
+- Fixtures: 149 new ones, valid and invalid, for each new shape and bundle (`funded-withdrawal`, which carries Core's
   `context` as `pay-in-confirmation#/$defs/funding_context`; `withdrawals-against-one-funding`,
   `pay-in-instructions-pair`, `pay-in-confirmations-pair`, `paused-and-lifted`, `pauses-in-arrival-order`,
   `answered-information-request`, `answered-observation`, `answered-pay-in`). The new fixtures carry `protocol_version` `7.0.0`, the one older

@@ -1186,6 +1186,14 @@ fn schema_rule_fixtures() -> Vec<(&'static str, Vec<(&'static str, &'static str)
             vec![("/statement/outcome/evidence/0", "required")],
         ),
         (
+            "result-deposit-closing-on-seventeen-pieces-of-evidence",
+            vec![("/statement/outcome/evidence", "maxItems")],
+        ),
+        (
+            "pay-in-confirmation-on-seventeen-pieces-of-evidence",
+            vec![("/statement/evidence", "maxItems")],
+        ),
+        (
             "result-evidence-graded-five",
             vec![("/statement/outcome/evidence/0/grade", "maximum")],
         ),
@@ -2516,6 +2524,14 @@ fn rust_accepts() -> Vec<(&'static str, &'static str)> {
         (
             "operation-with-an-input-of-a-bad-name",
             "propertyNames: inputs are a map of strings",
+        ),
+        (
+            "result-deposit-closing-on-seventeen-pieces-of-evidence",
+            "maxItems: evidence is a Vec in Rust, and the schema bounds it at 16",
+        ),
+        (
+            "pay-in-confirmation-on-seventeen-pieces-of-evidence",
+            "maxItems: evidence is a Vec in Rust, and the schema bounds it at 16",
         ),
         (
             "result-success-with-no-evidence-listed",
@@ -6117,6 +6133,10 @@ fn plain_text_refuses_bare_hosts_schemes_and_hidden_marks() {
         "Ask at pay.e\u{ad}xample.",
         "Soft\u{ad}hyphen",
         "Tag\u{e0041}\u{e007f}mark",
+        // A variation selector, a grapheme joiner or a Hangul filler hides one too.
+        "Ask at pay.e\u{fe0f}xample.",
+        "Ask at pay.e\u{34f}xample.",
+        "Ask at pay\u{3002}e\u{3164}xample.",
     ] {
         assert_eq!(
             described(text),
@@ -6137,6 +6157,443 @@ fn plain_text_refuses_bare_hosts_schemes_and_hidden_marks() {
             Vec::<InformationSchemaViolation>::new(),
             "{text:?}"
         );
+    }
+}
+
+/// A description with `c` inside a host's name, after the dot that counts only ASCII letters (so the character alone
+/// keeps the host from being seen), and after the plain dot too.
+fn assert_hides_no_host(first: char, last: char) {
+    let entry = valid_as::<AnsweredInformationRequest>(ANSWERED_INFORMATION).schema;
+    for c in [first, last] {
+        for text in [
+            format!("Ask at pay\u{3002}e{c}xample."),
+            format!("Ask at pay.e{c}xample."),
+        ] {
+            let mut entry = entry.clone();
+            entry.schema["properties"]["reference"]["description"] = text.clone().into();
+            assert_eq!(
+                provider_role::check_information_schema(&entry),
+                vec![InformationSchemaViolation::TextNotPlain {
+                    at: "/properties/reference/description".to_owned()
+                }],
+                "U+{:04X} in {text:?}",
+                u32::from(c)
+            );
+        }
+    }
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+00AD to U+00AD: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn a_soft_hyphen_hides_no_host() {
+    assert_hides_no_host('\u{00ad}', '\u{00ad}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+034F to U+034F: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn a_combining_grapheme_joiner_hides_no_host() {
+    assert_hides_no_host('\u{034f}', '\u{034f}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+0600 to U+0605: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_arabic_number_signs_hide_no_host() {
+    assert_hides_no_host('\u{0600}', '\u{0605}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+061C to U+061C: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_arabic_letter_mark_hides_no_host() {
+    assert_hides_no_host('\u{061c}', '\u{061c}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+06DD to U+06DD: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_arabic_end_of_ayah_hides_no_host() {
+    assert_hides_no_host('\u{06dd}', '\u{06dd}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+070F to U+070F: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_syriac_abbreviation_mark_hides_no_host() {
+    assert_hides_no_host('\u{070f}', '\u{070f}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+0890 to U+0891: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_arabic_currency_marks_above_hide_no_host() {
+    assert_hides_no_host('\u{0890}', '\u{0891}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+08E2 to U+08E2: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_arabic_disputed_end_of_ayah_hides_no_host() {
+    assert_hides_no_host('\u{08e2}', '\u{08e2}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+115F to U+1160: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_hangul_choseong_and_jungseong_fillers_hide_no_host() {
+    assert_hides_no_host('\u{115f}', '\u{1160}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+17B4 to U+17B5: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_khmer_inherent_vowels_hide_no_host() {
+    assert_hides_no_host('\u{17b4}', '\u{17b5}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+180B to U+180F: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_mongolian_variation_selectors_and_vowel_separator_hide_no_host() {
+    assert_hides_no_host('\u{180b}', '\u{180f}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+200B to U+200F: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_zero_width_characters_and_marks_hide_no_host() {
+    assert_hides_no_host('\u{200b}', '\u{200f}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+202A to U+202E: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_bidirectional_embeddings_and_overrides_hide_no_host() {
+    assert_hides_no_host('\u{202a}', '\u{202e}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+2060 to U+206F: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_word_joiner_invisible_operators_and_isolates_hide_no_host() {
+    assert_hides_no_host('\u{2060}', '\u{206f}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+3164 to U+3164: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_hangul_filler_hides_no_host() {
+    assert_hides_no_host('\u{3164}', '\u{3164}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+FE00 to U+FE0F: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_variation_selectors_hide_no_host() {
+    assert_hides_no_host('\u{fe00}', '\u{fe0f}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+FEFF to U+FEFF: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_zero_width_no_break_space_hides_no_host() {
+    assert_hides_no_host('\u{feff}', '\u{feff}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+FFA0 to U+FFA0: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_halfwidth_hangul_filler_hides_no_host() {
+    assert_hides_no_host('\u{ffa0}', '\u{ffa0}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+FFF0 to U+FFFB: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_interlinear_annotation_marks_and_the_unassigned_before_them_hide_no_host() {
+    assert_hides_no_host('\u{fff0}', '\u{fffb}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+110BD to U+110BD: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_kaithi_number_sign_hides_no_host() {
+    assert_hides_no_host('\u{110bd}', '\u{110bd}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+110CD to U+110CD: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_kaithi_number_sign_above_hides_no_host() {
+    assert_hides_no_host('\u{110cd}', '\u{110cd}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+13430 to U+1343F: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_egyptian_hieroglyph_format_controls_hide_no_host() {
+    assert_hides_no_host('\u{13430}', '\u{1343f}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+1BCA0 to U+1BCA3: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_shorthand_format_controls_hide_no_host() {
+    assert_hides_no_host('\u{1bca0}', '\u{1bca3}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+1D173 to U+1D17A: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_musical_beam_tie_slur_and_phrase_controls_hide_no_host() {
+    assert_hides_no_host('\u{1d173}', '\u{1d17a}');
+}
+
+/// One range of Unicode 16.0.0's format and default-ignorable characters, U+E0000 to U+E0FFF: its first and
+/// its last character inside a host's name are refused.
+// verifies: REQ-CAT-25
+#[test]
+fn the_tags_and_supplementary_variation_selectors_hide_no_host() {
+    assert_hides_no_host('\u{e0000}', '\u{e0fff}');
+}
+
+/// The dots a browser reads as `.` make a host too: U+3002, U+FF0E and U+FF61. After U+3002 and U+FF61, the full
+/// stops of Chinese and Japanese text, only an ASCII ending counts, so ordinary text passes; that is a known limit
+/// for a host whose ending isn't ASCII (`pay。中国`).
+// verifies: REQ-CAT-25
+#[test]
+fn the_dots_a_browser_reads_as_one_make_a_host() {
+    let entry = valid_as::<AnsweredInformationRequest>(ANSWERED_INFORMATION).schema;
+    let described = |text: &str| {
+        let mut entry = entry.clone();
+        entry.schema["properties"]["reference"]["description"] = text.into();
+        provider_role::check_information_schema(&entry)
+    };
+    let refused = vec![InformationSchemaViolation::TextNotPlain {
+        at: "/properties/reference/description".to_owned(),
+    }];
+    for text in [
+        "Ask at pay\u{3002}example.",
+        "Ask at pay\u{ff0e}example.",
+        "Ask at pay\u{ff61}example.",
+    ] {
+        assert_eq!(described(text), refused, "{text:?}");
+    }
+    for text in [
+        "\u{652f}\u{4ed8}\u{5b8c}\u{6210}\u{3002}\u{8bf7}\u{8f93}\u{5165}\u{53c2}\u{8003}\u{53f7}\u{3002}",
+        "pay\u{3002}\u{4e2d}\u{56fd}",
+    ] {
+        assert_eq!(
+            described(text),
+            Vec::<InformationSchemaViolation>::new(),
+            "{text:?}"
+        );
+    }
+}
+
+/// A host whose ending isn't ASCII is refused after `.` and U+FF0E: Cyrillic, Han or fullwidth letters. Ordinary
+/// abbreviations, whose dot is followed by one letter and another dot, pass.
+// verifies: REQ-CAT-25
+#[test]
+fn a_host_whose_ending_is_not_ascii_is_refused_after_a_latin_dot() {
+    let entry = valid_as::<AnsweredInformationRequest>(ANSWERED_INFORMATION).schema;
+    let described = |text: &str| {
+        let mut entry = entry.clone();
+        entry.schema["properties"]["reference"]["description"] = text.into();
+        provider_role::check_information_schema(&entry)
+    };
+    let refused = vec![InformationSchemaViolation::TextNotPlain {
+        at: "/properties/reference/description".to_owned(),
+    }];
+    for text in [
+        "Ask at pay.\u{43f}\u{440}\u{438}\u{43c}\u{435}\u{440}.",
+        "Ask at pay.\u{4e2d}\u{56fd}.",
+        "Ask at pay\u{ff0e}\u{ff45}\u{ff58}\u{ff41}\u{ff4d}\u{ff50}\u{ff4c}\u{ff45}.",
+    ] {
+        assert_eq!(described(text), refused, "{text:?}");
+    }
+    for text in [
+        "\u{442}.\u{435}. the sum.",
+        "z.B. the number.",
+        "\u{41e}\u{43f}\u{43b}\u{430}\u{442}\u{430}. \u{421}\u{443}\u{43c}\u{43c}\u{430}.",
+    ] {
+        assert_eq!(
+            described(text),
+            Vec::<InformationSchemaViolation>::new(),
+            "{text:?}"
+        );
+    }
+}
+
+/// A numeric address followed by a path or a port is a host, with any of the dots a browser reads as one. A numeric
+/// address alone reads as a version number and passes: a known limit.
+// verifies: REQ-CAT-25
+#[test]
+fn a_numeric_address_with_a_path_or_a_port_is_a_host() {
+    let entry = valid_as::<AnsweredInformationRequest>(ANSWERED_INFORMATION).schema;
+    let described = |text: &str| {
+        let mut entry = entry.clone();
+        entry.schema["properties"]["reference"]["description"] = text.into();
+        provider_role::check_information_schema(&entry)
+    };
+    let refused = vec![InformationSchemaViolation::TextNotPlain {
+        at: "/properties/reference/description".to_owned(),
+    }];
+    for text in [
+        "Open 10.0.0.1/x to pay.",
+        "Call 1.2.3.4:80 to pay.",
+        "Open (10.0.0.1/x).",
+        "Open 10\u{3002}0\u{3002}0\u{3002}1/x to pay.",
+    ] {
+        assert_eq!(described(text), refused, "{text:?}");
+    }
+    for text in [
+        "Version 1.2.3.4 or later.",
+        "Item 1.2.3.4: the fourth.",
+        "Version 1.2.3.4567/8.",
+    ] {
+        assert_eq!(
+            described(text),
+            Vec::<InformationSchemaViolation>::new(),
+            "{text:?}"
+        );
+    }
+}
+
+/// A string field with no `maxLength`, with 0 or with more than 1024 is refused by the Rust rule itself, called
+/// without the schema.
+// verifies: REQ-CAT-25
+#[test]
+fn a_string_field_without_a_bound_is_refused_by_the_rust_rule_alone() {
+    let entry = valid_as::<AnsweredInformationRequest>(ANSWERED_INFORMATION).schema;
+    let bounded = |bound: Option<u64>| {
+        let mut entry = entry.clone();
+        let field = entry.schema["properties"]["reference"]
+            .as_object_mut()
+            .expect("the reference is an object");
+        match bound {
+            Some(n) => field.insert("maxLength".to_owned(), n.into()),
+            None => field.remove("maxLength"),
+        };
+        provider_role::check_information_schema(&entry)
+    };
+    assert_eq!(
+        bounded(Some(provider_role::INFORMATION_SCHEMA_STRING_MAX)),
+        Vec::<InformationSchemaViolation>::new()
+    );
+    for bound in [
+        None,
+        Some(0),
+        Some(provider_role::INFORMATION_SCHEMA_STRING_MAX + 1),
+    ] {
+        assert_eq!(
+            bounded(bound),
+            vec![InformationSchemaViolation::UnboundedString {
+                at: "/properties/reference".to_owned()
+            }],
+            "{bound:?}"
+        );
+    }
+}
+
+/// A `pattern` longer than 128 characters is refused by the Rust rule itself, called without the schema.
+// verifies: REQ-CAT-25
+#[test]
+fn a_pattern_too_long_is_refused_by_the_rust_rule_alone() {
+    let entry = valid_as::<AnsweredInformationRequest>(ANSWERED_INFORMATION).schema;
+    let patterned = |length: usize| {
+        let mut entry = entry.clone();
+        let pattern = format!("^{}$", "a".repeat(length - 2));
+        entry.schema["properties"]["reference"]["pattern"] = pattern.into();
+        provider_role::check_information_schema(&entry)
+    };
+    assert_eq!(
+        patterned(provider_role::INFORMATION_SCHEMA_PATTERN_MAX),
+        Vec::<InformationSchemaViolation>::new()
+    );
+    assert_eq!(
+        patterned(provider_role::INFORMATION_SCHEMA_PATTERN_MAX + 1),
+        vec![InformationSchemaViolation::PatternTooLong {
+            at: "/properties/reference".to_owned()
+        }]
+    );
+}
+
+/// A root that isn't a closed object is refused by the Rust rule itself, called without the schema: another type,
+/// `additionalProperties` missing or `true`, or no object at all.
+// verifies: REQ-CAT-25
+#[test]
+fn a_root_that_is_not_a_closed_object_is_refused_by_the_rust_rule_alone() {
+    let entry = valid_as::<AnsweredInformationRequest>(ANSWERED_INFORMATION).schema;
+    let rooted = |change: &dyn Fn(&mut Value)| {
+        let mut entry = entry.clone();
+        change(&mut entry.schema);
+        provider_role::check_information_schema(&entry)
+    };
+    let changes: [&dyn Fn(&mut Value); 4] = [
+        &|root| root["type"] = "array".into(),
+        &|root| {
+            root.as_object_mut()
+                .expect("the root is an object")
+                .remove("additionalProperties");
+        },
+        &|root| root["additionalProperties"] = true.into(),
+        &|root| *root = Value::from("an object"),
+    ];
+    for (n, change) in changes.iter().enumerate() {
+        assert_eq!(
+            rooted(change),
+            vec![InformationSchemaViolation::NotAClosedObjectAtTheRoot],
+            "change {n}"
+        );
+    }
+}
+
+/// An amount on either side that isn't a plain count (a leading zero, a sign, a decimal point, an exponent, or
+/// nothing) is named `AmountUnreadable` and never compared as short or over.
+// verifies: REQ-ORD-45
+#[test]
+fn an_unreadable_amount_on_either_side_is_named_and_never_compared() {
+    let check = |bundle: FundedWithdrawal| {
+        provider_role::check_confirmed_payment(&bundle.instructions, &bundle.confirmation)
+    };
+    for at in [
+        format!("{CONFIRMED_STATEMENT}/amount"),
+        "/instructions/statement/amount".to_owned(),
+    ] {
+        for amount in ["0150000", "-150000", "1500.00", "15e4", ""] {
+            assert_eq!(
+                check(changed(FUNDED, &[(at.as_str(), amount.into())])),
+                Err(vec![PaymentDiffers::AmountUnreadable]),
+                "{at} {amount:?}"
+            );
+        }
     }
 }
 

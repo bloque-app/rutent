@@ -1568,9 +1568,10 @@
       "$ref": "urn:rutent:provider-role:common#/$defs/decimal"
     },
     "outcome_evidence": {
-      "description": "The evidence for an outcome: one or more pieces, each graded and naming whose evidence it is, so a public record and a reserve's signed statement can both close an order (REQ-ORD-33, REQ-ORD-39, ADR-0007).",
+      "description": "The evidence for an outcome: one to 16 pieces, each graded and naming whose evidence it is, so a public record and a reserve's signed statement can both close an order (REQ-ORD-33, REQ-ORD-39, ADR-0007). 16 bounds a statement's size: the four parties REQ-ORD-33 names, each with room for several pieces; no outcome carries more than two today.",
       "type": "array",
       "minItems": 1,
+      "maxItems": 16,
       "items": {
         "type": "object",
         "additionalProperties": false,

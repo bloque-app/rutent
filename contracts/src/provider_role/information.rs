@@ -326,9 +326,9 @@ pub enum InformationSchemaViolation {
         at: String,
     },
     /// A `title`, a `description` or an enumeration's option isn't plain text: it holds a link (`//`, `www.`, a URI
-    /// scheme such as `mailto:`, `tel:` or `data:`, or a bare host name), markup (`<`, `>`, `](`), a control character,
-    /// or a bidirectional, zero-width or invisible format character, at the path. It is shown to a person as plain text
-    /// only.
+    /// scheme such as `mailto:`, `tel:` or `data:`, a bare host name, or a numeric address followed by a path or a
+    /// port), markup (`<`, `>`, `](`), a control character, or a format or default-ignorable character of Unicode
+    /// 16.0.0, at the path. It is shown to a person as plain text only.
     TextNotPlain {
         /// Where.
         at: String,
@@ -512,26 +512,60 @@ fn plain(
     }
 }
 
-/// Whether `text` is plain text a person can be shown: no control, bidirectional, zero-width or invisible format
-/// character (the soft hyphen and the tag characters included, which hide a host's name such as `pay.e`, U+00AD,
-/// `xample`), no markup, and no link: no `//`, `www.`, URI scheme a viewer follows (`mailto:`, `javascript:`, `tel:`,
-/// `data:`, `sms:`, `file:`) or bare host name such as `pay.example` or `pay.example/x`.
+/// The characters a description, title or other shown text never holds, as `(first, last)` ranges: every code point
+/// of general category `Cf` (format) in **Unicode 16.0.0**, and every `Default_Ignorable_Code_Point` of that version
+/// (the variation selectors, U+034F, the Hangul fillers and the unassigned ones included). Each is invisible, or shown
+/// in a way the reader can't rely on, so it can split a host's name past the bare-host rule (`pay.e`, U+FE0F,
+/// `xample`). The table is written out because the crate takes no Unicode data dependency; it is checked against
+/// that version's `UnicodeData.txt`, `PropList.txt` and `DerivedCoreProperties.txt`, and each range has its own test.
+/// Control characters (`Cc`) are refused apart, by `char::is_control`.
+const HIDDEN_CHARACTERS: [(char, char); 25] = [
+    ('\u{00ad}', '\u{00ad}'),   // SOFT HYPHEN (Cf)
+    ('\u{034f}', '\u{034f}'),   // COMBINING GRAPHEME JOINER (default-ignorable, Mn)
+    ('\u{0600}', '\u{0605}'),   // ARABIC NUMBER SIGN .. ARABIC NUMBER MARK ABOVE (Cf)
+    ('\u{061c}', '\u{061c}'),   // ARABIC LETTER MARK (Cf)
+    ('\u{06dd}', '\u{06dd}'),   // ARABIC END OF AYAH (Cf)
+    ('\u{070f}', '\u{070f}'),   // SYRIAC ABBREVIATION MARK (Cf)
+    ('\u{0890}', '\u{0891}'),   // ARABIC POUND MARK ABOVE .. ARABIC PIASTRE MARK ABOVE (Cf)
+    ('\u{08e2}', '\u{08e2}'),   // ARABIC DISPUTED END OF AYAH (Cf)
+    ('\u{115f}', '\u{1160}'), // HANGUL CHOSEONG FILLER, HANGUL JUNGSEONG FILLER (default-ignorable, Lo)
+    ('\u{17b4}', '\u{17b5}'), // KHMER VOWEL INHERENT AQ, AA (default-ignorable, Mn)
+    ('\u{180b}', '\u{180f}'), // MONGOLIAN FREE VARIATION SELECTORS and VOWEL SEPARATOR (Cf, Mn)
+    ('\u{200b}', '\u{200f}'), // ZERO WIDTH SPACE .. RIGHT-TO-LEFT MARK (Cf)
+    ('\u{202a}', '\u{202e}'), // LEFT-TO-RIGHT EMBEDDING .. RIGHT-TO-LEFT OVERRIDE (Cf)
+    ('\u{2060}', '\u{206f}'), // WORD JOINER .. NOMINAL DIGIT SHAPES, U+2065 unassigned (Cf, default-ignorable)
+    ('\u{3164}', '\u{3164}'), // HANGUL FILLER (default-ignorable, Lo)
+    ('\u{fe00}', '\u{fe0f}'), // VARIATION SELECTOR-1 .. VARIATION SELECTOR-16 (default-ignorable, Mn)
+    ('\u{feff}', '\u{feff}'), // ZERO WIDTH NO-BREAK SPACE (Cf)
+    ('\u{ffa0}', '\u{ffa0}'), // HALFWIDTH HANGUL FILLER (default-ignorable, Lo)
+    ('\u{fff0}', '\u{fffb}'), // unassigned U+FFF0..U+FFF8 (default-ignorable), INTERLINEAR ANNOTATION marks (Cf)
+    ('\u{110bd}', '\u{110bd}'), // KAITHI NUMBER SIGN (Cf)
+    ('\u{110cd}', '\u{110cd}'), // KAITHI NUMBER SIGN ABOVE (Cf)
+    ('\u{13430}', '\u{1343f}'), // EGYPTIAN HIEROGLYPH format controls (Cf)
+    ('\u{1bca0}', '\u{1bca3}'), // SHORTHAND FORMAT LETTER OVERLAP .. SHORTHAND FORMAT UP STEP (Cf)
+    ('\u{1d173}', '\u{1d17a}'), // MUSICAL SYMBOL BEGIN BEAM .. END PHRASE (Cf)
+    ('\u{e0000}', '\u{e0fff}'), // tags, VARIATION SELECTOR-17..256, the unassigned rest (Cf, Mn, default-ignorable)
+];
+
+/// The full stops a browser reads as a host's dot (UTS #46 maps each to `.`): `.`, the ideographic full stop U+3002,
+/// the fullwidth full stop U+FF0E and the halfwidth ideographic full stop U+FF61.
+fn host_dot(c: char) -> bool {
+    matches!(c, '.' | '\u{3002}' | '\u{ff0e}' | '\u{ff61}')
+}
+
+/// Whether `text` is plain text a person can be shown: no control character, none of [`HIDDEN_CHARACTERS`], no
+/// markup, and no link: no `//`, `www.`, URI scheme a viewer follows (`mailto:`, `javascript:`, `tel:`, `data:`,
+/// `sms:`, `file:`), bare host name such as `pay.example`, `pay.example/x` or `pay。example`, or numeric address
+/// followed by a path or a port (`10.0.0.1/x`, `1.2.3.4:80`). See [`names_a_host`] for what counts as a host, and
+/// what doesn't.
 fn plain_text(text: &str) -> bool {
     let lower = text.to_lowercase();
     let hidden = |c: char| {
         c.is_control()
-            || matches!(
-                c,
-                '<' | '>'
-                    | '\u{00ad}'
-                    | '\u{061c}'
-                    | '\u{180e}'
-                    | '\u{200b}'..='\u{200f}'
-                    | '\u{202a}'..='\u{202e}'
-                    | '\u{2060}'..='\u{2069}'
-                    | '\u{feff}'
-                    | '\u{e0000}'..='\u{e007f}'
-            )
+            || matches!(c, '<' | '>')
+            || HIDDEN_CHARACTERS
+                .iter()
+                .any(|&(first, last)| (first..=last).contains(&c))
     };
     let scheme = |token: &str| {
         let token = token.trim_start_matches(|c: char| !c.is_alphanumeric());
@@ -549,13 +583,52 @@ fn plain_text(text: &str) -> bool {
 
 /// Whether a word names a host: a dot between a letter or digit and two letters, as in `pay.example`; not `e.g.`,
 /// `1.5` or `No. 4`.
+/// Whether `token` names a host. Two forms count:
+///
+/// - a dot ([`host_dot`]) after a letter or digit, followed by two letters: ASCII letters after any of the four dots,
+///   and letters of any script after `.` or U+FF0E, so `pay.example`, `pay。example` and `pay.пример` are hosts;
+/// - a numeric IPv4 address, four groups of one to three digits joined by those dots, followed by a path (`/`) or a
+///   port (`:` and a digit).
+///
+/// What it doesn't catch, so as not to refuse ordinary text: an ending in letters other than ASCII after U+3002 or
+/// U+FF61 (the full stops that end a sentence in Chinese and Japanese, so `pay。中国` passes), a numeric address with
+/// no path or port (`10.0.0.1` reads as a version number), and an IPv6 address in brackets.
 fn names_a_host(token: &str) -> bool {
     let t: Vec<char> = token.chars().collect();
-    (1..t.len()).any(|i| {
-        t[i] == '.'
-            && t[i - 1].is_alphanumeric()
-            && t.get(i + 1).is_some_and(char::is_ascii_alphabetic)
-            && t.get(i + 2).is_some_and(char::is_ascii_alphabetic)
+    let ending = |i: usize| {
+        let latin_dot = matches!(t[i], '.' | '\u{ff0e}');
+        let letter = |c: &char| c.is_ascii_alphabetic() || (latin_dot && c.is_alphabetic());
+        t.get(i + 1).is_some_and(letter) && t.get(i + 2).is_some_and(letter)
+    };
+    (1..t.len()).any(|i| host_dot(t[i]) && t[i - 1].is_alphanumeric() && ending(i))
+        || numeric_address(&t)
+}
+
+/// Whether `t` holds a numeric IPv4 address followed by a path or a port ([`names_a_host`]).
+fn numeric_address(t: &[char]) -> bool {
+    (0..t.len()).any(|start| {
+        if start > 0 && (t[start - 1].is_alphanumeric() || host_dot(t[start - 1])) {
+            return false;
+        }
+        let mut i = start;
+        for group in 0..4 {
+            if group > 0 {
+                if !t.get(i).is_some_and(|&c| host_dot(c)) {
+                    return false;
+                }
+                i += 1;
+            }
+            let digits = t[i..].iter().take_while(|c| c.is_ascii_digit()).count();
+            if !(1..=3).contains(&digits) {
+                return false;
+            }
+            i += digits;
+        }
+        match t.get(i) {
+            Some('/') => true,
+            Some(':') => t.get(i + 1).is_some_and(char::is_ascii_digit),
+            _ => false,
+        }
     })
 }
 
