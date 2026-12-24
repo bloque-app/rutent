@@ -133,3 +133,5 @@ VOS's nodes need Linux (a kernel of 6.7 or later, with userfaultfd write-protect
 `--state-machine purpose-built`, which puts the state machine in the core host's purpose-built store under `RUN/stm`
 (ADR-0002's fallback) and starts no VOS node. It is a development run: the deployment's CI job runs VOS. The test that
 reads each process's executable through `/proc` runs on Linux alone.
+
+<!-- A red run of the tests without the refusals; this branch is never merged. -->
