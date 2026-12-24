@@ -6160,8 +6160,8 @@ fn plain_text_refuses_bare_hosts_schemes_and_hidden_marks() {
     }
 }
 
-/// A description with `c` inside a host's name, after the dot that counts only ASCII letters (so the character alone
-/// keeps the host from being seen), and after the plain dot too.
+/// A description with `c` inside a host's name: after U+3002, where nothing else refuses the text, so the character
+/// alone refuses it; and after the plain dot, where it would hide the host.
 fn assert_hides_no_host(first: char, last: char) {
     let entry = valid_as::<AnsweredInformationRequest>(ANSWERED_INFORMATION).schema;
     for c in [first, last] {
@@ -6383,31 +6383,109 @@ fn the_tags_and_supplementary_variation_selectors_hide_no_host() {
     assert_hides_no_host('\u{e0000}', '\u{e0fff}');
 }
 
-/// The dots a browser reads as `.` make a host too: U+3002, U+FF0E and U+FF61. After U+3002 and U+FF61, the full
-/// stops of Chinese and Japanese text, only an ASCII ending counts, so ordinary text passes; that is a known limit
-/// for a host whose ending isn't ASCII (`pay。中国`).
+/// The fullwidth full stop U+FF0E makes a host's name, as `.` does. U+3002 and U+FF61, the full stops of Chinese and
+/// Japanese text, make none, so ordinary text passes; `pay。example` passing is a known limit.
 // verifies: REQ-CAT-25
 #[test]
-fn the_dots_a_browser_reads_as_one_make_a_host() {
+fn the_fullwidth_dot_makes_a_host_name_and_the_ideographic_full_stops_do_not() {
     let entry = valid_as::<AnsweredInformationRequest>(ANSWERED_INFORMATION).schema;
     let described = |text: &str| {
         let mut entry = entry.clone();
         entry.schema["properties"]["reference"]["description"] = text.into();
         provider_role::check_information_schema(&entry)
     };
-    let refused = vec![InformationSchemaViolation::TextNotPlain {
-        at: "/properties/reference/description".to_owned(),
-    }];
-    for text in [
-        "Ask at pay\u{3002}example.",
-        "Ask at pay\u{ff0e}example.",
-        "Ask at pay\u{ff61}example.",
-    ] {
-        assert_eq!(described(text), refused, "{text:?}");
-    }
+    assert_eq!(
+        described("Ask at pay\u{ff0e}example."),
+        vec![InformationSchemaViolation::TextNotPlain {
+            at: "/properties/reference/description".to_owned(),
+        }]
+    );
     for text in [
         "\u{652f}\u{4ed8}\u{5b8c}\u{6210}\u{3002}\u{8bf7}\u{8f93}\u{5165}\u{53c2}\u{8003}\u{53f7}\u{3002}",
         "pay\u{3002}\u{4e2d}\u{56fd}",
+        "PSE\u{3002}ID",
+        "\u{8bf7}\u{4f7f}\u{7528}PSE\u{3002}ID\u{53f7}\u{7801}",
+        "\u{652f}\u{4ed8}\u{5b8c}\u{6210}\u{3002}ID\u{53f7}\u{7801}\u{5728}\u{6536}\u{636e}\u{4e0a}\u{3002}",
+        "\u{652f}\u{6255}\u{3044}\u{304c}\u{5b8c}\u{4e86}\u{3057}\u{307e}\u{3057}\u{305f}\u{3002}OK\u{3092}\u{62bc}\u{3057}\u{3066}\u{304f}\u{3060}\u{3055}\u{3044}\u{3002}",
+        // Known limits: a name after U+3002 or U+FF61.
+        "Ask at pay\u{3002}example.",
+        "Ask at pay\u{ff61}example.",
+    ] {
+        assert_eq!(
+            described(text),
+            Vec::<InformationSchemaViolation>::new(),
+            "{text:?}"
+        );
+    }
+}
+
+/// A numeric address with a path or a port right after Chinese or Japanese text is a host: only an ASCII letter or
+/// digit, a fullwidth digit, or a dot that follows a digit keeps an address from starting.
+// verifies: REQ-CAT-25
+#[test]
+fn a_numeric_address_right_after_chinese_or_japanese_text_is_a_host() {
+    let entry = valid_as::<AnsweredInformationRequest>(ANSWERED_INFORMATION).schema;
+    let described = |text: &str| {
+        let mut entry = entry.clone();
+        entry.schema["properties"]["reference"]["description"] = text.into();
+        provider_role::check_information_schema(&entry)
+    };
+    for text in [
+        "\u{8bf7}\u{8bbf}\u{95ee}10.0.0.1/x",
+        "\u{5730}\u{5740}\u{662f}192.168.1.1:8080",
+        "\u{7ba1}\u{7406}\u{753b}\u{9762}\u{306f}192.168.1.1/admin\u{3067}\u{3059}",
+        "Open pay.10.0.0.1/x now.",
+    ] {
+        assert_eq!(
+            described(text),
+            vec![InformationSchemaViolation::TextNotPlain {
+                at: "/properties/reference/description".to_owned(),
+            }],
+            "{text:?}"
+        );
+    }
+}
+
+/// Only a closed list of abbreviations is exempt from the host rule, each as a whole word with its ASCII punctuation
+/// around it taken off: `EE.UU`, `p.ej` and `P.ej`. A word that only looks like one is a host, `Bs.As` included
+/// (`.as` is an ending), and ordinary abbreviations and numbers that aren't host-shaped pass.
+// verifies: REQ-CAT-25
+#[test]
+fn only_a_closed_list_of_abbreviations_is_exempt_from_the_host_rule() {
+    let entry = valid_as::<AnsweredInformationRequest>(ANSWERED_INFORMATION).schema;
+    let described = |text: &str| {
+        let mut entry = entry.clone();
+        entry.schema["properties"]["reference"]["description"] = text.into();
+        provider_role::check_information_schema(&entry)
+    };
+    for text in [
+        "EE.UU./x",
+        "p.ej.example.com",
+        "xp.ej",
+        "t.co",
+        "Bs.As",
+        "Oficina en Bs.As. centro.",
+    ] {
+        assert_eq!(
+            described(text),
+            vec![InformationSchemaViolation::TextNotPlain {
+                at: "/properties/reference/description".to_owned(),
+            }],
+            "{text:?}"
+        );
+    }
+    for text in [
+        "S.A.",
+        "S.A.S.",
+        "a.m.",
+        "1.5",
+        "10.30",
+        "EE.UU.",
+        "(p.ej.",
+        "P.ej.",
+        "Pagos desde EE.UU. disponibles.",
+        "Use, p.ej., su c\u{e9}dula.",
+        "Pague a Banco S.A. hoy.",
     ] {
         assert_eq!(
             described(text),

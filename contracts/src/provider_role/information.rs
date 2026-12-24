@@ -548,10 +548,21 @@ const HIDDEN_CHARACTERS: [(char, char); 25] = [
 ];
 
 /// The full stops a browser reads as a host's dot (UTS #46 maps each to `.`): `.`, the ideographic full stop U+3002,
-/// the fullwidth full stop U+FF0E and the halfwidth ideographic full stop U+FF61.
+/// the fullwidth full stop U+FF0E and the halfwidth ideographic full stop U+FF61. All four join a numeric address's
+/// groups; only [`name_dot`]s make a host's name.
 fn host_dot(c: char) -> bool {
     matches!(c, '.' | '\u{3002}' | '\u{ff0e}' | '\u{ff61}')
 }
+
+/// The dots that make a host's name: `.` and the fullwidth full stop U+FF0E. U+3002 and U+FF61 end every sentence in
+/// Chinese and Japanese text, so they don't (a known limit: `pay。example` passes).
+fn name_dot(c: char) -> bool {
+    matches!(c, '.' | '\u{ff0e}')
+}
+
+/// The abbreviations a whole word may be, with its ASCII punctuation around it taken off, though they have a host's
+/// shape: a closed list, never a shape. `Bs.As` isn't on it, since `.as` is an ending: write it in full.
+const HOST_SHAPED_ABBREVIATIONS: [&str; 3] = ["EE.UU", "p.ej", "P.ej"];
 
 /// Whether `text` is plain text a person can be shown: no control character, none of [`HIDDEN_CHARACTERS`], no
 /// markup, and no link: no `//`, `www.`, URI scheme a viewer follows (`mailto:`, `javascript:`, `tel:`, `data:`,
@@ -576,36 +587,39 @@ fn plain_text(text: &str) -> bool {
     !(text.chars().any(hidden)
         || ["//", "www.", "]("].iter().any(|mark| lower.contains(mark))
         || lower.contains("javascript:")
-        || lower
-            .split_whitespace()
-            .any(|token| scheme(token) || names_a_host(token)))
+        || lower.split_whitespace().any(scheme)
+        // The text as written, so the abbreviations' list matches its case exactly.
+        || text.split_whitespace().any(names_a_host))
 }
 
 /// Whether `token` names a host. Two forms count:
 ///
-/// - a dot ([`host_dot`]) after a letter or digit, followed by two letters: ASCII letters after any of the four dots,
-///   and letters of any script after `.` or U+FF0E, so `pay.example`, `pay。example` and `pay.пример` are hosts;
-/// - a numeric IPv4 address, four groups of one to three digits (ASCII or fullwidth) joined by those dots, followed
-///   by a path (`/`) or a port (`:` and a digit).
+/// - a [`name_dot`] after a letter or digit, followed by two letters of any script, so `pay.example`, `t.co` and
+///   `pay.пример` are hosts, unless the whole word is one of [`HOST_SHAPED_ABBREVIATIONS`];
+/// - a numeric IPv4 address, four groups of one to three digits (ASCII or fullwidth) joined by any [`host_dot`],
+///   followed by a path (`/`) or a port (`:` and a digit), and starting at a boundary: not right after an ASCII
+///   letter or digit, a fullwidth digit, or a dot that follows a digit. A Chinese or Japanese character before it is
+///   a boundary, so `请访问10.0.0.1/x` is a host.
 ///
 /// The general combining marks ([`general_combining_mark`]) are skipped first, so `cafe` + U+0301 + `.com` is a host.
 ///
-/// What it doesn't catch, so as not to refuse ordinary text: an ending in letters other than ASCII after U+3002 or
-/// U+FF61 (the full stops that end a sentence in Chinese and Japanese, so `pay。中国` passes), and a numeric address
-/// with no path or port (`10.0.0.1` reads as a version number). What it doesn't model: an IPv6 address in brackets,
-/// a hexadecimal address (`0x0a.0.0.1/x`), and a script's own combining marks that aren't letters. It goes by shape
-/// and isn't complete, so shown text is never made a link.
+/// What it doesn't catch, so as not to refuse ordinary text: a name after U+3002 or U+FF61 (`pay。example`), and a
+/// numeric address with no path or port (`10.0.0.1` reads as a version number). What it doesn't model is in the
+/// contract's README. It goes by shape and isn't complete, so shown text is never made a link.
 fn names_a_host(token: &str) -> bool {
+    let bare = token.trim_matches(|c: char| c.is_ascii_punctuation());
+    if HOST_SHAPED_ABBREVIATIONS.contains(&bare) {
+        return false;
+    }
     let t: Vec<char> = token
         .chars()
         .filter(|&c| !general_combining_mark(c))
         .collect();
     let ending = |i: usize| {
-        let latin_dot = matches!(t[i], '.' | '\u{ff0e}');
-        let letter = |c: &char| c.is_ascii_alphabetic() || (latin_dot && c.is_alphabetic());
-        t.get(i + 1).is_some_and(letter) && t.get(i + 2).is_some_and(letter)
+        t.get(i + 1).is_some_and(|c| c.is_alphabetic())
+            && t.get(i + 2).is_some_and(|c| c.is_alphabetic())
     };
-    (1..t.len()).any(|i| host_dot(t[i]) && t[i - 1].is_alphanumeric() && ending(i))
+    (1..t.len()).any(|i| name_dot(t[i]) && t[i - 1].is_alphanumeric() && ending(i))
         || numeric_address(&t)
 }
 
@@ -632,7 +646,12 @@ fn address_digit(c: &char) -> bool {
 /// Whether `t` holds a numeric IPv4 address followed by a path or a port ([`names_a_host`]).
 fn numeric_address(t: &[char]) -> bool {
     (0..t.len()).any(|start| {
-        if start > 0 && (t[start - 1].is_alphanumeric() || host_dot(t[start - 1])) {
+        let digit = |i: usize| t.get(i).is_some_and(address_digit);
+        if start > 0
+            && (t[start - 1].is_ascii_alphanumeric()
+                || digit(start - 1)
+                || (host_dot(t[start - 1]) && start > 1 && digit(start - 2)))
+        {
             return false;
         }
         let mut i = start;
