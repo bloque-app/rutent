@@ -254,6 +254,78 @@ pub struct Readers {
     /// How many questions in a row Core's last ones to each network's reader came back unreadable, reset to 0 by any
     /// readable one, for the host's metrics (`LAUNCH-ALARMS` (b)). A network never asked has no entry.
     streaks: RefCell<BTreeMap<String, u32>>,
+    /// What Core's last asking of each started reader's rules came to: when one was answered, in whole seconds of Core's
+    /// clock, and how the last came out (`READER-HEAD-METRIC`).
+    heads: RefCell<BTreeMap<String, HeadProbe>>,
+}
+
+/// How long a started reader's last good answer to the rules may stand, in seconds, before Core says its head is not
+/// known to be moving: the reader answers the rules only while its verified finalised head has advanced within
+/// five minutes, and Core asks again on every tick.
+pub const HEAD_FRESH_FOR: u64 = 300;
+
+/// What one asking of a started reader's rules came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadAsk {
+    /// The rules came back: the reader's finalised head is moving.
+    Answered,
+    /// The reader said it can't stand behind an answer: its head is not known to be moving (its reason is a label to
+    /// read, so none is branched on).
+    Refused,
+    /// No answer reached Core: the host, the link or the answer failed.
+    Unanswered,
+}
+
+/// What Core knows of a started reader's asking: when it last had the rules, and how the last asking came out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeadProbe {
+    /// Whole seconds of Core's clock at the last answer, if there was one.
+    pub answered_at: Option<u64>,
+    /// How the last asking came out.
+    pub last: HeadAsk,
+}
+
+/// Whether a started reader is known to be reading the chain's head (`READER-HEAD-METRIC`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadSignal {
+    /// The reader answered its rules within [`HEAD_FRESH_FOR`], and it gives them only while its head is moving.
+    Fresh,
+    /// Core has not asked yet since the host started: zero questions say nothing of the head.
+    Unprobed,
+    /// The last asking was refused by the reader: its head is not moving (or never was read).
+    Refused,
+    /// The last asking got no answer.
+    Unanswered,
+    /// The last asking answered, but more than [`HEAD_FRESH_FOR`] ago: the asking has stopped.
+    Overdue,
+}
+
+impl HeadSignal {
+    /// The reason label the metrics give where a reader is not readable for this.
+    pub const fn label(self) -> &'static str {
+        match self {
+            HeadSignal::Fresh => "head_fresh",
+            HeadSignal::Unprobed => "head_unprobed",
+            HeadSignal::Refused => "head_not_advancing",
+            HeadSignal::Unanswered => "head_unanswered",
+            HeadSignal::Overdue => "head_probe_overdue",
+        }
+    }
+
+    /// What Core's asking says at `now` (whole seconds of Core's clock).
+    pub fn of(probe: Option<HeadProbe>, now: u64) -> Self {
+        let Some(probe) = probe else {
+            return HeadSignal::Unprobed;
+        };
+        match (probe.last, probe.answered_at) {
+            (HeadAsk::Refused, _) => HeadSignal::Refused,
+            (HeadAsk::Unanswered, _) => HeadSignal::Unanswered,
+            (HeadAsk::Answered, Some(at)) if now.saturating_sub(at) <= HEAD_FRESH_FOR => {
+                HeadSignal::Fresh
+            }
+            (HeadAsk::Answered, _) => HeadSignal::Overdue,
+        }
+    }
 }
 
 /// What Core knows of one listed network's reader for the host's metrics (`LAUNCH-ALARMS` (b)).
@@ -265,6 +337,9 @@ pub struct ReaderSignal {
     /// How many of the last questions put to it in a row were unreadable: 0 once one was readable. Always 0 for a
     /// reader that has not started, which is asked nothing.
     pub streak: u32,
+    /// Whether it is known to be reading the chain's head (`READER-HEAD-METRIC`): readable needs this too, so a reader
+    /// that was never asked reads 0, never 1.
+    pub head: HeadSignal,
 }
 
 /// How long the re-check waits after a network's first failed attempt, in seconds; each failure after doubles the wait
@@ -324,6 +399,7 @@ impl Readers {
             put: RefCell::new(VecDeque::new()),
             sources: RefCell::new(VecDeque::new()),
             streaks: RefCell::new(BTreeMap::new()),
+            heads: RefCell::new(BTreeMap::new()),
             raised: Raised::default(),
             retry: BTreeMap::new(),
             pending_started: BTreeSet::new(),
@@ -864,12 +940,36 @@ impl Readers {
         result
     }
 
+    /// Asks each started reader its rules, as the reader's word that its finalised head is moving
+    /// (`READER-HEAD-METRIC`): the question the start-up check asks, with no new one on the wire. What comes of it is
+    /// what the metrics say of the head. Nothing here lists, unlists or raises anything: a reader that stands still is
+    /// told on the metrics, and a restart or the re-check is what moves a network's standing.
+    pub fn probe_heads(&self) {
+        let now = self.clock.now().seconds;
+        for network in self.listed.keys() {
+            if self.standing.contains_key(network) {
+                continue;
+            }
+            let result = self.ask(network, Asked::NetworkRules(NoDetail {}));
+            let mut heads = self.heads.borrow_mut();
+            let held = heads.get(network).copied();
+            let (answered_at, last) = match result {
+                Ok(_) => (Some(now), HeadAsk::Answered),
+                Err(Unreadable::Reader(_)) => (held.and_then(|h| h.answered_at), HeadAsk::Refused),
+                Err(_) => (held.and_then(|h| h.answered_at), HeadAsk::Unanswered),
+            };
+            heads.insert(network.clone(), HeadProbe { answered_at, last });
+        }
+    }
+
     /// What Core knows of each listed network's reader for the metrics: a reader that has not started is `started:
     /// false` (held off every route, so it is asked nothing); one that has is there once it has been asked, with the
     /// run of unreadable answers it ended on. A network no listing names has no entry. Each RPC pool's quorum equals
     /// its size, so one endpoint down turns its network's answers unreadable.
     pub fn reader_signals(&self) -> BTreeMap<String, ReaderSignal> {
         let streaks = self.streaks.borrow();
+        let heads = self.heads.borrow();
+        let now = self.clock.now().seconds;
         self.listed
             .keys()
             .filter_map(|network| {
@@ -877,11 +977,19 @@ impl Readers {
                     ReaderSignal {
                         started: false,
                         streak: 0,
+                        head: HeadSignal::Unprobed,
                     }
                 } else {
+                    let head = HeadSignal::of(heads.get(network).copied(), now);
                     ReaderSignal {
                         started: true,
-                        streak: *streaks.get(network)?,
+                        // A reader asked only by the head probe is there from its first asking.
+                        streak: match streaks.get(network) {
+                            Some(streak) => *streak,
+                            None if heads.contains_key(network) => 0,
+                            None => return None,
+                        },
+                        head,
                     }
                 };
                 Some((network.clone(), signal))

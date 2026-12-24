@@ -26,3 +26,13 @@ A different genesis hash is not an upgrade: it is another chain, and the pin of 
 The relay chain's checkpoint in `specs/kusama-light.json` is re-pinned weekly, from two independent public Kusama
 sources that agree on the block and its hash; CI's age test goes red at seven days. A running reader is not re-gated:
 only a (re)start refuses a stale checkpoint, so a reader started on a good checkpoint keeps serving past the bound.
+
+## The metric says the reader is not readable: "head_not_advancing"
+
+The reader tracks the finalised head its light client gives (number and hash) and when it last moved up, and answers the
+network's rules, which Core asks of a started reader on every tick, only while that head advanced within the last 5
+minutes. Where it did not (a client still at its checkpoint, with no peers or no sync), Core's
+`rutent_reader_last_answer_readable{network}` reads 0 with `rutent_reader_unreadable_reason` `head_not_advancing`, and
+the reader's log (the host forwards it) says `finalised head: height N, age Ss since it last advanced`. Check that the
+host reaches the network's peers; a restart from a checkpoint is no fix when the checkpoint itself is stale (see the
+weekly re-pin above).

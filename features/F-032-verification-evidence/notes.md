@@ -101,7 +101,7 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `publishers_record.rs` | 3 | internal | the 3 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `publishers_record_retry.rs` | 1 | internal | injects its own grading into the segments' kit and reads the kit's log: no transport equivalent; covered in-process |
 | `quoting.rs` | 2 | order | an order quoted and run end to end (`T-030-16`'s later parts, then `T-030-02`'s end-to-end order) |
-| `reader_adapter.rs` | 22 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`); the reader host runs no reader |
+| `reader_adapter.rs` | 23 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`); the reader host runs no reader |
 | `reader_adapter.rs` | 4 | internal | the 4 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `recalc.rs` | 25 | internal | drives `core_orch::recalc` with hand-built ports, and forges entries for the log's admission: no transport equivalent; covered in-process |
 | `recorded_ends.rs` | 5 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |

@@ -827,7 +827,8 @@ fn reader_that_hangs_is_unreadable_once_its_host_gives_it_up_and_its_segment_wai
         core.readers().reader_signals().get(bank.as_str()),
         Some(&rutent_core_orch::closing::readers::ReaderSignal {
             started: true,
-            streak: 1
+            streak: 1,
+            head: rutent_core_orch::closing::readers::HeadSignal::Unprobed,
         }),
         "the last question to a reader that hung was unreadable: a streak of one"
     );
@@ -839,6 +840,27 @@ fn reader_that_hangs_is_unreadable_once_its_host_gives_it_up_and_its_segment_wai
     assert!(evidence_of(&core, &order).is_empty(), "nothing settles");
     core.plant_readers(&Plan::default());
     assert_eq!(after_ticks(&mut core, &order, 3), OrderState::Complete);
+}
+
+/// `READER-HEAD-METRIC`: a started reader is readable only once Core has asked it its rules and it answered; a
+/// reader asked nothing is not (the refusal of a head that is not moving is the reader's own, in its tests).
+// verifies: REQ-OPS-2
+#[test]
+fn a_started_reader_is_known_to_read_the_head_only_once_asked_and_answering() {
+    use rutent_core_orch::closing::readers::HeadSignal;
+    let (mut core, _session, listed) = bank_only();
+    let bank = bank();
+    core.plant_readers(&Plan::everywhere(&listed, "unread-movements"));
+    let head = |core: &rutent_scenarios::assembly::Core| {
+        core.readers()
+            .reader_signals()
+            .get(bank.as_str())
+            .map(|s| s.head)
+    };
+    // Asked nothing yet: no signal at all, never a readable one.
+    assert_ne!(head(&core), Some(HeadSignal::Fresh));
+    core.readers().probe_heads();
+    assert_eq!(head(&core), Some(HeadSignal::Fresh));
 }
 
 // verifies: NFR-6, REQ-AUD-4

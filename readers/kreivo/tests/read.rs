@@ -930,3 +930,70 @@ fn a_match_from_a_window_not_yet_full_is_not_called_unique() {
         .unwrap();
     assert_eq!(tied(&answered).unwrap().0, "108-0-1");
 }
+
+mod head {
+    use super::*;
+    use rutent_reader_kreivo::read::{HEAD_FRESH_FOR, HeadState};
+    use std::time::{Duration, Instant};
+
+    fn fresh_chain() -> (Chain, Fake) {
+        let mut node = chain(90, 110);
+        node.head = 100;
+        (Chain::new(layout(), pinned_spec(), 5, 50), node)
+    }
+
+    // verifies: REQ-OPS-2
+    #[test]
+    fn a_reader_that_has_read_no_head_is_unverified() {
+        let (reader, _) = fresh_chain();
+        assert_eq!(reader.head_state(Instant::now()), HeadState::Unverified);
+        assert_eq!(HeadState::Unverified.refusal(), Some("head_unverified"));
+    }
+
+    // verifies: REQ-OPS-2
+    #[test]
+    fn a_started_reader_whose_head_never_advanced_is_not_fresh() {
+        let (mut reader, mut node) = fresh_chain();
+        reader.refresh(&mut node).unwrap();
+        reader.refresh(&mut node).unwrap();
+        assert_eq!(reader.verified_head().map(|(n, _)| n), Some(100));
+        // The checkpoint's own block read again is no advance, however long it stands.
+        assert_eq!(reader.head_age(Instant::now()), None);
+        let later = Instant::now() + HEAD_FRESH_FOR * 10;
+        assert_eq!(reader.head_state(later), HeadState::NeverAdvanced);
+        assert_eq!(HeadState::NeverAdvanced.refusal(), Some("head_unverified"));
+    }
+
+    // verifies: REQ-OPS-2
+    #[test]
+    fn a_head_that_advanced_within_five_minutes_is_fresh() {
+        let (mut reader, mut node) = fresh_chain();
+        reader.refresh(&mut node).unwrap();
+        node.head = 101;
+        reader.refresh(&mut node).unwrap();
+        assert_eq!(reader.verified_head().map(|(n, _)| n), Some(101));
+        let now = Instant::now();
+        assert_eq!(reader.head_state(now), HeadState::Fresh);
+        assert_eq!(HeadState::Fresh.refusal(), None);
+        assert_eq!(
+            reader.head_state(now + HEAD_FRESH_FOR - Duration::from_secs(5)),
+            HeadState::Fresh
+        );
+    }
+
+    // verifies: REQ-OPS-2
+    #[test]
+    fn a_head_that_advanced_and_then_stood_still_over_five_minutes_is_stale() {
+        let (mut reader, mut node) = fresh_chain();
+        reader.refresh(&mut node).unwrap();
+        node.head = 102;
+        reader.refresh(&mut node).unwrap();
+        let later = Instant::now() + HEAD_FRESH_FOR + Duration::from_secs(1);
+        assert_eq!(reader.head_state(later), HeadState::Stale);
+        assert_eq!(HeadState::Stale.refusal(), Some("head_stale"));
+        // A head that falls back is no advance.
+        node.head = 101;
+        reader.refresh(&mut node).unwrap();
+        assert_eq!(reader.verified_head().map(|(n, _)| n), Some(102));
+    }
+}

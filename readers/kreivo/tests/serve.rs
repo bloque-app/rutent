@@ -706,3 +706,75 @@ fn a_reader_blocked_writing_to_the_host_still_reads_the_hosts_wire() {
         "the reader took {took} of the {sent} bytes the host sent while it waited to write to the host"
     );
 }
+
+mod head_gate {
+    use super::*;
+
+    /// A node that reads blocks: it gives the checkpoint's block as its finalised head, and has no other.
+    struct AtCheckpoint(Fake);
+
+    impl Node for AtCheckpoint {
+        fn genesis_hash(&mut self) -> Result<String, String> {
+            self.0.genesis_hash()
+        }
+        fn metadata(&mut self) -> Result<Vec<u8>, String> {
+            self.0.metadata()
+        }
+        fn database(&mut self) -> Result<String, String> {
+            self.0.database()
+        }
+        fn finalized_head(&mut self) -> Result<String, String> {
+            Ok(format!("0x{:064x}", 7))
+        }
+        fn spec_version(&mut self, _: &str) -> Result<u32, String> {
+            Ok(pins::parse_metadata(pins::METADATA).unwrap().spec_version)
+        }
+        fn block(&mut self, _: &str) -> Result<rutent_reader_kreivo::startup::Block, String> {
+            Ok(rutent_reader_kreivo::startup::Block {
+                number: 7,
+                parent: format!("0x{:064x}", 6),
+                extrinsics: Vec::new(),
+                events: Vec::new(),
+            })
+        }
+    }
+
+    fn run_gated<N: Node + Send + 'static>(node: N) -> Vec<FromReader> {
+        let sink = Sink::default();
+        let input = frames(&[
+            start(&pinned_genesis(), TrustRule::LightClient(NoDetail {})),
+            question(1, network_rules()),
+        ]);
+        let settings = Settings {
+            head_gate: true,
+            ..Settings::new(Some(now()))
+        };
+        serve(Cursor::new(input), sink.clone(), &settings, |_, _| Ok(node)).unwrap();
+        read_all(&sink)
+    }
+
+    // verifies: REQ-OPS-2
+    #[test]
+    fn a_reader_at_the_old_checkpoint_refuses_the_rules_when_the_gate_is_on() {
+        let out = run_gated(AtCheckpoint(good_node()));
+        assert_eq!(why(answers(&out)[0]), "head_unverified");
+    }
+
+    // verifies: REQ-OPS-2
+    #[test]
+    fn a_node_that_reads_no_head_refuses_the_rules_when_the_gate_is_on() {
+        let out = run_gated(good_node());
+        assert_eq!(why(answers(&out)[0]), "head_unverified");
+    }
+
+    // verifies: REQ-OPS-2
+    #[test]
+    fn the_gate_is_off_by_default() {
+        let input = frames(&[
+            start(&pinned_genesis(), TrustRule::LightClient(NoDetail {})),
+            question(1, network_rules()),
+        ]);
+        let out = run(input, good_node(), Some(now()));
+        assert_eq!(answers(&out)[0]["answer"]["answer"], "network_rules");
+    }
+}
