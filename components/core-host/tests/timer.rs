@@ -1282,3 +1282,118 @@ fn backup_due_while_ticks_overrun_the_period_runs_between_the_ticks() {
         "a backup was due after every tick (its period is shorter than a tick) and none ran between them: the backup files at each tick's start were {seen:?}"
     );
 }
+
+/// A call already waiting when the serving loop starts, as a confirmation sent while the host was starting would be, is
+/// answered only after the loop's first tick has returned: [`timer::serve_with`] runs the first tick before it looks at
+/// the transport, on the same thread. The call here is any operator call: the core host's test deployment runs no
+/// stuck order (`stuck_calls.rs`), so this holds the order of the tick and the answer, not what the tick did nor a
+/// confirmation's outcome.
+// verifies: REQ-AUD-14, REQ-AUZ-4
+#[test]
+fn call_queued_before_the_loop_starts_is_answered_only_after_the_first_tick_returns() {
+    use rutent_core_host::transport::{Transport, TransportTls};
+    use std::sync::{Arc, Mutex};
+
+    use support::Under;
+
+    /// Long enough that an answer given before the tick returned would come well before its end.
+    const HELD: Duration = Duration::from_millis(300);
+    let deployment = deployment("timer-call-before-first-tick", 50, 10, 3);
+    let (mut host, mut timer) = started(&deployment);
+    let settings = deployment.settings();
+    let tls = TransportTls::from_settings(&settings).expect("the transport's TLS");
+    let (transport, from_transport) =
+        Transport::start(settings.transport.listen, tls).expect("the transport listens");
+    let address = transport.address();
+    let root = deployment.root();
+    let caller = deployment.caller("operator-login", Under::Accepted);
+    let answered_at = Arc::new(Mutex::new(None::<(Instant, bool)>));
+    let seen = Arc::clone(&answered_at);
+    let calling = std::thread::spawn(move || {
+        let answer = support::https(
+            address,
+            &root,
+            &caller,
+            "read_trail",
+            &json!({ "role": "operator", "permission": null }),
+        );
+        *seen.lock().expect("the answer's time") = Some((Instant::now(), answer.is_some()));
+    });
+    // The call is taken off the transport before the loop starts, and handed to the loop's own queue: it is waiting
+    // there, unanswered, when the loop begins.
+    let call = from_transport
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the call reached the transport");
+    let (queue, asked) = mpsc::channel::<Asked>();
+    queue.send(call).expect("queued");
+    let first_tick_returned = Cell::new(None::<Instant>);
+    let began = Instant::now();
+    let served = timer::serve_with(
+        &mut host,
+        &asked,
+        &mut timer,
+        || {
+            answered_at.lock().expect("the answer's time").is_some()
+                || began.elapsed() >= Duration::from_secs(60)
+        },
+        |host| {
+            std::thread::sleep(HELD);
+            let round = host.tick();
+            if first_tick_returned.get().is_none() {
+                first_tick_returned.set(Some(Instant::now()));
+            }
+            round
+        },
+    );
+    assert_eq!(served, Served::Ended);
+    let _ = calling.join();
+    let (at, ok) = answered_at
+        .lock()
+        .expect("the answer's time")
+        .expect("the call was answered");
+    assert!(ok, "the call had an answer");
+    let returned = first_tick_returned.get().expect("the first tick ran");
+    assert!(
+        at >= returned,
+        "the call was answered {:?} before the first tick returned",
+        returned.duration_since(at)
+    );
+    drop(queue);
+    drop(transport);
+}
+
+/// What the core host writes as a tick's errors is read from four fields of the round alone (`timer::errors`): the
+/// late answers' `kept`, `pairs`, `notified` and `checkpoints`. A round in which none of the four holds an `Err` gives
+/// no error, as does an empty round; the same round with one late answer not kept gives one.
+// verifies: REQ-AUD-14
+#[test]
+fn a_round_with_no_err_in_late_kept_pairs_notified_or_checkpoints_gives_no_tick_error() {
+    use rutent_core_orch::schedule::LateTaken;
+    let id = |text: &str| rutent_contracts::router_api::Id::new(text).expect("an id");
+    let receipt: rutent_contracts::core_internal::Receipt = serde_json::from_value(json!({
+        "log": "log-1",
+        "index": 7,
+        "entry": { "algorithm": "sha-256", "value": "ab".repeat(32) },
+    }))
+    .expect("a receipt");
+    let clean = Round {
+        late: vec![LateTaken {
+            order: id("ord-1"),
+            segment: id("p1-s1"),
+            kept: Ok(receipt),
+        }],
+        pairs: Some(Ok(0)),
+        notified: Some(Ok(0)),
+        checkpoints: Some(Ok(0)),
+        ..Round::default()
+    };
+    assert_eq!(timer::errors(&clean), Vec::<String>::new());
+    assert_eq!(timer::errors(&Round::default()), Vec::<String>::new());
+    let mut one_not_kept = clean.clone();
+    one_not_kept.late.push(LateTaken {
+        order: id("ord-2"),
+        segment: id("p1-s1"),
+        kept: Err("the log is down".to_owned()),
+    });
+    assert_eq!(timer::errors(&one_not_kept).len(), 1);
+}

@@ -2885,6 +2885,337 @@ fn done_on_its_own_answer_sent_again_after_a_reopen_and_a_tick_is_confirmed_at_g
     done_on_its_own_answer_sent_again_is_confirmed(true);
 }
 
+/// `core`'s disk carried through files and Core reopened on what was read back: its log and its checkpoints through
+/// the log's `FileStore`, its kept statements through the evidence store's `DirectoryShelf`, each read back from the
+/// bytes in `dir`, and Core restarted on those alone through the assembly's restart, which reopens it through Core's
+/// own entry point (`rutent_core_orch::schedule::reopen`).
+fn reopened_through_files(core: Core, dir: &std::path::Path) -> Core {
+    use rutent_core_audit::log::Store as _;
+    use rutent_core_audit::log::store::FileStore;
+    use rutent_core_audit::receipts::store::{DirectoryShelf, Shelf as _};
+    assert!(!dir.exists(), "{} is written once", dir.display());
+    std::fs::create_dir_all(dir).expect("the directory");
+    let disk = core.disk().clone();
+    let mut log = FileStore::open(dir.join("log.jsonl")).expect("the log's file");
+    for record in disk.records() {
+        log.append(&record).expect("appended");
+    }
+    drop(log);
+    let mut checkpoints =
+        FileStore::open(dir.join("checkpoints.jsonl")).expect("the checkpoints' file");
+    for record in disk.checkpoint_records() {
+        checkpoints.append(&record).expect("appended");
+    }
+    drop(checkpoints);
+    let contents = disk.shelf_contents().expect("the shelf");
+    assert!(contents.erased.is_empty(), "nothing is erased here");
+    let mut shelf = DirectoryShelf::open(dir.join("evidence")).expect("the evidence directory");
+    for one in &contents.kept {
+        shelf.put(one).expect("shelved");
+    }
+    drop(shelf);
+    let records = FileStore::open(dir.join("log.jsonl"))
+        .expect("the log's file")
+        .records()
+        .expect("read back");
+    let checkpoints = FileStore::open(dir.join("checkpoints.jsonl"))
+        .expect("the checkpoints' file")
+        .records()
+        .expect("read back");
+    let kept = DirectoryShelf::open(dir.join("evidence"))
+        .expect("the evidence directory")
+        .load()
+        .expect("loaded");
+    assert_eq!(
+        records,
+        disk.records(),
+        "every record is read back as written"
+    );
+    assert_eq!(
+        kept.kept.len(),
+        contents.kept.len(),
+        "every kept statement is read back"
+    );
+    disk.hold_only(records.clone(), checkpoints, &kept)
+        .expect("held");
+    let scenario = Scenario::new("execution", "AC-5", given(&[IN, EXCHANGE, PROOF, OUT]));
+    let core = scenario.restart(core, 1, &mut Reference);
+    assert!(
+        core.disk().records().starts_with(&records),
+        "the reopened log begins with the records read back, byte for byte"
+    );
+    core
+}
+
+/// A directory of its own for this test's files, under the system's temporary directory, empty.
+fn files_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("rutent-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// What a segment's confirmation has done so far: the confirmations on the log, whether its outcome is still unknown,
+/// its settled inputs and its done moves.
+fn confirmed_so_far(r: &Reported) -> (usize, bool, usize, usize) {
+    (
+        r.confirmations(),
+        r.core.is_unknown(&r.order, &r.ramp),
+        settled_inputs(&r.core, &r.ramp),
+        done_moves(&r.core, &r.ramp),
+    )
+}
+
+/// The provider's own settled answer, sent again with a confirmation of its done report, across Core's reopenings
+/// through the log's and the evidence store's files. Core takes a kept answer again only on a tick after it reopens:
+///
+/// 1. Reopened, before any tick: the confirmation is not taken as resting on the report's own evidence. The bytes are
+///    stated as a new entry, another statement of the report's own maker, and it is refused (`ReportersOwnParty`).
+///    Nothing settles.
+/// 2. One tick later, a second try is refused the same way, with no further stated entry: the tick doesn't put the
+///    kept answer in place of the entry the first try stated.
+/// 3. Reopened again, and one tick: the kept answer is taken again, and the confirmation is carried out once, at grade
+///    1 into the registered holding account, on the report's own evidence. A further try is refused, and nothing
+///    settles twice.
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn own_statement_confirmation_before_the_kept_answer_is_taken_again_is_refused_until_a_reopen_and_a_tick()
+ {
+    let dir = files_dir("own-statement-sequence");
+    let mut r = reported_done_by(PROOF);
+    movement_made_public(&mut r.core, PROOF, &r.order, &r.ramp);
+    let before = confirmed_so_far(&r);
+    assert_eq!(before.0, 0, "nothing confirmed yet");
+    assert!(before.1, "the report stands");
+    let bob = desk("desk-b", "bob");
+    let own = r
+        .core
+        .kept_result(&r.order, &r.ramp)
+        .expect("the provider's own answer, kept");
+
+    // 1. Reopened, before any tick.
+    r.core = reopened_through_files(r.core, &dir.join("first"));
+    listed(&r.core, &bob, true);
+    let stated = stated_entries(&r.core);
+    refused(
+        &r.confirm_naming(&bob, r.version, &own).unwrap_err(),
+        "ReportersOwnParty",
+    );
+    assert_eq!(
+        stated_entries(&r.core),
+        stated + 1,
+        "the bytes sent were stated as a new entry"
+    );
+    assert_eq!(confirmed_so_far(&r), before, "nothing settled");
+
+    // 2. One tick, then a second try.
+    r.core.clock.advance(10);
+    r.core.tick();
+    let stated = stated_entries(&r.core);
+    refused(
+        &r.confirm_naming(&bob, r.version, &own).unwrap_err(),
+        "ReportersOwnParty",
+    );
+    assert_eq!(stated_entries(&r.core), stated, "no further stated entry");
+    assert_eq!(confirmed_so_far(&r), before, "nothing settled");
+
+    // 3. Reopened again, one tick, then the confirmation.
+    r.core = reopened_through_files(r.core, &dir.join("second"));
+    r.core.clock.advance(10);
+    r.core.tick();
+    assert!(r.core.is_unknown(&r.order, &r.ramp), "the report stands");
+    listed(&r.core, &bob, true);
+    let (stated, entries_before) = (stated_entries(&r.core), entries(&r.core).len());
+    let moved = r
+        .confirm_naming(&bob, r.version, &own)
+        .expect("confirmed on its own answer");
+    assert!(
+        matches!(
+            moved,
+            rutent_core_orch::stuck::Moved::CarriedOut {
+                resolved: rutent_core_orch::stuck::Resolved::Done,
+                ..
+            }
+        ),
+        "{moved:?}"
+    );
+    assert_eq!(stated_entries(&r.core), stated, "no new stated entry");
+    let new = &entries(&r.core)[entries_before..];
+    assert!(
+        new.iter().any(|v| matches!(
+            v.what,
+            What::Evidence {
+                grade: rutent_contracts::provider_role::EvidenceGrade::PublicRecord,
+                movement: Some(ref movement),
+                ..
+            } if movement.held.is_some()
+        )),
+        "graded at grade 1, into the registered account"
+    );
+    assert!(
+        new.iter().any(|v| matches!(&v.what,
+            What::ConfirmOutcome { request, .. } if request.confirmed_with == r.statement)),
+        "confirmed on the report's own evidence"
+    );
+    assert_eq!(
+        segment_state(&r.core, &r.order, &r.ramp),
+        SegmentState::Settled
+    );
+    assert_eq!(confirmed_so_far(&r), (1, false, 1, 1), "confirmed once");
+    assert!(
+        r.confirm_naming(&bob, r.version, &own).is_err(),
+        "a further confirmation is refused"
+    );
+    assert_eq!(
+        confirmed_so_far(&r),
+        (1, false, 1, 1),
+        "nothing settled twice"
+    );
+    admitted(&r.core);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The operations the providers of the route were asked, all of them.
+fn operations_asked(core: &mut Core) -> usize {
+    [IN, EXCHANGE, PROOF, OUT]
+        .into_iter()
+        .map(|provider| core.world().journal(provider).len())
+        .sum()
+}
+
+/// A kept answer Core can't take again: after a reopen, the provider retires the key it signed its answer with, so the
+/// tick's retake of the kept answer (`report_kept_for`, `late_kept`) is, by the code, refused and skipped with nothing
+/// said. What an operator sees of it:
+///
+/// - The tick: nothing an error is made of (`rutent_core_host::timer::errors` reads `late[].kept`, `pairs`, `notified`
+///   and `checkpoints`): no `Err` in any of them. `late` holds nothing for the segment, but `late` is filled by the
+///   late answers the platform holds (`Job::LateAnswers`), not by this retake, so that says nothing of it. The tick's
+///   stuck reports ran (`Job::StuckReports`, the job whose `report_kept_for` makes the retake), and so did the
+///   comparison of pairs, the notices and the checkpoints, each clean. The core host writes no tick error for it, and
+///   a clean tick doesn't prove the kept answer was taken again.
+///
+/// What this test doesn't prove: that the retake ran and was refused. A retake that succeeded would leave the round
+/// the same, since the move is already reported (`report_kept_for` goes on past it), and the confirmation below is
+/// refused on the key by itself (`judged_late`), whether the retake ran or not. Putting the original key back to show
+/// it isn't possible: the log's key register keeps a dropped statements key dropped (`components/core-audit/src/log/keys.rs`
+/// 762-783, `check_key_history`), so Core's entry point answers `NotAccepted` to an advertisement that lists it again.
+/// - The confirmation on the provider's own statement: refused as no evidence, the statement unattributable
+///   (`NotConfirmed::NotEvidence(LateRefused::Unattributable)`), since the same check refuses it as refused the retake
+///   (`judged_late`). No entry is written, no value moves, and the move's outcome stays unknown.
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn own_statement_kept_answer_not_taken_again_after_its_key_is_retired_leaves_no_tick_error_and_the_confirmation_refused()
+ {
+    let dir = files_dir("own-statement-not-retaken");
+    let mut r = reported_done_by(PROOF);
+    movement_made_public(&mut r.core, PROOF, &r.order, &r.ramp);
+    let bob = desk("desk-b", "bob");
+    let own = r
+        .core
+        .kept_result(&r.order, &r.ramp)
+        .expect("the provider's own answer, kept");
+    r.core = reopened_through_files(r.core, &dir);
+    listed(&r.core, &bob, true);
+    let retired = r
+        .core
+        .retire_statements_key(PROOF)
+        .expect("the provider's advertisement with another statements key");
+    assert!(
+        matches!(
+            retired,
+            rutent_core_orch::settings::listing::Advertised::Listed(_)
+        ),
+        "{retired:?}"
+    );
+    let before = (
+        confirmed_so_far(&r),
+        effects(&r.core),
+        operations_asked(&mut r.core),
+    );
+
+    r.core.clock.advance(10);
+    let round = r.core.tick();
+    {
+        use rutent_core_orch::schedule::Job;
+        assert!(round.did(Job::StuckReports), "{:?}", round.ran);
+        // The comparison of pairs, the notices and the checkpoints are each due on this tick, the first after the
+        // reopen, and each ran clean.
+        for job in [Job::WritePairs, Job::Notify, Job::Checkpoints] {
+            assert!(round.did(job), "{job:?} ran: {:?}", round.ran);
+        }
+        assert!(
+            matches!(round.pairs, Some(Ok(_))),
+            "pairs: {:?}",
+            round.pairs
+        );
+        assert!(
+            matches!(round.notified, Some(Ok(_))),
+            "notified: {:?}",
+            round.notified
+        );
+        assert!(
+            matches!(round.checkpoints, Some(Ok(_))),
+            "checkpoints: {:?}",
+            round.checkpoints
+        );
+    }
+    for late in &round.late {
+        assert!(late.kept.is_ok(), "a late answer not kept: {late:?}");
+    }
+    assert!(
+        !round
+            .late
+            .iter()
+            .any(|late| late.order == r.order && late.segment == r.ramp),
+        "the late answers taken hold nothing for the segment (filled by the late answers, not this retake): {:?}",
+        round.late
+    );
+    assert!(r.core.is_unknown(&r.order, &r.ramp), "the report stands");
+
+    let (stated, written) = (stated_entries(&r.core), r.core.log().entries().len());
+    let statement = r.statement.clone();
+    let refusal = r
+        .core
+        .confirm_reported_outcome_as_core_answers(
+            &r.order,
+            &r.ramp,
+            &bob,
+            rutent_core_orch::schedule::ReportNamed {
+                outcome: r.outcome,
+                version: r.version,
+                evidence: &statement,
+            },
+            &own,
+        )
+        .expect("fed")
+        .expect_err("refused");
+    assert!(
+        matches!(
+            refusal,
+            rutent_core_orch::schedule::NotConfirmed::NotEvidence(
+                rutent_core_orch::segments::LateRefused::Unattributable
+            )
+        ),
+        "refused as no evidence, the statement unattributable: {refusal:?}"
+    );
+    assert_eq!(stated_entries(&r.core), stated, "no stated entry");
+    assert_eq!(r.core.log().entries().len(), written, "no entry on the log");
+    assert_eq!(
+        (
+            confirmed_so_far(&r),
+            effects(&r.core),
+            operations_asked(&mut r.core),
+        ),
+        before,
+        "nothing confirmed or settled, and no value moved or asked"
+    );
+    assert!(
+        r.core.is_unknown(&r.order, &r.ramp),
+        "the move's outcome is still unknown"
+    );
+    admitted(&r.core);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Policy decides the confirmation under the `confirm_outcome` permission, for the confirmer's own login: one the
 /// register lists but grants nothing is refused, and settles nothing (`AC-6`, requirement 2).
 // verifies: REQ-AUZ-4
@@ -3285,4 +3616,39 @@ fn a_report_is_not_confirmed_after_its_order_ended() {
     refused(&error, "Resolve(");
     assert_eq!(r.confirmations(), 1, "still the one");
     assert_eq!(entries(&r.core).len(), log, "nothing more is recorded");
+}
+
+/// A shelf that holds an erasure isn't carried: `Disk::hold_only` refuses it, and the disk's records, checkpoints and
+/// shelf stay as they were. The shelf handed to it differs from the disk's own (no statement kept, one erasure), and
+/// the records and checkpoints handed are none, so a refusal that wrote any of them first would change the disk.
+// verifies: INV-4
+#[test]
+fn a_shelf_with_an_erasure_is_refused_and_the_disk_is_left_as_it_was() {
+    let r = reported_done_by(PROOF);
+    let disk = r.core.disk().clone();
+    let (records, checkpoints) = (disk.records(), disk.checkpoint_records());
+    let mut shelf = disk.shelf_contents().expect("the shelf");
+    let before = format!("{shelf:?}");
+    assert!(!records.is_empty(), "the disk holds the log's records");
+    assert!(!checkpoints.is_empty(), "the disk holds checkpoints");
+    assert!(!shelf.kept.is_empty(), "the disk's shelf keeps statements");
+    assert!(shelf.erased.is_empty(), "nothing erased yet");
+    let first = shelf.kept[0].kept.commitment.value.clone();
+    shelf.kept.clear();
+    shelf.erased.push(first);
+    let refusal = disk
+        .hold_only(Vec::new(), Vec::new(), &shelf)
+        .expect_err("a shelf with an erasure is refused");
+    assert!(refusal.contains("1 erasures"), "{refusal}");
+    assert_eq!(disk.records(), records, "the log's records as they were");
+    assert_eq!(
+        disk.checkpoint_records(),
+        checkpoints,
+        "the checkpoints as they were"
+    );
+    assert_eq!(
+        format!("{:?}", disk.shelf_contents().expect("the shelf")),
+        before,
+        "the shelf as it was"
+    );
 }

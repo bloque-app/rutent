@@ -322,3 +322,64 @@ impl Shelf for ShelfDisk {
         self.0.shelf.borrow_mut().load()
     }
 }
+
+/// What a disk holds carried through files: a Core's log, its checkpoints and its evidence store's statements written
+/// through the core's own stores and read back, for a Core to open on them. These read what the disk holds and replace
+/// it, nothing else.
+impl Disk {
+    /// Every record the checkpoint store holds, oldest first.
+    pub fn checkpoint_records(&self) -> Vec<Vec<u8>> {
+        self.checkpoints.borrow().clone()
+    }
+
+    /// The evidence store's shelf as it stands: every statement kept, with its place, and the commitments erased.
+    ///
+    /// # Errors
+    ///
+    /// If the shelf can't be loaded.
+    pub fn shelf_contents(&self) -> Result<ShelfContents, String> {
+        self.shelf
+            .borrow_mut()
+            .load()
+            .map_err(|e| format!("the evidence shelf couldn't be loaded: {e:?}"))
+    }
+
+    /// Makes this disk hold only `records` in the log's store, `checkpoints` in the checkpoint store and the statements
+    /// `shelf` keeps on the evidence store's shelf: whatever it held before is dropped, so a Core opened on it reads
+    /// these alone. Erasures are not carried, so a `shelf` that holds one is refused and nothing is changed.
+    ///
+    /// # Errors
+    ///
+    /// If `shelf` holds an erasure, or a statement can't be put on the shelf.
+    pub fn hold_only(
+        &self,
+        records: Vec<Vec<u8>>,
+        checkpoints: Vec<Vec<u8>>,
+        shelf: &ShelfContents,
+    ) -> Result<(), String> {
+        if !shelf.erased.is_empty() {
+            return Err(format!(
+                "the shelf holds {} erasures, which aren't carried",
+                shelf.erased.len()
+            ));
+        }
+        let kept = &shelf.kept;
+        let mut shelf = MemoryShelf::new();
+        for one in kept {
+            shelf
+                .put(one)
+                .map_err(|e| format!("a kept statement wasn't shelved: {e:?}"))?;
+        }
+        *self.records.borrow_mut() = records;
+        *self.checkpoints.borrow_mut() = checkpoints;
+        *self.shelf.borrow_mut() = shelf;
+        Ok(())
+    }
+}
+
+impl super::Core {
+    /// The disk this Core's log, checkpoints and evidence store are on.
+    pub fn disk(&self) -> &Disk {
+        &self.disk
+    }
+}

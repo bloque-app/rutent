@@ -500,6 +500,45 @@ impl Fleet {
             .collect()
     }
 
+    /// The installed provider `provider`'s advertisement made again at `made_at`, its statements key replaced by one no
+    /// installed provider holds, and signed with its own advertising key: the provider retiring the key it signed its
+    /// earlier statements with. With it, the provider it was installed as. Nothing is listed or held here; the world
+    /// still signs the provider's answers with its old key.
+    ///
+    /// # Panics
+    ///
+    /// If `provider` isn't installed, or every placeholder seed is in use.
+    pub fn advertisement_with_another_statements_key(
+        &self,
+        provider: &str,
+        made_at: &str,
+    ) -> (Vec<u8>, Spec) {
+        let installed = self
+            .installed
+            .get(provider)
+            .unwrap_or_else(|| panic!("{provider} is installed"));
+        let seed = (0..64u8)
+            .find(|seed| !self.seeds.contains_key(seed))
+            .expect("a placeholder seed no provider holds");
+        let mut statement = InProcess(installed.spec.make(&self.context))
+            .advertisement()
+            .into_statement();
+        statement.made_at = made_at.to_owned();
+        let mut replaced = false;
+        for key in &mut statement.statement.keys {
+            if key.purpose == KeyPurpose::Statements {
+                key.public_key = rutent_conformance::role::placeholder_key(seed);
+                replaced = true;
+            }
+        }
+        assert!(replaced, "{provider} lists a statements key");
+        let bytes = serde_json::to_vec(&statement).expect("an advertisement serialises");
+        (
+            rutent_conformance::signing::signed(&bytes),
+            installed.spec.clone(),
+        )
+    }
+
     /// Takes an advertisement into the catalogue, as the operator does: a grant for what it offers, its advertising
     /// key trusted for advertising, and the advertisement joined. False if the catalogue refuses any step.
     pub fn list(&mut self, advertisement: &Received<Advertisement>) -> bool {

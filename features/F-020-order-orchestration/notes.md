@@ -4463,7 +4463,7 @@ Branch `f-020/t-020-20-stuck-report-correction`, from `m3` at `ea6c290c`. Edits 
   them is the moving provider. A node-level pause of intake is a possible future change. Before another holding account
   is registered for a node, the operator checks that no movement into it is unsettled (no segment handed in and not
   settled, no confirmation pending) and waits if one is: Core doesn't check this.
-  An older Core (one without the own-statement confirmation) does not refuse a log holding such a confirmation; never start one on it.
+  An older Core (one without the own-statement confirmation) does open a log holding such a confirmation, because opening a log doesn't run the admission rules over the entries already on it; starting one on it is forbidden.
   The control of #721's upgrade test (CI run 51255721908, head `f903fa382d910c8f05b7ae15201ab553d57d566c`) recorded Core `318191bb` opening
   such a log with the same state, asking no status question and moving no value over six ticks, keeping the segment
   settled once, and refusing a second confirmation (`Resolve(NotUnknown)`).
