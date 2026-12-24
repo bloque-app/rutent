@@ -64,6 +64,16 @@ the deployment's workflow writes it once the binaries are built.
 `RUN` must be empty or absent. `--ports BASE` moves the loopback ports from 18440 (the transport), 18441 (the reader
 host) and 18442 (the key store). `--name` sets the deployment's name (`rutent-standalone`).
 
+`--providers FILE` lets the providers `FILE` names, a JSON list of ids, join the run, with or without `--sim-guests`:
+the proxy gives each the `providers` role, `up` makes that role's token and policy, the operator holds the join
+permissions and the run is under the `test` profile. It is for simulated or sandbox answers only, never real money or
+production keys. The run makes no key or secret for them: write them to the key store after each `up` (it is in
+memory), under `rutent/providers/keys/<id>/<public key>` and `rutent/providers/secrets/<id>/<name>`. An id is letters,
+digits, `.`, `_` and `-`, starting with a letter or digit, at most 128, and not a simulated provider's.
+
+`--deadline-ms MS` is how long the platform waits on a module's answer (30000 by default, at most 120000), and
+`--max-admission-bytes BYTES` the largest `admit_release` body (32 MiB by default, at most 64 MiB).
+
 ## The verbs
 
 | Verb | What it does |

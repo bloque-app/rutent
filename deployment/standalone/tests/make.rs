@@ -76,6 +76,9 @@ fn made_with(
             cgroup: cgroup.map(PathBuf::from),
             sim_guests: sim.map(PathBuf::from),
             sim_reader,
+            providers: Vec::new(),
+            deadline_ms: None,
+            max_admission_bytes: None,
         },
     )
     .expect("made");
@@ -108,6 +111,9 @@ fn make_with_networks(name: &str, networks: Option<PathBuf>) -> (PathBuf, Result
             cgroup: None,
             sim_guests: None,
             sim_reader: None,
+            providers: Vec::new(),
+            deadline_ms: None,
+            max_admission_bytes: None,
         },
     );
     (dir, made.map(|_| ()).map_err(|e| e.to_string()))
