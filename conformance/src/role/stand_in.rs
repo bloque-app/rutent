@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rutent_contracts::provider_role::check_withdrawal_names_its_funding;
 use rutent_contracts::provider_role::{
     ADVERTISEMENT_SHAPE, ARRIVAL_ANSWER_SHAPE, ARRIVAL_NOTICE_SHAPE, Advertisement, ArrivalAnswer,
     ArrivalNotice, ArrivalOutcome, ArrivalQuestion, ArrivedCredits, Availability, BalanceAnswer,
@@ -595,6 +596,9 @@ pub struct Reserve {
     sessions: BTreeSet<String>,
     /// The next real movement fails, with evidence, having moved nothing (`force_failure`).
     fail_next: bool,
+    /// Refuses, finally, a live withdrawal naming no funding under protocol 7.0.0 or later (`REQ-ORD-46`,
+    /// [`Reserve::refusing_unfunded_withdrawals`]).
+    refuses_unfunded: bool,
     shape: Shape,
     faults: BTreeSet<Fault>,
 }
@@ -753,6 +757,7 @@ impl Reserve {
             unknown_next: false,
             sessions: BTreeSet::new(),
             fail_next: false,
+            refuses_unfunded: false,
             shape: Shape::default(),
             faults: BTreeSet::new(),
         }
@@ -904,6 +909,15 @@ impl Reserve {
     /// credit read as two credits.
     pub fn giving_each_notice_a_new_reference(mut self) -> Self {
         self.faults.insert(Fault::GivesEachNoticeANewReference);
+        self
+    }
+
+    /// Holds `REQ-ORD-46`: the reserve refuses, finally and moving nothing, a live withdrawal that names no funding
+    /// under protocol 7.0.0 or later. It is not yet the default: Core names no funding on the withdrawals it signs
+    /// until its 7.0.0 change (`components/core-orch/src/segments/sign.rs`), and the simulated fleet runs Core against
+    /// this reserve. Core's first commit makes it the default.
+    pub fn refusing_unfunded_withdrawals(mut self) -> Self {
+        self.refuses_unfunded = true;
         self
     }
 
@@ -1113,8 +1127,12 @@ impl Typed for Reserve {
         let body = match &operation.statement {
             Operation::Withdrawal(w) => ResultBody::Withdrawal(ReserveMovementResult {
                 transaction: w.transaction.clone(),
-                // A dry run reveals sufficiency, so it is answered only in the holder's session (`REQ-CAT-4`).
-                outcome: if w.dry_run && !self.in_session(w.session.as_deref()) {
+                // A dry run reveals sufficiency, so it is answered only in the holder's session (`REQ-CAT-4`); a live
+                // withdrawal names its funding from protocol 7.0.0 (`REQ-ORD-46`).
+                outcome: if (w.dry_run && !self.in_session(w.session.as_deref()))
+                    || (self.refuses_unfunded
+                        && check_withdrawal_names_its_funding(operation).is_err())
+                {
                     ReserveMovementOutcome::Refused(final_refusal())
                 } else {
                     self.movement(Movement {

@@ -9,8 +9,10 @@ use rutent_conformance::role::{
     Check, DeferredVerifier, Exercised, Received, Report, RoleHarness, RoleProvider,
     SignatureVerifier, SuiteContext, Verification, WithoutHooks, run_role_suite,
 };
+use rutent_conformance::sim::operation;
 use rutent_contracts::provider_role::{
-    Advertisement, Operation, ResultBody, Signature, Statement, signing_input, to_canonical,
+    Advertisement, NodeRef, Operation, ReserveMovementOutcome, ResultBody, Signature, Statement,
+    Withdrawal, signing_input, to_canonical,
 };
 
 fn run(provider: &mut dyn RoleHarness) -> Report {
@@ -660,4 +662,91 @@ fn verifier_is_given_each_statement_as_received() {
             "{name}: no nested statement was handed over as its own text"
         );
     }
+}
+
+/// Under protocol 7.0.0 every live withdrawal the suite sends names a funding, fresh for each transaction and the same
+/// on a repeat, so a reserve that refuses an unfunded one passes the whole suite, hooked and not; and that reserve
+/// refuses, finally and moving nothing, a live withdrawal naming none, while a dry run needs none.
+// verifies: REQ-ORD-46
+#[test]
+fn the_suite_funds_every_live_withdrawal_and_a_strict_reserve_refuses_an_unfunded_one() {
+    let context = SuiteContext::default();
+    let certify = |provider: &mut dyn RoleHarness| run_role_suite(provider, &context, &Accepting);
+    let without = certify(&mut WithoutHooks(
+        Reserve::new(&context).refusing_unfunded_withdrawals(),
+    ));
+    assert!(without.passed_without_hooks(), "{:?}", without.findings);
+    let hooked = certify(&mut Reserve::new(&context).refusing_unfunded_withdrawals());
+    assert!(hooked.passed(), "{:?}", hooked.findings);
+
+    // The same live withdrawal naming no funding, at the reserve's own advertised tuple, in the holder's session.
+    let withdrawal = |reserve: &Reserve, transaction: &str, dry_run: bool| {
+        let advertised = reserve.advertisement().statement.statement;
+        let tuple = advertised
+            .offers
+            .reserve
+            .as_ref()
+            .and_then(|offer| {
+                offer
+                    .tuples
+                    .iter()
+                    .find(|t| matches!(t.origin, NodeRef::Outer(_)))
+            })
+            .expect("the stand-in reserve advertises a withdrawal tuple")
+            .clone();
+        let (NodeRef::Outer(origin), NodeRef::Inner(destination)) =
+            (tuple.origin, tuple.destination)
+        else {
+            unreachable!("a withdrawal tuple runs from an outer node to an inner one")
+        };
+        let band = &tuple.terms.bands[0];
+        operation(
+            &context,
+            serde_json::to_value(Operation::Withdrawal(Withdrawal {
+                transaction: transaction.to_owned(),
+                provider: advertised.provider.clone(),
+                session: Some(context.session.clone()),
+                origin,
+                destination,
+                asset: tuple.asset.clone(),
+                amount: band.min.clone(),
+                dry_run,
+                inputs: tuple
+                    .terms
+                    .required_inputs
+                    .iter()
+                    .map(|name| (name.clone(), format!("conformance-{name}")))
+                    .collect(),
+                funding: None,
+            }))
+            .expect("an operation serialises"),
+        )
+    };
+    let refused = |result: &Statement<ResultBody>| {
+        matches!(
+            &result.statement,
+            ResultBody::Withdrawal(r) if matches!(&r.outcome, ReserveMovementOutcome::Refused(_))
+        )
+    };
+    let mut strict = Reserve::new(&context).refusing_unfunded_withdrawals();
+    let before = strict.state();
+    let answer = strict
+        .handle(&withdrawal(&strict, "tx-unfunded", false))
+        .statement;
+    assert!(refused(&answer), "{answer:?}");
+    assert_eq!(
+        strict.state(),
+        before,
+        "an unfunded withdrawal moved something"
+    );
+    let answer = strict
+        .handle(&withdrawal(&strict, "tx-dry-run", true))
+        .statement;
+    assert!(!refused(&answer), "a dry run needs no funding: {answer:?}");
+    // The default stand-in still carries it out, since Core names no funding until its 7.0.0 change.
+    let mut lenient = Reserve::new(&context);
+    let answer = lenient
+        .handle(&withdrawal(&lenient, "tx-unfunded", false))
+        .statement;
+    assert!(!refused(&answer), "{answer:?}");
 }

@@ -3,17 +3,17 @@
 use std::collections::BTreeSet;
 
 use rutent_contracts::provider_role::{
-    ARRIVAL_QUESTION_SHAPE, Advertisement, AnswerMismatch, ArrivalAnswer, ArrivalNotice,
-    ArrivalOutcome, ArrivalQuestion, BalanceOutcome, BalanceRefusal, BalanceRefused,
+    ARRIVAL_QUESTION_SHAPE, AccountFunding, Advertisement, AnswerMismatch, ArrivalAnswer,
+    ArrivalNotice, ArrivalOutcome, ArrivalQuestion, BalanceOutcome, BalanceRefusal, BalanceRefused,
     BalanceVerification, Category, Conversion, ConversionOutcome, Credits, Denomination, Deposit,
-    Direction, EvidenceGrade, EvidencePiece, Fee, HandOnStartOutcome, HoldOutcome,
+    Direction, EvidenceGrade, EvidencePiece, Fee, Funding, HandOnStartOutcome, HoldOutcome,
     HoldingBalanceOutcome, InnerSegmentsOutcome, Inputs, JudgementOutcome, JudgementRequest,
     JudgementResult, KeyPurpose, NodeRef, OPERATION_SHAPE, Operation, OuterNode, PublicKey,
     PublicTransaction, Refusal, ReserveMovementOutcome, ResultBody, Reversal,
     ReversalConfirmationOutcome, ReversalConfirmationRequest, ReversalConfirmationResult,
     ReversalOutcome, Signature, SignatureScheme, Slippage, StartRefusal, Statement, StatementShape,
     StatusOutcome, Terms, Tracking, Transfer, TransferOutcome, Withdrawal, check_amounts,
-    check_answer, check_one_credit, member, signing_input, validate_statement,
+    check_answer, check_one_credit, member, requires_funding, signing_input, validate_statement,
 };
 
 /// An operation, the result that answers it, and the terms of the tuple it runs through.
@@ -2064,10 +2064,11 @@ impl Run<'_> {
         let provider_id = self.advertisement.provider.clone();
         let mut probes: Vec<(&str, Operation)> = Vec::new();
         if !categories.contains(&Category::Reserve) {
+            let tx = self.transaction();
             probes.push((
                 "a withdrawal",
                 Operation::Withdrawal(Withdrawal {
-                    transaction: self.transaction(),
+                    transaction: tx.clone(),
                     provider: provider_id.clone(),
                     session: Some(self.context.session.clone()),
                     origin: OuterNode {
@@ -2078,7 +2079,9 @@ impl Run<'_> {
                     amount: "1000000".to_owned(),
                     dry_run: false,
                     inputs: Inputs::new(),
-                    funding: None,
+                    // Funded, so it is refused for the role and not for its shape (`REQ-ORD-46`).
+                    funding: requires_funding(&self.context.protocol_version)
+                        .then(|| account_funding(&tx)),
                 }),
             ));
             probes.push((
@@ -2191,6 +2194,7 @@ impl Run<'_> {
     /// One probe per advertised value-moving tuple.
     fn segments(&self) -> Vec<Segment> {
         let provider = self.advertisement.provider.clone();
+        let funded = requires_funding(&self.context.protocol_version);
         let mut segments = Vec::new();
         let node_or = |off: Option<Off>, node: &str| match off {
             Some(Off::Node) => UNADVERTISED_NODE.to_owned(),
@@ -2227,7 +2231,11 @@ impl Run<'_> {
                                 amount: probe.amount.clone(),
                                 dry_run: probe.dry_run,
                                 inputs: probe.inputs.clone(),
-                                funding: None,
+                                // From protocol 7.0.0 a live withdrawal names one funding (`REQ-ORD-46`): the
+                                // holder's own account, under an authorisation fresh for each transaction, so a
+                                // repeat names the same one.
+                                funding: (funded && !probe.dry_run)
+                                    .then(|| account_funding(&probe.transaction)),
                             })
                         }),
                         terms: tuple.terms.clone(),
@@ -2480,6 +2488,14 @@ fn short_by_more_than(actual: (u128, u32), quoted: (u128, u32), bps: u16) -> boo
         (Some(actual), Some(floor)) => actual < floor,
         _ => true,
     }
+}
+
+/// The funding the suite names on a live withdrawal (`REQ-ORD-46`): the holder's own account, under an authorisation
+/// named for the transaction, so each execution names a fresh one and a repeat the same one.
+fn account_funding(transaction: &str) -> Funding {
+    Funding::Account(AccountFunding {
+        authorisation: format!("{transaction}-authorisation"),
+    })
 }
 
 #[cfg(test)]
