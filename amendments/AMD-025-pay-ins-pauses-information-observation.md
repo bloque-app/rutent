@@ -5,7 +5,7 @@
 | id | `AMD-025` |
 | date | 2026-12-24 |
 | changes | new `REQ-CAT-24`, `REQ-CAT-25`, `REQ-CAT-26`, `REQ-ORD-44`, `REQ-ORD-45`, `REQ-ORD-46`; changed `REQ-ORD-40` |
-| status | applied |
+| status | held |
 | source | The owner's ruling of 2026-12-24 on the provider contract: a pause for every provider, optional information requests validated against a schema the provider declares, four separate and atomic reserve actions (pay-in instructions, the confirmation of a pay-in, whether a withdrawal can be made, and the withdrawal), a withdrawal only against a confirmed pay-in, and a bounded view of outer nodes. The contract is provider-role 7.0.0 (`contracts/provider-role/CHANGELOG.md`, `contracts/src/provider_role/pay_in.rs`, `pause.rs`, `information.rs`, `observation.rs`), at this pull request's head, on `origin/m4` `21142335` |
 
 ## The problem
@@ -41,7 +41,9 @@ The decision has six parts.
    2. **The confirmation of a pay-in.** It is the reserve's signed word, tied to its instructions.
    3. **Whether a withdrawal can be made.** This is the existing dry run. It keeps its meaning and is now named a
       hint, with an expiry.
-   4. **The withdrawal.** It names the confirmed pay-in it spends, and the reserve takes that pay-in atomically.
+   4. **The withdrawal.** It names exactly one funding it rests on, by kind: the confirmed pay-in it spends, the
+      arrival that opened its order (`REQ-ORD-13`), or the authorisation of the holder's own account. The reserve
+      takes it atomically, and each funding is spent once.
    - The word is *pay-in*, not *deposit*: in this contract a deposit is a segment from an inner node to an outer one.
 2. **A pause,** a provider's signed statement with a reason class and an informative expected end, and its lift. A
    pause moves nothing and cancels nothing.
@@ -82,6 +84,12 @@ The alternatives were weighed against the reviewer's conditions, listed in the n
 
 - **A withdrawal checked against the reserve, asset and amount of a confirmed pay-in, with no id.** Refused. Two
   withdrawals could spend one pay-in, a retry under a new transaction among them.
+- **A withdrawal that names only a pay-in, optionally.** Refused in the review's second round. A withdrawal for the
+  holder's own authorised account, or for an arrival that opened the order, has no pay-in, so an optional field let
+  any live withdrawal name nothing. Exactly one funding, by kind, is required instead, and each kind is spent once.
+- **The order carried inside the withdrawal.** Not taken. The withdrawal's transaction already names the order Core
+  holds for it, so the funding check takes that order as an input and refuses a pay-in under another order's
+  instructions; the wire carries nothing new to keep in step.
 - **Withdrawals keyed to pay-ins by the order alone.** Refused. A pay-in confirmed for one order and reused by a
   linked order would pass. The pay-in's own id is what is spent.
 - **The payer's "I paid" carried as a status of the pay-in.** Refused. A claim is not value (`REQ-ORD-45`). It goes
@@ -103,13 +111,13 @@ The alternatives were weighed against the reviewer's conditions, listed in the n
 ## Security conditions
 
 These are the reviewer's conditions. Each one is met in the SPEC text below and in the contract types. Each "no" has
-an invalid fixture that is refused.
+an invalid fixture that is refused. The second round's conditions follow the first's.
 
 1. **A confirmed pay-in is spent once.**
    - The withdrawal names the pay-in's own id, and the reserve takes it atomically (`REQ-ORD-46`).
    - Two withdrawals can never use one pay-in. A second request under a new transaction is refused, whether it is a
-     retry or a second order (`withdrawals-against-one-pay-in-under-two-transactions`). Matching reserve, asset and
-     amount isn't enough (`funded-withdrawal-naming-another-pay-in`).
+     retry or a second order (`withdrawals-against-one-funding-spending-a-pay-in-under-two-transactions`). Matching
+     reserve, asset and amount isn't enough (`funded-withdrawal-naming-another-pay-in`).
    - A pay-in reversed after it was confirmed:
      - before a withdrawal spent it, nothing is withdrawn and the order is cancelled (`REQ-ORD-40`);
      - after, the reserve carries the loss (`REQ-ORD-30`).
@@ -150,12 +158,63 @@ an invalid fixture that is refused.
    - The schema's version is fixed when the request is made. An answer under another version is refused
      (`answered-information-request-under-another-schema-version`), and so is one that fails its schema
      (`answered-information-request-failing-its-schema`).
-   - The answer is never logged. Core's digest of it is HMAC-SHA-256, keyed per request (`REQ-CAT-25`).
+   - The answer is never logged. Core's only digest of the operation carrying it is HMAC-SHA-256, keyed per request
+     (`REQ-CAT-25`).
 8. **Outer-node observation is a closed list of fields,** with no addresses, credentials or amounts
    (`result-observation-carrying-an-amount`, `-naming-an-address`, `-naming-a-credential`).
    - A free-form query is refused (`operation-observation-with-a-free-form-query`), and so is an unbounded field list
      (`operation-observation-asking-every-field-and-more`).
    - What an observation says never enters a decision (`REQ-CAT-26`).
+
+The second round:
+
+1. **The funding a withdrawal names** is exactly one, by kind: `pay_in` (its id), `arrival` (the arrival notice's
+   transaction) or `account` (the authorisation it rests on). From protocol 7.0.0 none is refused, in the schema and
+   in Rust (`operation-withdrawal-live-under-protocol-7-naming-no-funding`; `check_withdrawal_names_its_funding`),
+   and two are refused, since each kind is a closed object (`operation-withdrawal-naming-two-fundings`). Each kind is
+   spent once by the same rule (`check_funding_spent_once`;
+   `withdrawals-against-one-funding-spending-a-pay-in-under-two-transactions`, `-an-arrival-`,
+   `-an-account-authorisation-`).
+2. **One payment never backs two pay-ins** (`check_one_pay_in`): one instructions id has one pay-in at most
+   (`pay-in-confirmations-pair-of-two-pay-ins-under-one-instructions`); one pay-in id carries the same content for
+   good (`pay-in-confirmations-pair-restated-with-another-amount-under-one-id`); and one public movement, by its
+   transaction and its position in it, backs one pay-in at most, whichever reserves confirm them
+   (`pay-in-confirmations-pair-of-one-public-movement-backing-two-pay-ins`). A chain pay-in names its position
+   (`pay-in-confirmation-on-a-chain-without-its-position`); where one of two names none, one transaction is held one
+   movement.
+3. **The order is tied to the withdrawal.** `check_withdrawal_funding` takes the order Core holds for the
+   withdrawal's transaction, and refuses a pay-in under another order's instructions
+   (`funded-withdrawal-for-another-order-than-its-instructions`).
+4. **The confirmation can't change the method.** Its method and check must equal the instructions'
+   (`funded-withdrawal-against-a-chain-pay-in-confirmed-as-an-account-transfer`,
+   `-against-a-hand-checked-pay-in-confirmed-as-automatic`). Whether a reader is needed follows from the node: on a
+   public network (a node the reserve doesn't declare private counts as one) the confirmation names its movement,
+   whatever method it states (`funded-withdrawal-on-a-public-node-confirmed-without-its-transaction`), and one checked
+   by hand never counts there (`-against-a-hand-checked-pay-in-on-a-public-node`). Elsewhere, one checked by hand is
+   grade 4 and counts only where the floor admits grade 4 (`-against-a-hand-checked-pay-in-below-the-floor`).
+5. **Late, short or over payments.** `paid_after_expiry` joins `expired`, which now means nothing was paid. A late
+   payment and another amount name the amount that arrived
+   (`result-pay-in-confirmation-rejected-as-paid-after-it-expired-without-its-amount`,
+   `-as-another-amount-without-its-amount`); `expired` names none (`-as-expired-naming-an-amount`); `not_confirmed`
+   carries nothing (`-not-confirmed-carrying-an-amount`). A
+   rejection funds nothing by itself (`funded-withdrawal-against-a-pay-in-paid-after-it-expired`) and reaches the
+   operator. Instructions hold at least the least time to pay, 10 minutes
+   (`pay-in-instructions-holding-under-10-minutes`), and Core shows none with less left (`instructions_may_be_shown`).
+6. **The answer's only digest is keyed.** The answer travels inside the operator's signed operation; the only digest
+   ever kept of that operation, in the log, the transport and receipts, is keyed per request; no plain digest and no
+   stored copy exist; a retry after a restart asks the holder again (`REQ-CAT-25`). The test is Core's.
+7. **What a schema may ask and show** (`check_information_schema`): `title` and `description` are plain text, with no
+   link or markup (`advertisement-information-schema-with-a-link-in-a-description`, `-with-markup-in-its-title`); no
+   property asks for card data, a password, a one-time code or a key, by a closed list of refused names
+   (`REFUSED_FIELD_WORDS`, `REFUSED_FIELD_PHRASES`; `-asking-for-a-card-number`, `-a-one-time-code`, `-a-password`,
+   `-a-private-key`); the subset has no `format` keyword at all; every `pattern` uses only what a linear-time matcher
+   runs (`-with-a-pattern-using-a-lookahead`, `-a-backreference`) and compiles in it at publishing; `required` names
+   only properties the object has (`-requiring-a-field-it-does-not-have`); and the operator accepts each schema id and
+   version for its provider before a request with it is shown to anyone
+   (`answered-information-request-naming-a-schema-the-operator-has-not-accepted`).
+8. **A pause id is one pause** (`check_pause_arrival`): a lifted pause id never pauses again, even when its old pause
+   arrives after the lift (`pauses-in-arrival-order-a-lifted-pause-arriving-again`), and other content under one
+   pause id is refused (`pauses-in-arrival-order-one-pause-id-restated-with-another-reason`).
 
 Further conditions:
 
@@ -171,12 +230,15 @@ Further conditions:
 
 | Cap or limit | Default | Why |
 |---|---|---|
+| Least time to pay | instructions hold at least 10 minutes from when they were made, and are shown only while 10 minutes are left | It covers a mobile or bank payment typed by hand. With less, late payments would be the common case, and a late payment funds nothing by itself. |
 | Pay-in instructions' life | at most 24 hours after they were made | A pay-in is a same-day act. A longer life keeps an account and reference open that a payer may reuse after the order is gone. |
 | A method's value | 1 to 1024 characters | It is as long as an account, a phone and reference, an address or a payment link. 1024 is the existing bound of a payer instruction (`PAYER_INSTRUCTION_VALUE_MAX`). |
 | "Can a withdrawal be made" | a hint for at most 15 minutes | A reserve's balance and limits change. 15 minutes covers a payer's checkout without letting a stale yes decide anything. |
 | Asking after a late confirmation | first at 60 seconds, doubling to a 15-minute cap, at most 16 asks, none later than 24 hours past the instructions' expiry; then the order is raised to the operator | This is bounded and backs off. A late confirmation is still found inside the instructions' life plus a day, and silence never decides. |
 | Information schemas per advertisement | at most 8 | A provider needs a few forms. More is a sign of a free-form channel. |
 | An information schema | at most 8192 bytes, three objects deep, 32 properties per object, string `maxLength` at most 1024, `pattern` at most 128 characters | These hold any real form, and they are small enough to review and to validate in bounded time. |
+| Refused field names | 24 words and 17 phrases (`REFUSED_FIELD_WORDS`, `REFUSED_FIELD_PHRASES`): card data, passwords, one-time codes and keys, in English and Spanish | A closed list is checkable at publishing. It can't be complete, so the operator's acceptance of each schema id and version is the second line. |
+| Schemas the operator accepted, per provider | at most 64 ids and versions | Eight declared schemas per advertisement, with room for older versions still answered. |
 | An information answer | at most 16384 bytes | Twice the schema's bound. It is a form's answer, never a document upload. |
 | An information request's life | at most 72 hours | That is time for a holder to answer over a weekend, and the request still ends. |
 | A pause's expected end | at most 30 days ahead | It is informative only. Further ahead, it says nothing useful. |
@@ -194,7 +256,33 @@ The next pull request, Core's, carries:
 - the inbound path for a provider's pause and information request;
 - the reader's check of a chain pay-in's transaction;
 - the platform's own bar of the new kinds in the cross-module call rule
-  (`components/prov/src/proxy/calls.rs`), beside the contract's.
+  (`components/prov/src/proxy/calls.rs`), beside the contract's: a condition of Core's first commit, before any other
+  part of it;
+- the order Core holds for each withdrawal's transaction, whether the reserve's node is public, and the tuple's floor,
+  which `check_withdrawal_funding` takes (`FundingContext`), and the reader's sight of the movement before the
+  withdrawal;
+- holding each pay-in confirmation against every one it holds (`check_one_pay_in`), and each pause against every
+  pause and lift of that provider (`check_pause_arrival`);
+- raising a rejected pay-in to the operator with its amount, and showing instructions only while
+  `instructions_may_be_shown`;
+- compiling every declared pattern, at publishing, in the linear-time matcher that checks answers, and the operator's
+  setting of the schemas it accepts per provider;
+- the keyed digest as the only digest of an information answer's operation, in the log, the transport and receipts,
+  and a retry after a restart that asks the holder again.
+
+## Sources
+
+The second round asked that each new row's sources be checked against `PRODUCT.md`, fixed where a better one exists,
+and marked unverified where none does yet.
+
+| Row | Sources | Status |
+|---|---|---|
+| `REQ-CAT-24` | `PS-125`, `PS-86` | Fixed: the first round cited `PS-82`, which is about joining the catalogue. `PS-125` (a provider marked ineligible while temporarily unavailable) and `PS-86` (a provider that stops advertising is routed around) fit. The pause as the provider's own signed statement is the owner's ruling of 2026-12-24, which has no `PS-*` row yet: unverified. |
+| `REQ-CAT-25` | `PS-30`, `THR-113` | Verified for the privacy part: privacy is each provider's own (`PS-30`), and no one keeps a payer's details who needn't (`THR-113`). The ask itself is the ruling: unverified. |
+| `REQ-CAT-26` | `PS-138`, `PS-148` | Fixed: `THR-126` is replaced by `PS-148` (the operator's list of public nodes, read before use). `PS-138` holds "never evidence". The observation itself is the ruling: unverified. |
+| `REQ-ORD-44` | `PS-137`, `PS-114` | `PS-137` is the rule this narrows ("anything before a reserve withdrawing is not our matter"), and `PS-114` the operator or reserve filling an order's details. The pay-in instructions themselves are the ruling: unverified. |
+| `REQ-ORD-45` | `PS-138`, `PS-147`, `THR-126` | Fixed: `PS-137` is replaced by `PS-147` (best evidence, graded, a floor per tuple). Verified. |
+| `REQ-ORD-46` | `PS-19`, `THR-3`, `PS-137` | Verified: a transaction is uniquely identified (`PS-19`), a late result is no second request (`THR-3`), and the route starts at a proven withdrawal (`PS-137`). |
 
 ## Before
 
@@ -206,17 +294,17 @@ The next pull request, Core's, carries:
 
 > | `REQ-ORD-40` | The first segment is the withdrawal. A route MUST start when the reserve proves that withdrawal completed, and that proof settles the first segment. Before that, no value has moved: if the withdrawal fails, the reserve cancels it, the order is cancelled and notified under `REQ-ORD-20`, with no effect on further providers beyond a failed commitment. What happens before a reserve withdraws, and what the reserve then bears, are outside rutent, except a pay-in's instructions and its confirmation (`REQ-ORD-44`, `REQ-ORD-45`). For a route handed on under `REQ-ORD-43`, the holding account's own record proves the withdrawal; at a private node, that's its publisher's word, labelled as such. Where the order is paid in at that reserve (`REQ-ORD-44`), the withdrawal spends its confirmed pay-in (`REQ-ORD-46`), and a pay-in reversed before the withdrawal is as a failed withdrawal: nothing is withdrawn and the order is cancelled. | `PS-137`, `PS-167`, `PS-168` | Test: a failed withdrawal cancels the order and calls no later provider; so does a pay-in reversed before its withdrawal. |
 
-> | `REQ-CAT-24` | A provider MAY report a pause: it stops taking new work, names its reason by class only, and MAY give an expected end, which is informative only and at most 30 days ahead. Only the provider MAY report its own pause, and only its own signed lift of that pause lifts it; an operator's restriction (`REQ-CAT-1`) is separate, and only the operator lifts it. Core MUST NOT send new work to a paused provider. A pause MUST NOT move value or cancel anything, and neither does its lift: work already accepted, a withdrawal included, runs to its outcome. After a lift, Core MUST check the provider again before it sends new work. | `PS-82`, `PS-86` | Test: a paused provider gets no new work and its accepted work still settles; a lift by anyone else is refused. |
+> | `REQ-CAT-24` | A provider MAY report a pause: it stops taking new work, names its reason by class only, and MAY give an expected end, which is informative only and at most 30 days ahead. Only the provider MAY report its own pause, and only its own signed lift of that pause lifts it; an operator's restriction (`REQ-CAT-1`) is separate, and only the operator lifts it. Core MUST NOT send new work to a paused provider. A pause MUST NOT move value or cancel anything, and neither does its lift: work already accepted, a withdrawal included, runs to its outcome. After a lift, Core MUST check the provider again before it sends new work. A lifted pause's identifier MUST NOT pause the provider again, even where that pause arrives after its lift. One identifier is one pause: the same pause repeated whole is a repeat, and other content under its identifier MUST be refused. | `PS-125`, `PS-86` | Test: a paused provider gets no new work and its accepted work still settles; a lift by anyone else is refused; a lifted pause arriving late pauses nothing; a pause restated under its identifier is refused. |
 
-> | `REQ-CAT-25` | A provider MAY ask for more information about an order or a holder, only with a JSON Schema its advertisement declares, by identifier and version, about orders or about holders. A declared schema is untrusted: it MUST be in a closed subset of JSON Schema, with no reference of any kind and no recursion, and with bounded depth, size, string lengths and pattern lengths. One identifier and version is one schema for good. The request fixes the schema's version, expires within a bounded time (72 hours by default), and carries no document of its own. The answer MUST validate against that schema at that version and is bounded in size. It goes to the provider alone: rutent's records MUST NOT hold it, only a digest keyed for that request, whose key is held outside the log and destroyed on erasure. The record MUST say who answered (`REQ-AUZ-9`). An answer, a payer's word that they paid included, is never value (`REQ-ORD-45`). | `PS-30`, `THR-113` | Test: a schema outside the subset is refused at publishing; an answer that fails its schema is refused; scan the records for the answer. |
+> | `REQ-CAT-25` | A provider MAY ask for more information about an order or a holder, only with a JSON Schema its advertisement declares, by identifier and version, about orders or about holders, and only once the operator has accepted that identifier and version for that provider: until then, no request with it is shown to anyone. A declared schema is untrusted: it MUST be in a closed subset of JSON Schema, with no reference of any kind and no recursion, and with bounded depth, size, string lengths and pattern lengths. Every pattern MUST compile, at publishing, in the linear-time matcher that checks answers, and MUST use nothing that matcher can't run. `required` MUST name only properties the schema has. Its title and descriptions MUST be shown as plain text only, and MUST hold no link and no markup. A schema MUST NOT ask for card data, a password, a one-time code or a key: a closed list of refused field names holds this, and the operator's acceptance catches the rest. One identifier and version is one schema for good. The request fixes the schema's version, expires within a bounded time (72 hours by default), and carries no document of its own. The answer MUST validate against that schema at that version and is bounded in size. It travels to the provider alone, inside the operator's signed operation. rutent MUST hold no stored copy of it, and no plain digest of it or of that operation, in its log, its transport or its receipts: the only digest ever kept of that operation is keyed for that request, with its key held outside the log and destroyed on erasure. A retry after a restart MUST ask the holder again, never read a saved copy. The record MUST say who answered (`REQ-AUZ-9`). An answer, a payer's word that they paid included, is never value (`REQ-ORD-45`). | `PS-30`, `THR-113` | Test: a schema outside the subset, with a link or markup, asking a refused field, with a pattern the matcher can't run, or requiring an unknown property is refused at publishing; a request under a schema the operator hasn't accepted is shown to no one; an answer that fails its schema is refused; scan the log, transport and receipts for the answer and for any plain digest of it. |
 
-> | `REQ-CAT-26` | The operator MAY observe the state of an outer node that its provider exposes, through a closed list of fields (its height, how fresh the provider's sight of it is, and the status of one known reference), never through a free-form query. An observation MUST carry no address, credential or amount, and MUST be capped in rate, size and time (by default one per provider and node every 30 seconds, at most 120 an hour, with a 10-second timeout). What it says is its provider's word, for display and health: it MUST NOT enter any decision, and it is never evidence of value. | `PS-138`, `THR-126` | Test: a free-form or unbounded observation is refused; inspection: no decision reads an observation. |
+> | `REQ-CAT-26` | The operator MAY observe the state of an outer node that its provider exposes, through a closed list of fields (its height, how fresh the provider's sight of it is, and the status of one known reference), never through a free-form query. An observation MUST carry no address, credential or amount, and MUST be capped in rate, size and time (by default one per provider and node every 30 seconds, at most 120 an hour, with a 10-second timeout). What it says is its provider's word, for display and health: it MUST NOT enter any decision, and it is never evidence of value. | `PS-138`, `PS-148` | Test: a free-form or unbounded observation is refused; inspection: no decision reads an observation. |
 
-> | `REQ-ORD-44` | Where a payer pays an order in at a reserve, the reserve MUST first give its signed instructions for that pay-in: the order, the outer and inner nodes, the asset, the exact amount, the method, and an expiry within a bounded time (24 hours by default). The method MUST name only the receiving side, never the payer's own details (`REQ-CPL-11`). Instructions are bound to their identifier and to the key that signed them: a change after they are shown to the payer MUST be new instructions under a new identifier, never an edit. Instructions move nothing and are no evidence that anyone paid. | `PS-114`, `PS-137` | Test: two instructions of one identifier that differ are refused; instructions past their expiry fund nothing. |
+> | `REQ-ORD-44` | Where a payer pays an order in at a reserve, the reserve MUST first give its signed instructions for that pay-in: the order, the outer and inner nodes, the asset, the exact amount, the method, how the reserve checks it, and an expiry within a bounded time (24 hours by default) and no sooner than the least time to pay (10 minutes by default). The method MUST name only the receiving side, never the payer's own details (`REQ-CPL-11`). Instructions are bound to their identifier and to the key that signed them: a change after they are shown to the payer MUST be new instructions under a new identifier, never an edit. Core MUST NOT show a payer instructions with less than the least time to pay left, and asks the reserve for new ones instead. Instructions move nothing and are no evidence that anyone paid. | `PS-137`, `PS-114` | Test: two instructions of one identifier that differ are refused; instructions holding less than the least time to pay are refused, and none are shown with less than it left; instructions past their expiry fund nothing. |
 
-> | `REQ-ORD-45` | Only the reserve's own signed confirmation that a pay-in arrived, tied to its instructions, MAY count as the pay-in's value. A payer's or the operator's word that someone paid is a claim, recorded as one, and never value. A confirmation MUST be graded and recorded under `REQ-ORD-39`, and counts only at or above the tuple's floor. The reserve is an interested party, so where independent evidence exists its statement alone MUST NOT count: a pay-in on a public network counts only once a reader has seen the transaction the confirmation names. A confirmation checked by hand is the reserve's bare word, graded so. Silence MUST NOT confirm or reject a pay-in: where Core asks after a late confirmation, it asks a bounded number of times, with backoff, and then raises the order to the operator. A pay-in reversed after its confirmation and before a withdrawal spent it funds nothing, and the order is cancelled (`REQ-ORD-40`); once a withdrawal spent it, `REQ-ORD-30` holds. | `PS-138`, `THR-126`, `PS-137` | Test: a payer's claim settles nothing; a chain pay-in no reader has seen settles nothing; asking stops at its bound and raises the operator. |
+> | `REQ-ORD-45` | Only the reserve's own signed confirmation that a pay-in arrived, tied to its instructions, MAY count as the pay-in's value. A payer's or the operator's word that someone paid is a claim, recorded as one, and never value. A confirmation MUST state the same method and check as its instructions, and MUST be graded and recorded under `REQ-ORD-39`; it counts only at or above the tuple's floor. The reserve is an interested party, so where independent evidence exists its statement alone MUST NOT count. Whether it exists follows from the reserve's outer node, not from the method the confirmation states: on a public network (`REQ-CAT-22`; a node no list declares private counts as public), the confirmation MUST name its movement's transaction and its position in it, counts only once a reader has seen that movement, and MUST NOT count where it was checked by hand. Elsewhere, a confirmation checked by hand is the reserve's bare word, grade 4, and counts only where the tuple's floor admits grade 4. One payment backs one pay-in: one set of instructions has one pay-in at most, one pay-in identifier is one confirmation for good, and one public movement, by its transaction and position, backs one pay-in at most. A payment that arrives after the instructions expired, or of another amount, short or over, MUST be rejected as such, naming the amount that arrived, and raised to the operator: it funds nothing by itself, and MUST NOT be reported as not confirmed. Instructions that expired with nothing paid are rejected as expired, naming no amount. Silence MUST NOT confirm or reject a pay-in: where Core asks after a late confirmation, it asks a bounded number of times, with backoff, and then raises the order to the operator. A pay-in reversed after its confirmation and before a withdrawal spent it funds nothing, and the order is cancelled (`REQ-ORD-40`); once a withdrawal spent it, `REQ-ORD-30` holds. | `PS-138`, `PS-147`, `THR-126` | Test: a payer's claim settles nothing; a confirmation that changes its instructions' method or check is refused; a pay-in on a public network no reader has seen, or checked by hand, settles nothing; one checked by hand counts only under a floor of grade 4; a second pay-in of one payment is refused; a late, short or over payment reaches the operator with its amount and funds nothing; asking stops at its bound and raises the operator. |
 
-> | `REQ-ORD-46` | A withdrawal for a paid-in order MUST name the confirmed pay-in it spends, of the same reserve, asset and amount, and the reserve MUST take that pay-in atomically with the withdrawal: one confirmed pay-in funds one withdrawal at most, whether a retry or another order asks again. Whether a withdrawal can be made is only a hint, with an expiry (15 minutes by default); only the withdrawal decides, and it checks everything again. A withdrawal request carries a stable transaction (`INV-8`): a lost answer MUST lead to a status question by that transaction (`REQ-ORD-1`), never to a second request. | `PS-19`, `THR-3`, `PS-137` | Test: a withdrawal naming an unconfirmed pay-in is refused; two withdrawals of one pay-in move value once. |
+> | `REQ-ORD-46` | A live withdrawal MUST name exactly one funding it rests on, by kind: the confirmed pay-in it spends, for a paid-in order (`REQ-ORD-44`); the arrival that opened its order (`REQ-ORD-13`); or the authorisation of the holder's own account at the reserve (`REQ-AUZ-3`). A withdrawal naming none, or two, MUST be refused. Each funding funds one withdrawal at most, by the same rule for every kind, and the reserve MUST take it atomically with the withdrawal, whether a retry or another order asks again. A pay-in a withdrawal spends MUST be of the same reserve, asset and amount, under instructions for the order Core holds for the withdrawal's transaction; a pay-in of another order MUST be refused. Whether a withdrawal can be made is only a hint, with an expiry (15 minutes by default); only the withdrawal decides, and it checks everything again. A withdrawal request carries a stable transaction (`INV-8`): a lost answer MUST lead to a status question by that transaction (`REQ-ORD-1`), never to a second request. | `PS-19`, `THR-3`, `PS-137` | Test: a withdrawal naming no funding, two, an unconfirmed pay-in or another order's pay-in is refused; two withdrawals of one funding, of any kind, move value once. |
 
 ## Why
 
@@ -231,3 +319,9 @@ one from becoming a way to move or claim value:
 
 It narrows one sentence of `REQ-ORD-40`: a pay-in's instructions and confirmation are now inside rutent. How the
 reserve receives the money stays outside.
+
+## Why it waits
+
+The owner ruled the design; what waits is the security review of the contract that states it. The rows are in
+`SPEC.md` beside that contract, so the review reads them with the types, fixtures and tests that cite them. When the
+review passes, the same pull request moves this amendment's status to applied, before anything reaches `m4`.

@@ -50,10 +50,11 @@ The schemas refer to each other by `$id`. A validator registers all twenty-one a
 A fixture's file name starts with its shape: `advertisement-`, `statement-envelope-`, `operation-`, `result-`,
 `terms-`, `hold-`, `arrival-notice-`, `arrival-question-`, `arrival-answer-`, `inner-segments-`, `successive-advertisements-`,
 `answered-operation-`, `arrival-notices-` or `answered-arrival-question-`; from 7.0.0 also `pay-in-instructions-`,
-`pay-in-confirmation-`, `pause-`, `information-request-`, and the bundles `funded-withdrawal-` (`instructions`,
-`confirmation`, `withdrawal`), `withdrawals-against-one-pay-in-` (`first`, `second`), `pay-in-instructions-pair-`
-(`earlier`, `later`), `paused-and-lifted-` (`paused`, `lifted`), `answered-information-request-` (`schema`, `request`,
-`answer`), `answered-observation-` and `answered-pay-in-` (`question`, `answer`). The last four are bundles, not schemas:
+`pay-in-confirmation-`, `pause-`, `information-request-`, and the bundles `funded-withdrawal-` (`context`,
+`instructions`, `confirmation`, `withdrawal`), `withdrawals-against-one-funding-` (`first`, `second`),
+`pay-in-instructions-pair-` and `pay-in-confirmations-pair-` (`earlier`, `later`), `paused-and-lifted-` (`paused`,
+`lifted`), `pauses-in-arrival-order-` (`held`, `arriving`), `answered-information-request-` (`schema`, `accepted`,
+`request`, `answer`), `answered-observation-` and `answered-pay-in-` (`question`, `answer`). The last four are bundles, not schemas:
 `arrival-notices` is an `earlier` and a `later` enveloped arrival notice, for the rule that relates them
 (`check_one_credit`), and `answered-arrival-question` an enveloped `question` and the enveloped `answer` to it
 (`check_answer`). Of the other two,
@@ -527,37 +528,52 @@ contract a deposit is a segment from an inner node to an outer one (the exit).
 
 1. **Instructions.** The operator asks `pay_in_instructions` of the reserve. The reserve answers `issued`, carrying
    its signed `PayInInstructions` whole, or refuses. The instructions are bound to their id: the order, both ends, the
-   asset, the exact amount, the method, how the reserve checks, the expiry (at most 24 hours), and the key that signed
-   them. Changing any of them after they were shown to the payer means new instructions under a new id, never an
+   asset, the exact amount, the method, how the reserve checks, the expiry (at least 10 minutes and at most 24 hours
+   after they were made), and the key that signed them. Core shows them to a payer only while at least 10 minutes are
+   left (`instructions_may_be_shown`, `PAY_IN_MIN_SECONDS_LEFT`), and asks for new ones otherwise. Changing any of them after they were shown to the payer means new instructions under a new id, never an
    edit (`check_one_instructions`). The method's `value` is the receiver's side only, for example an account, a
    phone and reference, or an address created for these instructions, and never the payer's own details
    (`REQ-CPL-11`).
 2. **Confirmation.** The reserve's signed `PayInConfirmation` is its own word that the money arrived, tied to the
    instructions. It names the pay-in's own id, which a withdrawal spends. It reaches Core in a `pay_in_confirmation`
    result, either as the reserve's answer to the operator's question or after the reserve sends it of its own accord.
-   - The answer `not_confirmed` means *not yet*: it rejects nothing.
-   - The answer `rejected` gives a reason class: `expired`, `amount_differs`, `returned`, or `reversed`, for a pay-in
-     confirmed and then reversed.
+   - The answer `not_confirmed` means *not yet*: it rejects nothing, and carries nothing.
+   - The answer `rejected` gives a reason class: `expired`, with nothing paid and no amount; `paid_after_expiry`, a
+     payment after the instructions expired; `amount_differs`, another amount, short or over; `returned`; or
+     `reversed`, for a pay-in confirmed and then reversed. A late payment and another amount name the `amount` that
+     arrived (`check_pay_in_answer`): they fund nothing by themselves, and Core raises them to the operator, never
+     as not confirmed.
+   - One payment backs one pay-in (`check_one_pay_in`): one pay-in id is one confirmation for good, one instructions
+     id has one pay-in at most, and one public movement, by its transaction and position, backs one pay-in at most,
+     whichever reserves confirm them.
    - A payer's or an operator's word that someone paid is never a confirmation. It is at most an information answer
      (below).
 3. **What counts as value** (`REQ-ORD-45`):
-   - A confirmation counts only when its evidence grade is at or above the tuple's floor (`REQ-ORD-39`).
-   - For a pay-in on a public chain, it counts only once a reader has seen the `public_transaction` it names. The
-     statement alone never counts where independent evidence exists.
+   - A confirmation states its instructions' method and check (`AnotherMethod`, `AnotherCheck`).
+   - It counts only when its best evidence grades at or above the tuple's floor (`REQ-ORD-39`, `BelowTheFloor`).
+   - Whether a reader is needed follows from the node, not from the method: on a public network, which is any node
+     the reserve doesn't declare private, the confirmation names its `public_transaction` with its position, whatever
+     method it states (`PublicPayInWithoutItsTransaction`), and counts only once a reader has seen it. One checked by
+     hand never counts there (`ByHandOnAPublicNode`).
    - A confirmation checked `by_hand` is graded 4, the reserve's bare word, and never above
      (`ByHandGradedAboveTheReservesWord`). So it is admitted only where the operator's floor admits grade 4.
+   - Core gives these to `check_withdrawal_funding` as a `FundingContext`: the order it holds for the withdrawal's
+     transaction, whether the node is public, and the tuple's floor.
 4. **Can a withdrawal be made.** This is the withdrawal's dry run, as before. Its yes is a hint that Core holds for
    at most 15 minutes after it was made (`CAN_WITHDRAW_HINT_MAX_SECONDS`). It decides nothing.
-5. **The withdrawal.** From protocol 7.0.0, a live withdrawal names its `pay_in`, the confirmed pay-in it spends. The
-   rule is in the schema and in `check_withdrawal_names_its_pay_in`.
-   - The reserve checks everything again and takes the pay-in atomically with the withdrawal.
+5. **The withdrawal.** From protocol 7.0.0, a live withdrawal names exactly one `funding`, by `kind`: `pay_in` (the
+   confirmed pay-in it spends), `arrival` (the arrival notice's transaction, for an order an arrival opened,
+   `REQ-ORD-13`) or `account` (the authorisation of a withdrawal from the holder's own account, `REQ-AUZ-3`). None is
+   refused, in the schema and in `check_withdrawal_names_its_funding`; two are refused, since each kind is closed.
+   - The reserve checks everything again and takes the funding atomically with the withdrawal.
    - The same request repeated under its transaction is a safe retry.
-   - A second request under a new transaction, whether for a second order or as a retry after a lost answer, is
-     refused (`check_pay_in_spent_once`: `PayInSpentTwice`).
+   - A second request under a new transaction naming the same funding, of any kind, whether for a second order or as
+     a retry after a lost answer, is refused (`check_funding_spent_once`: `FundingSpentTwice`).
    - A lost answer leads to a status query by the transaction (`REQ-ORD-1`), never to a second request.
-   - `check_withdrawal_funding` holds the withdrawal to a `confirmed` answer for the pay-in it names. That answer must
-     be of the same reserve, under the same instructions, for the same asset, amount and ends, and the pay-in must
-     have arrived before the instructions expired.
+   - `check_withdrawal_funding` holds a withdrawal funded by a pay-in to a `confirmed` answer for the pay-in it names.
+     That answer must be of the same reserve, under instructions for the order Core holds for the withdrawal's
+     transaction (`AnotherOrder`), for the same asset, amount and ends, and the pay-in must have arrived before the
+     instructions expired.
 6. **Reversed after it was confirmed.**
    - Before a withdrawal spent it, nothing is withdrawn and the order is cancelled (`REQ-ORD-40`).
    - After a withdrawal spent it, the reserve carries the loss (`REQ-ORD-30`).
@@ -570,7 +586,7 @@ A provider's signed `Pause`, sent of its own accord, has one of two statuses.
   `funding`. It may give an `expected_end`, at most 30 days ahead, which is informative only.
 - **`lifted`** names the pause it lifts.
 
-The rules (`check_pause`, `check_lift`):
+The rules (`check_pause`, `check_lift`, `check_pause_arrival`):
 
 - Only the provider itself makes either statement.
 - Only that provider's own lift of that pause lifts it, and only after the pause was made.
@@ -579,6 +595,9 @@ The rules (`check_pause`, `check_lift`):
   neither does its lift.
 - Operations already accepted run to their outcome under the pause, an accepted withdrawal included.
 - After a lift, Core checks the provider again before it sends new work.
+- A lifted pause id never pauses again, even when its old pause arrives after the lift (`PausedAgainAfterItsLift`).
+- One pause id is one pause: repeated whole it is a repeat, and other content under it is refused
+  (`RestatedUnderOneId`).
 
 ### Information requests (`REQ-CAT-25`)
 
@@ -592,7 +611,14 @@ Information requests are optional. A provider that asks for information declares
   - Its properties are bounded strings, integers, booleans, string enumerations, or closed objects, at most three
     objects deep and 32 properties each.
   - A string needs a `maxLength` of 1 to 1024. A `pattern` is at most 128 characters, matched by a linear-time
-    matcher.
+    matcher: it uses no backreference, lookaround, atomic group or possessive quantifier (`PatternNotLinearTime`), and
+    the publishing platform compiles it in that matcher.
+  - `title` and `description`s are shown as plain text only, and hold no link or markup (`TextNotPlain`).
+  - No property asks for card data, a password, a one-time code or a key, by the closed lists
+    `REFUSED_FIELD_WORDS` and `REFUSED_FIELD_PHRASES` (`SensitiveField`). The subset has no `format` keyword at all.
+  - `required` names only properties the object has (`RequiredNotAProperty`).
+  - The operator accepts each `id` and `version` for its provider before a request with it is shown to anyone
+    (`check_information_request`'s `accepted`: `SchemaNotAccepted`).
   - No `$ref`, `$id`, `$defs`, `$anchor` or other keyword is allowed, so there is no remote reference and no
     recursion.
   - The canonical JSON is at most 8192 bytes.
@@ -608,9 +634,10 @@ Information requests are optional. A provider that asks for information declares
   refusal.
 - **Privacy.**
   - The document goes to the provider alone.
-  - Core never logs it. It keeps only an HMAC-SHA-256 digest of the document's canonical JSON, under a fresh 32-byte
-    key per request, held outside the log and destroyed on erasure. A plain hash of a document number could be
-    guessed.
+  - The document travels inside the operator's signed operation. Core keeps no copy of it, and no plain digest of it
+    or of that operation, in its log, its transport or its receipts: the only digest of that operation is HMAC-SHA-256,
+    under a fresh 32-byte key per request, held outside the log and destroyed on erasure. A plain hash of a document
+    number could be guessed. A retry after a restart asks the holder again.
   - An answer is never value.
 
 ### Observation (`REQ-CAT-26`)
@@ -632,24 +659,30 @@ The operator's `observation` is a bounded, read-only look at one outer node, as 
 7.0.0 and the older versions live together through the versions in force (`REQ-PRT-4`).
 
 - Core keeps speaking 5.0.0 (or 6.0.0) to a module admitted under it until the operator sets that version's cutover.
-- A 5.0.0 withdrawal is read under 5.0.0's rules, so it needs no `pay_in`
+- A 5.0.0 withdrawal is read under 5.0.0's rules, so it needs no `funding`
   (`operation-withdrawal-live-under-protocol-5-read-under-its-own-rules`).
 - The new kinds go only to a module whose `handles` lists them.
 - Nothing installed has to change with this contract, and no release changes.
 
 | Rule | Where | Invalid fixture |
 |---|---|---|
-| A 7.0.0 live withdrawal names its pay-in | schema (top-level `allOf`), and Rust (`check_withdrawal_names_its_pay_in`) | `operation-withdrawal-live-under-protocol-7-naming-no-pay-in` |
-| A withdrawal spends a confirmed pay-in of its reserve, asset, amount and ends, paid before the instructions expired | Rust, `check_withdrawal_funding`: `PayInNotConfirmed`, `AnotherAmount`, `AnotherAsset`, `AnotherPayIn`, `OfAnotherReserve`, `ArrivedAfterExpiry` | `funded-withdrawal-against-an-unconfirmed-pay-in`, `funded-withdrawal-against-a-pay-in-of-another-amount`, `funded-withdrawal-against-a-pay-in-of-another-asset`, `funded-withdrawal-naming-another-pay-in`, `funded-withdrawal-at-another-reserve-than-its-pay-in`, `funded-withdrawal-against-a-pay-in-that-arrived-after-its-instructions-expired` |
-| One pay-in is spent once; one transaction is one request | Rust, `check_pay_in_spent_once`: `PayInSpentTwice`, `TransactionReused` | `withdrawals-against-one-pay-in-under-two-transactions`, `withdrawals-against-one-pay-in-reusing-a-transaction` |
+| A 7.0.0 live withdrawal names exactly one funding | schema (top-level `allOf`, closed `funding` kinds), and Rust (`check_withdrawal_names_its_funding`, the `Funding` type) | `operation-withdrawal-live-under-protocol-7-naming-no-funding`, `operation-withdrawal-naming-two-fundings` |
+| A withdrawal spends a confirmed pay-in of its reserve, its order, asset, amount and ends, paid before the instructions expired | Rust, `check_withdrawal_funding`: `PayInNotConfirmed`, `AnotherAmount`, `AnotherAsset`, `AnotherPayIn`, `OfAnotherReserve`, `ArrivedAfterExpiry`, `AnotherOrder` | `funded-withdrawal-against-an-unconfirmed-pay-in`, `funded-withdrawal-against-a-pay-in-of-another-amount`, `funded-withdrawal-against-a-pay-in-of-another-asset`, `funded-withdrawal-naming-another-pay-in`, `funded-withdrawal-at-another-reserve-than-its-pay-in`, `funded-withdrawal-against-a-pay-in-that-arrived-after-its-instructions-expired`, `funded-withdrawal-for-another-order-than-its-instructions`, `funded-withdrawal-against-a-pay-in-paid-after-it-expired` |
+| A confirmation keeps its instructions' method and check; a public node needs its movement and no hand check; the floor holds | Rust, `check_withdrawal_funding`: `AnotherMethod`, `AnotherCheck`, `PublicPayInWithoutItsTransaction`, `ByHandOnAPublicNode`, `BelowTheFloor` | `funded-withdrawal-against-a-chain-pay-in-confirmed-as-an-account-transfer`, `funded-withdrawal-against-a-hand-checked-pay-in-confirmed-as-automatic`, `funded-withdrawal-on-a-public-node-confirmed-without-its-transaction`, `funded-withdrawal-against-a-hand-checked-pay-in-on-a-public-node`, `funded-withdrawal-against-a-hand-checked-pay-in-below-the-floor` |
+| One funding is spent once, by the same rule for every kind; one transaction is one request | Rust, `check_funding_spent_once`: `FundingSpentTwice`, `TransactionReused` | `withdrawals-against-one-funding-spending-a-pay-in-under-two-transactions`, `withdrawals-against-one-funding-spending-an-arrival-under-two-transactions`, `withdrawals-against-one-funding-spending-an-account-authorisation-under-two-transactions`, `withdrawals-against-one-funding-reusing-a-transaction` |
+| One payment backs one pay-in | Rust, `check_one_pay_in`: `RestatedUnderOneId`, `TwoPayInsUnderOneInstructions`, `OneMovementBacksTwoPayIns` | `pay-in-confirmations-pair-restated-with-another-amount-under-one-id`, `pay-in-confirmations-pair-of-two-pay-ins-under-one-instructions`, `pay-in-confirmations-pair-of-one-public-movement-backing-two-pay-ins` |
+| A late, short or over payment names its amount; an expiry with nothing paid names none; not confirmed carries nothing | schema, and Rust (`check_pay_in_answer`: `RejectedWithoutTheAmountPaid`, `ExpiredNamingAnAmount`) | `result-pay-in-confirmation-rejected-as-paid-after-it-expired-without-its-amount`, `result-pay-in-confirmation-rejected-as-another-amount-without-its-amount`, `result-pay-in-confirmation-rejected-as-expired-naming-an-amount`, `result-pay-in-confirmation-not-confirmed-carrying-an-amount` |
 | Instructions are bound to their id, key included | Rust, `check_one_instructions`: `RestatedUnderOneId` | `pay-in-instructions-pair-restated-with-another-amount-under-one-id`, `pay-in-instructions-pair-signed-with-another-key-under-one-id`, `pay-in-instructions-pair-moving-its-expiry-under-one-id` |
-| Instructions expire, within 24 hours, and name only the receiver's side | schema, and Rust (`ExpiresBeyondItsBound`, `OfAnotherProvider`) | `pay-in-instructions-without-its-expiry`, `pay-in-instructions-naming-the-payers-own-account`, `pay-in-instructions-expiring-beyond-24-hours`, `pay-in-instructions-made-by-another-provider` |
-| A confirmation rests on evidence: graded, by hand at grade 4, a chain pay-in's transaction named | schema, and Rust (`ByHandGradedAboveTheReservesWord`, `ChainPayInWithoutItsTransaction`, `ArrivedAfterItWasStated`) | `pay-in-confirmation-without-evidence`, `pay-in-confirmation-checked-by-hand-graded-above-the-reserves-word`, `pay-in-confirmation-on-a-chain-without-its-transaction`, `pay-in-confirmation-arrived-after-it-was-stated` |
+| Instructions expire, in 10 minutes to 24 hours, and name only the receiver's side | schema, and Rust (`ExpiresBeyondItsBound`, `HoldsTooShortToPay`, `OfAnotherProvider`) | `pay-in-instructions-without-its-expiry`, `pay-in-instructions-naming-the-payers-own-account`, `pay-in-instructions-expiring-beyond-24-hours`, `pay-in-instructions-holding-under-10-minutes`, `pay-in-instructions-made-by-another-provider` |
+| A confirmation rests on evidence: graded, by hand at grade 4, a chain pay-in's transaction and position named | schema, and Rust (`ByHandGradedAboveTheReservesWord`, `ChainPayInWithoutItsTransaction`, `ArrivedAfterItWasStated`) | `pay-in-confirmation-without-evidence`, `pay-in-confirmation-checked-by-hand-graded-above-the-reserves-word`, `pay-in-confirmation-on-a-chain-without-its-transaction`, `pay-in-confirmation-on-a-chain-without-its-position`, `pay-in-confirmation-arrived-after-it-was-stated` |
 | A rejection names its class only; a confirmation is its reserve's own | schema; Rust (`NestedMaker`) | `result-pay-in-confirmation-rejected-with-a-bank-detail`, `result-pay-in-confirmation-confirmed-by-another-reserve` |
 | An answer answers its question | Rust, `check_pay_in_answer` | `answered-pay-in-by-instructions-for-another-amount`, `answered-pay-in-confirming-other-instructions` |
 | A pause names its reason class and carries nothing else | schema | `pause-without-its-reason-class`, `pause-naming-an-amount-to-move`, `pause-cancelling-an-operation` |
 | A pause is its provider's, its expected end bounded; only its provider lifts it, after it | Rust, `check_pause`, `check_lift` | `pause-made-by-another-provider`, `pause-expected-end-beyond-30-days`, `paused-and-lifted-by-another-provider`, `paused-and-lifted-before-it-was-paused` |
+| A lifted pause id never pauses again; one pause id is one pause | Rust, `check_pause_arrival`: `PausedAgainAfterItsLift`, `RestatedUnderOneId` | `pauses-in-arrival-order-a-lifted-pause-arriving-again`, `pauses-in-arrival-order-one-pause-id-restated-with-another-reason` |
 | A declared schema is in the closed subset | schema, and Rust (`check_information_schema`) | `advertisement-information-schema-with-a-remote-ref`, `advertisement-information-schema-referring-to-itself`, `advertisement-information-schema-carrying-definitions`, `advertisement-information-schema-four-objects-deep`, `advertisement-information-schema-with-a-pattern-over-128-characters`, `advertisement-information-schema-with-an-unbounded-string`, `advertisement-information-schema-open-at-its-root`, `answered-information-request-with-a-schema-referring-to-a-remote-document` |
+| A declared schema shows plain text, asks for no secret, runs in a linear-time matcher and requires only what it has | Rust, `check_information_schema`: `TextNotPlain`, `SensitiveField`, `PatternNotLinearTime`, `RequiredNotAProperty` | `advertisement-information-schema-with-a-link-in-a-description`, `advertisement-information-schema-with-markup-in-its-title`, `advertisement-information-schema-asking-for-a-card-number`, `advertisement-information-schema-asking-for-a-one-time-code`, `advertisement-information-schema-asking-for-a-password`, `advertisement-information-schema-asking-for-a-private-key`, `advertisement-information-schema-with-a-pattern-using-a-lookahead`, `advertisement-information-schema-with-a-pattern-using-a-backreference`, `advertisement-information-schema-requiring-a-field-it-does-not-have` |
+| A request's schema is one the operator accepted for its provider | Rust, `check_information_request`: `SchemaNotAccepted` | `answered-information-request-naming-a-schema-the-operator-has-not-accepted` |
 | At most eight schemas, each at most 8192 bytes, one id and version once and for good | schema (`maxItems`), and Rust (`TooLarge`, `InformationSchemaDeclaredTwice`, `InformationSchemaChangedUnderItsVersion`) | `advertisement-declaring-nine-information-schemas`, `advertisement-information-schema-over-8192-bytes`, `advertisement-declaring-one-information-schema-version-twice`, `successive-advertisements-changing-an-information-schema-under-its-version` |
 | A request names a declared schema and expires within 72 hours; its answer is under that version, in time, and valid against the schema | Rust, `check_information_request`, `check_information_answer`, and the schema itself | `answered-information-request-naming-an-undeclared-schema`, `answered-information-request-expiring-beyond-72-hours`, `answered-information-request-under-another-schema-version`, `answered-information-request-after-it-expired`, `answered-information-request-failing-its-schema` |
 | An answer names its schema's version and is an object | schema | `operation-information-answer-naming-no-schema-version`, `operation-information-answer-with-a-document-that-is-no-object` |
@@ -658,12 +691,16 @@ The operator's `observation` is a bounded, read-only look at one outer node, as 
 
 What the contract leaves to Core:
 
-- the log entries, and the pay-in's spent mark taken atomically with the withdrawal;
-- the bounded polling fallback for a late confirmation;
+- the log entries, and the funding's spent mark taken atomically with the withdrawal;
+- the bounded polling fallback for a late confirmation, and raising a rejected payment with its amount;
 - the observation's rate caps;
-- the information answer's keyed digest, and its key store;
-- the inbound path for pauses and information requests;
-- running the reader's check on a chain pay-in's transaction.
+- the information answer's keyed digest, its key store, and asking the holder again after a restart;
+- the operator's accepted schemas per provider, and compiling each pattern in the linear-time matcher at publishing;
+- the inbound path for pauses and information requests, each held against what Core holds (`check_pause_arrival`,
+  and `check_one_pay_in` for confirmations);
+- the `FundingContext` it gives `check_withdrawal_funding`, and running the reader's check on a public pay-in's
+  movement;
+- the platform's bar of the new kinds in its cross-module call rule, as the first commit of Core's change.
 
 ## Which rule lives where
 
