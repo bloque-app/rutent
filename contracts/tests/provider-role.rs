@@ -1460,6 +1460,10 @@ fn rust_rule_fixtures() -> Vec<(&'static str, String)> {
             spend(SpendMismatch::FundingSpentTwice),
         ),
         (
+            "withdrawals-against-one-funding-spending-one-credit-as-a-pay-in-and-as-an-arrival",
+            spend(SpendMismatch::FundingSpentTwice),
+        ),
+        (
             "pay-in-confirmations-pair-restated-with-another-amount-under-one-id",
             one_pay_in(PayInRestated::RestatedUnderOneId),
         ),
@@ -1492,6 +1496,12 @@ fn rust_rule_fixtures() -> Vec<(&'static str, String)> {
         (
             "advertisement-information-schema-with-markup-in-its-title",
             subset(InformationSchemaViolation::TextNotPlain { at: at("/title") }),
+        ),
+        (
+            "advertisement-information-schema-with-a-link-in-an-option",
+            subset(InformationSchemaViolation::TextNotPlain {
+                at: at("/properties/bank/enum/1"),
+            }),
         ),
         (
             "advertisement-information-schema-asking-for-a-card-number",
@@ -4921,13 +4931,15 @@ fn a_withdrawal_against_an_unconfirmed_pay_in_is_refused() {
 /// Each funding is spent by one withdrawal at most, by the same rule for every kind (7.0.0): the same request repeated
 /// under its transaction is a safe retry; a second request under a new transaction naming the same pay-in, arrival or
 /// account authorisation, whether a second order or a retry after a lost answer, is refused, and so is one transaction
-/// naming two requests. Two fundings of different kinds are two fundings.
-// verifies: REQ-ORD-46, INV-8
+/// naming two requests. A pay-in's id is the reserve's per-credit reference (`REQ-ORD-23`), the one an arrival notice
+/// of that credit carries as its transaction, so one credit named once as a pay-in and once as an arrival is one
+/// funding, spent once; two credits are two fundings. An account authorisation is no credit, and stands apart.
+// verifies: REQ-ORD-46, REQ-ORD-23, INV-8
 #[test]
 fn each_funding_is_spent_by_one_withdrawal_at_most() {
     for name in [
         "withdrawals-against-one-funding-retried-under-one-transaction",
-        "withdrawals-against-one-funding-of-two-kinds-under-two-transactions",
+        "withdrawals-against-one-funding-of-two-credits-as-a-pay-in-and-an-arrival",
     ] {
         assert_eq!(
             rust_rules("withdrawals-against-one-funding", &fixture("valid", name)),
@@ -4939,6 +4951,7 @@ fn each_funding_is_spent_by_one_withdrawal_at_most() {
         "withdrawals-against-one-funding-spending-a-pay-in-under-two-transactions",
         "withdrawals-against-one-funding-spending-an-arrival-under-two-transactions",
         "withdrawals-against-one-funding-spending-an-account-authorisation-under-two-transactions",
+        "withdrawals-against-one-funding-spending-one-credit-as-a-pay-in-and-as-an-arrival",
     ] {
         assert_rule_rejects(
             name,
@@ -5211,10 +5224,10 @@ fn a_lifted_pause_never_pauses_again_and_one_pause_id_is_one_pause() {
     );
 }
 
-/// What a provider's schema may ask and show (7.0.0): its title and descriptions are plain text, with no link or
-/// markup; it asks for no card data, password, one-time code or key; its patterns run in a linear-time matcher; its
-/// `required` names only properties it has; and a request with it is shown only once the operator accepted its id and
-/// version.
+/// What a provider's schema may ask and show (7.0.0): its title, descriptions and options are plain text, with no
+/// link or markup; it asks for no card data, password, one-time code or key; its patterns run in a linear-time
+/// matcher; its `required` names only properties it has; and a request with it is shown only once the operator
+/// accepted its id and version.
 // verifies: REQ-CAT-25
 #[test]
 fn an_information_schema_asks_for_no_secret_and_shows_only_plain_text() {
@@ -5240,6 +5253,12 @@ fn an_information_schema_asks_for_no_secret_and_shows_only_plain_text() {
         "advertisement-information-schema-with-markup-in-its-title",
         &subset(InformationSchemaViolation::TextNotPlain {
             at: "/title".to_owned(),
+        }),
+    );
+    assert_rule_rejects(
+        "advertisement-information-schema-with-a-link-in-an-option",
+        &subset(InformationSchemaViolation::TextNotPlain {
+            at: "/properties/bank/enum/1".to_owned(),
         }),
     );
     for (name, property) in [
