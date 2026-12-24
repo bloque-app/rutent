@@ -454,6 +454,7 @@ pub fn check_pay_in_instructions(
         out.push(PayInViolation::ExpiresBeforeMade);
     } else {
         match seconds_between(&statement.made_at, &held.expires_at) {
+            Some(s) if s < PAY_IN_MIN_SECONDS_LEFT => out.push(PayInViolation::HoldsTooShortToPay),
             Some(s) if s <= PAY_IN_INSTRUCTIONS_MAX_SECONDS => {}
             _ => out.push(PayInViolation::ExpiresBeyondItsBound),
         }
@@ -506,7 +507,7 @@ pub fn check_pay_in_confirmation(
 fn names_its_movement(held: &PayInConfirmation) -> bool {
     held.public_transaction
         .as_ref()
-        .is_some_and(|t| t.is_canonical())
+        .is_some_and(|t| t.is_canonical() && t.log_position.is_some())
 }
 
 /// Two statements of one instructions id that differ.
@@ -560,8 +561,29 @@ pub fn check_one_pay_in(
     earlier: &Statement<PayInConfirmation>,
     later: &Statement<PayInConfirmation>,
 ) -> Result<(), Vec<PayInRestated>> {
-    let _ = (earlier, later);
-    Ok(())
+    let (a, b) = (&earlier.statement, &later.statement);
+    let one_reserve = earlier.maker == later.maker && a.provider == b.provider;
+    let mut out = Vec::new();
+    if one_reserve && a.pay_in == b.pay_in {
+        if a != b
+            || earlier.signature.key != later.signature.key
+            || earlier.deployment != later.deployment
+        {
+            out.push(PayInRestated::RestatedUnderOneId);
+        }
+        return if out.is_empty() { Ok(()) } else { Err(out) };
+    }
+    if one_reserve && a.instructions == b.instructions {
+        out.push(PayInRestated::TwoPayInsUnderOneInstructions);
+    }
+    if let (Some(x), Some(y)) = (&a.public_transaction, &b.public_transaction) {
+        let positions_differ =
+            matches!((x.log_position, y.log_position), (Some(p), Some(q)) if p != q);
+        if x.hash.eq_ignore_ascii_case(&y.hash) && !positions_differ {
+            out.push(PayInRestated::OneMovementBacksTwoPayIns);
+        }
+    }
+    if out.is_empty() { Ok(()) } else { Err(out) }
 }
 
 /// How a reserve's answer about a pay-in differs from the question it answers.
@@ -641,7 +663,17 @@ pub fn check_pay_in_answer(
                         out.push(PayInAnswerMismatch::ConfirmsOtherInstructions);
                     }
                 }
-                PayInConfirmationOutcome::Rejected(_) => {}
+                PayInConfirmationOutcome::Rejected(rejected) => match rejected.reason {
+                    PayInRejection::PaidAfterExpiry | PayInRejection::AmountDiffers
+                        if rejected.amount.is_none() =>
+                    {
+                        out.push(PayInAnswerMismatch::RejectedWithoutTheAmountPaid);
+                    }
+                    PayInRejection::Expired if rejected.amount.is_some() => {
+                        out.push(PayInAnswerMismatch::ExpiredNamingAnAmount);
+                    }
+                    _ => {}
+                },
                 PayInConfirmationOutcome::NotConfirmed(_)
                 | PayInConfirmationOutcome::Refused(_) => {}
             }
@@ -758,7 +790,29 @@ pub fn check_withdrawal_funding(
     if !not_before(&i.expires_at, &c.arrived_at) {
         out.push(FundingMismatch::ArrivedAfterExpiry);
     }
-    let _ = context;
+    if i.order != context.order {
+        out.push(FundingMismatch::AnotherOrder);
+    }
+    if c.method != i.method.kind {
+        out.push(FundingMismatch::AnotherMethod);
+    }
+    if c.checked != i.checked {
+        out.push(FundingMismatch::AnotherCheck);
+    }
+    if context.public_node && !names_its_movement(c) {
+        out.push(FundingMismatch::PublicPayInWithoutItsTransaction);
+    }
+    if context.public_node && (c.checked == PayInCheck::ByHand || i.checked == PayInCheck::ByHand) {
+        out.push(FundingMismatch::ByHandOnAPublicNode);
+    }
+    if c.evidence
+        .iter()
+        .map(|piece| piece.grade)
+        .min()
+        .is_none_or(|best| best > context.floor)
+    {
+        out.push(FundingMismatch::BelowTheFloor);
+    }
     if out.is_empty() { Ok(()) } else { Err(out) }
 }
 
@@ -796,7 +850,7 @@ pub fn check_funding_spent_once(
     if !a.dry_run
         && !b.dry_run
         && a.provider == b.provider
-        && matches!(a.funding, Some(Funding::PayIn(_)))
+        && a.funding.is_some()
         && a.funding == b.funding
     {
         return Err(alloc::vec![SpendMismatch::FundingSpentTwice]);

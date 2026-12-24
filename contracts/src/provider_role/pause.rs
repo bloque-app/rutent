@@ -155,8 +155,25 @@ pub fn check_pause_arrival(
     held: &Statement<Pause>,
     arriving: &Statement<Pause>,
 ) -> Result<(), Vec<PauseViolation>> {
-    let _ = (held, arriving);
-    Ok(())
+    if held.maker != arriving.maker
+        || held.statement.provider() != arriving.statement.provider()
+        || held.statement.pause() != arriving.statement.pause()
+    {
+        return Ok(());
+    }
+    match (&held.statement, &arriving.statement) {
+        (Pause::Lifted(_), Pause::Paused(_)) => {
+            Err(alloc::vec![PauseViolation::PausedAgainAfterItsLift])
+        }
+        (Pause::Paused(a), Pause::Paused(b))
+            if a != b
+                || held.signature.key != arriving.signature.key
+                || held.deployment != arriving.deployment =>
+        {
+            Err(alloc::vec![PauseViolation::RestatedUnderOneId])
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Holds a lift to the pause it lifts: the same provider's, made by it, naming that pause, made after it. Only the

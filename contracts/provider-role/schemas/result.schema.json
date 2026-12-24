@@ -2700,7 +2700,48 @@
           "description": "How much arrived, in the origin unit. Required for paid_after_expiry and amount_differs; absent for expired.",
           "$ref": "urn:rutent:provider-role:common#/$defs/positive_amount"
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "reason"
+            ],
+            "properties": {
+              "reason": {
+                "enum": [
+                  "paid_after_expiry",
+                  "amount_differs"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "amount"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "reason"
+            ],
+            "properties": {
+              "reason": {
+                "const": "expired"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "amount"
+              ]
+            }
+          }
+        }
+      ]
     },
     "observation_result": {
       "description": "A provider's answer to an observation of an outer node (REQ-CAT-26; provider-role 7.0.0): its word about the node, never evidence of value.",

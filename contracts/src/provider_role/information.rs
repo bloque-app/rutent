@@ -374,16 +374,37 @@ fn object(
         ]
     };
     forbid(node, allowed, at, out);
+    plain(node, "title", at, out);
+    plain(node, "description", at, out);
+    if let Some(Value::Array(required)) = node.get("required") {
+        let properties = node.get("properties").and_then(Value::as_object);
+        for (index, name) in required.iter().enumerate() {
+            if !name
+                .as_str()
+                .is_some_and(|name| properties.is_some_and(|p| p.contains_key(name)))
+            {
+                out.push(InformationSchemaViolation::RequiredNotAProperty {
+                    at: alloc::format!("{at}/required/{index}"),
+                });
+            }
+        }
+    }
     if let Some(Value::Object(properties)) = node.get("properties") {
         if properties.len() > INFORMATION_SCHEMA_PROPERTIES_MAX {
             out.push(InformationSchemaViolation::TooManyProperties { at: at.into() });
         }
         for (name, field) in properties {
             let here = alloc::format!("{at}/properties/{name}");
+            if sensitive(name) {
+                out.push(InformationSchemaViolation::SensitiveField { at: here.clone() });
+            }
             let Value::Object(field) = field else {
                 out.push(InformationSchemaViolation::NotAFieldOfTheSubset { at: here });
                 continue;
             };
+            if field.get("type").and_then(Value::as_str) != Some("object") {
+                plain(field, "description", &here, out);
+            }
             match field.get("type").and_then(Value::as_str) {
                 Some("object")
                     if field.get("additionalProperties") == Some(&Value::Bool(false)) =>
@@ -409,6 +430,9 @@ fn object(
                             out.push(InformationSchemaViolation::PatternTooLong {
                                 at: here.clone(),
                             });
+                        }
+                        if !linear_time(pattern) {
+                            out.push(InformationSchemaViolation::PatternNotLinearTime { at: here });
                         }
                     }
                 }
@@ -632,7 +656,6 @@ pub fn check_information_request(
     declared: &[InformationSchema],
     accepted: &[SchemaRef],
 ) -> Result<(), Vec<InformationMismatch>> {
-    let _ = accepted;
     let mut out = Vec::new();
     let held = &request.statement;
     if request.maker != held.provider {
@@ -645,6 +668,9 @@ pub fn check_information_request(
         None => out.push(InformationMismatch::SchemaNotDeclared),
         Some(entry) if entry.about != held.about.about() => {
             out.push(InformationMismatch::AboutAnotherKind);
+        }
+        Some(_) if !accepted.contains(&held.schema) => {
+            out.push(InformationMismatch::SchemaNotAccepted);
         }
         Some(_) => {}
     }

@@ -387,7 +387,17 @@
     },
     "funding": {
       "description": "Exactly one funding, by kind. Each kind is closed, so a funding naming two is refused, and each is spent by one withdrawal at most.",
-      "type": "object"
+      "oneOf": [
+        {
+          "$ref": "#/$defs/funding_pay_in"
+        },
+        {
+          "$ref": "#/$defs/funding_arrival"
+        },
+        {
+          "$ref": "#/$defs/funding_account"
+        }
+      ]
     },
     "funding_pay_in": {
       "type": "object",
