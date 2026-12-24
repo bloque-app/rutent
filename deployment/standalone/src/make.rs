@@ -240,8 +240,8 @@ fn bounded(flag: &str, value: Option<u64>, default: u64, most: u64) -> Result<u6
     }
 }
 
-/// Makes the run at `run` from `plan`. Refused where the directory holds anything, or the plan names a provider or a
-/// bound it can't take.
+/// Makes the run at `run` from `plan`. Refused where the directory holds anything, the plan names a provider or a bound
+/// it can't take, or it names providers beside a production network list.
 pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
     check_providers(&plan.providers)?;
     let deadline_ms = bounded(
@@ -256,6 +256,17 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         ADMISSION_BYTES,
         MAX_ADMISSION_BYTES,
     )?;
+    // The providers a plan names are a test run's: never beside a production network list. Checked here, before anything
+    // is written.
+    if !plan.providers.is_empty()
+        && let Some(path) = &plan.networks
+        && crate::networks::List::load(path, plan.networks_overlay.as_deref())
+            .map_err(|e| e.to_string())?
+            .deployment
+            != "test"
+    {
+        return Err("--providers is a test run's: not a production list's".to_owned());
+    }
     // Whether any provider may join: the simulated ones, or those the plan names.
     let joins = plan.sim_guests.is_some() || !plan.providers.is_empty();
     if run.dir.exists()

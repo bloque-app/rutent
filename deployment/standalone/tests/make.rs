@@ -1661,3 +1661,43 @@ fn make_refuses_providers_with_a_production_network_list() {
     let (base, _) = cli_made("production-alone", None, &["--networks", &list]);
     let _ = std::fs::remove_dir_all(base);
 }
+
+/// Providers and the simulated reader of Kreivo go in one run: Core runs under the test profile, the providers get their
+/// role, and the reader host maps the reader's one address to the local fork.
+// verifies: REQ-OPS-4, DEC-28
+#[test]
+fn make_with_providers_and_the_simulated_reader_of_kreivo_is_one_test_run() {
+    let programs = std::env::temp_dir().join(format!(
+        "rutent-standalone-providers-kreivo-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&programs);
+    std::fs::create_dir_all(&programs).expect("the directory");
+    let program = programs.join("sim-kreivo-reader");
+    std::fs::write(&program, b"the simulated reader").expect("the program");
+    let program = program.display().to_string();
+    let (base, dir) = cli_made(
+        "providers-kreivo",
+        Some(r#"["made-up-one"]"#),
+        &[
+            "--sim-kreivo-reader",
+            &program,
+            "--sim-kreivo-node",
+            "127.0.0.1:41002",
+        ],
+    );
+    assert_eq!(
+        read_json(&dir, "settings.json")["platform"]["profile"],
+        "test"
+    );
+    assert_eq!(
+        read_json(&dir, "proxy.json")["providers"],
+        serde_json::json!({ "made-up-one": "providers" })
+    );
+    let host = read_json(&dir, "reader-host.json");
+    assert_eq!(host["profile"], "test");
+    assert_eq!(host["sim_dial"][0]["to"], "127.0.0.1:41002");
+    assert!(dir.join("sim-kreivo-reader.json").exists());
+    let _ = std::fs::remove_dir_all(base);
+    let _ = std::fs::remove_dir_all(programs);
+}
