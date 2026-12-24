@@ -17,7 +17,9 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::make::{READER_BOUND, READER_HOST_OWN, READER_HOST_SETTING, READER_SUBJECT, public_key};
+use crate::make::{
+    READER_BOUND, READER_HOST_OWN, READER_HOST_SETTING, READER_SUBJECT, STAND_INS, public_key,
+};
 use crate::networks::{SIM_KREIVO_READER, SIMULATED};
 use crate::run::Run;
 use crate::util::{Failed, base64url, failed, random, write, write_secret};
@@ -40,6 +42,40 @@ const ALLOWED: [&str; 10] = [
     "assets",
     "note",
 ];
+
+/// The file name `program` is given by, and the one of the file it leads to once every link is followed.
+fn file_names(program: &Path) -> Vec<String> {
+    let followed = std::fs::canonicalize(program).ok();
+    [Some(program), followed.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter_map(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Refuses `program` unless its bytes are still the ones `make` hashed into the run's stand-ins.
+fn as_hashed(run: &Run, program: &Path) -> Result<(), Failed> {
+    let manifest = run.path(STAND_INS);
+    let listed: Value = serde_json::from_slice(
+        &std::fs::read(&manifest).map_err(|e| failed(manifest.display(), e))?,
+    )
+    .map_err(|e| failed(manifest.display(), e))?;
+    let path = std::fs::canonicalize(program).map_err(|e| failed(program.display(), e))?;
+    let bytes = std::fs::read(&path).map_err(|e| failed(path.display(), e))?;
+    let now = json!(crate::util::sha256(&bytes));
+    let held = listed["stand_ins"].as_array().is_some_and(|all| {
+        all.iter()
+            .any(|s| s["path"] == json!(path) && s["sha256"] == now)
+    });
+    if !held {
+        return Err(format!(
+            "{}: not the bytes the run hashed ({STAND_INS})",
+            program.display()
+        ));
+    }
+    Ok(())
+}
 
 /// Whether `program` is a binary of the release in `bin`: an absolute path straight under it, with no `.` or `..`, and,
 /// where it exists, still under it once every link is followed.
@@ -107,10 +143,35 @@ pub fn prepare(run: &Run, entry: &Path) -> Result<(Value, String, String), Faile
     if let Some(unknown) = fields.keys().find(|f| !ALLOWED.contains(&f.as_str())) {
         return Err(format!("{}: unknown field {unknown}", entry.display()));
     }
-    // A production-profile run runs release binaries alone (the engineer's review of #607): no stand-ins manifest, and
-    // a program in the run's release directory.
     let plan = run.plan()?;
-    if plan.sim_reader.is_none() && plan.sim_kreivo.is_none() {
+    let program = Path::new(reader["program"].as_str().unwrap_or_default());
+    // The simulated reader of Kreivo is the run's own program alone, at the path the run was made with: its bytes are the
+    // ones the run hashed, and its entry says what it is. Every other program is held to the run's rule below.
+    let own = plan
+        .sim_kreivo
+        .as_ref()
+        .is_some_and(|s| s.program == program);
+    if own {
+        as_hashed(run, program)?;
+        if reader["note"].as_str() != Some(SIMULATED) {
+            return Err(format!(
+                "{}: its note says what it is: `{SIMULATED}`",
+                entry.display()
+            ));
+        }
+    } else if file_names(program)
+        .iter()
+        .any(|name| name == SIM_KREIVO_READER)
+    {
+        return Err(format!(
+            "{}: {SIM_KREIVO_READER} runs only in a run made with --sim-kreivo-reader, from the run's own program path",
+            entry.display()
+        ));
+    }
+    // A production-profile run runs release binaries alone (the engineer's review of #607): no stand-ins manifest, and
+    // a program in the run's release directory. So does every program of a run with the simulated reader of Kreivo but
+    // that reader.
+    if !own && plan.sim_reader.is_none() {
         crate::no_stand_ins(run, &plan)?;
         in_the_release(
             &plan.bin,
@@ -118,23 +179,6 @@ pub fn prepare(run: &Run, entry: &Path) -> Result<(Value, String, String), Faile
                 .as_str()
                 .ok_or("a program that is not text")?,
         )?;
-    }
-    // The simulated reader of Kreivo is the program the run was made with and hashed, and its entry says what it is.
-    let program = Path::new(reader["program"].as_str().unwrap_or_default());
-    let simulated = program.file_name().is_some_and(|f| f == SIM_KREIVO_READER);
-    if simulated {
-        if plan.sim_kreivo.as_ref().map(|s| s.program.as_path()) != Some(program) {
-            return Err(format!(
-                "{}: {SIM_KREIVO_READER} runs only in a run made with --sim-kreivo-reader, from the file that run hashed",
-                entry.display()
-            ));
-        }
-        if reader["note"].as_str() != Some(SIMULATED) {
-            return Err(format!(
-                "{}: its note says what it is: `{SIMULATED}`",
-                entry.display()
-            ));
-        }
     }
     let name = reader["name"]
         .as_str()

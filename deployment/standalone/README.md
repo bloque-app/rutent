@@ -102,8 +102,9 @@ package's `sim-kreivo-reader` example and `ADDR:PORT` the fork's JSON-RPC endpoi
 run: its reader host maps the reader's one address to the fork (`sim_dial`), and the program's hash goes into
 `RUN/stand-ins.json`. `make` writes the reader's entry at `RUN/sim-kreivo-reader.json`; write the route assets'
 spellings into its `assets`, then `add-network RUN RUN/sim-kreivo-reader.json` after `up`. A production list naming a
-`sim-` program is refused, as is one added to a production-profile run. Its answers are evidence of nothing beyond the
-run, which reports only "order completed with a simulated Kreivo reader".
+`sim-` program is refused, as is one added to a production-profile run. Core runs under the `test` profile too, with or
+without `--sim-guests`. Every other program added to the run is still a binary of the release, and the reader is taken
+only from the path the run was made with, with the bytes it hashed. Its answers are evidence of nothing beyond the run.
 
 The host actions (`lose-volume`, `restore`, the copy's tampering) are refused while the core host runs.
 

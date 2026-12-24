@@ -149,7 +149,7 @@ pub(crate) fn no_stand_ins(run: &Run, plan: &Plan) -> Result<(), Failed> {
     if plan.sim_reader.is_none() && plan.sim_kreivo.is_none() && manifest.exists() {
         return Err(format!(
             "a production-profile run refuses any stand-ins manifest, and {} is in it: only a run made with --sim-reader \
-             has one",
+             or --sim-kreivo-reader has one",
             manifest.display()
         ));
     }

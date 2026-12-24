@@ -832,6 +832,11 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 json!(sim.chain_ingest().to_string());
         }
     }
+    // The simulated reader of Kreivo trusts one node and checks no proofs: a run with it is a test run for Core too,
+    // whatever else it has.
+    if plan.sim_kreivo.is_some() {
+        settings["platform"]["profile"] = json!("test");
+    }
     write(&run.path("settings.json"), pretty(&settings)?)?;
 
     // What the harness is handed: the transport, the callers, process control, and the publication point, a public
