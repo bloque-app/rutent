@@ -2687,13 +2687,18 @@
           "const": "rejected"
         },
         "reason": {
-          "description": "Why, by class only: no bank detail, no personal data. reversed is a pay-in confirmed and then reversed: before a withdrawal spent it nothing is withdrawn and the order is cancelled (REQ-ORD-40); after, the reserve carries the loss (REQ-ORD-30).",
+          "description": "Why, by class only: no bank detail, no personal data. expired is instructions that expired with nothing paid, and names no amount; paid_after_expiry is a payment that arrived after they expired, and amount_differs one of another amount, short or over: both name the amount, fund nothing by themselves, and reach the operator. reversed is a pay-in confirmed and then reversed: before a withdrawal spent it nothing is withdrawn and the order is cancelled (REQ-ORD-40); after, the reserve carries the loss (REQ-ORD-30).",
           "enum": [
             "expired",
+            "paid_after_expiry",
             "amount_differs",
             "returned",
             "reversed"
           ]
+        },
+        "amount": {
+          "description": "How much arrived, in the origin unit. Required for paid_after_expiry and amount_differs; absent for expired.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/positive_amount"
         }
       }
     },

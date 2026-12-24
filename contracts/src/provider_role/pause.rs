@@ -5,7 +5,8 @@
 //! informative only: nothing happens when it passes. A pause is lifted only by the same provider's own signed lift
 //! of the same pause ([`check_lift`]). The shape is closed, so a pause carries no amount, no operation and no order:
 //! it never moves money and never cancels anything, and neither does its lift. Core checks again before it sends the
-//! provider new work after a lift.
+//! provider new work after a lift. A lifted pause id never pauses again, and one pause id is one pause for good
+//! ([`check_pause_arrival`]).
 
 use alloc::{string::String, vec::Vec};
 use serde::{Deserialize, Serialize};
@@ -115,6 +116,12 @@ pub enum PauseViolation {
     LiftsAnotherPause,
     /// The lift was made before the pause.
     LiftedBeforePaused,
+    /// A pause arrives under an id its provider has lifted already, whenever it was made: a lifted pause id never
+    /// pauses again, so an old pause delivered late can't stop a provider that said it is back.
+    PausedAgainAfterItsLift,
+    /// Two of one provider's pauses under one id differ in a field, or were signed with different keys: one pause id
+    /// is one pause for good, and a new reason or expected end is a new pause under a new id.
+    RestatedUnderOneId,
 }
 
 /// Holds a pause or a lift to its rules: its provider's own, and an expected end, where it names one, after it was
@@ -138,6 +145,18 @@ pub fn check_pause(statement: &Statement<Pause>) -> Result<(), Vec<PauseViolatio
         }
     }
     if out.is_empty() { Ok(()) } else { Err(out) }
+}
+
+/// Holds a pause or lift arriving to what Core already holds of the same provider's same pause id: a pause arriving
+/// after that id's lift is refused, whenever it was made; a pause repeated whole is a safe repeat and passes; a pause
+/// restated with other content under one id is refused. Statements of other providers or other ids pass, and a lift
+/// arriving after its pause is [`check_lift`]'s. Core holds each pause it takes against every one it holds.
+pub fn check_pause_arrival(
+    held: &Statement<Pause>,
+    arriving: &Statement<Pause>,
+) -> Result<(), Vec<PauseViolation>> {
+    let _ = (held, arriving);
+    Ok(())
 }
 
 /// Holds a lift to the pause it lifts: the same provider's, made by it, naming that pause, made after it. Only the

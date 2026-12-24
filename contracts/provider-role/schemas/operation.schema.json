@@ -364,9 +364,9 @@
           "description": "The session of the account holder or their delegate (REQ-CAT-3). Required on a dry run; a withdrawal a reserve starts on an automatic deposit may have none (REQ-ORD-13).",
           "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
         },
-        "pay_in": {
-          "description": "The confirmed pay-in this withdrawal spends, by the id the reserve's confirmation gives it (REQ-ORD-46; provider-role 7.0.0). Required on a live withdrawal under protocol 7.0.0 or later (the operation's top-level rule); the reserve takes it atomically with the withdrawal, and never for a second one. A dry run, \"can a withdrawal be made\", is a hint with an expiry and may name the pay-in it asks about.",
-          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        "funding": {
+          "description": "What this withdrawal rests on, exactly one, by kind (REQ-ORD-46; provider-role 7.0.0): a confirmed pay-in, the arrival that opened the order (REQ-ORD-13), or the authorisation of the holder's own account (REQ-AUZ-3). Required on a live withdrawal under protocol 7.0.0 or later (the operation's top-level rule); the reserve takes it atomically with the withdrawal, and never for a second one. A dry run, \"can a withdrawal be made\", is a hint with an expiry and may name the funding it asks about.",
+          "$ref": "#/$defs/funding"
         }
       },
       "if": {
@@ -383,6 +383,61 @@
         "required": [
           "session"
         ]
+      }
+    },
+    "funding": {
+      "description": "Exactly one funding, by kind. Each kind is closed, so a funding naming two is refused, and each is spent by one withdrawal at most.",
+      "type": "object"
+    },
+    "funding_pay_in": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "pay_in"
+      ],
+      "properties": {
+        "kind": {
+          "const": "pay_in"
+        },
+        "pay_in": {
+          "description": "The confirmed pay-in's id, as the reserve's confirmation gives it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "funding_arrival": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "transaction"
+      ],
+      "properties": {
+        "kind": {
+          "const": "arrival"
+        },
+        "transaction": {
+          "description": "The arrival notice's transaction: the reserve's per-credit reference (REQ-ORD-13).",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "funding_account": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "authorisation"
+      ],
+      "properties": {
+        "kind": {
+          "const": "account"
+        },
+        "authorisation": {
+          "description": "The authorisation the withdrawal from the holder's own account rests on (REQ-AUZ-3).",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
       }
     },
     "deposit": {
@@ -1101,7 +1156,7 @@
   },
   "allOf": [
     {
-      "description": "From protocol 7.0.0 a live withdrawal names the confirmed pay-in it spends (REQ-ORD-46). A statement under an older protocol version still in force is read under that version's rules until its cutover (REQ-PRT-4).",
+      "description": "From protocol 7.0.0 a live withdrawal names the one funding it rests on (REQ-ORD-46). A statement under an older protocol version still in force is read under that version's rules until its cutover (REQ-PRT-4).",
       "if": {
         "required": [
           "protocol_version",
@@ -1131,7 +1186,7 @@
         "properties": {
           "statement": {
             "required": [
-              "pay_in"
+              "funding"
             ]
           }
         }

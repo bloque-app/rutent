@@ -99,16 +99,17 @@ pub struct Withdrawal {
     pub dry_run: bool,
     /// The inputs the tuple needs.
     pub inputs: Inputs,
-    /// The confirmed pay-in this withdrawal spends, by the id the reserve's confirmation gives it (`REQ-ORD-46`;
-    /// 7.0.0). A live withdrawal under protocol 7.0.0 or later names one
-    /// ([`check_withdrawal_names_its_pay_in`](super::check_withdrawal_names_its_pay_in)); the reserve takes it
-    /// atomically with the withdrawal, and never for a second one. A dry run may name the pay-in it asks about.
+    /// What this withdrawal rests on, exactly one, by kind: a confirmed pay-in, the arrival that opened the order, or
+    /// the authorisation of the holder's own account (`REQ-ORD-46`; 7.0.0). A live withdrawal under protocol 7.0.0 or
+    /// later names one
+    /// ([`check_withdrawal_names_its_funding`](super::check_withdrawal_names_its_funding)); the reserve takes it
+    /// atomically with the withdrawal, and never for a second one. A dry run may name the funding it asks about.
     #[serde(
         default,
         deserialize_with = "crate::provider_role::types::present",
         skip_serializing_if = "Option::is_none"
     )]
-    pub pay_in: Option<String>,
+    pub funding: Option<super::Funding>,
 }
 
 /// A deposit.

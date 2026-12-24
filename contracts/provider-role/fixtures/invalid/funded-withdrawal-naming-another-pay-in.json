@@ -1,4 +1,9 @@
 {
+  "context": {
+    "order": "ord-1",
+    "public_node": false,
+    "floor": 3
+  },
   "instructions": {
     "deployment": {
       "name": "rutent-test",
@@ -116,7 +121,10 @@
       "amount": "150000",
       "dry_run": false,
       "inputs": {},
-      "pay_in": "payin-2"
+      "funding": {
+        "kind": "pay_in",
+        "pay_in": "payin-2"
+      }
     }
   }
 }

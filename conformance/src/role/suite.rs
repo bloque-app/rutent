@@ -2078,7 +2078,7 @@ impl Run<'_> {
                     amount: "1000000".to_owned(),
                     dry_run: false,
                     inputs: Inputs::new(),
-                    pay_in: None,
+                    funding: None,
                 }),
             ));
             probes.push((
@@ -2227,7 +2227,7 @@ impl Run<'_> {
                                 amount: probe.amount.clone(),
                                 dry_run: probe.dry_run,
                                 inputs: probe.inputs.clone(),
-                                pay_in: None,
+                                funding: None,
                             })
                         }),
                         terms: tuple.terms.clone(),

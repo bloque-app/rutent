@@ -175,7 +175,7 @@ impl Withdrawals for Wallet {
             amount: stated.to_owned(),
             dry_run: false,
             inputs: [("order".to_owned(), order.to_owned())].into(),
-            pay_in: None,
+            funding: None,
         });
         let signer = OperatorSigns::new(
             &mut self.key,

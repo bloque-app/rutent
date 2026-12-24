@@ -68,6 +68,12 @@
       "$ref": "https://schemas.example/payment.json"
     }
   },
+  "accepted": [
+    {
+      "id": "mobile-payment-made",
+      "version": 1
+    }
+  ],
   "request": {
     "deployment": {
       "name": "rutent-test",

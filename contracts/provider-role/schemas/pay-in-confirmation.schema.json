@@ -84,6 +84,30 @@
           "$ref": "urn:rutent:provider-role:common#/$defs/public_transaction"
         }
       }
+    },
+    "funding_context": {
+      "description": "What Core holds when it checks a withdrawal against the pay-in it spends (REQ-ORD-46): never sent to a provider.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "order",
+        "public_node",
+        "floor"
+      ],
+      "properties": {
+        "order": {
+          "description": "The order Core holds for the withdrawal's transaction: the instructions must be for it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "public_node": {
+          "description": "Whether the reserve's outer node is a public network: true unless the reserve's advertisement declares it a private node (REQ-CAT-22). There the confirmation names its transaction and position, a reader must see it, and a confirmation checked by hand never counts, whatever method it states.",
+          "type": "boolean"
+        },
+        "floor": {
+          "description": "The tuple's evidence floor (REQ-ORD-39): the confirmation's best evidence must grade at or above it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/evidence_grade"
+        }
+      }
     }
   }
 }

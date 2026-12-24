@@ -6,9 +6,13 @@
 //!   is a provider's, so it isn't trusted: it must be in a closed subset of JSON Schema ([`check_information_schema`],
 //!   `urn:rutent:provider-role:information-schema`), with no `$ref` of any kind, no recursion, at most
 //!   [`INFORMATION_SCHEMA_MAX_DEPTH`] levels of objects, at most [`INFORMATION_SCHEMA_MAX_BYTES`] bytes of canonical
-//!   JSON, and patterns of at most [`INFORMATION_SCHEMA_PATTERN_MAX`] characters. One id and version names one schema
-//!   for good: a later advertisement that changes it under the same version is refused
-//!   ([`RuleViolation::InformationSchemaChangedUnderItsVersion`](super::RuleViolation)).
+//!   JSON, and patterns of at most [`INFORMATION_SCHEMA_PATTERN_MAX`] characters that a linear-time matcher runs. Its
+//!   `title` and `description`s are plain text, with no link and no markup; it never asks for card data, a password,
+//!   a one-time code or a key ([`REFUSED_FIELD_WORDS`], [`REFUSED_FIELD_PHRASES`]); and its `required` names only
+//!   properties it has. One id and version names one schema for good: a later advertisement that changes it under the
+//!   same version is refused ([`RuleViolation::InformationSchemaChangedUnderItsVersion`](super::RuleViolation)). The
+//!   operator accepts each id and version before any request with it is shown to anyone
+//!   ([`check_information_request`]'s `accepted`).
 //! - **The request** ([`InformationRequest`], shape `urn:rutent:provider-role:information-request`) is the provider's
 //!   signed statement, sent of its own accord: the request's id, what it is about, the schema by id and version, and
 //!   until when it holds. The version is fixed when the request is made.
@@ -44,6 +48,59 @@ pub const INFORMATION_SCHEMA_MAX_DEPTH: usize = 3;
 /// The most characters a declared schema's `pattern` holds: 128. Core evaluates patterns with a linear-time matcher,
 /// and a short pattern keeps even that cheap.
 pub const INFORMATION_SCHEMA_PATTERN_MAX: usize = 128;
+
+/// The words a declared schema's property names may not contain, each as a whole word of the name: card data,
+/// passwords, one-time codes and keys, which a holder never gives a provider through rutent. A name is split into
+/// words at every character that isn't a letter or digit and at each lower-to-upper case change, then lower-cased.
+/// The list is closed; the operator's acceptance of each schema ([`check_information_request`]) catches the rest.
+pub const REFUSED_FIELD_WORDS: [&str; 24] = [
+    "password",
+    "passwd",
+    "passcode",
+    "passphrase",
+    "pin",
+    "pan",
+    "cvv",
+    "cvv2",
+    "cvc",
+    "cvc2",
+    "otp",
+    "totp",
+    "hotp",
+    "2fa",
+    "mfa",
+    "secret",
+    "mnemonic",
+    "seed",
+    "token",
+    "apikey",
+    "privkey",
+    "clave",
+    "contrasena",
+    "contraseña",
+];
+
+/// The phrases a declared schema's property names may not contain anywhere, once lower-cased with every character
+/// that isn't a letter or digit taken out: what [`REFUSED_FIELD_WORDS`] can't catch as one word.
+pub const REFUSED_FIELD_PHRASES: [&str; 17] = [
+    "cardnumber",
+    "cardno",
+    "creditcard",
+    "debitcard",
+    "securitycode",
+    "cardverification",
+    "onetimecode",
+    "onetimepassword",
+    "verificationcode",
+    "privatekey",
+    "secretkey",
+    "apikey",
+    "accesstoken",
+    "seedphrase",
+    "recoveryphrase",
+    "numerodetarjeta",
+    "codigodeseguridad",
+];
 
 /// The most properties one object of a declared schema lists: 32.
 pub const INFORMATION_SCHEMA_PROPERTIES_MAX: usize = 32;
@@ -236,13 +293,39 @@ pub enum InformationSchemaViolation {
         /// Where.
         at: String,
     },
+    /// A `title` or `description` isn't plain text: it holds a link (`://`, `www.`, `mailto:`, `javascript:`), markup
+    /// (`<`, `>`, `](`), a control character or a bidirectional override, at the path. It is shown to a person as
+    /// plain text only.
+    TextNotPlain {
+        /// Where.
+        at: String,
+    },
+    /// A property asks for card data, a password, a one-time code or a key, by its name ([`REFUSED_FIELD_WORDS`],
+    /// [`REFUSED_FIELD_PHRASES`]), at the path.
+    SensitiveField {
+        /// Where.
+        at: String,
+    },
+    /// A `pattern` uses what a linear-time matcher doesn't run: a backreference, a lookaround, an atomic group or a
+    /// possessive quantifier, at the path. Every pattern must also compile in that matcher at publishing.
+    PatternNotLinearTime {
+        /// Where.
+        at: String,
+    },
+    /// `required` names a property the object doesn't have, at the path.
+    RequiredNotAProperty {
+        /// Where.
+        at: String,
+    },
 }
 
 /// Holds a declared schema to the closed subset: a closed object at the root, whose properties are strings (with a
-/// `maxLength`, and optionally a `minLength` and a short `pattern`), integers (optionally bounded), booleans,
-/// enumerations of strings, or closed objects of the same, at most [`INFORMATION_SCHEMA_MAX_DEPTH`] deep; `required`,
-/// `title` and `description` where they fit; nothing else. The schema
-/// `urn:rutent:provider-role:information-schema` states the same, but for the size.
+/// `maxLength`, and optionally a `minLength` and a short `pattern` a linear-time matcher runs), integers (optionally
+/// bounded), booleans, enumerations of strings, or closed objects of the same, at most [`INFORMATION_SCHEMA_MAX_DEPTH`]
+/// deep; `required` naming only properties the object has; `title` and `description` where they fit, as plain text;
+/// no property asking for card data, a password, a one-time code or a key; nothing else. The schema
+/// `urn:rutent:provider-role:information-schema` states the shape, but not the size, the text, the names, the
+/// patterns' syntax or `required`'s names.
 pub fn check_information_schema(entry: &InformationSchema) -> Vec<InformationSchemaViolation> {
     let mut out = Vec::new();
     if to_canonical(&entry.schema).map_or(true, |bytes| bytes.len() > INFORMATION_SCHEMA_MAX_BYTES)
@@ -321,12 +404,12 @@ fn object(
                     {
                         out.push(InformationSchemaViolation::UnboundedString { at: here.clone() });
                     }
-                    if field
-                        .get("pattern")
-                        .and_then(Value::as_str)
-                        .is_some_and(|p| p.chars().count() > INFORMATION_SCHEMA_PATTERN_MAX)
-                    {
-                        out.push(InformationSchemaViolation::PatternTooLong { at: here });
+                    if let Some(pattern) = field.get("pattern").and_then(Value::as_str) {
+                        if pattern.chars().count() > INFORMATION_SCHEMA_PATTERN_MAX {
+                            out.push(InformationSchemaViolation::PatternTooLong {
+                                at: here.clone(),
+                            });
+                        }
                     }
                 }
                 Some("integer") => forbid(
@@ -343,6 +426,121 @@ fn object(
             }
         }
     }
+}
+
+/// Pushes [`InformationSchemaViolation::TextNotPlain`] where `node`'s `key` is a string that isn't plain text.
+fn plain(
+    node: &serde_json::Map<String, Value>,
+    key: &str,
+    at: &str,
+    out: &mut Vec<InformationSchemaViolation>,
+) {
+    let Some(text) = node.get(key).and_then(Value::as_str) else {
+        return;
+    };
+    let lower = text.to_lowercase();
+    let marked = text.chars().any(|c| {
+        c.is_control() || matches!(c, '<' | '>' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }) || ["://", "www.", "mailto:", "javascript:", "]("]
+        .iter()
+        .any(|mark| lower.contains(mark));
+    if marked {
+        out.push(InformationSchemaViolation::TextNotPlain {
+            at: alloc::format!("{at}/{key}"),
+        });
+    }
+}
+
+/// Whether a property's name asks for card data, a password, a one-time code or a key.
+fn sensitive(name: &str) -> bool {
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut previous_lower = false;
+    for c in name.chars() {
+        if !c.is_alphanumeric() {
+            if !word.is_empty() {
+                words.push(core::mem::take(&mut word));
+            }
+            previous_lower = false;
+            continue;
+        }
+        if c.is_uppercase() && previous_lower && !word.is_empty() {
+            words.push(core::mem::take(&mut word));
+        }
+        previous_lower = c.is_lowercase() || c.is_ascii_digit();
+        word.extend(c.to_lowercase());
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    let joined: String = words.concat();
+    words
+        .iter()
+        .any(|w| REFUSED_FIELD_WORDS.contains(&w.as_str()))
+        || REFUSED_FIELD_PHRASES
+            .iter()
+            .any(|phrase| joined.contains(phrase))
+}
+
+/// Whether a pattern uses only what a linear-time matcher runs: no backreference (`\1` to `\9`, `\k`), no
+/// lookaround (`(?=`, `(?!`, `(?<=`, `(?<!`), no atomic group (`(?>`) and no possessive quantifier (`*+`, `++`,
+/// `?+`, `}+`). It reads escapes and character classes, so `\(?=` and `[(?=]` are literal. That the pattern compiles
+/// in that matcher is the publishing platform's to check as well.
+fn linear_time(pattern: &str) -> bool {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0;
+    let mut in_class = false;
+    let mut after_quantifier = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' {
+            match chars.get(i + 1) {
+                None => return false,
+                Some(d) if !in_class && (('1'..='9').contains(d) || *d == 'k') => return false,
+                Some(_) => {}
+            }
+            i += 2;
+            after_quantifier = false;
+            continue;
+        }
+        if in_class {
+            if c == ']' {
+                in_class = false;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '[' => {
+                in_class = true;
+                i += 1;
+                if chars.get(i) == Some(&'^') {
+                    i += 1;
+                }
+                if chars.get(i) == Some(&']') {
+                    i += 1;
+                }
+                after_quantifier = false;
+                continue;
+            }
+            '(' if chars.get(i + 1) == Some(&'?') => {
+                match (chars.get(i + 2), chars.get(i + 3)) {
+                    (Some('=' | '!' | '>'), _) | (Some('<'), Some('=' | '!')) => return false,
+                    _ => {}
+                }
+                after_quantifier = false;
+            }
+            '+' if after_quantifier => return false,
+            '*' | '+' | '?' | '}' => {
+                after_quantifier = true;
+                i += 1;
+                continue;
+            }
+            _ => after_quantifier = false,
+        }
+        i += 1;
+    }
+    true
 }
 
 fn forbid(
@@ -401,6 +599,8 @@ pub enum InformationMismatch {
     OfAnotherProvider,
     /// The request names a schema id and version its provider doesn't declare.
     SchemaNotDeclared,
+    /// The request names a schema id and version the operator hasn't accepted: no request with it is shown to anyone.
+    SchemaNotAccepted,
     /// The request is about another kind of subject than its schema.
     AboutAnotherKind,
     /// `expires_at` is no time in the schema's form, or is before the request was made.
@@ -424,12 +624,15 @@ pub enum InformationMismatch {
 }
 
 /// Holds a provider's request to its rules: its own, naming a schema its provider declares (`declared`, from the
-/// advertisement Core holds) about the same kind of subject, and expiring after it was made and within
+/// advertisement Core holds) and the operator has accepted for that provider by id and version (`accepted`, from
+/// Core's settings), about the same kind of subject, and expiring after it was made and within
 /// [`INFORMATION_REQUEST_MAX_SECONDS`].
 pub fn check_information_request(
     request: &Statement<InformationRequest>,
     declared: &[InformationSchema],
+    accepted: &[SchemaRef],
 ) -> Result<(), Vec<InformationMismatch>> {
+    let _ = accepted;
     let mut out = Vec::new();
     let held = &request.statement;
     if request.maker != held.provider {

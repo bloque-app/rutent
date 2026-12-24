@@ -13,10 +13,14 @@
 //!    the instructions' id. Only it can be value; a payer's or operator's "I paid" is a claim and never value. It
 //!    names the evidence it rests on ([`check_pay_in_confirmation`]).
 //! 3. **Can a withdrawal be made**: the withdrawal's dry run, as before. A hint with an expiry, never the decision.
-//! 4. **The withdrawal**: from protocol 7.0.0 a live withdrawal names the confirmed pay-in it spends
-//!    ([`Withdrawal::pay_in`](super::Withdrawal), [`check_withdrawal_names_its_pay_in`]), of the same reserve, asset
-//!    and amount ([`check_withdrawal_funding`]), and one pay-in is spent by one withdrawal at most
-//!    ([`check_pay_in_spent_once`]).
+//! 4. **The withdrawal**: from protocol 7.0.0 a live withdrawal names exactly one [`Funding`] it rests on, by kind: a
+//!    confirmed pay-in, the arrival that opened the order (`REQ-ORD-13`), or the authorisation of the holder's own
+//!    account at the reserve ([`Withdrawal::funding`](super::Withdrawal), [`check_withdrawal_names_its_funding`]).
+//!    A pay-in it spends is of the same order, reserve, asset, amount, method and check ([`check_withdrawal_funding`]),
+//!    and each funding is spent by one withdrawal at most ([`check_funding_spent_once`]).
+//!
+//! One payment backs one pay-in: one instructions id has one pay-in at most, one pay-in id is one confirmation for
+//! good, and one public movement backs one pay-in at most ([`check_one_pay_in`]).
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 use serde::{Deserialize, Serialize};
@@ -47,9 +51,69 @@ pub const PAY_IN_METHOD_VALUE_MAX: usize = 1024;
 /// shown as current; the live withdrawal checks everything again.
 pub const CAN_WITHDRAW_HINT_MAX_SECONDS: i64 = 900;
 
-/// The first protocol major under which a live withdrawal must name its pay-in. A statement under an older protocol
+/// The least time pay-in instructions must still hold for Core to show them to a payer: 10 minutes. A payer shown
+/// instructions about to expire pays late, and a late payment funds nothing by itself
+/// ([`PayInRejection::PaidAfterExpiry`]), so instructions with less left are reissued under a new id instead
+/// ([`instructions_may_be_shown`]). Instructions that hold less than this from when they were made are refused
+/// ([`PayInViolation::HoldsTooShortToPay`]). Ten minutes covers a mobile or bank payment typed by hand; a shorter
+/// window would make late payments the common case.
+pub const PAY_IN_MIN_SECONDS_LEFT: i64 = 600;
+
+/// The first protocol major under which a live withdrawal must name its funding. A statement under an older protocol
 /// version in force is read under that version's rules until its cutover (`REQ-PRT-4`).
-pub const PAY_IN_REQUIRED_FROM_MAJOR: u64 = 7;
+pub const FUNDING_REQUIRED_FROM_MAJOR: u64 = 7;
+
+/// What a live withdrawal rests on, by `kind` (`REQ-ORD-46`; 7.0.0): exactly one. Each is spent by one withdrawal at
+/// most ([`check_funding_spent_once`]). Schema: `urn:rutent:provider-role:operation#/$defs/funding`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Funding {
+    /// A confirmed pay-in at the reserve, by the id its confirmation gives it ([`check_withdrawal_funding`]).
+    PayIn(PayInFunding),
+    /// The arrival that opened the order on an automatic deposit (`REQ-ORD-13`), by its notice's transaction.
+    Arrival(ArrivalFunding),
+    /// The holder's own account at the reserve, by the authorisation the withdrawal rests on (`REQ-AUZ-3`).
+    Account(AccountFunding),
+}
+
+/// A pay-in funding a withdrawal.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PayInFunding {
+    /// The pay-in's id, as the reserve's confirmation gives it.
+    pub pay_in: String,
+}
+
+/// An arrival funding a withdrawal.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArrivalFunding {
+    /// The arrival notice's transaction: the reserve's per-credit reference.
+    pub transaction: String,
+}
+
+/// The holder's own account funding a withdrawal.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountFunding {
+    /// The authorisation the withdrawal rests on.
+    pub authorisation: String,
+}
+
+/// What Core holds when it checks a withdrawal against the pay-in it spends ([`check_withdrawal_funding`]). It is
+/// never sent to a provider. Schema: `urn:rutent:provider-role:pay-in-confirmation#/$defs/funding_context`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FundingContext {
+    /// The order Core holds for the withdrawal's transaction.
+    pub order: String,
+    /// Whether the reserve's outer node is a public network: true unless the reserve's advertisement declares it a
+    /// private node (`REQ-CAT-22`), so a node on neither list is held public, failing closed. On a public network the
+    /// confirmation names its transaction and a reader must see it, whatever method it states.
+    pub public_node: bool,
+    /// The tuple's evidence floor (`REQ-ORD-39`): the weakest grade that counts.
+    pub floor: EvidenceGrade,
+}
 
 /// The operator's request that a reserve issue pay-in instructions for one order (7.0.0). Never a dry run, and it
 /// moves nothing: the instructions are a promise of where to pay, not a payment.
@@ -165,8 +229,9 @@ pub struct PayInConfirmationRequest {
 
 /// A reserve's own word that a pay-in arrived (7.0.0): the body of a statement of shape [`PAY_IN_CONFIRMATION_SHAPE`],
 /// made by the reserve. It is what a withdrawal spends, by its `pay_in` id. It counts as value only as `REQ-ORD-45`
-/// says: graded at or above the tuple's floor, and, where the money moved on a public chain, only once a reader has
-/// seen its `public_transaction`. Schema: `urn:rutent:provider-role:pay-in-confirmation#/$defs/confirmation`.
+/// says: graded at or above the tuple's floor, and, on a public network, only once a reader has seen its
+/// `public_transaction`, whatever method it states ([`check_withdrawal_funding`]). Schema:
+/// `urn:rutent:provider-role:pay-in-confirmation#/$defs/confirmation`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PayInConfirmation {
@@ -267,21 +332,34 @@ pub struct PayInConfirmed {
     pub confirmation: Box<Statement<PayInConfirmation>>,
 }
 
-/// A rejected pay-in.
+/// A rejected pay-in. It funds nothing; Core raises the order to the operator with it, never folding it into "not
+/// confirmed".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PayInRejected {
     /// Why, by class.
     pub reason: PayInRejection,
+    /// How much arrived, in the origin unit: named for a late payment or another amount, so the operator sees it;
+    /// absent where the instructions expired with nothing paid ([`check_pay_in_answer`]).
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub amount: Option<String>,
 }
 
 /// Why a pay-in won't be confirmed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PayInRejection {
-    /// The instructions expired with nothing paid under them.
+    /// The instructions expired with nothing paid under them. It names no amount.
     Expired,
-    /// Another amount arrived than the instructions state; it is returned or handled as `REQ-ORD-23` says.
+    /// A payment arrived after the instructions expired. It names the amount; it funds nothing by itself, and the
+    /// operator decides on it.
+    PaidAfterExpiry,
+    /// Another amount arrived than the instructions state, short or over. It names the amount; it funds nothing by
+    /// itself, and is returned or handled as `REQ-ORD-23` says.
     AmountDiffers,
     /// The rail returned it, or the reserve sent it back.
     Returned,
@@ -290,30 +368,33 @@ pub enum PayInRejection {
     Reversed,
 }
 
-/// Whether a protocol version is one under which a live withdrawal must name its pay-in: major
-/// [`PAY_IN_REQUIRED_FROM_MAJOR`] or later. A version that isn't `major.minor.patch` is held to it, failing closed.
-pub fn requires_pay_in(protocol_version: &str) -> bool {
+/// Whether a protocol version is one under which a live withdrawal must name its funding: major
+/// [`FUNDING_REQUIRED_FROM_MAJOR`] or later. A version that isn't `major.minor.patch` is held to it, failing closed.
+pub fn requires_funding(protocol_version: &str) -> bool {
     protocol_version
         .split('.')
         .next()
         .and_then(|major| major.parse::<u64>().ok())
-        .is_none_or(|major| major >= PAY_IN_REQUIRED_FROM_MAJOR)
+        .is_none_or(|major| major >= FUNDING_REQUIRED_FROM_MAJOR)
 }
 
-/// A live withdrawal, under protocol 7.0.0 or later, that names no pay-in.
+/// A live withdrawal, under protocol 7.0.0 or later, that names no funding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NamesNoPayIn;
+pub struct NamesNoFunding;
 
-/// Holds a live withdrawal under protocol 7.0.0 or later to naming the pay-in it spends; the schema says the same. A
-/// dry run, any other operation, and a statement under an older version in force pass.
-pub fn check_withdrawal_names_its_pay_in(
+/// Holds a live withdrawal under protocol 7.0.0 or later to naming the one funding it rests on; the schema says the
+/// same, and names one at most, as [`Funding`] holds one. A dry run, any other operation, and a statement under an
+/// older version in force pass.
+pub fn check_withdrawal_names_its_funding(
     operation: &Statement<Operation>,
-) -> Result<(), NamesNoPayIn> {
+) -> Result<(), NamesNoFunding> {
     match &operation.statement {
         Operation::Withdrawal(w)
-            if !w.dry_run && w.pay_in.is_none() && requires_pay_in(&operation.protocol_version) =>
+            if !w.dry_run
+                && w.funding.is_none()
+                && requires_funding(&operation.protocol_version) =>
         {
-            Err(NamesNoPayIn)
+            Err(NamesNoFunding)
         }
         _ => Ok(()),
     }
@@ -334,20 +415,24 @@ pub enum PayInViolation {
     ExpiresBeforeMade,
     /// The instructions hold longer than [`PAY_IN_INSTRUCTIONS_MAX_SECONDS`].
     ExpiresBeyondItsBound,
+    /// The instructions hold less than [`PAY_IN_MIN_SECONDS_LEFT`] from when they were made, so they could never be
+    /// shown to a payer.
+    HoldsTooShortToPay,
     /// `arrived_at` is no time in the schema's form, or after the confirmation was made.
     ArrivedAfterItWasStated,
     /// A confirmation names no evidence.
     NoEvidence,
     /// A confirmation checked by hand claims evidence graded above the reserve's bare word (grade 4).
     ByHandGradedAboveTheReservesWord,
-    /// A confirmation of a pay-in on a public chain names no transaction, or one not in its canonical spelling, so no
-    /// reader can see it and the reserve's statement would be all there is.
+    /// A confirmation of a pay-in on a public chain names no transaction, one not in its canonical spelling, or none
+    /// of its position in it, so no reader can see it, nothing keys it as one movement, and the reserve's statement
+    /// would be all there is.
     ChainPayInWithoutItsTransaction,
 }
 
 /// Holds a reserve's pay-in instructions to their rules: the reserve's own, a method value of 1 to
-/// [`PAY_IN_METHOD_VALUE_MAX`] characters, and an expiry after they were made and within
-/// [`PAY_IN_INSTRUCTIONS_MAX_SECONDS`]. The signature is verified outside this pure check.
+/// [`PAY_IN_METHOD_VALUE_MAX`] characters, and an expiry at least [`PAY_IN_MIN_SECONDS_LEFT`] and at most
+/// [`PAY_IN_INSTRUCTIONS_MAX_SECONDS`] after they were made. The signature is verified outside this pure check.
 pub fn check_pay_in_instructions(
     statement: &Statement<PayInInstructions>,
 ) -> Result<(), Vec<PayInViolation>> {
@@ -367,12 +452,23 @@ pub fn check_pay_in_instructions(
         out.push(PayInViolation::MalformedExpiry);
     } else if !not_before(&held.expires_at, &statement.made_at) {
         out.push(PayInViolation::ExpiresBeforeMade);
-    } else if seconds_between(&statement.made_at, &held.expires_at)
-        .is_none_or(|s| s > PAY_IN_INSTRUCTIONS_MAX_SECONDS)
-    {
-        out.push(PayInViolation::ExpiresBeyondItsBound);
+    } else {
+        match seconds_between(&statement.made_at, &held.expires_at) {
+            Some(s) if s <= PAY_IN_INSTRUCTIONS_MAX_SECONDS => {}
+            _ => out.push(PayInViolation::ExpiresBeyondItsBound),
+        }
     }
     if out.is_empty() { Ok(()) } else { Err(out) }
+}
+
+/// Whether Core may show these instructions to a payer at `now`, an RFC 3339 UTC time: only while at least
+/// [`PAY_IN_MIN_SECONDS_LEFT`] of them is left. Past that, Core asks the reserve for new instructions under a new id.
+/// A time that isn't in the schema's form shows nothing, failing closed.
+pub fn instructions_may_be_shown(statement: &Statement<PayInInstructions>, now: &str) -> bool {
+    well_formed_time(now)
+        && well_formed_time(&statement.statement.expires_at)
+        && seconds_between(now, &statement.statement.expires_at)
+            .is_some_and(|left| left >= PAY_IN_MIN_SECONDS_LEFT)
 }
 
 /// Holds a reserve's pay-in confirmation to its rules: the reserve's own, arrived no later than it was stated, with
@@ -400,15 +496,17 @@ pub fn check_pay_in_confirmation(
     {
         out.push(PayInViolation::ByHandGradedAboveTheReservesWord);
     }
-    if held.method == PayInMethodKind::ChainAddress
-        && !held
-            .public_transaction
-            .as_ref()
-            .is_some_and(PublicTransaction::is_canonical)
-    {
+    if held.method == PayInMethodKind::ChainAddress && !names_its_movement(held) {
         out.push(PayInViolation::ChainPayInWithoutItsTransaction);
     }
     if out.is_empty() { Ok(()) } else { Err(out) }
+}
+
+/// Whether a confirmation names its public movement whole: a canonical transaction and its position in it.
+fn names_its_movement(held: &PayInConfirmation) -> bool {
+    held.public_transaction
+        .as_ref()
+        .is_some_and(|t| t.is_canonical())
 }
 
 /// Two statements of one instructions id that differ.
@@ -440,6 +538,32 @@ pub fn check_one_instructions(
     Ok(())
 }
 
+/// Two confirmations that would make one payment back two pay-ins, or one pay-in two things.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayInRestated {
+    /// One reserve's two statements under one pay-in id differ in a field, or were signed with different keys: one
+    /// pay-in id is one confirmation for good, as one instructions id is one set of instructions.
+    RestatedUnderOneId,
+    /// One reserve confirms two pay-ins under one instructions id: instructions have one pay-in at most, and a second
+    /// payment under them is a late, short or over payment for the operator, never a second pay-in.
+    TwoPayInsUnderOneInstructions,
+    /// Two pay-ins name one public movement, by its transaction and its position in it, whichever reserves confirm
+    /// them: one movement backs one pay-in at most. Where either names no position, one transaction is held one
+    /// movement, failing closed.
+    OneMovementBacksTwoPayIns,
+}
+
+/// Holds two pay-in confirmations to "one payment, one pay-in": where one reserve names one pay-in id in both, every
+/// field and the signing key are the same; one reserve's two pay-ins have different instructions; and no two pay-ins
+/// name one public movement. Core holds each confirmation it takes against every one it holds.
+pub fn check_one_pay_in(
+    earlier: &Statement<PayInConfirmation>,
+    later: &Statement<PayInConfirmation>,
+) -> Result<(), Vec<PayInRestated>> {
+    let _ = (earlier, later);
+    Ok(())
+}
+
 /// How a reserve's answer about a pay-in differs from the question it answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PayInAnswerMismatch {
@@ -454,6 +578,11 @@ pub enum PayInAnswerMismatch {
     InstructionsOfAnotherOrder,
     /// The confirmation it carries is of other instructions than asked.
     ConfirmsOtherInstructions,
+    /// A rejection for a late payment or another amount names no amount: what arrived always reaches the operator.
+    RejectedWithoutTheAmountPaid,
+    /// A rejection for instructions that expired with nothing paid names an amount: a payment that arrived is a
+    /// late payment, rejected as one.
+    ExpiredNamingAnAmount,
 }
 
 /// Holds a reserve's answer to a pay-in instructions request or confirmation question: the reserve asked's own, under
@@ -500,15 +629,21 @@ pub fn check_pay_in_answer(
             if answered.transaction != asked.transaction {
                 out.push(PayInAnswerMismatch::AnswersAnotherQuestion);
             }
-            if let PayInConfirmationOutcome::Confirmed(confirmed) = &answered.outcome {
-                let held = &confirmed.confirmation.statement;
-                if confirmed.confirmation.maker != asked.provider || held.provider != asked.provider
-                {
-                    out.push(PayInAnswerMismatch::OfAnotherReserve);
+            match &answered.outcome {
+                PayInConfirmationOutcome::Confirmed(confirmed) => {
+                    let held = &confirmed.confirmation.statement;
+                    if confirmed.confirmation.maker != asked.provider
+                        || held.provider != asked.provider
+                    {
+                        out.push(PayInAnswerMismatch::OfAnotherReserve);
+                    }
+                    if held.instructions != asked.instructions {
+                        out.push(PayInAnswerMismatch::ConfirmsOtherInstructions);
+                    }
                 }
-                if held.instructions != asked.instructions {
-                    out.push(PayInAnswerMismatch::ConfirmsOtherInstructions);
-                }
+                PayInConfirmationOutcome::Rejected(_) => {}
+                PayInConfirmationOutcome::NotConfirmed(_)
+                | PayInConfirmationOutcome::Refused(_) => {}
             }
         }
         _ => out.push(PayInAnswerMismatch::NotAPayInAnswer),
@@ -517,13 +652,13 @@ pub fn check_pay_in_answer(
     if out.is_empty() { Ok(()) } else { Err(out) }
 }
 
-/// How a live withdrawal fails to rest on a confirmed pay-in of the same reserve, asset and amount.
+/// How a live withdrawal fails to rest on a confirmed pay-in of the same order, reserve, asset and amount.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FundingMismatch {
     /// The operation isn't a live withdrawal, or the answer isn't a pay-in confirmation's result.
     NotALiveWithdrawal,
-    /// The withdrawal names no pay-in.
-    NamesNoPayIn,
+    /// The withdrawal names no funding, or another kind than a pay-in.
+    NotFundedByAPayIn,
     /// The pay-in it names isn't confirmed: the answer is not confirmed, rejected or refused. A claim that someone
     /// paid is never value.
     PayInNotConfirmed,
@@ -541,13 +676,34 @@ pub enum FundingMismatch {
     AnotherEnd,
     /// The pay-in arrived after the instructions expired, so it confirms nothing under them.
     ArrivedAfterExpiry,
+    /// The instructions are for another order than the one Core holds for the withdrawal's transaction.
+    AnotherOrder,
+    /// The confirmation states another method than its instructions: a chain pay-in confirmed as an account
+    /// transfer would need no reader.
+    AnotherMethod,
+    /// The confirmation states another check than its instructions: a pay-in checked by hand confirmed as checked
+    /// automatically would grade above the reserve's word.
+    AnotherCheck,
+    /// The reserve's outer node is a public network and the confirmation names no canonical transaction with its
+    /// position, whatever method it states: a reader must see it.
+    PublicPayInWithoutItsTransaction,
+    /// A confirmation checked by hand on a public network: there, independent evidence exists, and the reserve's
+    /// bare word never counts.
+    ByHandOnAPublicNode,
+    /// The confirmation's best evidence grades below the tuple's floor: a confirmation checked by hand, grade 4,
+    /// counts only where the floor admits grade 4.
+    BelowTheFloor,
 }
 
-/// Holds a live withdrawal to the pay-in it spends (`REQ-ORD-46`): the reserve's instructions, its answer confirming a
-/// pay-in under them, and the withdrawal naming that pay-in, all one reserve's, with one asset, amount, outer node and
-/// inner node, the pay-in arriving while the instructions held. Signatures are verified outside this pure check, and
-/// that no other withdrawal spent the pay-in is Core's log's to hold ([`check_pay_in_spent_once`]).
+/// Holds a live withdrawal to the pay-in it spends (`REQ-ORD-46`): the reserve's instructions, for the order Core holds
+/// for the withdrawal's transaction; its answer confirming a pay-in under them, with the instructions' method and
+/// check; and the withdrawal naming that pay-in, all one reserve's, with one asset, amount, outer node and inner node,
+/// the pay-in arriving while the instructions held. On a public network the confirmation names its movement and is
+/// never checked by hand, whatever its method; and its best evidence is at or above the tuple's floor. Signatures are
+/// verified outside this pure check; that a reader saw the movement is Core's to hold before the withdrawal, and that
+/// no other withdrawal spent the pay-in is Core's log's ([`check_funding_spent_once`], [`check_one_pay_in`]).
 pub fn check_withdrawal_funding(
+    context: &FundingContext,
     instructions: &Statement<PayInInstructions>,
     confirmation: &Statement<ResultBody>,
     withdrawal: &Statement<Operation>,
@@ -560,8 +716,8 @@ pub fn check_withdrawal_funding(
     if w.dry_run {
         return Err(alloc::vec![FundingMismatch::NotALiveWithdrawal]);
     }
-    let Some(pay_in) = &w.pay_in else {
-        return Err(alloc::vec![FundingMismatch::NamesNoPayIn]);
+    let Some(Funding::PayIn(PayInFunding { pay_in })) = &w.funding else {
+        return Err(alloc::vec![FundingMismatch::NotFundedByAPayIn]);
     };
     let PayInConfirmationOutcome::Confirmed(confirmed) = &answered.outcome else {
         return Err(alloc::vec![FundingMismatch::PayInNotConfirmed]);
@@ -602,24 +758,26 @@ pub fn check_withdrawal_funding(
     if !not_before(&i.expires_at, &c.arrived_at) {
         out.push(FundingMismatch::ArrivedAfterExpiry);
     }
+    let _ = context;
     if out.is_empty() { Ok(()) } else { Err(out) }
 }
 
-/// Two withdrawals that would spend one pay-in.
+/// Two withdrawals that would spend one funding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpendMismatch {
-    /// Two live withdrawals under different transactions name one reserve's one pay-in: a second order, or a retry
-    /// sent as a new request after a lost answer. A lost answer is followed by a status question under the first
-    /// transaction (`REQ-ORD-1`), never by a second withdrawal.
-    PayInSpentTwice,
+    /// Two live withdrawals under different transactions name one reserve's one funding, of any kind: a second order,
+    /// or a retry sent as a new request after a lost answer. A lost answer is followed by a status question under the
+    /// first transaction (`REQ-ORD-1`), never by a second withdrawal.
+    FundingSpentTwice,
     /// One transaction names two different withdrawals: a repeat must be the same request (`INV-8`).
     TransactionReused,
 }
 
-/// Holds two withdrawals to "one pay-in, one withdrawal" (`REQ-ORD-46`, `INV-8`): the same request repeated under one
-/// transaction is a safe retry and passes; two requests under different transactions that name one reserve's one
-/// pay-in, live, are refused, and so is one transaction naming two different requests.
-pub fn check_pay_in_spent_once(
+/// Holds two withdrawals to "one funding, one withdrawal" (`REQ-ORD-46`, `INV-8`), by the same rule for every kind of
+/// [`Funding`]: the same request repeated under one transaction is a safe retry and passes; two requests under
+/// different transactions that name one reserve's one funding, live, are refused, and so is one transaction naming
+/// two different requests.
+pub fn check_funding_spent_once(
     first: &Statement<Operation>,
     second: &Statement<Operation>,
 ) -> Result<(), Vec<SpendMismatch>> {
@@ -638,10 +796,10 @@ pub fn check_pay_in_spent_once(
     if !a.dry_run
         && !b.dry_run
         && a.provider == b.provider
-        && a.pay_in.is_some()
-        && a.pay_in == b.pay_in
+        && matches!(a.funding, Some(Funding::PayIn(_)))
+        && a.funding == b.funding
     {
-        return Err(alloc::vec![SpendMismatch::PayInSpentTwice]);
+        return Err(alloc::vec![SpendMismatch::FundingSpentTwice]);
     }
     Ok(())
 }

@@ -63,7 +63,7 @@ pub(super) fn operation(
             amount,
             dry_run: true,
             inputs,
-            pay_in: None,
+            funding: None,
         }),
         OperationKind::Deposit => Operation::Deposit(Deposit {
             transaction,

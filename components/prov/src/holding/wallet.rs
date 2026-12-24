@@ -472,7 +472,7 @@ impl WalletHolding {
                 amount: units.to_string(),
                 dry_run: false,
                 inputs,
-                pay_in: None,
+                funding: None,
             })
         };
         // The wallet's signed answer, as the platform passed it on: a route handed on keeps it as the holding

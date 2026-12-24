@@ -54,8 +54,9 @@ pub use information::{
     INFORMATION_SCHEMA_PATTERN_MAX, INFORMATION_SCHEMA_PROPERTIES_MAX,
     INFORMATION_SCHEMA_STRING_MAX, INFORMATION_SCHEMAS_MAX, InformationAbout, InformationAnswer,
     InformationAnswerOutcome, InformationAnswerResult, InformationMismatch, InformationRequest,
-    InformationSchema, InformationSchemaViolation, OrderSubject, SchemaRef, Subject,
-    check_information_answer, check_information_request, check_information_schema,
+    InformationSchema, InformationSchemaViolation, OrderSubject, REFUSED_FIELD_PHRASES,
+    REFUSED_FIELD_WORDS, SchemaRef, Subject, check_information_answer, check_information_request,
+    check_information_schema,
 };
 pub use inner::{
     INNER_SEGMENTS_SHAPE, InnerSegment, InnerSegments, InnerSegmentsViolation, Standing,
@@ -69,18 +70,20 @@ pub use operation::*;
 pub use outcome::*;
 pub use pause::{
     Lifted, PAUSE_EXPECTED_END_MAX_SECONDS, PAUSE_SHAPE, Pause, PauseReason, PauseViolation,
-    Paused, check_lift, check_pause,
+    Paused, check_lift, check_pause, check_pause_arrival,
 };
 pub use pay_in::{
-    CAN_WITHDRAW_HINT_MAX_SECONDS, FundingMismatch, InstructionsRestated, NamesNoPayIn,
+    AccountFunding, ArrivalFunding, CAN_WITHDRAW_HINT_MAX_SECONDS, FUNDING_REQUIRED_FROM_MAJOR,
+    Funding, FundingContext, FundingMismatch, InstructionsRestated, NamesNoFunding,
     PAY_IN_CONFIRMATION_SHAPE, PAY_IN_INSTRUCTIONS_MAX_SECONDS, PAY_IN_INSTRUCTIONS_SHAPE,
-    PAY_IN_METHOD_VALUE_MAX, PAY_IN_REQUIRED_FROM_MAJOR, PayInAnswerMismatch, PayInCheck,
+    PAY_IN_METHOD_VALUE_MAX, PAY_IN_MIN_SECONDS_LEFT, PayInAnswerMismatch, PayInCheck,
     PayInConfirmation, PayInConfirmationOutcome, PayInConfirmationRequest, PayInConfirmationResult,
-    PayInConfirmed, PayInInstructions, PayInInstructionsOutcome, PayInInstructionsRequest,
-    PayInInstructionsResult, PayInIssued, PayInMethod, PayInMethodKind, PayInRejected,
-    PayInRejection, PayInViolation, SpendMismatch, check_one_instructions, check_pay_in_answer,
-    check_pay_in_confirmation, check_pay_in_instructions, check_pay_in_spent_once,
-    check_withdrawal_funding, check_withdrawal_names_its_pay_in, requires_pay_in,
+    PayInConfirmed, PayInFunding, PayInInstructions, PayInInstructionsOutcome,
+    PayInInstructionsRequest, PayInInstructionsResult, PayInIssued, PayInMethod, PayInMethodKind,
+    PayInRejected, PayInRejection, PayInRestated, PayInViolation, SpendMismatch,
+    check_funding_spent_once, check_one_instructions, check_one_pay_in, check_pay_in_answer,
+    check_pay_in_confirmation, check_pay_in_instructions, check_withdrawal_funding,
+    check_withdrawal_names_its_funding, instructions_may_be_shown, requires_funding,
 };
 pub use settlement::{
     AmountMismatch, Remainder, charge_in_out_unit, check_amounts, less_the_charge,

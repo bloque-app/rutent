@@ -141,6 +141,15 @@
           "minimum": 1
         }
       }
+    },
+    "accepted_schemas": {
+      "description": "The schema ids and versions the operator has accepted for the request's provider, from Core's settings (REQ-CAT-25): a request naming any other is shown to no one.",
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/schema_ref"
+      }
     }
   }
 }

@@ -17,9 +17,10 @@ use rutent_contracts::provider_role::{
     StatusMismatch, StatusOutcome, StatusQuery,
 };
 use rutent_contracts::provider_role::{
-    FundingMismatch, InformationMismatch, InformationRequest, InformationSchema,
+    FundingContext, FundingMismatch, InformationMismatch, InformationRequest, InformationSchema,
     InformationSchemaViolation, InstructionsRestated, ObservationMismatch, Pause, PauseViolation,
-    PayInAnswerMismatch, PayInConfirmation, PayInInstructions, PayInViolation, SpendMismatch,
+    PayInAnswerMismatch, PayInConfirmation, PayInInstructions, PayInRestated, PayInViolation,
+    SchemaRef, SpendMismatch,
 };
 use rutent_contracts::provider_role::{
     InnerSegments, InnerSegmentsViolation, PAYER_INSTRUCTION_VALUE_MAX, PayerInstruction,
@@ -58,7 +59,7 @@ const SCHEMAS: [&str; 21] = [
 /// followed by `-`. `successive-advertisements`, `answered-operation`, `arrival-notices` and
 /// `answered-arrival-question` are bundles of values, not schemas of their own: see [`SuccessiveAdvertisements`],
 /// [`AnsweredOperation`], [`ArrivalNotices`] and [`AnsweredArrivalQuestion`].
-const SHAPES: [&str; 31] = [
+const SHAPES: [&str; 33] = [
     "advertisement",
     "statement-envelope",
     "operation",
@@ -84,17 +85,24 @@ const SHAPES: [&str; 31] = [
     "pause",
     "information-request",
     "funded-withdrawal",
-    "withdrawals-against-one-pay-in",
+    "withdrawals-against-one-funding",
     "pay-in-instructions-pair",
+    "pay-in-confirmations-pair",
     "paused-and-lifted",
+    "pauses-in-arrival-order",
     "answered-information-request",
     "answered-observation",
     "answered-pay-in",
 ];
 
-/// The members of a `funded-withdrawal` bundle (7.0.0): the reserve's pay-in instructions, its answer confirming a
-/// pay-in under them, and the operator's live withdrawal spending it (`check_withdrawal_funding`).
-const FUNDED_WITHDRAWAL_MEMBERS: [(&str, &str); 3] = [
+/// The members of a `funded-withdrawal` bundle (7.0.0): what Core holds for the withdrawal (its order, whether the
+/// node is public, the tuple's floor), the reserve's pay-in instructions, its answer confirming a pay-in under them,
+/// and the operator's live withdrawal spending it (`check_withdrawal_funding`).
+const FUNDED_WITHDRAWAL_MEMBERS: [(&str, &str); 4] = [
+    (
+        "context",
+        "urn:rutent:provider-role:pay-in-confirmation#/$defs/funding_context",
+    ),
     (
         "instructions",
         "urn:rutent:provider-role:pay-in-instructions",
@@ -107,22 +115,23 @@ const FUNDED_WITHDRAWAL_MEMBERS: [(&str, &str); 3] = [
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FundedWithdrawal {
+    context: FundingContext,
     instructions: Statement<PayInInstructions>,
     confirmation: Statement<ResultBody>,
     withdrawal: Statement<Operation>,
 }
 
-/// The members of a `withdrawals-against-one-pay-in` bundle (7.0.0): two of the operator's withdrawals
-/// (`check_pay_in_spent_once`).
-const WITHDRAWALS_AGAINST_ONE_PAY_IN_MEMBERS: [(&str, &str); 2] = [
+/// The members of a `withdrawals-against-one-funding` bundle (7.0.0): two of the operator's withdrawals
+/// (`check_funding_spent_once`).
+const WITHDRAWALS_AGAINST_ONE_FUNDING_MEMBERS: [(&str, &str); 2] = [
     ("first", "urn:rutent:provider-role:operation"),
     ("second", "urn:rutent:provider-role:operation"),
 ];
 
-/// A `withdrawals-against-one-pay-in` fixture.
+/// A `withdrawals-against-one-funding` fixture.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct WithdrawalsAgainstOnePayIn {
+struct WithdrawalsAgainstOneFunding {
     first: Statement<Operation>,
     second: Statement<Operation>,
 }
@@ -142,6 +151,36 @@ struct PayInInstructionsPair {
     later: Statement<PayInInstructions>,
 }
 
+/// The members of a `pay-in-confirmations-pair` bundle (7.0.0): two pay-in confirmations Core holds
+/// (`check_one_pay_in`).
+const PAY_IN_CONFIRMATIONS_PAIR_MEMBERS: [(&str, &str); 2] = [
+    ("earlier", "urn:rutent:provider-role:pay-in-confirmation"),
+    ("later", "urn:rutent:provider-role:pay-in-confirmation"),
+];
+
+/// A `pay-in-confirmations-pair` fixture.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PayInConfirmationsPair {
+    earlier: Statement<PayInConfirmation>,
+    later: Statement<PayInConfirmation>,
+}
+
+/// The members of a `pauses-in-arrival-order` bundle (7.0.0): a pause or lift Core holds, and one arriving after it
+/// (`check_pause_arrival`).
+const PAUSES_IN_ARRIVAL_ORDER_MEMBERS: [(&str, &str); 2] = [
+    ("held", "urn:rutent:provider-role:pause"),
+    ("arriving", "urn:rutent:provider-role:pause"),
+];
+
+/// A `pauses-in-arrival-order` fixture.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PausesInArrivalOrder {
+    held: Statement<Pause>,
+    arriving: Statement<Pause>,
+}
+
 /// The members of a `paused-and-lifted` bundle (7.0.0): a provider's pause and a lift (`check_lift`).
 const PAUSED_AND_LIFTED_MEMBERS: [(&str, &str); 2] = [
     ("paused", "urn:rutent:provider-role:pause"),
@@ -156,11 +195,15 @@ struct PausedAndLifted {
     lifted: Statement<Pause>,
 }
 
-/// The members of an `answered-information-request` bundle (7.0.0): the schema the provider declares, its request,
-/// and the operator's answer (`check_information_request`, `check_information_answer`, and the answer's document
-/// against the schema).
-const ANSWERED_INFORMATION_REQUEST_MEMBERS: [(&str, &str); 3] = [
+/// The members of an `answered-information-request` bundle (7.0.0): the schema the provider declares, the schemas the
+/// operator accepted for it, its request, and the operator's answer (`check_information_request`,
+/// `check_information_answer`, and the answer's document against the schema).
+const ANSWERED_INFORMATION_REQUEST_MEMBERS: [(&str, &str); 4] = [
     ("schema", "urn:rutent:provider-role:information-schema"),
+    (
+        "accepted",
+        "urn:rutent:provider-role:information-request#/$defs/accepted_schemas",
+    ),
     ("request", "urn:rutent:provider-role:information-request"),
     ("answer", "urn:rutent:provider-role:operation"),
 ];
@@ -170,6 +213,7 @@ const ANSWERED_INFORMATION_REQUEST_MEMBERS: [(&str, &str); 3] = [
 #[serde(deny_unknown_fields)]
 struct AnsweredInformationRequest {
     schema: InformationSchema,
+    accepted: Vec<SchemaRef>,
     request: Statement<InformationRequest>,
     answer: Statement<Operation>,
 }
@@ -182,8 +226,12 @@ impl AnsweredInformationRequest {
         if !subset.is_empty() {
             return Err(format!("{subset:?}"));
         }
-        provider_role::check_information_request(&self.request, std::slice::from_ref(&self.schema))
-            .map_err(|v| format!("{v:?}"))?;
+        provider_role::check_information_request(
+            &self.request,
+            std::slice::from_ref(&self.schema),
+            &self.accepted,
+        )
+        .map_err(|v| format!("{v:?}"))?;
         provider_role::check_information_answer(&self.request, &self.answer)
             .map_err(|v| format!("{v:?}"))?;
         let Operation::InformationAnswer(answer) = &self.answer.statement else {
@@ -415,8 +463,28 @@ fn schema_rule_fixtures() -> Vec<(&'static str, Vec<(&'static str, &'static str)
     vec![
         // 7.0.0: pay-ins, pauses, observations and information requests.
         (
-            "operation-withdrawal-live-under-protocol-7-naming-no-pay-in",
+            "operation-withdrawal-live-under-protocol-7-naming-no-funding",
             vec![("/statement", "required")],
+        ),
+        (
+            "operation-withdrawal-naming-two-fundings",
+            vec![("/statement/funding", "oneOf")],
+        ),
+        (
+            "result-pay-in-confirmation-rejected-as-paid-after-it-expired-without-its-amount",
+            vec![("/statement/outcome", "required")],
+        ),
+        (
+            "result-pay-in-confirmation-rejected-as-another-amount-without-its-amount",
+            vec![("/statement/outcome", "required")],
+        ),
+        (
+            "result-pay-in-confirmation-rejected-as-expired-naming-an-amount",
+            vec![("/statement/outcome", "not")],
+        ),
+        (
+            "result-pay-in-confirmation-not-confirmed-carrying-an-amount",
+            vec![("/statement/outcome", "additionalProperties")],
         ),
         (
             "pay-in-instructions-without-its-expiry",
@@ -1335,7 +1403,138 @@ fn rust_rule_fixtures() -> Vec<(&'static str, String)> {
     let asked = |v: InformationMismatch| format!("{:?}", vec![v]);
     let seen = |v: ObservationMismatch| format!("{:?}", vec![v]);
     let answered = |v: PayInAnswerMismatch| format!("{:?}", vec![v]);
+    let one_pay_in = |v: PayInRestated| format!("{:?}", vec![v]);
+    let subset = |v: InformationSchemaViolation| {
+        format!(
+            "{:?}",
+            vec![RuleViolation::InformationSchemaOutsideTheSubset {
+                schema: 0,
+                violation: v,
+            }]
+        )
+    };
+    let at = |at: &str| at.to_owned();
     vec![
+        (
+            "pay-in-instructions-holding-under-10-minutes",
+            pay_in(PayInViolation::HoldsTooShortToPay),
+        ),
+        (
+            "pay-in-confirmation-on-a-chain-without-its-position",
+            pay_in(PayInViolation::ChainPayInWithoutItsTransaction),
+        ),
+        (
+            "funded-withdrawal-for-another-order-than-its-instructions",
+            funding(FundingMismatch::AnotherOrder),
+        ),
+        (
+            "funded-withdrawal-against-a-pay-in-paid-after-it-expired",
+            funding(FundingMismatch::PayInNotConfirmed),
+        ),
+        (
+            "funded-withdrawal-against-a-chain-pay-in-confirmed-as-an-account-transfer",
+            funding(FundingMismatch::AnotherMethod),
+        ),
+        (
+            "funded-withdrawal-on-a-public-node-confirmed-without-its-transaction",
+            funding(FundingMismatch::PublicPayInWithoutItsTransaction),
+        ),
+        (
+            "funded-withdrawal-against-a-hand-checked-pay-in-confirmed-as-automatic",
+            funding(FundingMismatch::AnotherCheck),
+        ),
+        (
+            "funded-withdrawal-against-a-hand-checked-pay-in-below-the-floor",
+            funding(FundingMismatch::BelowTheFloor),
+        ),
+        (
+            "funded-withdrawal-against-a-hand-checked-pay-in-on-a-public-node",
+            funding(FundingMismatch::ByHandOnAPublicNode),
+        ),
+        (
+            "withdrawals-against-one-funding-spending-an-arrival-under-two-transactions",
+            spend(SpendMismatch::FundingSpentTwice),
+        ),
+        (
+            "withdrawals-against-one-funding-spending-an-account-authorisation-under-two-transactions",
+            spend(SpendMismatch::FundingSpentTwice),
+        ),
+        (
+            "pay-in-confirmations-pair-restated-with-another-amount-under-one-id",
+            one_pay_in(PayInRestated::RestatedUnderOneId),
+        ),
+        (
+            "pay-in-confirmations-pair-of-two-pay-ins-under-one-instructions",
+            one_pay_in(PayInRestated::TwoPayInsUnderOneInstructions),
+        ),
+        (
+            "pay-in-confirmations-pair-of-one-public-movement-backing-two-pay-ins",
+            one_pay_in(PayInRestated::OneMovementBacksTwoPayIns),
+        ),
+        (
+            "pauses-in-arrival-order-a-lifted-pause-arriving-again",
+            paused(PauseViolation::PausedAgainAfterItsLift),
+        ),
+        (
+            "pauses-in-arrival-order-one-pause-id-restated-with-another-reason",
+            paused(PauseViolation::RestatedUnderOneId),
+        ),
+        (
+            "answered-information-request-naming-a-schema-the-operator-has-not-accepted",
+            asked(InformationMismatch::SchemaNotAccepted),
+        ),
+        (
+            "advertisement-information-schema-with-a-link-in-a-description",
+            subset(InformationSchemaViolation::TextNotPlain {
+                at: at("/properties/reference/description"),
+            }),
+        ),
+        (
+            "advertisement-information-schema-with-markup-in-its-title",
+            subset(InformationSchemaViolation::TextNotPlain { at: at("/title") }),
+        ),
+        (
+            "advertisement-information-schema-asking-for-a-card-number",
+            subset(InformationSchemaViolation::SensitiveField {
+                at: at("/properties/card_number"),
+            }),
+        ),
+        (
+            "advertisement-information-schema-asking-for-a-one-time-code",
+            subset(InformationSchemaViolation::SensitiveField {
+                at: at("/properties/otp_code"),
+            }),
+        ),
+        (
+            "advertisement-information-schema-asking-for-a-password",
+            subset(InformationSchemaViolation::SensitiveField {
+                at: at("/properties/clave"),
+            }),
+        ),
+        (
+            "advertisement-information-schema-asking-for-a-private-key",
+            subset(InformationSchemaViolation::SensitiveField {
+                at: at("/properties/wallet_private_key"),
+            }),
+        ),
+        (
+            "advertisement-information-schema-with-a-pattern-using-a-lookahead",
+            subset(InformationSchemaViolation::PatternNotLinearTime {
+                at: at("/properties/reference"),
+            }),
+        ),
+        (
+            "advertisement-information-schema-with-a-pattern-using-a-backreference",
+            subset(InformationSchemaViolation::PatternNotLinearTime {
+                at: at("/properties/reference"),
+            }),
+        ),
+        (
+            "advertisement-information-schema-requiring-a-field-it-does-not-have",
+            subset(InformationSchemaViolation::RequiredNotAProperty {
+                at: at("/required/4"),
+            }),
+        ),
         (
             "pay-in-instructions-expiring-beyond-24-hours",
             pay_in(PayInViolation::ExpiresBeyondItsBound),
@@ -1393,11 +1592,11 @@ fn rust_rule_fixtures() -> Vec<(&'static str, String)> {
             funding(FundingMismatch::OfAnotherReserve),
         ),
         (
-            "withdrawals-against-one-pay-in-under-two-transactions",
-            spend(SpendMismatch::PayInSpentTwice),
+            "withdrawals-against-one-funding-spending-a-pay-in-under-two-transactions",
+            spend(SpendMismatch::FundingSpentTwice),
         ),
         (
-            "withdrawals-against-one-pay-in-reusing-a-transaction",
+            "withdrawals-against-one-funding-reusing-a-transaction",
             spend(SpendMismatch::TransactionReused),
         ),
         (
@@ -1805,8 +2004,8 @@ fn rust_rules(shape: &str, value: &Value) -> Result<(), String> {
             statement
                 .check_signed_by_operator()
                 .map_err(|_| "NotSignedByOperator".to_owned())?;
-            provider_role::check_withdrawal_names_its_pay_in(&statement)
-                .map_err(|_| "NamesNoPayIn".to_owned())
+            provider_role::check_withdrawal_names_its_funding(&statement)
+                .map_err(|_| "NamesNoFunding".to_owned())
         }
         "result" => {
             let statement: Statement<ResultBody> =
@@ -1967,16 +2166,35 @@ fn rust_rules(shape: &str, value: &Value) -> Result<(), String> {
                 .check_context(&bundle.confirmation.deployment, &versions, &at)
                 .map_err(|e| context_rule(&e))?;
             provider_role::check_withdrawal_funding(
+                &bundle.context,
                 &bundle.instructions,
                 &bundle.confirmation,
                 &bundle.withdrawal,
             )
             .map_err(|v| format!("{v:?}"))
         }
-        "withdrawals-against-one-pay-in" => {
-            let bundle: WithdrawalsAgainstOnePayIn =
+        "withdrawals-against-one-funding" => {
+            let bundle: WithdrawalsAgainstOneFunding =
                 serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-            provider_role::check_pay_in_spent_once(&bundle.first, &bundle.second)
+            provider_role::check_funding_spent_once(&bundle.first, &bundle.second)
+                .map_err(|v| format!("{v:?}"))
+        }
+        "pay-in-confirmations-pair" => {
+            let bundle: PayInConfirmationsPair =
+                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            provider_role::check_pay_in_confirmation(&bundle.earlier)
+                .map_err(|v| format!("earlier: {v:?}"))?;
+            provider_role::check_pay_in_confirmation(&bundle.later)
+                .map_err(|v| format!("later: {v:?}"))?;
+            provider_role::check_one_pay_in(&bundle.earlier, &bundle.later)
+                .map_err(|v| format!("{v:?}"))
+        }
+        "pauses-in-arrival-order" => {
+            let bundle: PausesInArrivalOrder =
+                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            provider_role::check_pause(&bundle.held).map_err(|v| format!("held: {v:?}"))?;
+            provider_role::check_pause(&bundle.arriving).map_err(|v| format!("arriving: {v:?}"))?;
+            provider_role::check_pause_arrival(&bundle.held, &bundle.arriving)
                 .map_err(|v| format!("{v:?}"))
         }
         "pay-in-instructions-pair" => {
@@ -2044,8 +2262,20 @@ fn context_rule(e: &ContextMismatch) -> String {
 fn rust_accepts() -> Vec<(&'static str, &'static str)> {
     vec![
         (
-            "operation-withdrawal-live-under-protocol-7-naming-no-pay-in",
-            "required under 7.0.0: held by check_withdrawal_names_its_pay_in, since the Rust types read older versions too",
+            "operation-withdrawal-live-under-protocol-7-naming-no-funding",
+            "required under 7.0.0: held by check_withdrawal_names_its_funding, since the Rust types read older versions too",
+        ),
+        (
+            "result-pay-in-confirmation-rejected-as-paid-after-it-expired-without-its-amount",
+            "if/then: the amount is optional in Rust, held by check_pay_in_answer",
+        ),
+        (
+            "result-pay-in-confirmation-rejected-as-another-amount-without-its-amount",
+            "if/then: the amount is optional in Rust, held by check_pay_in_answer",
+        ),
+        (
+            "result-pay-in-confirmation-rejected-as-expired-naming-an-amount",
+            "if/then: the amount is optional in Rust, held by check_pay_in_answer",
         ),
         (
             "pay-in-confirmation-without-evidence",
@@ -2340,9 +2570,11 @@ fn shape_errors(shape: &str, instance: &Value) -> Vec<(String, String)> {
         "answered-hand-on-start" => &ANSWERED_HAND_ON_START_MEMBERS,
         "answered-inner-segments-query" => &ANSWERED_INNER_SEGMENTS_QUERY_MEMBERS,
         "funded-withdrawal" => &FUNDED_WITHDRAWAL_MEMBERS,
-        "withdrawals-against-one-pay-in" => &WITHDRAWALS_AGAINST_ONE_PAY_IN_MEMBERS,
+        "withdrawals-against-one-funding" => &WITHDRAWALS_AGAINST_ONE_FUNDING_MEMBERS,
         "pay-in-instructions-pair" => &PAY_IN_INSTRUCTIONS_PAIR_MEMBERS,
+        "pay-in-confirmations-pair" => &PAY_IN_CONFIRMATIONS_PAIR_MEMBERS,
         "paused-and-lifted" => &PAUSED_AND_LIFTED_MEMBERS,
+        "pauses-in-arrival-order" => &PAUSES_IN_ARRIVAL_ORDER_MEMBERS,
         "answered-information-request" => &ANSWERED_INFORMATION_REQUEST_MEMBERS,
         "answered-observation" => &ANSWERED_OBSERVATION_MEMBERS,
         "answered-pay-in" => &ANSWERED_PAY_IN_MEMBERS,
@@ -2425,8 +2657,8 @@ fn through_rust(shape: &str, value: &Value) -> Result<Value, String> {
                 .map_err(|e| format!("{e:?}"))?;
             serde_json::to_value(&bundle).map_err(|e| e.to_string())
         }
-        "withdrawals-against-one-pay-in" => {
-            let bundle: WithdrawalsAgainstOnePayIn =
+        "withdrawals-against-one-funding" => {
+            let bundle: WithdrawalsAgainstOneFunding =
                 serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
             bundle.first.check_shape().map_err(|e| format!("{e:?}"))?;
             bundle.second.check_shape().map_err(|e| format!("{e:?}"))?;
@@ -2437,6 +2669,23 @@ fn through_rust(shape: &str, value: &Value) -> Result<Value, String> {
                 serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
             bundle.earlier.check_shape().map_err(|e| format!("{e:?}"))?;
             bundle.later.check_shape().map_err(|e| format!("{e:?}"))?;
+            serde_json::to_value(&bundle).map_err(|e| e.to_string())
+        }
+        "pay-in-confirmations-pair" => {
+            let bundle: PayInConfirmationsPair =
+                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            bundle.earlier.check_shape().map_err(|e| format!("{e:?}"))?;
+            bundle.later.check_shape().map_err(|e| format!("{e:?}"))?;
+            serde_json::to_value(&bundle).map_err(|e| e.to_string())
+        }
+        "pauses-in-arrival-order" => {
+            let bundle: PausesInArrivalOrder =
+                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            bundle.held.check_shape().map_err(|e| format!("{e:?}"))?;
+            bundle
+                .arriving
+                .check_shape()
+                .map_err(|e| format!("{e:?}"))?;
             serde_json::to_value(&bundle).map_err(|e| e.to_string())
         }
         "paused-and-lifted" => {
@@ -4646,75 +4895,414 @@ fn a_withdrawal_against_an_unconfirmed_pay_in_is_refused() {
     );
     let fine = fixture("valid", "funded-withdrawal-against-its-confirmed-pay-in");
     assert_eq!(rust_rules("funded-withdrawal", &fine), Ok(()));
-    // A withdrawal that names no pay-in is refused before anything else is compared.
+    // A withdrawal that names no pay-in, or funding of another kind, is refused before anything else is compared.
     let mut none = fine.clone();
     none["withdrawal"]["statement"]
         .as_object_mut()
         .expect("an object")
-        .remove("pay_in");
-    let bundle: FundedWithdrawal = serde_json::from_value(none).expect("deserialises");
-    assert_eq!(
-        provider_role::check_withdrawal_funding(
-            &bundle.instructions,
-            &bundle.confirmation,
-            &bundle.withdrawal
-        ),
-        Err(vec![FundingMismatch::NamesNoPayIn])
-    );
+        .remove("funding");
+    let mut arrival = fine.clone();
+    arrival["withdrawal"]["statement"]["funding"] =
+        serde_json::json!({ "kind": "arrival", "transaction": "credit-88231" });
+    for value in [none, arrival] {
+        let bundle: FundedWithdrawal = serde_json::from_value(value).expect("deserialises");
+        assert_eq!(
+            provider_role::check_withdrawal_funding(
+                &bundle.context,
+                &bundle.instructions,
+                &bundle.confirmation,
+                &bundle.withdrawal
+            ),
+            Err(vec![FundingMismatch::NotFundedByAPayIn])
+        );
+    }
 }
 
-/// One confirmed pay-in is spent by one withdrawal at most (7.0.0): the same request repeated under its transaction
-/// is a safe retry; a second request under a new transaction, whether a second order or a retry after a lost answer,
-/// is refused, and so is one transaction naming two requests.
+/// Each funding is spent by one withdrawal at most, by the same rule for every kind (7.0.0): the same request repeated
+/// under its transaction is a safe retry; a second request under a new transaction naming the same pay-in, arrival or
+/// account authorisation, whether a second order or a retry after a lost answer, is refused, and so is one transaction
+/// naming two requests. Two fundings of different kinds are two fundings.
 // verifies: REQ-ORD-46, INV-8
 #[test]
-fn one_confirmed_pay_in_is_spent_by_one_withdrawal_at_most() {
-    let retried = fixture(
-        "valid",
-        "withdrawals-against-one-pay-in-retried-under-one-transaction",
-    );
-    assert_eq!(
-        rust_rules("withdrawals-against-one-pay-in", &retried),
-        Ok(())
-    );
+fn each_funding_is_spent_by_one_withdrawal_at_most() {
+    for name in [
+        "withdrawals-against-one-funding-retried-under-one-transaction",
+        "withdrawals-against-one-funding-of-two-kinds-under-two-transactions",
+    ] {
+        assert_eq!(
+            rust_rules("withdrawals-against-one-funding", &fixture("valid", name)),
+            Ok(()),
+            "{name}"
+        );
+    }
+    for name in [
+        "withdrawals-against-one-funding-spending-a-pay-in-under-two-transactions",
+        "withdrawals-against-one-funding-spending-an-arrival-under-two-transactions",
+        "withdrawals-against-one-funding-spending-an-account-authorisation-under-two-transactions",
+    ] {
+        assert_rule_rejects(
+            name,
+            &format!("{:?}", vec![SpendMismatch::FundingSpentTwice]),
+        );
+    }
     assert_rule_rejects(
-        "withdrawals-against-one-pay-in-under-two-transactions",
-        &format!("{:?}", vec![SpendMismatch::PayInSpentTwice]),
-    );
-    assert_rule_rejects(
-        "withdrawals-against-one-pay-in-reusing-a-transaction",
+        "withdrawals-against-one-funding-reusing-a-transaction",
         &format!("{:?}", vec![SpendMismatch::TransactionReused]),
     );
 }
 
-/// From protocol 7.0.0 a live withdrawal names its pay-in, in the schema and in Rust; a dry run ("can a withdrawal be
-/// made") needs none, since it is a hint; and a live withdrawal under 5.0.0, still in force until its cutover, is read
-/// under 5.0.0's rules, so an installed module keeps working.
-// verifies: REQ-ORD-46, REQ-PRT-4
+/// From protocol 7.0.0 a live withdrawal names exactly one funding, by kind: a pay-in, the arrival that opened its
+/// order, or the holder's own account's authorisation. None is refused, in the schema and in Rust, and two are
+/// refused by the schema and by the Rust types. A dry run ("can a withdrawal be made") needs none, since it is a
+/// hint; and a live withdrawal under 5.0.0, still in force until its cutover, is read under 5.0.0's rules, so an
+/// installed module keeps working.
+// verifies: REQ-ORD-46, REQ-ORD-13, REQ-PRT-4
 #[test]
-fn a_live_withdrawal_under_protocol_7_names_its_pay_in_and_a_dry_run_is_only_a_hint() {
-    assert_schema_rejects("operation-withdrawal-live-under-protocol-7-naming-no-pay-in");
+fn a_live_withdrawal_under_protocol_7_names_exactly_one_funding_and_a_dry_run_is_only_a_hint() {
+    assert_schema_rejects("operation-withdrawal-live-under-protocol-7-naming-no-funding");
     let unnamed: Statement<Operation> = serde_json::from_value(fixture(
         "invalid",
-        "operation-withdrawal-live-under-protocol-7-naming-no-pay-in",
+        "operation-withdrawal-live-under-protocol-7-naming-no-funding",
     ))
     .expect("deserialises");
-    assert!(provider_role::check_withdrawal_names_its_pay_in(&unnamed).is_err());
+    assert!(provider_role::check_withdrawal_names_its_funding(&unnamed).is_err());
+    assert_schema_rejects("operation-withdrawal-naming-two-fundings");
+    assert!(
+        serde_json::from_value::<Statement<Operation>>(fixture(
+            "invalid",
+            "operation-withdrawal-naming-two-fundings"
+        ))
+        .is_err(),
+        "the Rust types hold one funding"
+    );
     for name in [
         "operation-withdrawal-dry-run-under-protocol-7-asking-whether-it-can-be-made",
         "operation-withdrawal-live-under-protocol-5-read-under-its-own-rules",
         "operation-withdrawal-spending-a-confirmed-pay-in",
+        "operation-withdrawal-funded-by-the-arrival-that-opened-its-order",
+        "operation-withdrawal-funded-by-the-holders-own-account",
     ] {
         let value = fixture("valid", name);
         assert!(shape_errors("operation", &value).is_empty(), "{name}");
         assert_eq!(rust_rules("operation", &value), Ok(()), "{name}");
     }
-    assert!(provider_role::requires_pay_in("7.0.0"));
-    assert!(provider_role::requires_pay_in("12.1.0"));
-    assert!(provider_role::requires_pay_in("not a version"));
-    assert!(!provider_role::requires_pay_in("5.0.0"));
-    assert!(!provider_role::requires_pay_in("2.0.1"));
+    assert!(provider_role::requires_funding("7.0.0"));
+    assert!(provider_role::requires_funding("12.1.0"));
+    assert!(provider_role::requires_funding("not a version"));
+    assert!(!provider_role::requires_funding("5.0.0"));
+    assert!(!provider_role::requires_funding("2.0.1"));
     assert_eq!(provider_role::CAN_WITHDRAW_HINT_MAX_SECONDS, 900);
+}
+
+/// One payment backs one pay-in (7.0.0): one pay-in id is one confirmation for good, one instructions id has one
+/// pay-in at most, and one public movement, by its transaction and position, backs one pay-in at most. A pay-in on a
+/// chain names its position, so the movement has a key.
+// verifies: REQ-ORD-45, REQ-ORD-46
+#[test]
+fn one_payment_backs_one_pay_in() {
+    for name in [
+        "pay-in-confirmations-pair-of-one-pay-in-stated-twice-the-same",
+        "pay-in-confirmations-pair-of-two-pay-ins-under-two-instructions",
+    ] {
+        assert_eq!(
+            rust_rules("pay-in-confirmations-pair", &fixture("valid", name)),
+            Ok(()),
+            "{name}"
+        );
+    }
+    let one_pay_in = |v: PayInRestated| format!("{:?}", vec![v]);
+    assert_rule_rejects(
+        "pay-in-confirmations-pair-restated-with-another-amount-under-one-id",
+        &one_pay_in(PayInRestated::RestatedUnderOneId),
+    );
+    assert_rule_rejects(
+        "pay-in-confirmations-pair-of-two-pay-ins-under-one-instructions",
+        &one_pay_in(PayInRestated::TwoPayInsUnderOneInstructions),
+    );
+    assert_rule_rejects(
+        "pay-in-confirmations-pair-of-one-public-movement-backing-two-pay-ins",
+        &one_pay_in(PayInRestated::OneMovementBacksTwoPayIns),
+    );
+    assert_rule_rejects(
+        "pay-in-confirmation-on-a-chain-without-its-position",
+        &format!(
+            "{:?}",
+            vec![PayInViolation::ChainPayInWithoutItsTransaction]
+        ),
+    );
+    // Where one confirmation names no position, one transaction is one movement, failing closed.
+    let pair = fixture(
+        "invalid",
+        "pay-in-confirmations-pair-of-one-public-movement-backing-two-pay-ins",
+    );
+    let mut bundle: PayInConfirmationsPair = serde_json::from_value(pair).expect("deserialises");
+    if let Some(t) = bundle.later.statement.public_transaction.as_mut() {
+        t.log_position = None;
+    }
+    assert_eq!(
+        provider_role::check_one_pay_in(&bundle.earlier, &bundle.later),
+        Err(vec![PayInRestated::OneMovementBacksTwoPayIns])
+    );
+    if let Some(t) = bundle.later.statement.public_transaction.as_mut() {
+        t.log_position = Some(4);
+    }
+    assert_eq!(
+        provider_role::check_one_pay_in(&bundle.earlier, &bundle.later),
+        Ok(())
+    );
+}
+
+/// A withdrawal spends only a pay-in under instructions for the order Core holds for its transaction (7.0.0).
+// verifies: REQ-ORD-46
+#[test]
+fn a_withdrawal_spends_only_its_own_orders_pay_in() {
+    assert_rule_rejects(
+        "funded-withdrawal-for-another-order-than-its-instructions",
+        &format!("{:?}", vec![FundingMismatch::AnotherOrder]),
+    );
+}
+
+/// A confirmation can't change its instructions' method or check, and whether a reader is needed follows from the
+/// node (7.0.0): on a public network the confirmation names its movement whatever method it states, and one checked
+/// by hand never counts there; elsewhere a confirmation checked by hand, grade 4, counts only where the tuple's floor
+/// admits grade 4.
+// verifies: REQ-ORD-45, REQ-ORD-39, REQ-CAT-22
+#[test]
+fn a_confirmation_keeps_its_instructions_method_and_check_and_a_public_node_needs_a_reader() {
+    let funding = |v: FundingMismatch| format!("{:?}", vec![v]);
+    assert_rule_rejects(
+        "funded-withdrawal-against-a-chain-pay-in-confirmed-as-an-account-transfer",
+        &funding(FundingMismatch::AnotherMethod),
+    );
+    assert_rule_rejects(
+        "funded-withdrawal-against-a-hand-checked-pay-in-confirmed-as-automatic",
+        &funding(FundingMismatch::AnotherCheck),
+    );
+    assert_rule_rejects(
+        "funded-withdrawal-on-a-public-node-confirmed-without-its-transaction",
+        &funding(FundingMismatch::PublicPayInWithoutItsTransaction),
+    );
+    assert_rule_rejects(
+        "funded-withdrawal-against-a-hand-checked-pay-in-on-a-public-node",
+        &funding(FundingMismatch::ByHandOnAPublicNode),
+    );
+    assert_rule_rejects(
+        "funded-withdrawal-against-a-hand-checked-pay-in-below-the-floor",
+        &funding(FundingMismatch::BelowTheFloor),
+    );
+    for name in [
+        "funded-withdrawal-against-a-chain-pay-in-on-a-public-node",
+        "funded-withdrawal-against-a-hand-checked-pay-in-where-the-floor-admits-grade-4",
+    ] {
+        assert_eq!(
+            rust_rules("funded-withdrawal", &fixture("valid", name)),
+            Ok(()),
+            "{name}"
+        );
+    }
+}
+
+/// A late, short or over payment names its amount, is rejected rather than left unconfirmed, and funds nothing by
+/// itself; "expired" means nothing was paid (7.0.0). Instructions that hold less than 10 minutes are refused, and
+/// Core shows instructions only while 10 minutes of them are left.
+// verifies: REQ-ORD-44, REQ-ORD-45
+#[test]
+fn a_late_short_or_over_payment_names_its_amount_and_funds_nothing() {
+    for name in [
+        "result-pay-in-confirmation-rejected-as-paid-after-it-expired-without-its-amount",
+        "result-pay-in-confirmation-rejected-as-another-amount-without-its-amount",
+        "result-pay-in-confirmation-rejected-as-expired-naming-an-amount",
+        "result-pay-in-confirmation-not-confirmed-carrying-an-amount",
+    ] {
+        assert_schema_rejects(name);
+    }
+    let question: Statement<Operation> = serde_json::from_value(fixture(
+        "valid",
+        "operation-pay-in-confirmation-of-its-instructions",
+    ))
+    .expect("deserialises");
+    let answer = |kind: &str, name: &str| -> Statement<ResultBody> {
+        serde_json::from_value(fixture(kind, name)).expect("deserialises")
+    };
+    for (name, expected) in [
+        (
+            "result-pay-in-confirmation-rejected-as-paid-after-it-expired-without-its-amount",
+            PayInAnswerMismatch::RejectedWithoutTheAmountPaid,
+        ),
+        (
+            "result-pay-in-confirmation-rejected-as-another-amount-without-its-amount",
+            PayInAnswerMismatch::RejectedWithoutTheAmountPaid,
+        ),
+        (
+            "result-pay-in-confirmation-rejected-as-expired-naming-an-amount",
+            PayInAnswerMismatch::ExpiredNamingAnAmount,
+        ),
+    ] {
+        assert_eq!(
+            provider_role::check_pay_in_answer(&question, &answer("invalid", name)),
+            Err(vec![expected]),
+            "{name}"
+        );
+    }
+    for name in [
+        "result-pay-in-confirmation-rejected-as-paid-after-it-expired",
+        "result-pay-in-confirmation-rejected-as-another-amount",
+        "result-pay-in-confirmation-rejected-as-expired-with-nothing-paid",
+    ] {
+        assert_eq!(
+            provider_role::check_pay_in_answer(&question, &answer("valid", name)),
+            Ok(()),
+            "{name}"
+        );
+    }
+    assert_rule_rejects(
+        "funded-withdrawal-against-a-pay-in-paid-after-it-expired",
+        &format!("{:?}", vec![FundingMismatch::PayInNotConfirmed]),
+    );
+    assert_rule_rejects(
+        "pay-in-instructions-holding-under-10-minutes",
+        &format!("{:?}", vec![PayInViolation::HoldsTooShortToPay]),
+    );
+    assert_eq!(provider_role::PAY_IN_MIN_SECONDS_LEFT, 600);
+    let shown: Statement<PayInInstructions> =
+        serde_json::from_value(fixture("valid", "pay-in-instructions-for-a-mobile-payment"))
+            .expect("deserialises");
+    assert_eq!(shown.statement.expires_at, "2026-12-24T15:30:00Z");
+    assert!(provider_role::instructions_may_be_shown(
+        &shown,
+        "2026-12-24T15:19:59Z"
+    ));
+    assert!(provider_role::instructions_may_be_shown(
+        &shown,
+        "2026-12-24T15:20:00Z"
+    ));
+    assert!(!provider_role::instructions_may_be_shown(
+        &shown,
+        "2026-12-24T15:20:01Z"
+    ));
+    assert!(!provider_role::instructions_may_be_shown(
+        &shown,
+        "2026-12-24 15:00:00"
+    ));
+}
+
+/// A lifted pause id never pauses again, even when its old pause arrives after the lift; one pause id is one pause,
+/// so a repeat whole passes and other content under it is refused (7.0.0).
+// verifies: REQ-CAT-24
+#[test]
+fn a_lifted_pause_never_pauses_again_and_one_pause_id_is_one_pause() {
+    for name in [
+        "pauses-in-arrival-order-one-pause-repeated-whole",
+        "pauses-in-arrival-order-a-new-pause-after-a-lift",
+    ] {
+        assert_eq!(
+            rust_rules("pauses-in-arrival-order", &fixture("valid", name)),
+            Ok(()),
+            "{name}"
+        );
+    }
+    assert_rule_rejects(
+        "pauses-in-arrival-order-a-lifted-pause-arriving-again",
+        &format!("{:?}", vec![PauseViolation::PausedAgainAfterItsLift]),
+    );
+    assert_rule_rejects(
+        "pauses-in-arrival-order-one-pause-id-restated-with-another-reason",
+        &format!("{:?}", vec![PauseViolation::RestatedUnderOneId]),
+    );
+}
+
+/// What a provider's schema may ask and show (7.0.0): its title and descriptions are plain text, with no link or
+/// markup; it asks for no card data, password, one-time code or key; its patterns run in a linear-time matcher; its
+/// `required` names only properties it has; and a request with it is shown only once the operator accepted its id and
+/// version.
+// verifies: REQ-CAT-25
+#[test]
+fn an_information_schema_asks_for_no_secret_and_shows_only_plain_text() {
+    let subset = |v: InformationSchemaViolation| {
+        format!(
+            "{:?}",
+            vec![RuleViolation::InformationSchemaOutsideTheSubset {
+                schema: 0,
+                violation: v,
+            }]
+        )
+    };
+    let field = |name: &str| InformationSchemaViolation::SensitiveField {
+        at: format!("/properties/{name}"),
+    };
+    assert_rule_rejects(
+        "advertisement-information-schema-with-a-link-in-a-description",
+        &subset(InformationSchemaViolation::TextNotPlain {
+            at: "/properties/reference/description".to_owned(),
+        }),
+    );
+    assert_rule_rejects(
+        "advertisement-information-schema-with-markup-in-its-title",
+        &subset(InformationSchemaViolation::TextNotPlain {
+            at: "/title".to_owned(),
+        }),
+    );
+    for (name, property) in [
+        ("card-number", "card_number"),
+        ("one-time-code", "otp_code"),
+        ("password", "clave"),
+        ("private-key", "wallet_private_key"),
+    ] {
+        assert_rule_rejects(
+            &format!("advertisement-information-schema-asking-for-a-{name}"),
+            &subset(field(property)),
+        );
+    }
+    for name in ["lookahead", "backreference"] {
+        assert_rule_rejects(
+            &format!("advertisement-information-schema-with-a-pattern-using-a-{name}"),
+            &subset(InformationSchemaViolation::PatternNotLinearTime {
+                at: "/properties/reference".to_owned(),
+            }),
+        );
+    }
+    assert_rule_rejects(
+        "advertisement-information-schema-requiring-a-field-it-does-not-have",
+        &subset(InformationSchemaViolation::RequiredNotAProperty {
+            at: "/required/4".to_owned(),
+        }),
+    );
+    assert_rule_rejects(
+        "answered-information-request-naming-a-schema-the-operator-has-not-accepted",
+        &format!("{:?}", vec![InformationMismatch::SchemaNotAccepted]),
+    );
+    // Escapes and character classes are literal, so these patterns are linear-time and pass.
+    let mut entry: InformationSchema = serde_json::from_value(
+        fixture(
+            "valid",
+            "advertisement-reserve-declaring-its-information-schemas",
+        )["statement"]["declarations"]["information_schemas"][0]
+            .clone(),
+    )
+    .expect("deserialises");
+    for pattern in [
+        r"^\(?=[0-9]{4}$",
+        r"^[(?=]{1,4}$",
+        r"^[0-9]+?$",
+        r"^a{2,3}$",
+    ] {
+        entry.schema["properties"]["reference"]["pattern"] = Value::from(pattern);
+        assert_eq!(
+            provider_role::check_information_schema(&entry),
+            Vec::new(),
+            "{pattern}"
+        );
+    }
+    for pattern in [r"^a++$", r"^(?>a)$", r"^(?<!x)a$", r"^(?<n>a)\k<n>$"] {
+        entry.schema["properties"]["reference"]["pattern"] = Value::from(pattern);
+        assert_eq!(
+            provider_role::check_information_schema(&entry),
+            vec![InformationSchemaViolation::PatternNotLinearTime {
+                at: "/properties/reference".to_owned()
+            }],
+            "{pattern}"
+        );
+    }
 }
 
 /// Pay-in instructions are bound to their id, with the key that signed them (7.0.0): the same instructions stated
