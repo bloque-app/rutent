@@ -31,7 +31,7 @@ const INSIDE: u16 = 8200;
 /// The key store's policy for the reader host's token.
 pub const READER_POLICY: &str = "rutent-reader-host";
 
-/// The key store's policy for the simulated providers' role's token (`T-030-02`): it reads the providers' keys and
+/// The key store's policy for the providers' role's token (`T-030-02`): it reads the providers' keys and
 /// secrets, which sit under one path, and nothing else.
 pub const PROVIDERS_POLICY: &str = "rutent-providers";
 
@@ -168,7 +168,7 @@ fn seed_providers(run: &Run, plan: &Plan, token: &str) -> Result<(), Failed> {
 }
 
 /// Writes [`PROVIDERS_POLICY`] and makes the providers' role's token under it alone, with the id the run holds. A run
-/// made without `--sim-guests` has no such token, and nothing is made.
+/// made without `--sim-guests` or `--providers` has no such token, and nothing is made.
 fn confine_providers(run: &Run, plan: &Plan, root: &str) -> Result<(), Failed> {
     let path = run.path("secrets/providers.token");
     if !path.exists() {

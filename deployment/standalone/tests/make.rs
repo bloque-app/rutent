@@ -77,6 +77,9 @@ fn made_with(
             sim_guests: sim.map(PathBuf::from),
             sim_reader,
             sim_kreivo: None,
+            providers: Vec::new(),
+            deadline_ms: None,
+            max_admission_bytes: None,
         },
     )
     .expect("made");
@@ -110,6 +113,9 @@ fn make_with_networks(name: &str, networks: Option<PathBuf>) -> (PathBuf, Result
             sim_guests: None,
             sim_reader: None,
             sim_kreivo: None,
+            providers: Vec::new(),
+            deadline_ms: None,
+            max_admission_bytes: None,
         },
     );
     (dir, made.map(|_| ()).map_err(|e| e.to_string()))
@@ -885,6 +891,9 @@ fn a_sim_reader_run_whose_sim_chain_is_not_built_is_not_made() {
                 chain_peer: "127.0.0.1:41000".parse().unwrap(),
             }),
             sim_kreivo: None,
+            providers: Vec::new(),
+            deadline_ms: None,
+            max_admission_bytes: None,
         },
     )
     .expect_err("a stand-in that isn't built");
@@ -1154,6 +1163,9 @@ fn a_run_with_the_simulated_reader_of_kreivo_maps_its_one_address_to_the_fork_an
             program: programs.join(program),
             node: "127.0.0.1:41002".parse().unwrap(),
         }),
+        providers: Vec::new(),
+        deadline_ms: None,
+        max_admission_bytes: None,
     };
     let dir = programs.join("run");
     let _ = std::fs::remove_dir_all(&dir);
