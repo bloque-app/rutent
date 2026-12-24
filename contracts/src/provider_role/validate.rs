@@ -77,9 +77,6 @@ pub enum RuleViolation {
         /// Index of the first entry equal to it.
         first: usize,
     },
-    /// A tuple listed twice in one offer: two ramp or reserve tuples with one origin, destination and asset,
-    /// or two exchange tuples with one node, from asset and to asset. Their terms could conflict
-    /// (`REQ-CAT-11`).
     /// A declared information schema leaves the closed subset (`REQ-CAT-25`; 7.0.0).
     InformationSchemaOutsideTheSubset {
         /// The schema's index in `declarations.information_schemas`.
@@ -102,6 +99,9 @@ pub enum RuleViolation {
         /// Its index in the later advertisement.
         schema: usize,
     },
+    /// A tuple listed twice in one offer: two ramp or reserve tuples with one origin, destination and asset,
+    /// or two exchange tuples with one node, from asset and to asset. Their terms could conflict
+    /// (`REQ-CAT-11`).
     TupleDeclaredTwice {
         /// The offer the tuples are in.
         category: Category,
