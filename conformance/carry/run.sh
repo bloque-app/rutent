@@ -52,9 +52,10 @@ sha() {
 
 # The overlay: each file as the commit before the colon holds it, then the path it takes in a checkout.
 #
-# - The probe and the fleet come from HEAD. The fleet is the reader's with this line's test support added: a restart
-#   of the platform that can carry a record in (`Fleet::restart_platform_carrying`). Both revisions hold the reader's
-#   fleet before the overlay, so the overlay changes in it only what this line changed.
+# - The probe and the fleet come from HEAD. The fleet is the reader's with test support added: this line's restart of
+#   the platform that can carry a record in (`Fleet::restart_platform_carrying`), and what m4 added to it after the
+#   reader, which the probe doesn't call (`Fleet::advertisement_with_another_statements_key`). Both revisions hold the
+#   reader's fleet before the overlay, and HEAD's only adds to it (checked below), so the overlay takes nothing away.
 # - The reader takes the writer's own durable.rs, which holds the disk's test support the reader's lacks
 #   (`Disk::hold_only` and the rest). The writer's file begins with the reader's, byte for byte, so the overlay only
 #   adds to it.
@@ -73,6 +74,12 @@ for pair in "$probe" "$fleet" "$durable" "$kit"; do
 done
 
 reader_fleet=$(git -C "$here" rev-parse "$reader:conformance/scenarios/src/sim/fleet.rs")
+fleet_taken=$(git -C "$here" diff --numstat "$reader:conformance/scenarios/src/sim/fleet.rs" \
+  "$head:conformance/scenarios/src/sim/fleet.rs" | cut -f2)
+if [ "${fleet_taken:-0}" != "0" ]; then
+  echo "HEAD's fleet takes $fleet_taken lines away from the reader's: the overlay would change the reader's" >&2
+  exit 1
+fi
 reader_durable=$(git -C "$here" show "$reader:conformance/scenarios/src/assembly/durable.rs" | wc -c)
 if ! cmp -s <(git -C "$here" show "$writer:conformance/scenarios/src/assembly/durable.rs" | head -c "$reader_durable") \
   <(git -C "$here" show "$reader:conformance/scenarios/src/assembly/durable.rs"); then

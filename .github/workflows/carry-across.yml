@@ -20,7 +20,7 @@ on:
       - conformance/scenarios/src/kit.rs
   push:
     branches:
-      - test/carry-platform-record
+      - test/carry-platform-record-m4
   workflow_dispatch:
 
 permissions:
@@ -35,7 +35,8 @@ env:
   CARGO_INCREMENTAL: 0
   # The writer: the m4-own-statement line's head, by its full hash.
   WRITER: 23e577c9846250563b9180d63f805a5cb2632672
-  # The reader: m4's head, by its full hash; moved here, never read from the branch.
+  # The reader: m4 at this commit, by its full hash; moved here, never read from the branch. Since it, m4 has changed
+  # only tests, test support, documents, one workflow and the Kreivo reader's relay checkpoint.
   READER: 087d4dd6ba8bbb2bd18a5ad30d1af90f34de7e9f
 
 jobs:
@@ -54,6 +55,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: 1.98.0
+          components: clippy
           targets: riscv32imac-unknown-none-elf,wasm32-unknown-unknown
       # As ci.yml's test job: the scenarios' module guests need a clang that targets wasm32, and the platform starts its
       # children in user namespaces of their own.
@@ -90,6 +92,19 @@ jobs:
             echo 'END_OF_SUMMARY'
           } >> "$GITHUB_OUTPUT"
           exit "$status"
+      # The probe isn't a target of the workspace's own lint (ci.yml): it is linted here, in each checkout as the
+      # overlay left it, into that checkout's own build directory.
+      - name: Lint the probe, in both checkouts
+        shell: bash
+        run: |
+          for role in writer reader; do
+            echo "== $role"
+            (
+              cd "$RUNNER_TEMP/carry/$role"
+              env CARGO_TARGET_DIR="$RUNNER_TEMP/carry/target-$role" \
+                cargo clippy -p rutent-scenarios --test carry_probe -- -D warnings
+            )
+          done
 
   carry-across:
     needs: cases
