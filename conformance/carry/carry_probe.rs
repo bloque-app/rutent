@@ -508,10 +508,20 @@ fn asks_of(entries: &[VerifiedEntry], segment: &Id) -> usize {
         .count()
 }
 
-/// The checks the reader makes of the whole log Core leaves: no segment's value moved twice, and `ramp`'s reversal
-/// asked once, the writer's ask. Each failure says so.
+/// The checks the reader makes of the whole log Core leaves: `ramp`'s value moved once, no segment's value moved twice,
+/// and `ramp`'s reversal asked once, the writer's ask. Each failure says so.
 fn whole_log_holds(entries: &[VerifiedEntry], ramp: &Id) -> Result<(), String> {
-    for (segment, moves) in moves_by_segment(entries) {
+    let moves = moves_by_segment(entries);
+    if moves.is_empty() {
+        return Err("STOP: no segment's value was moved on the log".to_owned());
+    }
+    let ramp_moves = moves.get(ramp.as_str()).copied().unwrap_or(0);
+    if ramp_moves != 1 {
+        return Err(format!(
+            "STOP: the segment under test's value was moved {ramp_moves} times on the log, not once"
+        ));
+    }
+    for (segment, moves) in moves {
         if moves > 1 {
             return Err(format!(
                 "STOP: segment {segment}'s value was moved {moves} times on the log"
@@ -833,23 +843,18 @@ fn read(variant: Variant) {
             .map(|a| a["assertion_digest"].as_str().expect("a digest").to_owned())
             .collect()
     };
-    let (their_named, our_named) = (named(&their_assertions), named(&our_assertions));
+    // One to one: each record's acceptances, sorted, are its own revision's assertions handed over, sorted.
+    let sorted = |mut digests: Vec<String>| {
+        digests.sort();
+        digests
+    };
+    let their_named = sorted(named(&their_assertions));
+    let our_named = sorted(named(&our_assertions));
+    let their_recorded = sorted(recorded(&their_lines));
+    let our_recorded = sorted(recorded(&our_lines));
     assert!(
-        !our_assertions.is_empty()
-            && recorded(&their_lines).len() == their_assertions.len()
-            && recorded(&our_lines).len() == our_assertions.len(),
-        "each record holds one acceptance for each assertion handed over, and there are some: {} and {} acceptances, {} and {} assertions",
-        recorded(&their_lines).len(),
-        recorded(&our_lines).len(),
-        their_assertions.len(),
-        our_assertions.len()
-    );
-    assert!(
-        recorded(&their_lines)
-            .iter()
-            .all(|d| their_named.contains(d))
-            && recorded(&our_lines).iter().all(|d| our_named.contains(d)),
-        "each acceptance on each record is of its own revision's assertion"
+        !our_named.is_empty() && their_recorded == their_named && our_recorded == our_named,
+        "each record holds one acceptance for each assertion handed over, one to one, and there are some: the writer's record accepts {their_recorded:?} of {their_named:?}, this one {our_recorded:?} of {our_named:?}"
     );
     let binaries_differ = our_assertions
         .iter()
@@ -1012,9 +1017,13 @@ fn read(variant: Variant) {
         "the reopened log begins with the writer's records, byte for byte"
     );
     let state = state_print(&mut r.core, &r.order, &r.ramp);
+    let same_state = state == read_json(&dir.join("state.json"));
     println!(
-        "CARRY-STATE {case}: the reopened Core holds what the writer's reopened Core holds: {}",
-        state == read_json(&dir.join("state.json"))
+        "CARRY-STATE {case}: the reopened Core holds what the writer's reopened Core holds: {same_state}"
+    );
+    assert!(
+        same_state,
+        "the reopened Core holds what the writer's reopened Core holds"
     );
 
     // 4: on the carried log, the segment stays as the record has it: in flight, not ended, and nothing asked.
