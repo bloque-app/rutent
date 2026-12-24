@@ -460,7 +460,10 @@ fn schema_rule_fixtures() -> Vec<(&'static str, Vec<(&'static str, &'static str)
         ),
         (
             "operation-observation-asking-every-field-and-more",
-            vec![("/statement/fields", "maxItems")],
+            vec![
+                ("/statement/fields", "maxItems"),
+                ("/statement/fields", "uniqueItems"),
+            ],
         ),
         (
             "operation-observation-asking-a-references-status-naming-none",
