@@ -75,6 +75,7 @@ fn made_with(
             cgroup: cgroup.map(PathBuf::from),
             sim_guests: sim.map(PathBuf::from),
             sim_reader,
+            sim_kreivo: None,
         },
     )
     .expect("made");
@@ -107,6 +108,7 @@ fn make_with_networks(name: &str, networks: Option<PathBuf>) -> (PathBuf, Result
             cgroup: None,
             sim_guests: None,
             sim_reader: None,
+            sim_kreivo: None,
         },
     );
     (dir, made.map(|_| ()).map_err(|e| e.to_string()))
@@ -881,6 +883,7 @@ fn a_sim_reader_run_whose_sim_chain_is_not_built_is_not_made() {
                 program: programs.join("sim_reader"),
                 chain_peer: "127.0.0.1:41000".parse().unwrap(),
             }),
+            sim_kreivo: None,
         },
     )
     .expect_err("a stand-in that isn't built");
@@ -1115,4 +1118,68 @@ fn make_refuses_a_production_evm_network_without_confirmations() {
     );
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(scratch);
+}
+
+/// `--sim-kreivo-reader` (**simulated: trusts one local node, checks no proofs**): the run maps the reader's one address to
+/// the local fork under the `test` profile, hashes the program, and writes its entry, saying what it is.
+// verifies: DEC-28
+#[test]
+fn a_run_with_the_simulated_reader_of_kreivo_maps_its_one_address_to_the_fork_and_says_what_it_is()
+{
+    let programs = std::env::temp_dir().join(format!(
+        "rutent-standalone-sim-kreivo-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&programs).unwrap();
+    std::fs::write(programs.join("sim-kreivo-reader"), b"the simulated reader").unwrap();
+    std::fs::write(programs.join("another"), b"another program").unwrap();
+    let plan = |dir: &Path, program: &str| Plan {
+        name: "rutent-standalone".to_owned(),
+        bin: dir.join("bin"),
+        state_machine: StateMachine::PurposeBuilt,
+        ports: Ports {
+            transport: 18_440,
+            reader: 18_441,
+            key_store: 18_442,
+        },
+        key_store_image: "key-store:0@sha256:00".to_owned(),
+        key_store_container: "rutent-standalone-key-store-test".to_owned(),
+        networks: None,
+        networks_overlay: None,
+        cgroup: None,
+        sim_guests: None,
+        sim_reader: None,
+        sim_kreivo: Some(rutent_standalone::run::SimKreivo {
+            program: programs.join(program),
+            node: "127.0.0.1:41002".parse().unwrap(),
+        }),
+    };
+    let dir = programs.join("run");
+    let _ = std::fs::remove_dir_all(&dir);
+    make(&Run::at(&dir).unwrap(), &plan(&dir, "sim-kreivo-reader")).expect("made");
+    let json = |file: &str| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(dir.join(file)).unwrap()).unwrap()
+    };
+    let host = json("reader-host.json");
+    assert_eq!(host["profile"], "test");
+    assert_eq!(
+        host["sim_dial"],
+        serde_json::json!([{ "address": "203.0.113.9:8000", "to": "127.0.0.1:41002" }])
+    );
+    let entry = json("sim-kreivo-reader.json");
+    assert_eq!(
+        entry["note"],
+        "simulated: trusts one local node, checks no proofs"
+    );
+    assert_eq!(entry["args"], serde_json::json!([]));
+    // Kreivo's own genesis, as its reader pins it: a local fork of it carries it too.
+    let pins = include_str!("../../../readers/kreivo/specs/PINS");
+    assert!(pins.contains(entry["identity"]["hash"].as_str().unwrap()));
+    assert_eq!(
+        json("stand-ins.json")["stand_ins"][0]["sha256"],
+        rutent_standalone::util::sha256(b"the simulated reader")
+    );
+    let other = programs.join("other-run");
+    let _ = std::fs::remove_dir_all(&other);
+    assert!(make(&Run::at(&other).unwrap(), &plan(&other, "another")).is_err());
 }

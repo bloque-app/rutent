@@ -94,6 +94,17 @@ host) and 18442 (the key store). `--name` sets the deployment's name (`rutent-st
 | `join-provider RUN MANIFEST [--from grant\|advertise\|floors\|admit\|accept]` | joins the provider `MANIFEST` names through Core's transport as the operator (`PROV-ADMIT` (2)): signs its statements with its advertising key (see below), grants it, takes its advertisement, sets the evidence floor on each tuple the manifest names, admits its release and accepts it. It prints one JSON line per step as Core carries it out (`{"step": ..., "answer": ...}`), and at the first step not carried out stops, naming it. A join stopped part-way is finished with `--from` that step: nothing tracks where it stopped, and Core refuses a second grant or a second admission of one version. `make --sim-guests` writes each simulated provider's manifest under `RUN/providers/`, its key under `RUN/secrets/providers/` |
 | `add-network RUN READER-ENTRY` | adds a network after the first start (`PROV-ADMIT` (2)): `READER-ENTRY` is one reader as `reader-host.json` names it, without a statement key; the run makes that key (its seed under `RUN/secrets/reader-seeds.json` and in the key store), adds the entry to the reader host's configuration, restarts the reader host and asks Core to list the network as the operator. An add that stops after its files are written (the key store, the reader host or the listing) names its step and is rolled back: both files put back, the key removed from the key store, the reader host restarted on its old configuration; so the same entry can be added again; prints what Core told (a reader that fails Core's start-up check is listed `not_started`) and records it in `RUN/networks.added` |
 
+## The simulated reader of Kreivo (TEST only)
+
+**Simulated: trusts one local node, checks no proofs.** `make ... --sim-kreivo-reader PROGRAM --sim-kreivo-node ADDR:PORT`
+is for a run against a local fork of Kreivo, which its light client can't follow. `PROGRAM` is the Kreivo reader
+package's `sim-kreivo-reader` example and `ADDR:PORT` the fork's JSON-RPC endpoint, on loopback. The run is a `test`
+run: its reader host maps the reader's one address to the fork (`sim_dial`), and the program's hash goes into
+`RUN/stand-ins.json`. `make` writes the reader's entry at `RUN/sim-kreivo-reader.json`; write the route assets'
+spellings into its `assets`, then `add-network RUN RUN/sim-kreivo-reader.json` after `up`. A production list naming a
+`sim-` program is refused, as is one added to a production-profile run. Its answers are evidence of nothing beyond the
+run, which reports only "order completed with a simulated Kreivo reader".
+
 The host actions (`lose-volume`, `restore`, the copy's tampering) are refused while the core host runs.
 
 ## A provider's statements: `rutent-provider-sign`

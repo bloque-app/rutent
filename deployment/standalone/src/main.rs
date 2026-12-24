@@ -6,6 +6,8 @@
 //!      --stm-program-elf PATH | --state-machine purpose-built] [--networks FILE [--networks-overlay FILE]]
 //!     [--cgroup DIR] [--sim-guests DIR [--sim-reader PROGRAM --sim-chain ADDR:PORT]]
 //!     (sim_chain is found beside PROGRAM: build both examples together)
+//!     [--sim-kreivo-reader PROGRAM --sim-kreivo-node ADDR:PORT]
+//!     (TEST only, simulated: trusts one local node, checks no proofs; ADDR is the local fork, on loopback)
 //! rutent-standalone up RUN
 //! rutent-standalone down RUN
 //! rutent-standalone status RUN
@@ -254,6 +256,27 @@ fn plan(run: &Run, flags: &[String]) -> Result<Plan, Failed> {
         }
         _ => return Err("--sim-reader and --sim-chain go together".to_owned()),
     };
+    let sim_kreivo = match (
+        values.remove("--sim-kreivo-reader"),
+        values.remove("--sim-kreivo-node"),
+    ) {
+        (None, None) => None,
+        (Some(program), Some(node)) => {
+            let node: std::net::SocketAddr = node
+                .parse()
+                .map_err(|_| format!("--sim-kreivo-node {node} is not an address and a port"))?;
+            if !node.ip().is_loopback() {
+                return Err(format!(
+                    "--sim-kreivo-node {node} is not a loopback address"
+                ));
+            }
+            Some(rutent_standalone::run::SimKreivo {
+                program: absolute(program)?,
+                node,
+            })
+        }
+        _ => return Err("--sim-kreivo-reader and --sim-kreivo-node go together".to_owned()),
+    };
     if let Some(flag) = values.keys().next() {
         return Err(format!("unknown flag {flag}"));
     }
@@ -277,5 +300,6 @@ fn plan(run: &Run, flags: &[String]) -> Result<Plan, Failed> {
         cgroup,
         sim_guests,
         sim_reader,
+        sim_kreivo,
     })
 }
