@@ -353,3 +353,18 @@ fn roll_back(
     }
     said
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // verifies: DEC-28
+    #[test]
+    fn a_production_profile_run_refuses_a_sim_program_even_beside_its_release_binaries() {
+        let bin = Path::new("/release/bin");
+        assert!(in_the_release(bin, "/release/bin/rutent-evm-reader").is_ok());
+        for program in ["/release/bin/sim-kreivo-reader", "/release/bin/sim_reader"] {
+            assert!(in_the_release(bin, program).is_err(), "{program}");
+        }
+    }
+}

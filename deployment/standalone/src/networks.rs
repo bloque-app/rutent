@@ -13,9 +13,19 @@ use serde::{Deserialize, Serialize};
 /// What a value a template hasn't got yet is written as.
 pub const TBD: &str = "TBD";
 
-/// The reader programs a list may name: the EVM reader (`T-031-03`), Kreivo's light client (`T-031-02`) and the test run's
-/// sim reader (`T-030-02`).
-pub const PROGRAMS: [&str; 3] = ["evm-reader", "kreivo-reader", "sim-reader"];
+/// The TEST-ONLY simulated reader of a local fork of Kreivo: [`SIMULATED`].
+pub const SIM_KREIVO_READER: &str = "sim-kreivo-reader";
+/// What the simulated reader of Kreivo is, which its source, its list entry and a run's record of it all say.
+pub const SIMULATED: &str = "simulated: trusts one local node, checks no proofs";
+
+/// The reader programs a list may name: the EVM reader (`T-031-03`), Kreivo's light client (`T-031-02`), the test run's
+/// sim reader (`T-030-02`) and [`SIM_KREIVO_READER`].
+pub const PROGRAMS: [&str; 4] = [
+    "evm-reader",
+    "kreivo-reader",
+    "sim-reader",
+    SIM_KREIVO_READER,
+];
 
 /// Whether `endpoint` is an RPC pool endpoint the reader contract takes: `https`, a host with a dot that is no IP literal
 /// (decimal or hexadecimal, v4 or v6), an optional port, and no user, key, path, query or fragment.
@@ -823,6 +833,16 @@ reason=settled":"{token}"}}"#
         );
         let production_sim = sim.replace(r#""deployment":"test""#, r#""deployment":"production""#);
         let refused = List::parse(&production_sim).unwrap_err().0;
+        assert!(refused.contains("only a `test` list"), "{refused}");
+        // Nor any other program named `sim-...`: a production list never names the simulated reader of Kreivo, however
+        // well formed its entry.
+        let kreivo = format!(
+            r#"{{"deployment":"test","networks":[{{"network":"k","identity":{{"kind":"genesis_hash","hash":"0x{}"}},"reader":{{"name":"r","program":"sim-kreivo-reader","version":"0.1.0"}},"trust":{{"rule":"light_client"}}}}]}}"#,
+            "c7".repeat(32)
+        );
+        let production_kreivo =
+            kreivo.replace(r#""deployment":"test""#, r#""deployment":"production""#);
+        let refused = List::parse(&production_kreivo).map(|_| ()).unwrap_err().0;
         assert!(refused.contains("only a `test` list"), "{refused}");
         // A program outside the set.
         assert!(
