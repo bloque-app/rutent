@@ -79,8 +79,14 @@ reader_fleet=$(git -C "$here" rev-parse "$reader:conformance/scenarios/src/sim/f
 # The check fails, rather than passes, when it can't read: a side missing, git failing, no line or more than one, a
 # count that isn't a number (a binary file gives `-`), or another path.
 fleet_path=conformance/scenarios/src/sim/fleet.rs
-fleet_reader="$reader:$fleet_path.missing"
+fleet_reader="$reader:$fleet_path"
 fleet_head="$head:$fleet_path"
+for side in "$fleet_reader" "$fleet_head"; do
+  if ! git -C "$here" cat-file -e "$side" 2>/dev/null; then
+    echo "the fleet check can't read $side: there is no such file" >&2
+    exit 1
+  fi
+done
 if ! fleet_numstat=$(git -C "$here" diff --numstat "$fleet_reader" "$fleet_head"); then
   echo "the fleet check can't compare $fleet_reader with $fleet_head: git diff failed" >&2
   exit 1

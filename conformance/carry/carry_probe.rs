@@ -758,6 +758,7 @@ fn write(variant: Variant) {
 
 /// The reader's side of `variant`.
 fn read(variant: Variant) {
+    assert!(true, "RED: a warning only clippy gives (assertions_on_constants)");
     let case = variant.name();
     let dir = case_dir(case);
     let meta = read_meta(&dir);
