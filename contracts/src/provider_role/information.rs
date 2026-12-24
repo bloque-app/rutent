@@ -7,11 +7,11 @@
 //!   `urn:rutent:provider-role:information-schema`), with no `$ref` of any kind, no recursion, at most
 //!   [`INFORMATION_SCHEMA_MAX_DEPTH`] levels of objects, at most [`INFORMATION_SCHEMA_MAX_BYTES`] bytes of canonical
 //!   JSON, and patterns of at most [`INFORMATION_SCHEMA_PATTERN_MAX`] characters that a linear-time matcher runs. Its
-//!   `title` and `description`s are plain text, with no link and no markup; it never asks for card data, a password,
-//!   a one-time code or a key ([`REFUSED_FIELD_WORDS`], [`REFUSED_FIELD_PHRASES`]); and its `required` names only
-//!   properties it has. One id and version names one schema for good: a later advertisement that changes it under the
-//!   same version is refused ([`RuleViolation::InformationSchemaChangedUnderItsVersion`](super::RuleViolation)). The
-//!   operator accepts each id and version before any request with it is shown to anyone
+//!   `title`, `description`s and options are plain text, with no link and no markup; it never asks for card data, a
+//!   password, a one-time code or a key ([`REFUSED_FIELD_WORDS`], [`REFUSED_FIELD_PHRASES`]); and its `required` names
+//!   only properties it has. One id and version names one schema for good: a later advertisement that changes it under
+//!   the same version is refused ([`RuleViolation::InformationSchemaChangedUnderItsVersion`](super::RuleViolation)).
+//!   The operator accepts each id and version before any request with it is shown to anyone
 //!   ([`check_information_request`]'s `accepted`).
 //! - **The request** ([`InformationRequest`], shape `urn:rutent:provider-role:information-request`) is the provider's
 //!   signed statement, sent of its own accord: the request's id, what it is about, the schema by id and version, and
@@ -293,9 +293,9 @@ pub enum InformationSchemaViolation {
         /// Where.
         at: String,
     },
-    /// A `title` or `description` isn't plain text: it holds a link (`://`, `www.`, `mailto:`, `javascript:`), markup
-    /// (`<`, `>`, `](`), a control character or a bidirectional override, at the path. It is shown to a person as
-    /// plain text only.
+    /// A `title`, a `description` or an enumeration's option isn't plain text: it holds a link (`://`, `www.`,
+    /// `mailto:`, `javascript:`), markup (`<`, `>`, `](`), a control character or a bidirectional override, at the
+    /// path. It is shown to a person as plain text only.
     TextNotPlain {
         /// Where.
         at: String,
@@ -322,7 +322,7 @@ pub enum InformationSchemaViolation {
 /// Holds a declared schema to the closed subset: a closed object at the root, whose properties are strings (with a
 /// `maxLength`, and optionally a `minLength` and a short `pattern` a linear-time matcher runs), integers (optionally
 /// bounded), booleans, enumerations of strings, or closed objects of the same, at most [`INFORMATION_SCHEMA_MAX_DEPTH`]
-/// deep; `required` naming only properties the object has; `title` and `description` where they fit, as plain text;
+/// deep; `required` naming only properties the object has; `title`, `description` and options, as plain text;
 /// no property asking for card data, a password, a one-time code or a key; nothing else. The schema
 /// `urn:rutent:provider-role:information-schema` states the shape, but not the size, the text, the names, the
 /// patterns' syntax or `required`'s names.
@@ -444,7 +444,16 @@ fn object(
                 ),
                 Some("boolean") => forbid(field, &["type", "description"], &here, out),
                 None if field.contains_key("enum") => {
-                    forbid(field, &["enum", "description"], &here, out)
+                    forbid(field, &["enum", "description"], &here, out);
+                    if let Some(Value::Array(options)) = field.get("enum") {
+                        for (index, option) in options.iter().enumerate() {
+                            if option.as_str().is_some_and(|text| !plain_text(text)) {
+                                out.push(InformationSchemaViolation::TextNotPlain {
+                                    at: alloc::format!("{here}/enum/{index}"),
+                                });
+                            }
+                        }
+                    }
                 }
                 _ => out.push(InformationSchemaViolation::NotAFieldOfTheSubset { at: here }),
             }
@@ -462,17 +471,21 @@ fn plain(
     let Some(text) = node.get(key).and_then(Value::as_str) else {
         return;
     };
-    let lower = text.to_lowercase();
-    let marked = text.chars().any(|c| {
-        c.is_control() || matches!(c, '<' | '>' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    }) || ["://", "www.", "mailto:", "javascript:", "]("]
-        .iter()
-        .any(|mark| lower.contains(mark));
-    if marked {
+    if !plain_text(text) {
         out.push(InformationSchemaViolation::TextNotPlain {
             at: alloc::format!("{at}/{key}"),
         });
     }
+}
+
+/// Whether `text` is plain text a person can be shown: no control or bidirectional character, no markup, no link.
+fn plain_text(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    !(text.chars().any(|c| {
+        c.is_control() || matches!(c, '<' | '>' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }) || ["://", "www.", "mailto:", "javascript:", "]("]
+        .iter()
+        .any(|mark| lower.contains(mark)))
 }
 
 /// Whether a property's name asks for card data, a password, a one-time code or a key.

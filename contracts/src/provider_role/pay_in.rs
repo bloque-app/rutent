@@ -64,7 +64,9 @@ pub const PAY_IN_MIN_SECONDS_LEFT: i64 = 600;
 pub const FUNDING_REQUIRED_FROM_MAJOR: u64 = 7;
 
 /// What a live withdrawal rests on, by `kind` (`REQ-ORD-46`; 7.0.0): exactly one. Each is spent by one withdrawal at
-/// most ([`check_funding_spent_once`]). Schema: `urn:rutent:provider-role:operation#/$defs/funding`.
+/// most ([`check_funding_spent_once`]). A pay-in and an arrival both name a credit by the reserve's per-credit
+/// reference (`REQ-ORD-23`), so one credit is one funding whichever of the two kinds names it ([`Funding::credit`]).
+/// Schema: `urn:rutent:provider-role:operation#/$defs/funding`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Funding {
@@ -76,11 +78,34 @@ pub enum Funding {
     Account(AccountFunding),
 }
 
+impl Funding {
+    /// The reserve's per-credit reference (`REQ-ORD-23`) this funding names: a pay-in's id or an arrival notice's
+    /// transaction, which are the same reference for the same credit. An account authorisation is no credit, and
+    /// names none.
+    pub fn credit(&self) -> Option<&str> {
+        match self {
+            Funding::PayIn(f) => Some(&f.pay_in),
+            Funding::Arrival(f) => Some(&f.transaction),
+            Funding::Account(_) => None,
+        }
+    }
+
+    /// Whether two fundings at one reserve are one: the same credit, by pay-in or by arrival, or the same account
+    /// authorisation.
+    fn is_one_with(&self, other: &Funding) -> bool {
+        match (self.credit(), other.credit()) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => self == other,
+            _ => false,
+        }
+    }
+}
+
 /// A pay-in funding a withdrawal.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PayInFunding {
-    /// The pay-in's id, as the reserve's confirmation gives it.
+    /// The pay-in's id, as the reserve's confirmation gives it: the reserve's per-credit reference (`REQ-ORD-23`).
     pub pay_in: String,
 }
 
@@ -235,7 +260,8 @@ pub struct PayInConfirmationRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PayInConfirmation {
-    /// The pay-in's own id, the reserve's: the same in every statement of it. A withdrawal names it.
+    /// The pay-in's own id: the reserve's per-credit reference (`REQ-ORD-23`), the same in every statement of it and
+    /// the `transaction` an arrival notice of that credit carries. A withdrawal names it.
     pub pay_in: String,
     /// The instructions it was paid under.
     pub instructions: String,
@@ -819,18 +845,20 @@ pub fn check_withdrawal_funding(
 /// Two withdrawals that would spend one funding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpendMismatch {
-    /// Two live withdrawals under different transactions name one reserve's one funding, of any kind: a second order,
-    /// or a retry sent as a new request after a lost answer. A lost answer is followed by a status question under the
+    /// Two live withdrawals under different transactions name one reserve's one funding: one credit, whether as a
+    /// pay-in or as an arrival, or one account authorisation; a second order, or a retry sent as a new request after a
+    /// lost answer. A lost answer is followed by a status question under the
     /// first transaction (`REQ-ORD-1`), never by a second withdrawal.
     FundingSpentTwice,
     /// One transaction names two different withdrawals: a repeat must be the same request (`INV-8`).
     TransactionReused,
 }
 
-/// Holds two withdrawals to "one funding, one withdrawal" (`REQ-ORD-46`, `INV-8`), by the same rule for every kind of
-/// [`Funding`]: the same request repeated under one transaction is a safe retry and passes; two requests under
-/// different transactions that name one reserve's one funding, live, are refused, and so is one transaction naming
-/// two different requests.
+/// Holds two withdrawals to "one funding, one withdrawal" (`REQ-ORD-46`, `REQ-ORD-23`, `INV-8`): the same request
+/// repeated under one transaction is a safe retry and passes; two requests under different transactions that name one
+/// reserve's one funding, live, are refused, and so is one transaction naming two different requests. One credit is
+/// one funding whether a withdrawal names it as a pay-in or as an arrival ([`Funding::credit`]); an account
+/// authorisation is no credit and is one funding only with itself.
 pub fn check_funding_spent_once(
     first: &Statement<Operation>,
     second: &Statement<Operation>,
@@ -850,8 +878,10 @@ pub fn check_funding_spent_once(
     if !a.dry_run
         && !b.dry_run
         && a.provider == b.provider
-        && a.funding.is_some()
-        && a.funding == b.funding
+        && a.funding
+            .as_ref()
+            .zip(b.funding.as_ref())
+            .is_some_and(|(x, y)| x.is_one_with(y))
     {
         return Err(alloc::vec![SpendMismatch::FundingSpentTwice]);
     }
