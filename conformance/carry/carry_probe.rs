@@ -818,11 +818,6 @@ fn read(variant: Variant) {
         .as_array()
         .expect("this replay's assertions")
         .clone();
-    // RED: one part's `format` changed in what is compared, the value kept there found first.
-    let mut our_assertions = our_assertions;
-    *our_assertions[0]
-        .pointer_mut("/rest/statement/parts/sandboxed/format")
-        .expect("a part's format, kept in what is compared") = json!("red-format");
     assert_eq!(
         our_assertions
             .iter()
@@ -1022,6 +1017,16 @@ fn read(variant: Variant) {
         "the reopened log begins with the writer's records, byte for byte"
     );
     let state = state_print(&mut r.core, &r.order, &r.ramp);
+    // RED: one value of the reopened state changed, the value found first.
+    let mut state = state;
+    let key = state
+        .as_object()
+        .expect("the state is an object")
+        .keys()
+        .next()
+        .expect("a key")
+        .clone();
+    *state.get_mut(&key).expect("its value") = json!("red-state");
     let same_state = state == read_json(&dir.join("state.json"));
     println!(
         "CARRY-STATE {case}: the reopened Core holds what the writer's reopened Core holds: {same_state}"
