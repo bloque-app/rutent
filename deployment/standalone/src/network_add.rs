@@ -88,11 +88,11 @@ fn in_the_release(bin: &Path, program: &str) -> Result<(), Failed> {
                 std::path::Component::RootDir | std::path::Component::Normal(_)
             )
         });
-    let file = path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .unwrap_or_default();
-    if file.starts_with("sim-") || file.starts_with("sim_") {
+    // By the name given and by the file a link leads to.
+    if file_names(path)
+        .iter()
+        .any(|file| file.starts_with("sim-") || file.starts_with("sim_"))
+    {
         return Err(format!(
             "{program} is a simulated program, which a production-profile run never runs"
         ));
