@@ -803,21 +803,6 @@ fn read(variant: Variant) {
         .as_array()
         .expect("this record's lines")
         .clone();
-    // RED: one acceptance duplicated and another missing: the second accepted line takes the first's digest.
-    let mut our_lines = our_lines;
-    let accepted: Vec<usize> = our_lines
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| l.pointer("/accepted/0/assertion_digest").is_some())
-        .map(|(i, _)| i)
-        .collect();
-    let first = our_lines[accepted[0]]
-        .pointer("/accepted/0/assertion_digest")
-        .expect("an acceptance's digest")
-        .clone();
-    *our_lines[accepted[1]]
-        .pointer_mut("/accepted/0/assertion_digest")
-        .expect("a second acceptance's digest") = first;
     let extra: Vec<&Value> = our_lines
         .iter()
         .filter(|l| l["entry"] == "ended" && l["transaction"] == transaction.as_str())
@@ -833,6 +818,11 @@ fn read(variant: Variant) {
         .as_array()
         .expect("this replay's assertions")
         .clone();
+    // RED: one part's `format` changed in what is compared, the value kept there found first.
+    let mut our_assertions = our_assertions;
+    *our_assertions[0]
+        .pointer_mut("/rest/statement/parts/sandboxed/format")
+        .expect("a part's format, kept in what is compared") = json!("red-format");
     assert_eq!(
         our_assertions
             .iter()
