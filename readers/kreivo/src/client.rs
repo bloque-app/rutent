@@ -178,23 +178,93 @@ impl LightNode {
     }
 }
 
+/// One question to a JSON-RPC node: the method and its parameters, giving the result or why there is none. What
+/// [`Node`]'s answers are read from, whichever way the question travels.
+pub type Ask<'a> = dyn FnMut(&str, Value) -> Result<Value, String> + 'a;
+
+/// [`Node::genesis_hash`] through `ask`.
+pub fn genesis_hash_through(ask: &mut Ask) -> Result<String, String> {
+    let hash = ask("chainSpec_v1_genesisHash", json!([]))?;
+    hash.as_str()
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| "the genesis hash is not a string".to_owned())
+}
+
+/// [`Node::metadata`] through `ask`, at the finalised block: the best block can still be dropped.
+pub fn metadata_through(ask: &mut Ask) -> Result<Vec<u8>, String> {
+    let head = ask("chain_getFinalizedHead", json!([]))?;
+    let head = head
+        .as_str()
+        .ok_or("the finalised head is not a string")?
+        .to_owned();
+    let metadata = ask("state_getMetadata", json!([head]))?;
+    from_hex(metadata.as_str().ok_or("the metadata is not a string")?)
+}
+
+/// [`Node::finalized_head`] through `ask`.
+pub fn finalized_head_through(ask: &mut Ask) -> Result<String, String> {
+    let head = ask("chain_getFinalizedHead", json!([]))?;
+    head.as_str()
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| "the finalised head is not a string".to_owned())
+}
+
+/// [`Node::spec_version`] through `ask`.
+pub fn spec_version_through(ask: &mut Ask, hash: &str) -> Result<u32, String> {
+    let version = ask("state_getRuntimeVersion", json!([hash]))?;
+    version
+        .get("specVersion")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| "the runtime version has no spec version".to_owned())
+}
+
+/// [`Node::block`] through `ask`.
+pub fn block_through(ask: &mut Ask, hash: &str) -> Result<Block, String> {
+    let block = ask("chain_getBlock", json!([hash]))?;
+    let block = block
+        .get("block")
+        .ok_or_else(|| format!("the client has no block {hash}"))?;
+    let header = block.get("header").ok_or("a block without a header")?;
+    let parent = header
+        .get("parentHash")
+        .and_then(Value::as_str)
+        .ok_or("a header without a parent hash")?
+        .to_ascii_lowercase();
+    let number = header
+        .get("number")
+        .and_then(Value::as_str)
+        .and_then(|n| u64::from_str_radix(n.strip_prefix("0x")?, 16).ok())
+        .ok_or("a header without a number")?;
+    let extrinsics = block
+        .get("extrinsics")
+        .and_then(Value::as_array)
+        .ok_or("a block without extrinsics")?
+        .iter()
+        .map(|e| from_hex(e.as_str().ok_or("an extrinsic is not a string")?))
+        .collect::<Result<Vec<_>, _>>()?;
+    // `System.Events` at that block: null is an error, never an empty block, which would read as "no transfers".
+    let events = ask("state_getStorage", json!([EVENTS_KEY, hash]))?;
+    let events = from_hex(
+        events
+            .as_str()
+            .ok_or_else(|| format!("the client has no events of block {hash}"))?,
+    )?;
+    Ok(Block {
+        number,
+        parent,
+        extrinsics,
+        events,
+    })
+}
+
 impl Node for LightNode {
     fn genesis_hash(&mut self) -> Result<String, String> {
-        let hash = self.call("chainSpec_v1_genesisHash", json!([]))?;
-        hash.as_str()
-            .map(str::to_ascii_lowercase)
-            .ok_or_else(|| "the genesis hash is not a string".to_owned())
+        genesis_hash_through(&mut |method, params| self.call(method, params))
     }
 
     fn metadata(&mut self) -> Result<Vec<u8>, String> {
-        // At the finalised block: the best block can still be dropped.
-        let head = self.call("chain_getFinalizedHead", json!([]))?;
-        let head = head
-            .as_str()
-            .ok_or("the finalised head is not a string")?
-            .to_owned();
-        let metadata = self.call("state_getMetadata", json!([head]))?;
-        from_hex(metadata.as_str().ok_or("the metadata is not a string")?)
+        metadata_through(&mut |method, params| self.call(method, params))
     }
 
     fn bound(&mut self, until: Option<std::time::Instant>) {
@@ -202,57 +272,15 @@ impl Node for LightNode {
     }
 
     fn finalized_head(&mut self) -> Result<String, String> {
-        let head = self.call("chain_getFinalizedHead", json!([]))?;
-        head.as_str()
-            .map(str::to_ascii_lowercase)
-            .ok_or_else(|| "the finalised head is not a string".to_owned())
+        finalized_head_through(&mut |method, params| self.call(method, params))
     }
 
     fn spec_version(&mut self, hash: &str) -> Result<u32, String> {
-        let version = self.call("state_getRuntimeVersion", json!([hash]))?;
-        version
-            .get("specVersion")
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .ok_or_else(|| "the runtime version has no spec version".to_owned())
+        spec_version_through(&mut |method, params| self.call(method, params), hash)
     }
 
     fn block(&mut self, hash: &str) -> Result<Block, String> {
-        let block = self.call("chain_getBlock", json!([hash]))?;
-        let block = block
-            .get("block")
-            .ok_or_else(|| format!("the client has no block {hash}"))?;
-        let header = block.get("header").ok_or("a block without a header")?;
-        let parent = header
-            .get("parentHash")
-            .and_then(Value::as_str)
-            .ok_or("a header without a parent hash")?
-            .to_ascii_lowercase();
-        let number = header
-            .get("number")
-            .and_then(Value::as_str)
-            .and_then(|n| u64::from_str_radix(n.strip_prefix("0x")?, 16).ok())
-            .ok_or("a header without a number")?;
-        let extrinsics = block
-            .get("extrinsics")
-            .and_then(Value::as_array)
-            .ok_or("a block without extrinsics")?
-            .iter()
-            .map(|e| from_hex(e.as_str().ok_or("an extrinsic is not a string")?))
-            .collect::<Result<Vec<_>, _>>()?;
-        // `System.Events` at that block: null is an error, never an empty block, which would read as "no transfers".
-        let events = self.call("state_getStorage", json!([EVENTS_KEY, hash]))?;
-        let events = from_hex(
-            events
-                .as_str()
-                .ok_or_else(|| format!("the client has no events of block {hash}"))?,
-        )?;
-        Ok(Block {
-            number,
-            parent,
-            extrinsics,
-            events,
-        })
+        block_through(&mut |method, params| self.call(method, params), hash)
     }
 
     fn database(&mut self) -> Result<String, String> {
