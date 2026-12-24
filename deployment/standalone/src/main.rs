@@ -8,6 +8,7 @@
 //!     (sim_chain is found beside PROGRAM: build both examples together)
 //!     [--sim-kreivo-reader PROGRAM --sim-kreivo-node ADDR:PORT]
 //!     (TEST only, simulated: trusts one local node, checks no proofs; ADDR is the local fork, on loopback)
+//!     [--providers FILE] [--deadline-ms MS] [--max-admission-bytes BYTES]
 //! rutent-standalone up RUN
 //! rutent-standalone down RUN
 //! rutent-standalone status RUN
@@ -256,6 +257,24 @@ fn plan(run: &Run, flags: &[String]) -> Result<Plan, Failed> {
         }
         _ => return Err("--sim-reader and --sim-chain go together".to_owned()),
     };
+    let providers = take("--providers")
+        .map(|file| rutent_standalone::make::read_providers(std::path::Path::new(&file)))
+        .transpose()?
+        .unwrap_or_default();
+    let mut number = |flag: &str, most: u64| -> Result<Option<u64>, Failed> {
+        take(flag)
+            .map(|value| {
+                value
+                    .parse()
+                    .map_err(|_| format!("{flag} takes a number from 1 to {most}, not {value}"))
+            })
+            .transpose()
+    };
+    let deadline_ms = number("--deadline-ms", rutent_standalone::make::MAX_DEADLINE_MS)?;
+    let max_admission_bytes = number(
+        "--max-admission-bytes",
+        rutent_standalone::make::MAX_ADMISSION_BYTES,
+    )?;
     let sim_kreivo = match (
         values.remove("--sim-kreivo-reader"),
         values.remove("--sim-kreivo-node"),
@@ -301,5 +320,8 @@ fn plan(run: &Run, flags: &[String]) -> Result<Plan, Failed> {
         sim_guests,
         sim_reader,
         sim_kreivo,
+        providers,
+        deadline_ms,
+        max_admission_bytes,
     })
 }
