@@ -2318,7 +2318,7 @@ fn rust_accepts() -> Vec<(&'static str, &'static str)> {
         ),
         (
             "operation-observation-asking-a-references-status-naming-none",
-            "if/then: the reference is optional in Rust; only the schema holds it, as it holds the fields' count and uniqueness",
+            "if/then: the reference is optional in Rust; only the schema holds it",
         ),
         (
             "operation-information-answer-with-a-document-that-is-no-object",
@@ -2567,14 +2567,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
                 .wrapping_add(s1);
         }
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..64 {
+        for (k, wi) in K.iter().zip(w) {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ (!e & g);
             let t1 = hh
                 .wrapping_add(s1)
                 .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
+                .wrapping_add(*k)
+                .wrapping_add(wi);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
             let t2 = s0.wrapping_add(maj);
@@ -5625,7 +5625,7 @@ fn a_withdrawal_spends_a_pay_in_only_under_its_own_instructions_and_between_its_
     let other_instructions: FundedWithdrawal = changed(
         FUNDED,
         &[(
-            &format!("{CONFIRMED_STATEMENT}/instructions"),
+            format!("{CONFIRMED_STATEMENT}/instructions").as_str(),
             "ins-2".into(),
         )],
     );
@@ -6003,7 +6003,7 @@ fn a_confirmed_payment_that_differs_from_its_instructions_is_named_by_how() {
         ),
     ] {
         assert_eq!(
-            check(changed(FUNDED, &[(&at(field), to.clone())])),
+            check(changed(FUNDED, &[(at(field).as_str(), to.clone())])),
             Err(vec![differs]),
             "{field} {to}"
         );
@@ -6012,7 +6012,7 @@ fn a_confirmed_payment_that_differs_from_its_instructions_is_named_by_how() {
     assert_eq!(
         check(changed(
             FUNDED,
-            &[(&at("arrived_at"), "2026-12-24T15:30:00Z".into())]
+            &[(at("arrived_at").as_str(), "2026-12-24T15:30:00Z".into())]
         )),
         Ok(())
     );
@@ -6079,7 +6079,11 @@ fn refused_names_are_matched_inside_longer_names_and_ordinary_names_pass() {
         "opinion",
         "description_of_goods",
     ] {
-        assert_eq!(named(name), vec![], "{name}");
+        assert_eq!(
+            named(name),
+            Vec::<InformationSchemaViolation>::new(),
+            "{name}"
+        );
     }
 }
 
@@ -6119,7 +6123,11 @@ fn plain_text_refuses_bare_hosts_schemes_and_hidden_marks() {
         "Your hotel: the one you stay at.",
         "No. 4 on the receipt.",
     ] {
-        assert_eq!(described(text), vec![], "{text:?}");
+        assert_eq!(
+            described(text),
+            Vec::<InformationSchemaViolation>::new(),
+            "{text:?}"
+        );
     }
 }
 
@@ -6152,7 +6160,11 @@ fn a_pattern_uses_no_conditional_recursion_or_subroutine() {
         );
     }
     for pattern in [r"^(?i)[a-z]{1,8}$", r"^(?-i:[A-Z]){2}$", r"^[(?R)]{1,4}$"] {
-        assert_eq!(patterned(pattern), vec![], "{pattern}");
+        assert_eq!(
+            patterned(pattern),
+            Vec::<InformationSchemaViolation>::new(),
+            "{pattern}"
+        );
     }
 }
 

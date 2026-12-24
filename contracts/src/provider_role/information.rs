@@ -340,7 +340,8 @@ pub enum InformationSchemaViolation {
         at: String,
     },
     /// A `pattern` uses what a linear-time matcher doesn't run: a backreference, a lookaround, an atomic group, a
-    /// conditional, a recursion or subroutine call, or a possessive quantifier, at the path. Every pattern must also compile in that matcher at publishing.
+    /// conditional, a recursion or subroutine call, or a possessive quantifier, at the path. Every pattern must also
+    /// compile in that matcher at publishing.
     PatternNotLinearTime {
         /// Where.
         at: String,

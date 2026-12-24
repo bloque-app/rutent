@@ -681,7 +681,7 @@ fn the_suite_funds_every_live_withdrawal_and_a_strict_reserve_refuses_an_unfunde
 
     // The same live withdrawal naming no funding, at the reserve's own advertised tuple, in the holder's session.
     let withdrawal = |reserve: &Reserve, transaction: &str, dry_run: bool| {
-        let advertised = reserve.advertisement().statement.statement;
+        let advertised = reserve.advertisement().into_statement().statement;
         let tuple = advertised
             .offers
             .reserve
@@ -732,7 +732,7 @@ fn the_suite_funds_every_live_withdrawal_and_a_strict_reserve_refuses_an_unfunde
     let before = strict.state();
     let answer = strict
         .handle(&withdrawal(&strict, "tx-unfunded", false))
-        .statement;
+        .into_statement();
     assert!(refused(&answer), "{answer:?}");
     assert_eq!(
         strict.state(),
@@ -741,12 +741,12 @@ fn the_suite_funds_every_live_withdrawal_and_a_strict_reserve_refuses_an_unfunde
     );
     let answer = strict
         .handle(&withdrawal(&strict, "tx-dry-run", true))
-        .statement;
+        .into_statement();
     assert!(!refused(&answer), "a dry run needs no funding: {answer:?}");
     // The default stand-in still carries it out, since Core names no funding until its 7.0.0 change.
     let mut lenient = Reserve::new(&context);
     let answer = lenient
         .handle(&withdrawal(&lenient, "tx-unfunded", false))
-        .statement;
+        .into_statement();
     assert!(!refused(&answer), "{answer:?}");
 }
