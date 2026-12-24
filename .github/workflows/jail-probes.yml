@@ -86,6 +86,31 @@ jobs:
           grep -q 'reader-host: kreivo_reader_binary_gets_past_the_hosts_start_frame_under_its_light_client_jail: running$' "$RUNNER_TEMP/reader-host-jail.txt"
           # The probe says `skipped` and still passes when the variable is lost; only a held reader prints this line.
           grep -q 'reader-host: kreivo_reader_binary_is_held_to_its_light_client_jail_and_reads_only_after_it: held$' "$RUNNER_TEMP/reader-host-jail.txt"
+      # The real Kreivo reader under the real reader host, with no network (`components/reader-host/tests/kreivo.rs`).
+      # Two builds of the reader: one from the source as committed, and one from the same source with the checkpoint's
+      # time in `specs/PINS` set long past, which the reader compiles in. The old one is built first and copied out; the
+      # file is then restored and the reader built again. Both tests must report `ok`.
+      - name: The Kreivo reader under the reader host, with no network
+        shell: bash
+        run: |
+          set -euo pipefail
+          built="$GITHUB_WORKSPACE/readers/kreivo/target/debug/rutent-reader-kreivo"
+          pins=readers/kreivo/specs/PINS
+          sed -i -E '/^kusama-light\.json /s/ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z / 2000-01-01T00:00:00Z /' "$pins"
+          grep -q '^kusama-light\.json [0-9a-f]* 2000-01-01T00:00:00Z ' "$pins"
+          cargo build --locked --manifest-path readers/kreivo/Cargo.toml --bin rutent-reader-kreivo
+          cp "$built" "$RUNNER_TEMP/rutent-reader-kreivo-old-checkpoint"
+          git checkout -- "$pins"
+          cargo build --locked --manifest-path readers/kreivo/Cargo.toml --bin rutent-reader-kreivo
+          if cmp -s "$built" "$RUNNER_TEMP/rutent-reader-kreivo-old-checkpoint"; then
+            echo "the two builds are the same"
+            exit 1
+          fi
+          export RUTENT_KREIVO_READER="$built"
+          export RUTENT_KREIVO_READER_STALE="$RUNNER_TEMP/rutent-reader-kreivo-old-checkpoint"
+          cargo test --locked -p rutent-reader-host --test kreivo -- --ignored --test-threads=1 --nocapture 2>&1 \
+            | tee "$RUNNER_TEMP/reader-host-kreivo.txt"
+          grep -q '^test result: ok\. 2 passed; 0 failed' "$RUNNER_TEMP/reader-host-kreivo.txt"
       - name: The probes' results, with the run id
         if: always()
         shell: bash
