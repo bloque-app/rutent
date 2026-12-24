@@ -107,8 +107,8 @@
     (`InformationRestated::RestatedUnderOneId`).
   - `REFUSED_FIELD_PHRASES` adds `password`, `passwd`, `passcode`, `passphrase`, `pincode`, `cardpin`, `cvv` and
     `secret`, matched anywhere in a name with its separators removed. Plain text also refuses `//`, a bare host name
-    (its dot `.`, U+3002, U+FF0E or U+FF61; its ending in any script after `.` or U+FF0E), a numeric address followed
-    by a path or a port, the `tel:`, `data:`, `sms:` and `file:` schemes, and every `Cf` and default-ignorable
+    (its dot `.`, U+3002, U+FF0E or U+FF61; its ending in any script after `.` or U+FF0E; the general combining marks
+    beside its dot skipped), a numeric address followed by a path or a port (its digits ASCII or fullwidth), the `tel:`, `data:`, `sms:` and `file:` schemes, and every `Cf` and default-ignorable
     character of Unicode 16.0.0. A pattern also refuses conditionals, recursion, subroutine calls and `\g`.
   - An outcome's and a pay-in confirmation's `evidence` (the shared `result#/$defs/outcome_evidence`) holds at most
     16 pieces (`maxItems`). No outcome, fixture or provider in this repository carries more than two.

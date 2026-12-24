@@ -581,20 +581,25 @@ fn plain_text(text: &str) -> bool {
             .any(|token| scheme(token) || names_a_host(token)))
 }
 
-/// Whether a word names a host: a dot between a letter or digit and two letters, as in `pay.example`; not `e.g.`,
-/// `1.5` or `No. 4`.
 /// Whether `token` names a host. Two forms count:
 ///
 /// - a dot ([`host_dot`]) after a letter or digit, followed by two letters: ASCII letters after any of the four dots,
 ///   and letters of any script after `.` or U+FF0E, so `pay.example`, `pay。example` and `pay.пример` are hosts;
-/// - a numeric IPv4 address, four groups of one to three digits joined by those dots, followed by a path (`/`) or a
-///   port (`:` and a digit).
+/// - a numeric IPv4 address, four groups of one to three digits (ASCII or fullwidth) joined by those dots, followed
+///   by a path (`/`) or a port (`:` and a digit).
+///
+/// The general combining marks ([`general_combining_mark`]) are skipped first, so `cafe` + U+0301 + `.com` is a host.
 ///
 /// What it doesn't catch, so as not to refuse ordinary text: an ending in letters other than ASCII after U+3002 or
-/// U+FF61 (the full stops that end a sentence in Chinese and Japanese, so `pay。中国` passes), a numeric address with
-/// no path or port (`10.0.0.1` reads as a version number), and an IPv6 address in brackets.
+/// U+FF61 (the full stops that end a sentence in Chinese and Japanese, so `pay。中国` passes), and a numeric address
+/// with no path or port (`10.0.0.1` reads as a version number). What it doesn't model: an IPv6 address in brackets,
+/// a hexadecimal address (`0x0a.0.0.1/x`), and a script's own combining marks that aren't letters. It goes by shape
+/// and isn't complete, so shown text is never made a link.
 fn names_a_host(token: &str) -> bool {
-    let t: Vec<char> = token.chars().collect();
+    let t: Vec<char> = token
+        .chars()
+        .filter(|&c| !general_combining_mark(c))
+        .collect();
     let ending = |i: usize| {
         let latin_dot = matches!(t[i], '.' | '\u{ff0e}');
         let letter = |c: &char| c.is_ascii_alphabetic() || (latin_dot && c.is_alphabetic());
@@ -602,6 +607,26 @@ fn names_a_host(token: &str) -> bool {
     };
     (1..t.len()).any(|i| host_dot(t[i]) && t[i - 1].is_alphanumeric() && ending(i))
         || numeric_address(&t)
+}
+
+/// The marks of the general combining blocks: Combining Diacritical Marks (U+0300 to U+036F), their Extended
+/// (U+1AB0 to U+1AFF) and Supplement (U+1DC0 to U+1DFF) blocks, the marks for symbols (U+20D0 to U+20FF) and the
+/// half marks (U+FE20 to U+FE2F). An address parser folds an accent into the letter before it, so each is skipped
+/// when [`names_a_host`] reads a token.
+fn general_combining_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036f}'
+            | '\u{1ab0}'..='\u{1aff}'
+            | '\u{1dc0}'..='\u{1dff}'
+            | '\u{20d0}'..='\u{20ff}'
+            | '\u{fe20}'..='\u{fe2f}'
+    )
+}
+
+/// An ASCII digit, or a fullwidth one (U+FF10 to U+FF19), which an address parser reads as ASCII.
+fn address_digit(c: &char) -> bool {
+    c.is_ascii_digit() || ('\u{ff10}'..='\u{ff19}').contains(c)
 }
 
 /// Whether `t` holds a numeric IPv4 address followed by a path or a port ([`names_a_host`]).
@@ -618,7 +643,7 @@ fn numeric_address(t: &[char]) -> bool {
                 }
                 i += 1;
             }
-            let digits = t[i..].iter().take_while(|c| c.is_ascii_digit()).count();
+            let digits = t[i..].iter().take_while(|c| address_digit(c)).count();
             if !(1..=3).contains(&digits) {
                 return false;
             }
@@ -626,7 +651,7 @@ fn numeric_address(t: &[char]) -> bool {
         }
         match t.get(i) {
             Some('/') => true,
-            Some(':') => t.get(i + 1).is_some_and(char::is_ascii_digit),
+            Some(':') => t.get(i + 1).is_some_and(address_digit),
             _ => false,
         }
     })

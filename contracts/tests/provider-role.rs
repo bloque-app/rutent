@@ -6486,6 +6486,74 @@ fn a_numeric_address_with_a_path_or_a_port_is_a_host() {
     }
 }
 
+/// A combining accent beside a host's dot hides no host: `cafe` + U+0301 + `.com` opens `xn--caf-dma.com`. The
+/// marks of the general combining blocks are skipped when the rule looks at the character before the dot and the two
+/// letters after it. An accent at the end of a sentence still passes.
+// verifies: REQ-CAT-25
+#[test]
+fn a_combining_accent_beside_the_dot_hides_no_host() {
+    let entry = valid_as::<AnsweredInformationRequest>(ANSWERED_INFORMATION).schema;
+    let described = |text: &str| {
+        let mut entry = entry.clone();
+        entry.schema["properties"]["reference"]["description"] = text.into();
+        provider_role::check_information_schema(&entry)
+    };
+    let refused = vec![InformationSchemaViolation::TextNotPlain {
+        at: "/properties/reference/description".to_owned(),
+    }];
+    for text in [
+        "Ask at cafe\u{301}.com.",
+        "Ask at pay.e\u{301}xample.",
+        "Ask at pay.ex\u{301}\u{300}ample.",
+        "Ask at cafe\u{1dc4}.com.",
+        "Ask at cafe\u{20d7}.com.",
+    ] {
+        assert_eq!(described(text), refused, "{text:?}");
+    }
+    for text in ["Cafe\u{301}. Thanks.", "Pay at the cafe\u{301}."] {
+        assert_eq!(
+            described(text),
+            Vec::<InformationSchemaViolation>::new(),
+            "{text:?}"
+        );
+    }
+}
+
+/// Fullwidth digits (U+FF10 to U+FF19) count as digits in a numeric address's four groups and in its port:
+/// `１０.0.0.1/x` opens `10.0.0.1`. The rule goes by shape and isn't complete: a hexadecimal address passes, a known
+/// limit.
+// verifies: REQ-CAT-25
+#[test]
+fn fullwidth_digits_make_a_numeric_address() {
+    let entry = valid_as::<AnsweredInformationRequest>(ANSWERED_INFORMATION).schema;
+    let described = |text: &str| {
+        let mut entry = entry.clone();
+        entry.schema["properties"]["reference"]["description"] = text.into();
+        provider_role::check_information_schema(&entry)
+    };
+    let refused = vec![InformationSchemaViolation::TextNotPlain {
+        at: "/properties/reference/description".to_owned(),
+    }];
+    for text in [
+        "Open \u{ff11}\u{ff10}.0.0.1/x to pay.",
+        "Call 1.2.3.4:\u{ff18}\u{ff10} to pay.",
+        "Open \u{ff11}\u{ff10}\u{ff0e}\u{ff10}\u{ff0e}\u{ff10}\u{ff0e}\u{ff11}/x to pay.",
+    ] {
+        assert_eq!(described(text), refused, "{text:?}");
+    }
+    for text in [
+        "Version \u{ff11}.\u{ff12}.\u{ff13}.\u{ff14} or later.",
+        // A known limit: the rule goes by shape, and a hexadecimal address passes.
+        "Open 0x0a.0.0.1/x to pay.",
+    ] {
+        assert_eq!(
+            described(text),
+            Vec::<InformationSchemaViolation>::new(),
+            "{text:?}"
+        );
+    }
+}
+
 /// A string field with no `maxLength`, with 0 or with more than 1024 is refused by the Rust rule itself, called
 /// without the schema.
 // verifies: REQ-CAT-25

@@ -641,10 +641,18 @@ Information requests are optional. A provider that asks for information declares
     `mailto:`, `tel:` or `data:`, bare host name, or numeric address followed by a path or a port (`10.0.0.1/x`,
     `1.2.3.4:80`). A bare host is a dot after a letter or digit, followed by two letters; the dot is `.` or one a
     browser reads as `.` (U+3002, U+FF0E, U+FF61), so `pay。example` is a host. After `.` and U+FF0E the ending's
-    letters may be of any script (`pay.пример`); after U+3002 and U+FF61 they must be ASCII.
-  - Known limits of that rule, kept so as not to refuse ordinary text: an ending in letters other than ASCII after
-    U+3002 or U+FF61, the full stops of Chinese and Japanese text, passes (`pay。中国`); a numeric address with no
-    path or port passes, since it reads as a version number (`10.0.0.1`); and an IPv6 address in brackets passes.
+    letters may be of any script (`pay.пример`); after U+3002 and U+FF61 they must be ASCII. Combining marks of the
+    general combining blocks (U+0300 to U+036F, U+1AB0 to U+1AFF, U+1DC0 to U+1DFF, U+20D0 to U+20FF, U+FE20 to
+    U+FE2F) are skipped when the rule looks at the character before the dot and the letters after it, so `cafe` +
+    U+0301 + `.com` is a host, while `cafe` + U+0301 + `. Thanks` passes. A numeric address's digits may be fullwidth
+    (U+FF10 to U+FF19), so `１０.0.0.1/x` is a host.
+  - Known limits of that rule. It goes by the text's shape, and it isn't complete. Some cases pass so as not to refuse ordinary text: an ending in letters other than ASCII after U+3002 or
+    U+FF61, the full stops of Chinese and Japanese text (`pay。中国`), and a numeric address with no path or port,
+    since it reads as a version number (`10.0.0.1`). Others pass because the rule doesn't model them: an IPv6 address
+    in brackets, a hexadecimal or otherwise non-decimal address (`0x0a.0.0.1/x`), and a host split by a combining
+    mark of a script's own block (such as a Devanagari sign that isn't a letter) rather than of the general blocks.
+    So **whoever shows these texts MUST never turn them into links**: they are shown as plain text only, and the rule
+    is a bar against the plain cases, not a guarantee.
     The operator's acceptance of each schema catches the rest (`REQ-CAT-25`).
   - No property asks for card data, a password, a one-time code or a key, by the closed lists
     `REFUSED_FIELD_WORDS` and `REFUSED_FIELD_PHRASES` (`SensitiveField`). A phrase is matched anywhere in the name with
