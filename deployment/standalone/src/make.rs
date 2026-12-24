@@ -22,7 +22,7 @@ pub const PROVIDERS: &str = "rutent/providers";
 pub const PROVIDER_KEYS: &str = "rutent/providers/keys";
 /// The path under [`MOUNT`] of the providers' secrets.
 pub const PROVIDER_SECRETS: &str = "rutent/providers/secrets";
-/// The process role the simulated providers' modules run in at the proxy.
+/// The process role the providers' modules run in at the proxy, the simulated ones and those `--providers` names.
 pub const PROVIDER_ROLE: &str = "providers";
 /// The simulated providers whose ledger is their publisher's own private node (the exchange's, and the launch stub's, whose
 /// balance Core asks its outside part for as its own account's); every other one's ledger is a public node the operator holds
@@ -58,6 +58,14 @@ pub const SIM_OPERATOR_WALLET: &str = "sim-operator-wallet";
 /// `--sim-guests` maps, under the core host's test profile, to the harness's own server on loopback
 /// ([`crate::run::Ports::launch_origin`]), whose leaf the run's intermediate issues for this name.
 pub const LAUNCH_ORIGIN_HOST: &str = "origin.launch-stub.example";
+/// How long the platform waits on a module's answer, in milliseconds, where `--deadline-ms` names no other.
+pub const DEADLINE_MS: u64 = 30_000;
+/// The longest `--deadline-ms` taken.
+pub const MAX_DEADLINE_MS: u64 = 120_000;
+/// The largest `admit_release` body, in bytes, where `--max-admission-bytes` names no other.
+pub const ADMISSION_BYTES: u64 = 32 << 20;
+/// The largest `--max-admission-bytes` taken.
+pub const MAX_ADMISSION_BYTES: u64 = 64 << 20;
 /// The path under [`MOUNT`] of the readers' keys.
 pub const READER_KEYS: &str = "rutent/readers/keys";
 /// The simulated reserve's network, which the sim chain keeps and a test run's reader reads (`T-030-02`).
@@ -177,8 +185,90 @@ pub fn served_args(run: &Run, host_check: &[String]) -> Vec<String> {
     args
 }
 
-/// Makes the run at `run` from `plan`. Refused where the directory holds anything.
+/// The providers the file at `path` names, for `--providers`: a JSON list of ids, at least one, each checked as
+/// [`make`] checks it.
+///
+/// # Errors
+///
+/// Where the file can't be read, is no list of text, names none, or names an id that can't be taken.
+pub fn read_providers(path: &std::path::Path) -> Result<Vec<String>, Failed> {
+    let bytes = std::fs::read(path).map_err(|e| failed(path.display(), e))?;
+    let providers: Vec<String> =
+        serde_json::from_slice(&bytes).map_err(|e| failed(path.display(), e))?;
+    if providers.is_empty() {
+        return Err(format!("{} names no provider", path.display()));
+    }
+    check_providers(&providers)?;
+    Ok(providers)
+}
+
+/// Refuses a provider named twice, one that is a simulated provider's, and one that is no provider id: the contracts'
+/// identifier (`^[A-Za-z0-9][A-Za-z0-9._:-]*$`, at most 128) without the `:`, which the proxy's settings refuse, since
+/// a provider's id is one plain segment of its keys' paths in the key store.
+fn check_providers(providers: &[String]) -> Result<(), Failed> {
+    let mut named = std::collections::BTreeSet::new();
+    for provider in providers {
+        let bytes = provider.as_bytes();
+        let is_id = bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+            && bytes.len() <= 128
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+        if !is_id {
+            return Err(format!("{provider:?} is not a provider id"));
+        }
+        if SIM_PROVIDERS
+            .iter()
+            .any(|(sim, ..)| *sim == provider.as_str())
+        {
+            return Err(format!("{provider} is a simulated provider's id"));
+        }
+        if !named.insert(provider) {
+            return Err(format!("the provider {provider} is named twice"));
+        }
+    }
+    Ok(())
+}
+
+/// `value`, or `default` where there is none: refused at zero or past `most`, naming `flag`.
+fn bounded(flag: &str, value: Option<u64>, default: u64, most: u64) -> Result<u64, Failed> {
+    match value.unwrap_or(default) {
+        value if (1..=most).contains(&value) => Ok(value),
+        value => Err(format!(
+            "{flag} takes a number from 1 to {most}, not {value}"
+        )),
+    }
+}
+
+/// Makes the run at `run` from `plan`. Refused where the directory holds anything, the plan names a provider or a bound
+/// it can't take, or it names providers beside a production network list.
 pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
+    check_providers(&plan.providers)?;
+    let deadline_ms = bounded(
+        "--deadline-ms",
+        plan.deadline_ms,
+        DEADLINE_MS,
+        MAX_DEADLINE_MS,
+    )?;
+    let max_admission_bytes = bounded(
+        "--max-admission-bytes",
+        plan.max_admission_bytes,
+        ADMISSION_BYTES,
+        MAX_ADMISSION_BYTES,
+    )?;
+    // The providers a plan names are a test run's: never beside a production network list. Checked here, before anything
+    // is written.
+    if !plan.providers.is_empty()
+        && let Some(path) = &plan.networks
+        && crate::networks::List::load(path, plan.networks_overlay.as_deref())
+            .map_err(|e| e.to_string())?
+            .deployment
+            != "test"
+    {
+        return Err("--providers is a test run's: not a production list's".to_owned());
+    }
+    // Whether any provider may join: the simulated ones, or those the plan names.
+    let joins = plan.sim_guests.is_some() || !plan.providers.is_empty();
     if run.dir.exists()
         && std::fs::read_dir(&run.dir)
             .map_err(|e| failed(run.dir.display(), e))?
@@ -367,10 +457,14 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         reader_key_store.to_string(),
     )?;
 
-    // The proxy's settings: this deployment and, for a run that lets the simulated providers join (`--sim-guests`), the
-    // role their modules run in at the key store, which holds each one's statement key under its own name. Without it
-    // no role or provider: the platform admits no release.
-    let (roles, providers) = if plan.sim_guests.is_some() {
+    // The proxy's settings: this deployment and, for a run that lets providers join (`--sim-guests`, `--providers`), the
+    // role their modules run in at the key store, which holds each one's statement key under its own name. Without
+    // either, no role or provider: the platform admits no release.
+    let (roles, providers) = if joins {
+        let simulated = plan
+            .sim_guests
+            .iter()
+            .flat_map(|_| SIM_PROVIDERS.iter().map(|(provider, ..)| *provider));
         (
             json!({ PROVIDER_ROLE: {
                 "server": "vault",
@@ -379,9 +473,9 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 "secrets": PROVIDER_SECRETS,
                 "keys": PROVIDER_KEYS,
             } }),
-            SIM_PROVIDERS
-                .iter()
-                .map(|(provider, _, _)| ((*provider).to_owned(), json!(PROVIDER_ROLE)))
+            simulated
+                .chain(plan.providers.iter().map(String::as_str))
+                .map(|provider| (provider.to_owned(), json!(PROVIDER_ROLE)))
                 .collect::<serde_json::Map<_, _>>(),
         )
     } else {
@@ -396,9 +490,17 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         })
         .to_string(),
     )?;
+    // The providers' role's token, which the key store makes under this id at each start, confined to the providers'
+    // keys and secrets.
+    if joins {
+        write_secret(
+            &run.path("secrets/providers.token"),
+            format!("{}\n", base64url(&random::<24>()?)).as_bytes(),
+        )?;
+    }
     // The simulated providers' keys: an advertising key and a statement key each, as seeds under the run's secrets (the
     // harness signs as the provider with the first; the key store holds the second, which the platform signs the
-    // module's results with), and the role's token.
+    // module's results with).
     let mut sim_seeds = serde_json::Map::new();
     if plan.sim_guests.is_some() {
         for (provider, _, _) in SIM_PROVIDERS {
@@ -415,10 +517,6 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         write_secret(
             &run.path("secrets/sim-providers.json"),
             Value::Object(sim_seeds.clone()).to_string().as_bytes(),
-        )?;
-        write_secret(
-            &run.path("secrets/providers.token"),
-            format!("{}\n", base64url(&random::<24>()?)).as_bytes(),
         )?;
         // Each provider's manifest and its advertising key's file (`PROV-ADMIT` (3)): the run joins them through
         // `join-provider`, as it joins any provider.
@@ -699,7 +797,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         "platform": {
             "executables": plan.bin,
             "record": at("platform.record"),
-            "deadline_ms": 5000,
+            "deadline_ms": deadline_ms,
             // The most a module's answer may carry, a mebibyte (`T-030-16`, part 4a): the platform's own default passes
             // none.
             "output_limit_bytes": 1_048_576,
@@ -707,7 +805,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 "share_percent": 25, "window_seconds": 3600, "minimum_operations": 20,
             } },
             "proxy": at("proxy.json"),
-            "tokens": if plan.sim_guests.is_some() {
+            "tokens": if joins {
                 json!({ PROVIDER_ROLE: at("secrets/providers.token") })
             } else {
                 json!({})
@@ -786,7 +884,7 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         "releases": {
             "store": at("host/releases"),
             "copy": at("copies/releases"),
-            "max_admission_bytes": 4_194_304,
+            "max_admission_bytes": max_admission_bytes,
             "admission_read_seconds": 30,
         },
         // The window a price Core quotes from stays in force after its provider's answer (`T-030-16`, part 3): an hour,
@@ -796,12 +894,12 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
         // and the operator sets each one live.
         "first_start": { "by": CALLERS[0].1, "slippage_limits": [], "public_nodes": [] },
     });
-    // Where the simulated providers join (`T-030-02`): the operator grants a provider, accepts, withdraws and revokes a
-    // release and declares one exploited, and sets a tuple's evidence floor. Each provider's publisher has an account at
-    // its ledger node, which the register holds from [`register_sim_providers`] on: a register that holds them from the
-    // first start has the core host read their balances at every tick, which appends to its log before any provider
-    // is admitted, and the restart test holds the log as it was.
-    if plan.sim_guests.is_some() {
+    // Where providers join (`T-030-02`): the operator grants a provider, accepts, withdraws and revokes a release and
+    // declares one exploited, and sets a tuple's evidence floor. Each simulated provider's publisher has an account at its
+    // ledger node, which the register holds from [`register_sim_providers`] on: a register that holds them from the first
+    // start has the core host read their balances at every tick, which appends to its log before any provider is
+    // admitted, and the restart test holds the log as it was.
+    if joins {
         for permission in [
             "change:grant",
             "change:accept_module",
@@ -819,9 +917,12 @@ pub fn make(run: &Run, plan: &Plan) -> Result<(), Failed> {
                 .ok_or("the permissions")?
                 .push(json!({ "acts": CALLERS[0].1, "permission": permission }));
         }
-        // The launch stub's one destination reaches the harness's server on loopback (`D-M1`): a test profile's name
-        // override, refused at start under production, which the core host admits and says it runs under.
+        // A run that lets providers join is a test run, which the core host says it runs under.
         settings["platform"]["profile"] = json!("test");
+    }
+    if plan.sim_guests.is_some() {
+        // The launch stub's one destination reaches the harness's server on loopback (`D-M1`): a test profile's name
+        // override, refused at start under production.
         settings["platform"]["egress_names"] = json!({
             LAUNCH_ORIGIN_HOST: format!("127.0.0.1:{}", plan.ports.launch_origin()),
         });

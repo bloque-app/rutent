@@ -131,6 +131,17 @@ pub struct Plan {
     /// **simulated: trusts one local node, checks no proofs**. The reader host then runs under the `test` profile.
     #[serde(default)]
     pub sim_kreivo: Option<SimKreivo>,
+    /// The ids of the providers the run lets join beside any simulated one (`--providers FILE`): each gets the
+    /// providers' role at the proxy, the run is under the `test` profile and the operator holds the join permissions.
+    /// Their keys and secrets are not the run's: whoever runs it writes them to the key store after `up`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<String>,
+    /// How long the platform waits on a module's answer (`--deadline-ms`): `make`'s default where none is named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<u64>,
+    /// The largest `admit_release` body (`--max-admission-bytes`): `make`'s default where none is named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_admission_bytes: Option<u64>,
 }
 
 /// The simulated reader of Kreivo and the local fork it reads (`Plan::sim_kreivo`).
