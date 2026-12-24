@@ -749,6 +749,10 @@ What the contract leaves to Core:
 - that an order paid in by instructions has a confirmed pay-in before any withdrawal for it is signed;
 - the platform's bar of the new kinds in its cross-module call rule, and naming the funding on every live withdrawal
   Core signs (`components/core-orch/src/segments/sign.rs:64` sends none today), as the first commit of Core's change.
+- the conformance stand-in reserve's refusal of a live withdrawal naming no funding, which is opt-in today
+  (`Reserve::refusing_unfunded_withdrawals`) because Core's `components/core-orch/src/segments/sign.rs:64` signs
+  withdrawals with none and the simulated fleet runs Core against that reserve: Core's first commit makes the refusal
+  the default, with a red test that a simulated order whose withdrawal names no funding is refused.
 
 Core's change carries a test per line above that fails without it.
 
