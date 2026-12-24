@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use rutent_contracts::provider_role::NoDetail;
 use rutent_contracts::reader::{
-    Answered, Asked, GenesisHash, NetworkIdentity, ReaderQuestion, TrustRule,
+    Answered, Asked, GenesisHash, NetworkIdentity, ReaderQuestion, RequestId, TrustRule,
 };
 use rutent_contracts::router_api::{Id, Timestamp, Version};
 use rutent_reader_host::config::Protocol;
@@ -104,7 +104,7 @@ fn run(node_genesis: String, metadata: Vec<u8>) -> Seen {
         &mut to_reader,
         &ToReader::Question {
             question: ReaderQuestion {
-                request: Id::new("q-1").unwrap(),
+                request: RequestId::from_random([1; 16]).unwrap(),
                 reader: Id::new("sim-kreivo-reader").unwrap(),
                 network: Id::new("sim-kreivo").unwrap(),
                 deadline: Timestamp::new("2027-01-01T00:00:00Z").unwrap(),
