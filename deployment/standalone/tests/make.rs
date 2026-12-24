@@ -1120,20 +1120,22 @@ fn make_refuses_a_production_evm_network_without_confirmations() {
     let _ = std::fs::remove_dir_all(scratch);
 }
 
-/// `--sim-kreivo-reader` (**simulated: trusts one local node, checks no proofs**): the run maps the reader's one address to
-/// the local fork under the `test` profile, hashes the program, and writes its entry, saying what it is.
-// verifies: DEC-28
-#[test]
-fn a_run_with_the_simulated_reader_of_kreivo_maps_its_one_address_to_the_fork_and_says_what_it_is()
-{
+/// A directory holding stand-in bytes for the `sim-kreivo-reader` example and another program.
+fn sim_kreivo_programs(name: &str) -> PathBuf {
     let programs = std::env::temp_dir().join(format!(
-        "rutent-standalone-sim-kreivo-{}",
+        "rutent-standalone-sim-kreivo-{name}-{}",
         std::process::id()
     ));
+    let _ = std::fs::remove_dir_all(&programs);
     std::fs::create_dir_all(&programs).unwrap();
     std::fs::write(programs.join("sim-kreivo-reader"), b"the simulated reader").unwrap();
     std::fs::write(programs.join("another"), b"another program").unwrap();
-    let plan = |dir: &Path, program: &str| Plan {
+    programs
+}
+
+/// The plan of a run at `dir` with the simulated reader of Kreivo at `program`, and no simulated providers.
+fn sim_kreivo_plan(dir: &Path, program: PathBuf, networks: Option<PathBuf>) -> Plan {
+    Plan {
         name: "rutent-standalone".to_owned(),
         bin: dir.join("bin"),
         state_machine: StateMachine::PurposeBuilt,
@@ -1144,29 +1146,66 @@ fn a_run_with_the_simulated_reader_of_kreivo_maps_its_one_address_to_the_fork_an
         },
         key_store_image: "key-store:0@sha256:00".to_owned(),
         key_store_container: "rutent-standalone-key-store-test".to_owned(),
-        networks: None,
+        networks,
         networks_overlay: None,
         cgroup: None,
         sim_guests: None,
         sim_reader: None,
         sim_kreivo: Some(rutent_standalone::run::SimKreivo {
-            program: programs.join(program),
+            program,
             node: "127.0.0.1:41002".parse().unwrap(),
         }),
-    };
-    let dir = programs.join("run");
-    let _ = std::fs::remove_dir_all(&dir);
-    make(&Run::at(&dir).unwrap(), &plan(&dir, "sim-kreivo-reader")).expect("made");
-    let json = |file: &str| -> serde_json::Value {
-        serde_json::from_slice(&std::fs::read(dir.join(file)).unwrap()).unwrap()
-    };
-    let host = json("reader-host.json");
+    }
+}
+
+/// Such a run, made: its directory and the simulated reader's path.
+fn made_sim_kreivo(name: &str) -> (PathBuf, PathBuf) {
+    let programs = sim_kreivo_programs(name);
+    let (dir, program) = (programs.join("run"), programs.join("sim-kreivo-reader"));
+    make(
+        &Run::at(&dir).unwrap(),
+        &sim_kreivo_plan(&dir, program.clone(), None),
+    )
+    .expect("made");
+    (dir, program)
+}
+
+fn json_of(path: PathBuf) -> Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// The entry `make` wrote, changed by `change`, at `RUN/changed.json`.
+fn changed_entry(dir: &Path, change: impl FnOnce(&mut Value)) -> PathBuf {
+    let mut entry = json_of(dir.join("sim-kreivo-reader.json"));
+    change(&mut entry);
+    let path = dir.join("changed.json");
+    std::fs::write(&path, entry.to_string()).unwrap();
+    path
+}
+
+/// The reason `add-network` refuses `entry` in the run at `dir`, having written nothing.
+fn refused_add(dir: &Path, entry: &Path) -> String {
+    let config = std::fs::read(dir.join("reader-host.json")).unwrap();
+    let refused = rutent_standalone::network_add::prepare(&Run::at(dir).unwrap(), entry)
+        .expect_err("refused");
+    assert_eq!(std::fs::read(dir.join("reader-host.json")).unwrap(), config);
+    refused.to_string()
+}
+
+/// `--sim-kreivo-reader` (**simulated: trusts one local node, checks no proofs**): the run maps the reader's one address to
+/// the local fork under the `test` profile, hashes the program, and writes its entry, saying what it is.
+// verifies: DEC-28
+#[test]
+fn a_run_with_the_simulated_reader_of_kreivo_maps_its_one_address_to_the_fork_and_says_what_it_is()
+{
+    let (dir, _) = made_sim_kreivo("make");
+    let host = json_of(dir.join("reader-host.json"));
     assert_eq!(host["profile"], "test");
     assert_eq!(
         host["sim_dial"],
         serde_json::json!([{ "address": "203.0.113.9:8000", "to": "127.0.0.1:41002" }])
     );
-    let entry = json("sim-kreivo-reader.json");
+    let entry = json_of(dir.join("sim-kreivo-reader.json"));
     assert_eq!(
         entry["note"],
         "simulated: trusts one local node, checks no proofs"
@@ -1176,10 +1215,131 @@ fn a_run_with_the_simulated_reader_of_kreivo_maps_its_one_address_to_the_fork_an
     let pins = include_str!("../../../readers/kreivo/specs/PINS");
     assert!(pins.contains(entry["identity"]["hash"].as_str().unwrap()));
     assert_eq!(
-        json("stand-ins.json")["stand_ins"][0]["sha256"],
+        json_of(dir.join("stand-ins.json"))["stand_ins"][0]["sha256"],
         rutent_standalone::util::sha256(b"the simulated reader")
     );
-    let other = programs.join("other-run");
-    let _ = std::fs::remove_dir_all(&other);
-    assert!(make(&Run::at(&other).unwrap(), &plan(&other, "another")).is_err());
+    let programs = sim_kreivo_programs("make-another");
+    let other = programs.join("run");
+    let plan = sim_kreivo_plan(&other, programs.join("another"), None);
+    assert!(make(&Run::at(&other).unwrap(), &plan).is_err());
+}
+
+/// The reader trusts one node and checks no proofs, so the Core that asks it runs under the `test` profile too, whatever
+/// else the run has.
+// verifies: DEC-28, NFR-6
+#[test]
+fn a_run_with_the_simulated_reader_of_kreivo_puts_core_under_the_test_profile() {
+    let (dir, _) = made_sim_kreivo("core-profile");
+    assert_eq!(
+        json_of(dir.join("settings.json"))["platform"]["profile"],
+        "test"
+    );
+}
+
+// verifies: DEC-28, NFR-6
+#[test]
+fn a_production_profile_run_refuses_the_simulated_reader_of_kreivo() {
+    let (simulated, _) = made_sim_kreivo("for-production");
+    let dir = made("sim-kreivo-production", None, None);
+    let why = refused_add(&dir, &simulated.join("sim-kreivo-reader.json"));
+    assert!(why.contains("from the run's own program path"), "{why}");
+}
+
+// verifies: DEC-28
+#[test]
+fn add_network_takes_the_simulated_reader_of_kreivo_from_the_runs_own_path_with_its_note_alone() {
+    let (dir, program) = made_sim_kreivo("add");
+    let elsewhere = sim_kreivo_programs("add-elsewhere").join("sim-kreivo-reader");
+    let why = refused_add(
+        &dir,
+        &changed_entry(&dir, |e| e["program"] = serde_json::json!(elsewhere)),
+    );
+    assert!(why.contains("from the run's own program path"), "{why}");
+    let why = refused_add(
+        &dir,
+        &changed_entry(&dir, |e| {
+            e.as_object_mut().unwrap().remove("note");
+        }),
+    );
+    assert!(why.contains("its note says what it is"), "{why}");
+    // Its bytes are the ones the run hashed.
+    std::fs::write(&program, b"another program under the same name").unwrap();
+    let why = refused_add(&dir, &dir.join("sim-kreivo-reader.json"));
+    assert!(why.contains("the run hashed"), "{why}");
+    std::fs::write(&program, b"the simulated reader").unwrap();
+    let (prepared, name, _) = rutent_standalone::network_add::prepare(
+        &Run::at(&dir).unwrap(),
+        &dir.join("sim-kreivo-reader.json"),
+    )
+    .expect("the run's own reader");
+    assert_eq!(name, "sim-kreivo-reader");
+    assert_eq!(
+        prepared["note"],
+        "simulated: trusts one local node, checks no proofs"
+    );
+    let host = std::fs::read_to_string(dir.join("reader-host.json")).unwrap();
+    assert!(host.contains("sim-kreivo-reader"));
+    assert!(
+        !host.contains("\"note\"") && !host.contains("checks no proofs"),
+        "{host}"
+    );
+}
+
+/// The simulated reader excuses its own program alone: every other program in its run is a release binary.
+// verifies: DEC-28, NFR-6, REQ-OPS-4
+#[test]
+fn a_run_with_the_simulated_reader_of_kreivo_adds_no_other_program_from_outside_the_release() {
+    let (dir, _) = made_sim_kreivo("others");
+    let outside = sim_kreivo_programs("others-outside").join("another");
+    let other = |program: PathBuf| {
+        changed_entry(&dir, |e| {
+            e["name"] = serde_json::json!("another-reader");
+            e["network"] = serde_json::json!("another-network");
+            e["program"] = serde_json::json!(program);
+            e.as_object_mut().unwrap().remove("note");
+        })
+    };
+    let why = refused_add(&dir, &other(outside));
+    assert!(why.contains("isn't a binary of the run's release"), "{why}");
+    rutent_standalone::network_add::prepare(
+        &Run::at(&dir).unwrap(),
+        &other(dir.join("bin/rutent-evm-reader")),
+    )
+    .expect("a release binary");
+}
+
+// verifies: DEC-28
+#[test]
+fn make_refuses_the_simulated_reader_of_kreivo_on_a_production_list() {
+    let programs = sim_kreivo_programs("production-list");
+    let list = programs.join("production.json");
+    std::fs::write(&list, r#"{"deployment":"production","networks":[]}"#).unwrap();
+    let dir = programs.join("run");
+    let plan = sim_kreivo_plan(&dir, programs.join("sim-kreivo-reader"), Some(list));
+    let refused = make(&Run::at(&dir).unwrap(), &plan)
+        .expect_err("refused")
+        .to_string();
+    assert!(refused.contains("not a production list's"), "{refused}");
+}
+
+// verifies: DEC-28
+#[test]
+fn the_command_line_refuses_a_fork_that_is_not_on_loopback() {
+    let programs = sim_kreivo_programs("cli");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_rutent-standalone"))
+        .arg("make")
+        .arg(programs.join("run"))
+        .arg("--bin")
+        .arg(&programs)
+        .args(["--key-store-image", "key-store:0@sha256:00"])
+        .args(["--state-machine", "purpose-built"])
+        .arg("--sim-kreivo-reader")
+        .arg(programs.join("sim-kreivo-reader"))
+        .args(["--sim-kreivo-node", "192.0.2.1:9944"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("is not a loopback address"), "{said}");
+    assert!(!programs.join("run/reader-host.json").exists());
 }

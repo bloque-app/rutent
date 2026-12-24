@@ -297,6 +297,12 @@ pub fn add_network(run: &Run, entry: &Path) -> Result<Value, Failed> {
     Ok(told)
 }
 
+/// What Core is sent of what [`prepare`] made: the network and its listing alone, never the entry's note.
+fn to_core(prepared: &Value) -> Value {
+    let network = json!({ "network": prepared["network"], "listing": prepared["listing"] });
+    json!({ "role": "operator", "network": network })
+}
+
 /// The steps after [`prepare`], each failure naming its step.
 fn list(
     run: &Run,
@@ -313,8 +319,7 @@ fn list(
     reached.key_written = true;
     reached.reader_restarted = true;
     crate::restart(run, crate::run::READER_HOST).map_err(stopped("reader host"))?;
-    let network = json!({ "network": listing["network"], "listing": listing["listing"] });
-    let body = json!({ "role": "operator", "network": network });
+    let body = to_core(listing);
     // An answer that never came back (the client failed, or said nothing Core answers) doesn't say Core didn't list
     // it: the roll-back below still runs, and the operator is told to look first.
     const MAY_HAVE: &str = "Core may have listed it; check its networks before adding it again";
@@ -394,6 +399,30 @@ fn roll_back(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // verifies: DEC-28
+    #[test]
+    fn core_is_sent_the_network_and_its_listing_without_the_entrys_note() {
+        let prepared =
+            json!({ "network": "n", "listing": { "version": "0.1.0" }, "note": SIMULATED });
+        assert_eq!(
+            to_core(&prepared),
+            json!({ "role": "operator", "network": { "network": "n", "listing": { "version": "0.1.0" } } })
+        );
+    }
+
+    // verifies: DEC-28
+    #[test]
+    fn a_link_in_the_release_under_another_name_hides_no_sim_program() {
+        let bin = std::env::temp_dir().join(format!("rutent-add-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bin);
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("sim_reader"), b"a simulated reader").unwrap();
+        std::os::unix::fs::symlink(bin.join("sim_reader"), bin.join("rutent-other-reader"))
+            .unwrap();
+        let link = bin.join("rutent-other-reader");
+        assert!(in_the_release(&bin, link.to_str().unwrap()).is_err());
+    }
 
     // verifies: DEC-28
     #[test]
