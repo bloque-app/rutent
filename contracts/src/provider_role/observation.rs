@@ -137,6 +137,36 @@ pub fn check_observation_answer(
     question: &Statement<Operation>,
     answer: &Statement<ResultBody>,
 ) -> Result<(), Vec<ObservationMismatch>> {
-    let _ = (question, answer);
-    Ok(())
+    let (Operation::Observation(asked), ResultBody::Observation(answered)) =
+        (&question.statement, &answer.statement)
+    else {
+        return Err(alloc::vec![ObservationMismatch::NotAnObservation]);
+    };
+    let mut out = Vec::new();
+    if answer.maker != asked.provider {
+        out.push(ObservationMismatch::OfAnotherProvider);
+    }
+    if answered.transaction != asked.transaction {
+        out.push(ObservationMismatch::AnswersAnotherQuestion);
+    }
+    if let ObservationOutcome::Observed(seen) = &answered.outcome {
+        if seen.node != asked.node {
+            out.push(ObservationMismatch::AnotherNode);
+        }
+        let asks = |f: ObservedField| asked.fields.contains(&f);
+        if (seen.height.is_some() && !asks(ObservedField::Height))
+            || (seen.last_seen_at.is_some() && !asks(ObservedField::Freshness))
+            || (seen.reference_status.is_some() && !asks(ObservedField::ReferenceStatus))
+        {
+            out.push(ObservationMismatch::FieldNotAsked);
+        }
+        if seen
+            .last_seen_at
+            .as_ref()
+            .is_some_and(|t| !not_before(&answer.made_at, t))
+        {
+            out.push(ObservationMismatch::SeenAfterTheAnswer);
+        }
+    }
+    if out.is_empty() { Ok(()) } else { Err(out) }
 }

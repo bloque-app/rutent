@@ -120,8 +120,24 @@ pub enum PauseViolation {
 /// Holds a pause or a lift to its rules: its provider's own, and an expected end, where it names one, after it was
 /// made and within [`PAUSE_EXPECTED_END_MAX_SECONDS`].
 pub fn check_pause(statement: &Statement<Pause>) -> Result<(), Vec<PauseViolation>> {
-    let _ = (statement,);
-    Ok(())
+    let mut out = Vec::new();
+    if statement.maker != statement.statement.provider() {
+        out.push(PauseViolation::OfAnotherProvider);
+    }
+    if let Pause::Paused(Paused {
+        expected_end: Some(end),
+        ..
+    }) = &statement.statement
+    {
+        if !well_formed_time(end) || !not_before(end, &statement.made_at) {
+            out.push(PauseViolation::ExpectedEndBeforeItWasMade);
+        } else if seconds_between(&statement.made_at, end)
+            .is_none_or(|s| s > PAUSE_EXPECTED_END_MAX_SECONDS)
+        {
+            out.push(PauseViolation::ExpectedEndBeyondItsBound);
+        }
+    }
+    if out.is_empty() { Ok(()) } else { Err(out) }
 }
 
 /// Holds a lift to the pause it lifts: the same provider's, made by it, naming that pause, made after it. Only the
@@ -131,6 +147,18 @@ pub fn check_lift(
     paused: &Statement<Pause>,
     lifted: &Statement<Pause>,
 ) -> Result<(), Vec<PauseViolation>> {
-    let _ = (paused, lifted);
-    Ok(())
+    let (Pause::Paused(p), Pause::Lifted(l)) = (&paused.statement, &lifted.statement) else {
+        return Err(alloc::vec![PauseViolation::NotAPauseAndItsLift]);
+    };
+    let mut out = Vec::new();
+    if lifted.maker != paused.maker || l.provider != p.provider {
+        out.push(PauseViolation::LiftedByAnother);
+    }
+    if l.pause != p.pause {
+        out.push(PauseViolation::LiftsAnotherPause);
+    }
+    if !made_after(&lifted.made_at, &paused.made_at) {
+        out.push(PauseViolation::LiftedBeforePaused);
+    }
+    if out.is_empty() { Ok(()) } else { Err(out) }
 }

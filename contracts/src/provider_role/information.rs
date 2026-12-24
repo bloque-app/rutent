@@ -244,8 +244,21 @@ pub enum InformationSchemaViolation {
 /// `title` and `description` where they fit; nothing else. The schema
 /// `urn:rutent:provider-role:information-schema` states the same, but for the size.
 pub fn check_information_schema(entry: &InformationSchema) -> Vec<InformationSchemaViolation> {
-    let _ = (entry,);
-    Vec::new()
+    let mut out = Vec::new();
+    if to_canonical(&entry.schema).map_or(true, |bytes| bytes.len() > INFORMATION_SCHEMA_MAX_BYTES)
+    {
+        out.push(InformationSchemaViolation::TooLarge);
+    }
+    match &entry.schema {
+        Value::Object(root)
+            if root.get("type") == Some(&Value::from("object"))
+                && root.get("additionalProperties") == Some(&Value::Bool(false)) =>
+        {
+            object(root, "", 1, true, &mut out);
+        }
+        _ => out.push(InformationSchemaViolation::NotAClosedObjectAtTheRoot),
+    }
+    out
 }
 
 fn object(
@@ -417,8 +430,29 @@ pub fn check_information_request(
     request: &Statement<InformationRequest>,
     declared: &[InformationSchema],
 ) -> Result<(), Vec<InformationMismatch>> {
-    let _ = (request, declared);
-    Ok(())
+    let mut out = Vec::new();
+    let held = &request.statement;
+    if request.maker != held.provider {
+        out.push(InformationMismatch::OfAnotherProvider);
+    }
+    match declared
+        .iter()
+        .find(|e| e.id == held.schema.id && e.version == held.schema.version)
+    {
+        None => out.push(InformationMismatch::SchemaNotDeclared),
+        Some(entry) if entry.about != held.about.about() => {
+            out.push(InformationMismatch::AboutAnotherKind);
+        }
+        Some(_) => {}
+    }
+    if !well_formed_time(&held.expires_at) || !made_after(&held.expires_at, &request.made_at) {
+        out.push(InformationMismatch::ExpiresBeforeMade);
+    } else if seconds_between(&request.made_at, &held.expires_at)
+        .is_none_or(|s| s > INFORMATION_REQUEST_MAX_SECONDS)
+    {
+        out.push(InformationMismatch::ExpiresBeyondItsBound);
+    }
+    if out.is_empty() { Ok(()) } else { Err(out) }
 }
 
 /// Holds an answer to the request it answers: to the provider that asked, naming the request, its subject and its
@@ -429,6 +463,29 @@ pub fn check_information_answer(
     request: &Statement<InformationRequest>,
     answer: &Statement<Operation>,
 ) -> Result<(), Vec<InformationMismatch>> {
-    let _ = (request, answer);
-    Ok(())
+    let Operation::InformationAnswer(given) = &answer.statement else {
+        return Err(alloc::vec![InformationMismatch::NotAnInformationAnswer]);
+    };
+    let asked = &request.statement;
+    let mut out = Vec::new();
+    if given.request != asked.request {
+        out.push(InformationMismatch::AnswersAnotherRequest);
+    }
+    if given.provider != asked.provider || given.provider != request.maker {
+        out.push(InformationMismatch::ToAnotherProvider);
+    }
+    if given.schema != asked.schema {
+        out.push(InformationMismatch::AnotherSchemaVersion);
+    }
+    if given.about != asked.about {
+        out.push(InformationMismatch::AboutAnotherSubject);
+    }
+    if !not_before(&asked.expires_at, &answer.made_at) {
+        out.push(InformationMismatch::AnsweredAfterExpiry);
+    }
+    if to_canonical(&given.answer).map_or(true, |bytes| bytes.len() > INFORMATION_ANSWER_MAX_BYTES)
+    {
+        out.push(InformationMismatch::AnswerTooLarge);
+    }
+    if out.is_empty() { Ok(()) } else { Err(out) }
 }

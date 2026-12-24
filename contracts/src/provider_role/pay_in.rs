@@ -309,8 +309,14 @@ pub struct NamesNoPayIn;
 pub fn check_withdrawal_names_its_pay_in(
     operation: &Statement<Operation>,
 ) -> Result<(), NamesNoPayIn> {
-    let _ = (operation,);
-    Ok(())
+    match &operation.statement {
+        Operation::Withdrawal(w)
+            if !w.dry_run && w.pay_in.is_none() && requires_pay_in(&operation.protocol_version) =>
+        {
+            Err(NamesNoPayIn)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// How a reserve's pay-in instructions or confirmation break the rules the schema leaves to Rust, or states with it.
@@ -345,8 +351,28 @@ pub enum PayInViolation {
 pub fn check_pay_in_instructions(
     statement: &Statement<PayInInstructions>,
 ) -> Result<(), Vec<PayInViolation>> {
-    let _ = (statement,);
-    Ok(())
+    let mut out = Vec::new();
+    let held = &statement.statement;
+    if statement.maker != held.provider {
+        out.push(PayInViolation::OfAnotherProvider);
+    }
+    let length = held.method.value.chars().count();
+    if length == 0 {
+        out.push(PayInViolation::EmptyValue);
+    }
+    if length > PAY_IN_METHOD_VALUE_MAX {
+        out.push(PayInViolation::ValueTooLong);
+    }
+    if !well_formed_time(&held.expires_at) {
+        out.push(PayInViolation::MalformedExpiry);
+    } else if !not_before(&held.expires_at, &statement.made_at) {
+        out.push(PayInViolation::ExpiresBeforeMade);
+    } else if seconds_between(&statement.made_at, &held.expires_at)
+        .is_none_or(|s| s > PAY_IN_INSTRUCTIONS_MAX_SECONDS)
+    {
+        out.push(PayInViolation::ExpiresBeyondItsBound);
+    }
+    if out.is_empty() { Ok(()) } else { Err(out) }
 }
 
 /// Holds a reserve's pay-in confirmation to its rules: the reserve's own, arrived no later than it was stated, with
@@ -355,8 +381,34 @@ pub fn check_pay_in_instructions(
 pub fn check_pay_in_confirmation(
     statement: &Statement<PayInConfirmation>,
 ) -> Result<(), Vec<PayInViolation>> {
-    let _ = (statement,);
-    Ok(())
+    let mut out = Vec::new();
+    let held = &statement.statement;
+    if statement.maker != held.provider {
+        out.push(PayInViolation::OfAnotherProvider);
+    }
+    if !not_before(&statement.made_at, &held.arrived_at) {
+        out.push(PayInViolation::ArrivedAfterItWasStated);
+    }
+    if held.evidence.is_empty() {
+        out.push(PayInViolation::NoEvidence);
+    }
+    if held.checked == PayInCheck::ByHand
+        && held
+            .evidence
+            .iter()
+            .any(|piece| piece.grade < EvidenceGrade::Statement)
+    {
+        out.push(PayInViolation::ByHandGradedAboveTheReservesWord);
+    }
+    if held.method == PayInMethodKind::ChainAddress
+        && !held
+            .public_transaction
+            .as_ref()
+            .is_some_and(PublicTransaction::is_canonical)
+    {
+        out.push(PayInViolation::ChainPayInWithoutItsTransaction);
+    }
+    if out.is_empty() { Ok(()) } else { Err(out) }
 }
 
 /// Two statements of one instructions id that differ.
@@ -375,7 +427,16 @@ pub fn check_one_instructions(
     earlier: &Statement<PayInInstructions>,
     later: &Statement<PayInInstructions>,
 ) -> Result<(), Vec<InstructionsRestated>> {
-    let _ = (earlier, later);
+    let (a, b) = (&earlier.statement, &later.statement);
+    if a.instructions != b.instructions || earlier.maker != later.maker {
+        return Ok(());
+    }
+    if a != b
+        || earlier.signature.key != later.signature.key
+        || earlier.deployment != later.deployment
+    {
+        return Err(alloc::vec![InstructionsRestated::RestatedUnderOneId]);
+    }
     Ok(())
 }
 
@@ -402,8 +463,58 @@ pub fn check_pay_in_answer(
     question: &Statement<Operation>,
     answer: &Statement<ResultBody>,
 ) -> Result<(), Vec<PayInAnswerMismatch>> {
-    let _ = (question, answer);
-    Ok(())
+    let mut out = Vec::new();
+    match (&question.statement, &answer.statement) {
+        (Operation::PayInInstructions(asked), ResultBody::PayInInstructions(answered)) => {
+            if answer.maker != asked.provider {
+                out.push(PayInAnswerMismatch::OfAnotherReserve);
+            }
+            let carried = match &answered.outcome {
+                PayInInstructionsOutcome::Issued(issued) => Some(&issued.instructions),
+                PayInInstructionsOutcome::Refused(_) => None,
+            };
+            if answered.transaction != asked.transaction
+                || carried.is_some_and(|i| i.statement.transaction != asked.transaction)
+            {
+                out.push(PayInAnswerMismatch::AnswersAnotherQuestion);
+            }
+            if let Some(issued) = carried {
+                let held = &issued.statement;
+                if issued.maker != asked.provider || held.provider != asked.provider {
+                    out.push(PayInAnswerMismatch::OfAnotherReserve);
+                }
+                if held.order != asked.order
+                    || held.origin != asked.origin
+                    || held.destination != asked.destination
+                    || held.asset != asked.asset
+                    || held.amount != asked.amount
+                {
+                    out.push(PayInAnswerMismatch::InstructionsOfAnotherOrder);
+                }
+            }
+        }
+        (Operation::PayInConfirmation(asked), ResultBody::PayInConfirmation(answered)) => {
+            if answer.maker != asked.provider {
+                out.push(PayInAnswerMismatch::OfAnotherReserve);
+            }
+            if answered.transaction != asked.transaction {
+                out.push(PayInAnswerMismatch::AnswersAnotherQuestion);
+            }
+            if let PayInConfirmationOutcome::Confirmed(confirmed) = &answered.outcome {
+                let held = &confirmed.confirmation.statement;
+                if confirmed.confirmation.maker != asked.provider || held.provider != asked.provider
+                {
+                    out.push(PayInAnswerMismatch::OfAnotherReserve);
+                }
+                if held.instructions != asked.instructions {
+                    out.push(PayInAnswerMismatch::ConfirmsOtherInstructions);
+                }
+            }
+        }
+        _ => out.push(PayInAnswerMismatch::NotAPayInAnswer),
+    }
+    out.dedup();
+    if out.is_empty() { Ok(()) } else { Err(out) }
 }
 
 /// How a live withdrawal fails to rest on a confirmed pay-in of the same reserve, asset and amount.
@@ -441,8 +552,57 @@ pub fn check_withdrawal_funding(
     confirmation: &Statement<ResultBody>,
     withdrawal: &Statement<Operation>,
 ) -> Result<(), Vec<FundingMismatch>> {
-    let _ = (instructions, confirmation, withdrawal);
-    Ok(())
+    let (Operation::Withdrawal(w), ResultBody::PayInConfirmation(answered)) =
+        (&withdrawal.statement, &confirmation.statement)
+    else {
+        return Err(alloc::vec![FundingMismatch::NotALiveWithdrawal]);
+    };
+    if w.dry_run {
+        return Err(alloc::vec![FundingMismatch::NotALiveWithdrawal]);
+    }
+    let Some(pay_in) = &w.pay_in else {
+        return Err(alloc::vec![FundingMismatch::NamesNoPayIn]);
+    };
+    let PayInConfirmationOutcome::Confirmed(confirmed) = &answered.outcome else {
+        return Err(alloc::vec![FundingMismatch::PayInNotConfirmed]);
+    };
+    let (i, c) = (&instructions.statement, &confirmed.confirmation.statement);
+    let mut out = Vec::new();
+    if &c.pay_in != pay_in {
+        out.push(FundingMismatch::AnotherPayIn);
+    }
+    if [
+        instructions.maker.as_str(),
+        i.provider.as_str(),
+        confirmation.maker.as_str(),
+        confirmed.confirmation.maker.as_str(),
+        c.provider.as_str(),
+    ]
+    .iter()
+    .any(|maker| *maker != w.provider)
+    {
+        out.push(FundingMismatch::OfAnotherReserve);
+    }
+    if c.instructions != i.instructions {
+        out.push(FundingMismatch::AnotherInstructions);
+    }
+    if c.asset != w.asset || i.asset != w.asset {
+        out.push(FundingMismatch::AnotherAsset);
+    }
+    if c.amount != w.amount || i.amount != w.amount {
+        out.push(FundingMismatch::AnotherAmount);
+    }
+    if c.origin != w.origin
+        || i.origin != w.origin
+        || c.destination != w.destination
+        || i.destination != w.destination
+    {
+        out.push(FundingMismatch::AnotherEnd);
+    }
+    if !not_before(&i.expires_at, &c.arrived_at) {
+        out.push(FundingMismatch::ArrivedAfterExpiry);
+    }
+    if out.is_empty() { Ok(()) } else { Err(out) }
 }
 
 /// Two withdrawals that would spend one pay-in.
@@ -463,6 +623,25 @@ pub fn check_pay_in_spent_once(
     first: &Statement<Operation>,
     second: &Statement<Operation>,
 ) -> Result<(), Vec<SpendMismatch>> {
-    let _ = (first, second);
+    let (Operation::Withdrawal(a), Operation::Withdrawal(b)) =
+        (&first.statement, &second.statement)
+    else {
+        return Ok(());
+    };
+    if a.transaction == b.transaction {
+        return if a == b {
+            Ok(())
+        } else {
+            Err(alloc::vec![SpendMismatch::TransactionReused])
+        };
+    }
+    if !a.dry_run
+        && !b.dry_run
+        && a.provider == b.provider
+        && a.pay_in.is_some()
+        && a.pay_in == b.pay_in
+    {
+        return Err(alloc::vec![SpendMismatch::PayInSpentTwice]);
+    }
     Ok(())
 }
