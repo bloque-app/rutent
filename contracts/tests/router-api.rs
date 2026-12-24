@@ -660,7 +660,7 @@ const RUST_RULES: [(&str, &str); 137] = [
 
 /// Invalid fixtures the schemas reject, each with the exact (instance location, keyword) pairs of the one rule it
 /// breaks, without repeats.
-const SCHEMA_RULES: [(&str, &[(&str, &str)]); 85] = [
+const SCHEMA_RULES: [(&str, &[(&str, &str)]); 89] = [
     ("policy-bounds-without-operator-fee", &[("", "required")]),
     ("policy-bounds-without-slippage-limits", &[("", "required")]),
     (
