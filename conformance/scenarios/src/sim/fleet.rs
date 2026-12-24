@@ -57,7 +57,7 @@ pub const KINDS: [&str; 12] = [
 /// The clock the admissions are judged at: 2026-11-07T00:00:00Z.
 const ADMITTED_AT: Instant = Instant(1_794_009_600);
 
-/// A stand-in as a provider the role suite can run, in this process.
+/// A stand-in as a provider the role suite can run, in process.
 pub struct InProcess(pub Box<dyn Standin>);
 
 impl RoleProvider for InProcess {
