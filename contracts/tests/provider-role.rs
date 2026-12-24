@@ -4928,7 +4928,7 @@ fn a_withdrawal_against_an_unconfirmed_pay_in_is_refused() {
     }
 }
 
-/// Each funding is spent by one withdrawal at most, by the same rule for every kind (7.0.0): the same request repeated
+/// Each funding is spent by one withdrawal at most (7.0.0): the same request repeated
 /// under its transaction is a safe retry; a second request under a new transaction naming the same pay-in, arrival or
 /// account authorisation, whether a second order or a retry after a lost answer, is refused, and so is one transaction
 /// naming two requests. A pay-in's id is the reserve's per-credit reference (`REQ-ORD-23`), the one an arrival notice
