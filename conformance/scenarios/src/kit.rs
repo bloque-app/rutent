@@ -183,6 +183,7 @@ pub const START: u64 = WORLD_AT.0 + 2 * 86_400 + 3_600;
 pub struct Seeded {
     state: u64,
     drawn: BTreeSet<u64>,
+    seed: u64,
 }
 
 impl Seeded {
@@ -191,6 +192,7 @@ impl Seeded {
         Self {
             state: seed,
             drawn: BTreeSet::new(),
+            seed,
         }
     }
 
@@ -214,10 +216,23 @@ impl Fresh for Seeded {
         loop {
             let n = self.next_u64();
             if self.drawn.insert(n) {
+                DRAWN.with(|d| *d.borrow_mut().entry(self.seed).or_default() += 1);
                 return id(&format!("id-{n:016x}"));
             }
         }
     }
+}
+
+thread_local! {
+    /// How many identifiers each seed's sequences drew on this thread, by seed.
+    static DRAWN: std::cell::RefCell<std::collections::BTreeMap<u64, usize>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// How many identifiers the sequences drawn from `seed` have drawn on this thread, all together: for a scenario that
+/// counts what a step drew (`conformance/carry/`).
+pub fn ids_drawn(seed: u64) -> usize {
+    DRAWN.with(|d| d.borrow().get(&seed).copied().unwrap_or(0))
 }
 
 /// Fresh identifiers, counted from 1: `id-0001`, `id-0002`, and so on.
