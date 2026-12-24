@@ -107,7 +107,7 @@
     (`InformationRestated::RestatedUnderOneId`).
   - `REFUSED_FIELD_PHRASES` adds `password`, `passwd`, `passcode`, `passphrase`, `pincode`, `cardpin`, `cvv` and
     `secret`, matched anywhere in a name with its separators removed. Plain text also refuses `//`, a bare host name,
-    the `tel:`, `data:`, `sms:` and `file:` schemes, U+200E, U+200F, U+061C, U+180E, zero-width and invisible format
+    the `tel:`, `data:`, `sms:` and `file:` schemes, U+200E, U+200F, U+061C, U+180E, U+00AD, U+E0000 to U+E007F, zero-width and invisible format
     characters. A pattern also refuses conditionals, recursion, subroutine calls and `\g`.
   - (DEC-4, DEC-20, AMD-025, REQ-ORD-13, REQ-ORD-45, REQ-ORD-46, REQ-AUZ-3, REQ-CAT-25)
 - Fixtures: 147 new ones, valid and invalid, for each new shape and bundle (`funded-withdrawal`, which carries Core's

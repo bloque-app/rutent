@@ -532,6 +532,7 @@ fn schema_rule_fixtures() -> Vec<(&'static str, Vec<(&'static str, &'static str)
             vec![("/statement/fields", "uniqueItems")],
         ),
         (
+            // Meant: a fourth field from a closed list of three must repeat one, so it breaks uniqueItems as well.
             "operation-observation-asking-every-field-and-more",
             vec![
                 ("/statement/fields", "maxItems"),
@@ -915,6 +916,7 @@ fn schema_rule_fixtures() -> Vec<(&'static str, Vec<(&'static str, &'static str)
             vec![("/statement/offers/exchange/tuples/0/node", "type")],
         ),
         (
+            // Meant: one defect, two nodes in place of one, so the schema finds both the extra fields and the missing `node`.
             "advertisement-exchange-spanning-two-nodes",
             vec![
                 (
@@ -953,6 +955,7 @@ fn schema_rule_fixtures() -> Vec<(&'static str, Vec<(&'static str, &'static str)
             vec![("/statement/declarations", "required")],
         ),
         (
+            // Meant: one defect, two assets in place of one, so the schema finds both the extra fields and the missing ones.
             "advertisement-ramp-changing-its-asset",
             vec![
                 ("/statement/offers/ramp/tuples/0", "additionalProperties"),
@@ -1021,6 +1024,8 @@ fn schema_rule_fixtures() -> Vec<(&'static str, Vec<(&'static str, &'static str)
             vec![("/statement/declarations/tracking", "minItems")],
         ),
         (
+            // Meant: with no key at all, its signing key is unpublished too, which the Rust rules refuse as well
+            // (`SignedWithUnpublishedKey`).
             "advertisement-without-signing-keys",
             vec![("/statement/keys", "minItems")],
         ),
@@ -6108,6 +6113,10 @@ fn plain_text_refuses_bare_hosts_schemes_and_hidden_marks() {
         "Right\u{200f}to left",
         "Arabic\u{061c}mark",
         "Zero\u{200b}width",
+        // A soft hyphen or a tag character hides a host's name from the bare-host rule.
+        "Ask at pay.e\u{ad}xample.",
+        "Soft\u{ad}hyphen",
+        "Tag\u{e0041}\u{e007f}mark",
     ] {
         assert_eq!(
             described(text),

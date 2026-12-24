@@ -262,10 +262,14 @@ The fourth round:
 7. **What is sent unasked is owed.** A pause, an information request and a confirmation the reserve sends unasked
    have no inbound path in this contract; the path is Core's, below, and until it lands Core asks.
 8. **The conformance suite funds its live withdrawals.** Each names a fresh account funding per transaction, and the
-   same one on a repeat; the outside-role probe names one too. The suite sends one live withdrawal naming none, and
-   a reserve must refuse it finally, moving nothing (`RefusesUnfundedWithdrawal`); the stand-in reserve does.
+   same one on a repeat; the outside-role probe names one too. The stand-in reserve refuses a live withdrawal
+   naming none, finally and moving nothing, only when asked (`refusing_unfunded_withdrawals`): it is opt-in because
+   Core's `components/core-orch/src/segments/sign.rs:64` signs withdrawals with none and the simulated fleet runs Core
+   against that reserve. Core's first commit makes the refusal the default, with its red test (below). That strict
+   reserve passes the whole suite, so the suite funds every live withdrawal it sends.
 9. **Every rule has a test that fails without it.** The smaller items: plain text also refuses a bare host name,
-   `//`, the `tel:`, `data:`, `sms:` and `file:` schemes and U+200E, U+200F and U+061C; a pattern refuses
+   `//`, the `tel:`, `data:`, `sms:` and `file:` schemes, U+200E, U+200F, U+061C, the soft hyphen U+00AD and the tag
+   characters U+E0000 to U+E007F, which can hide a host's name (`pay.e`, U+00AD, `xample`); a pattern refuses
    conditionals, recursion and subroutine calls (`(?(`, `(?R)`, `(?1)`, `(?&n)`, `(?P>n)`, `(?P=n)`) and `\g`, and
    the compile at publishing catches what the syntactic bar leaves out; a pause's `made_at` that counts is its first
    held statement's.

@@ -632,7 +632,7 @@ Information requests are optional. A provider that asks for information declares
     compiles each pattern in that matcher, and the compile refuses what the bar leaves out.
   - `title`, `description`s and each enumeration's options are shown as plain text only, and hold no link (`//`,
     `www.`, a bare host name, a scheme such as `mailto:`, `tel:` or `data:`), no markup, and no control,
-    bidirectional, zero-width or invisible format character (`TextNotPlain`).
+    bidirectional, zero-width or invisible format character, the soft hyphen and the tag characters included (`TextNotPlain`).
   - No property asks for card data, a password, a one-time code or a key, by the closed lists
     `REFUSED_FIELD_WORDS` and `REFUSED_FIELD_PHRASES` (`SensitiveField`). A phrase is matched anywhere in the name with
     its separators removed, so `client_secret_value` and `card_cvv` are refused, while `shipping_address` and

@@ -513,7 +513,8 @@ fn plain(
 }
 
 /// Whether `text` is plain text a person can be shown: no control, bidirectional, zero-width or invisible format
-/// character, no markup, and no link: no `//`, `www.`, URI scheme a viewer follows (`mailto:`, `javascript:`, `tel:`,
+/// character (the soft hyphen and the tag characters included, which hide a host's name such as `pay.e`, U+00AD,
+/// `xample`), no markup, and no link: no `//`, `www.`, URI scheme a viewer follows (`mailto:`, `javascript:`, `tel:`,
 /// `data:`, `sms:`, `file:`) or bare host name such as `pay.example` or `pay.example/x`.
 fn plain_text(text: &str) -> bool {
     let lower = text.to_lowercase();
@@ -522,12 +523,14 @@ fn plain_text(text: &str) -> bool {
             || matches!(
                 c,
                 '<' | '>'
+                    | '\u{00ad}'
                     | '\u{061c}'
                     | '\u{180e}'
                     | '\u{200b}'..='\u{200f}'
                     | '\u{202a}'..='\u{202e}'
                     | '\u{2060}'..='\u{2069}'
                     | '\u{feff}'
+                    | '\u{e0000}'..='\u{e007f}'
             )
     };
     let scheme = |token: &str| {
@@ -795,7 +798,8 @@ pub fn check_information_request(
 /// and version is one content for good, so one that reappears with other content is refused, even after an
 /// advertisement that dropped it (`InformationSchemaChangedUnderItsVersion`, by its index in `declared`). `seen` is
 /// Core's history: the digest of every id and version the provider declared in any advertisement Core admitted, kept
-/// while the provider is admitted and never dropped when an advertisement drops the schema. [`validate_successor`]
+/// for good: never dropped when an advertisement drops the schema, nor when the provider leaves and is admitted again,
+/// which is no clean slate. [`validate_successor`]
 /// compares only two advertisements in a row; this compares with that history.
 ///
 /// [`validate_successor`]: super::validate_successor
