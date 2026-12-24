@@ -85,7 +85,32 @@
   the fields asked (`FieldNotAsked`), for the node asked (`AnotherNode`), and no address, credential or amount fits
   it. It is the provider's word about its node, never evidence of value, and no decision rests on it
   (`check_observation_answer`). Adds a protection. Ignorable: no. (DEC-4, DEC-20, AMD-025, REQ-CAT-26)
-- Fixtures: 144 new ones, valid and invalid, for each new shape and bundle (`funded-withdrawal`, which carries Core's
+- The clean review's rules (`AMD-025`'s fourth round). Adds a protection. Ignorable: no.
+  - `FundingContext` gains `funded_by`, an `OrderFunding` (`pay_in`, `arrival {transaction}`, `account
+    {authorisation}`; schema `pay-in-confirmation#/$defs/order_funding`): what Core holds funds the order.
+    `check_withdrawal_funds_its_order`, which `check_withdrawal_funding` runs too, refuses a withdrawal naming another
+    kind (`AnotherKindThanItsOrder`), another arrival (`AnotherArrivalThanItsOrder`) or another authorisation
+    (`AnotherAuthorisationThanItsOrder`).
+  - `check_withdrawal_funding` counts each evidence piece of a by-hand confirmation, or one under by-hand
+    instructions, as grade 4 whatever it claims (`BelowTheFloor`).
+  - `check_confirmed_payment(instructions, answer)` names how a `confirmed` answer differs from its instructions:
+    `PaymentDiffers::{OfAnotherReserve, OtherInstructions, PaidLate, PaidShort, PaidOver, AmountUnreadable,
+    AnotherAsset, AnotherEnd}`; such an answer is never counted as confirmed.
+  - The operator's accepted schemas are `SchemaDigest {id, version, digest}` (schema
+    `information-request#/$defs/schema_digest`), the digest being the lowercase hex SHA-256 of
+    `information_schema_content`, the RFC 8785 canonical JSON of the declared entry. `check_information_request` takes
+    the caller's SHA-256 and refuses a schema whose content no longer digests to the accepted value
+    (`AcceptedUnderOtherContent`). `check_information_schemas_against_history(seen, declared, sha256_hex)` refuses a
+    declared id and version whose digest differs from the one Core kept
+    (`InformationSchemaChangedUnderItsVersion`).
+  - `check_one_information_request(earlier, later)` refuses other content under one request id
+    (`InformationRestated::RestatedUnderOneId`).
+  - `REFUSED_FIELD_PHRASES` adds `password`, `passwd`, `passcode`, `passphrase`, `pincode`, `cardpin`, `cvv` and
+    `secret`, matched anywhere in a name with its separators removed. Plain text also refuses `//`, a bare host name,
+    the `tel:`, `data:`, `sms:` and `file:` schemes, U+200E, U+200F, U+061C, U+180E, zero-width and invisible format
+    characters. A pattern also refuses conditionals, recursion, subroutine calls and `\g`.
+  - (DEC-4, DEC-20, AMD-025, REQ-ORD-13, REQ-ORD-45, REQ-ORD-46, REQ-AUZ-3, REQ-CAT-25)
+- Fixtures: 147 new ones, valid and invalid, for each new shape and bundle (`funded-withdrawal`, which carries Core's
   `context` as `pay-in-confirmation#/$defs/funding_context`; `withdrawals-against-one-funding`,
   `pay-in-instructions-pair`, `pay-in-confirmations-pair`, `paused-and-lifted`, `pauses-in-arrival-order`,
   `answered-information-request`, `answered-observation`, `answered-pay-in`). The new fixtures carry `protocol_version` `7.0.0`, the one older

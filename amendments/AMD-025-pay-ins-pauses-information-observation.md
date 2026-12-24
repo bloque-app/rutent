@@ -228,6 +228,48 @@ The third round, folded into items 1 and 7 above:
    per-credit reference as one funding under either kind; an account authorisation stays apart.
 2. **Options are shown to a person.** Each enumeration option is held to plain text, as titles and descriptions are.
 
+The fourth round:
+
+1. **An accepted schema is bound to its content.** The operator's acceptance names a schema's id, version and digest:
+   the lowercase hex SHA-256 of the RFC 8785 canonical JSON of the declared entry `{about, id, schema, version}`
+   (`information_schema_content`), computed by Core from the declaration it holds and never taken from the provider.
+   A request is refused when the schema it names no longer digests to the accepted value, whatever the history says
+   (`AcceptedUnderOtherContent`;
+   `answered-information-request-under-a-schema-dropped-and-redeclared-with-other-fields`). Apart from that, Core
+   keeps the digest of every id and version any advertisement of the provider ever declared, dropped ones included,
+   and refuses an advertisement that declares one again with other content
+   (`check_information_schemas_against_history`: `InformationSchemaChangedUnderItsVersion`).
+2. **A confirmed payment that differs from its instructions is named, never lost.** `check_confirmed_payment` holds
+   a `confirmed` answer to its instructions and names how it differs: `PaidLate`, `PaidShort`, `PaidOver`,
+   `AnotherAsset`, `AnotherEnd`, `OtherInstructions`, `OfAnotherReserve` or `AmountUnreadable`. Such an answer is never
+   counted as confirmed; Core records what arrived and raises it to the operator. One unit below and one unit above
+   the amount are refused as short and over.
+3. **By hand is grade 4 inside the funding check itself.** `check_withdrawal_funding` counts each evidence piece of a
+   confirmation checked by hand, or under instructions checked by hand, as grade 4 whatever grade it claims, so a
+   by-hand confirmation claiming grade 1 against a floor of 1 is refused with no other check run first
+   (`funded-withdrawal-against-a-hand-checked-pay-in-claiming-grade-1-against-a-floor-of-1`).
+4. **Arrival and account funding are tied to their order.** `FundingContext` carries what Core holds funds the
+   order (`funded_by`: a pay-in, the arrival that opened it, or the holder's account under its authorisation), and
+   `check_withdrawal_funds_its_order`, which `check_withdrawal_funding` also runs, refuses a withdrawal naming another
+   kind (`AnotherKindThanItsOrder`; an order paid in by instructions is never withdrawn under `account`,
+   `funded-withdrawal-for-an-order-an-arrival-opened`), another arrival (`AnotherArrivalThanItsOrder`) or another
+   authorisation (`AnotherAuthorisationThanItsOrder`). What the check can't see is Core's, one line each below.
+5. **Refused names are matched inside longer names.** `password`, `passwd`, `passcode`, `passphrase`, `pincode`
+   (and `pin` with `code`), `cardpin`, `cvv` and `secret` are refused anywhere in a property's name with its
+   separators removed; ordinary names such as `shipping_address` and `postcode` pass.
+6. **One information request id is one request** (`check_one_information_request`: `RestatedUnderOneId`), as for
+   pauses and instructions.
+7. **What is sent unasked is owed.** A pause, an information request and a confirmation the reserve sends unasked
+   have no inbound path in this contract; the path is Core's, below, and until it lands Core asks.
+8. **The conformance suite funds its live withdrawals.** Each names a fresh account funding per transaction, and the
+   same one on a repeat; the outside-role probe names one too. The suite sends one live withdrawal naming none, and
+   a reserve must refuse it finally, moving nothing (`RefusesUnfundedWithdrawal`); the stand-in reserve does.
+9. **Every rule has a test that fails without it.** The smaller items: plain text also refuses a bare host name,
+   `//`, the `tel:`, `data:`, `sms:` and `file:` schemes and U+200E, U+200F and U+061C; a pattern refuses
+   conditionals, recursion and subroutine calls (`(?(`, `(?R)`, `(?1)`, `(?&n)`, `(?P>n)`, `(?P=n)`) and `\g`, and
+   the compile at publishing catches what the syntactic bar leaves out; a pause's `made_at` that counts is its first
+   held statement's.
+
 Further conditions:
 
 - **Privacy.** The payer's personal data goes only to the provider. Rutent keeps a keyed digest of it, never the
@@ -268,8 +310,9 @@ The next pull request, Core's, carries:
 - the inbound path for a provider's pause and information request;
 - the reader's check of a chain pay-in's transaction;
 - the platform's own bar of the new kinds in the cross-module call rule
-  (`components/prov/src/proxy/calls.rs`), beside the contract's: a condition of Core's first commit, before any other
-  part of it;
+  (`components/prov/src/proxy/calls.rs`), beside the contract's, and naming the funding on every live withdrawal Core
+  signs (`components/core-orch/src/segments/sign.rs:64`, which sends none today): conditions of Core's first commit,
+  before any other part of it;
 - the order Core holds for each withdrawal's transaction, whether the reserve's node is public, and the tuple's floor,
   which `check_withdrawal_funding` takes (`FundingContext`), and the reader's sight of the movement before the
   withdrawal;
@@ -282,7 +325,20 @@ The next pull request, Core's, carries:
 - compiling every declared pattern, at publishing, in the linear-time matcher that checks answers, and the operator's
   setting of the schemas it accepts per provider;
 - the keyed digest as the only digest of an information answer's operation, in the log, the transport and receipts,
-  and a retry after a restart that asks the holder again.
+  and a retry after a restart that asks the holder again;
+- the digest of every information schema id and version a provider ever declared, dropped ones included, kept for
+  good and held against each new advertisement (`check_information_schemas_against_history`), and the operator's
+  acceptance bound to that digest (`SchemaDigest`);
+- holding each information request against every one it holds of that provider (`check_one_information_request`);
+- recording what arrived, and raising it, for a `confirmed` answer that differs from its instructions
+  (`check_confirmed_payment`);
+- what `check_withdrawal_funds_its_order` can't see, one line each: that the `funded_by` it gives is the funding the
+  order was opened or paid in under, read from Core's own record and never from the withdrawal; that the arrival it
+  names opened that order and no other; that the account authorisation it names was granted by that order's holder,
+  for that order, and is still in force; and that an order paid in by instructions has a confirmed pay-in before any
+  withdrawal for it is signed.
+
+Core's change carries a test per line above that fails without it.
 
 ## Sources
 
