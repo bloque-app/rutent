@@ -538,6 +538,16 @@ pub struct Declarations {
         skip_serializing_if = "Option::is_none"
     )]
     pub safe_retry: Option<bool>,
+    /// The JSON Schemas the provider may ask for more information with (`REQ-CAT-25`; 7.0.0): at most
+    /// [`INFORMATION_SCHEMAS_MAX`](super::INFORMATION_SCHEMAS_MAX), each in the closed subset
+    /// ([`check_information_schema`](super::check_information_schema)), one id and version once. Absent, it asks for
+    /// none, and a request it makes is refused.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub information_schemas: Option<Vec<super::InformationSchema>>,
 }
 
 /// A way to follow an outcome (`REQ-CAT-16`).

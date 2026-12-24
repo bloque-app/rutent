@@ -10,8 +10,14 @@ use super::envelope::{
     ContextMismatch, Deployment, JUDGEMENT_SHAPE, ProtocolVersions, RESULT_SHAPE,
     REVERSAL_CONFIRMATION_SHAPE, ShapeMismatch, Statement, StatementShape,
 };
+use super::information::InformationAnswerResult;
 use super::inner::InnerSegments;
+use super::observation::ObservationResult;
 use super::operation::Operation;
+use super::pay_in::{
+    PayInConfirmationOutcome, PayInConfirmationResult, PayInInstructionsOutcome,
+    PayInInstructionsResult,
+};
 use super::stated::{Hold, RESERVE_RECORD_SHAPE, ReserveRecord, TupleTerms};
 use super::types::{EvidenceGrade, SafeInteger};
 use super::validate::{made_after, not_before, well_formed_time};
@@ -46,6 +52,14 @@ pub enum ResultBody {
     InnerSegmentsQuery(InnerSegmentsQueryResult),
     /// A reserve's answer to a hand-on start question (5.0.0).
     HandOnStart(HandOnStartResult),
+    /// A reserve's answer to a pay-in instructions request (7.0.0).
+    PayInInstructions(PayInInstructionsResult),
+    /// A reserve's answer to a pay-in confirmation question (7.0.0).
+    PayInConfirmation(PayInConfirmationResult),
+    /// A provider's answer to an observation of an outer node (7.0.0).
+    Observation(ObservationResult),
+    /// A provider's result for an information answer (7.0.0).
+    InformationAnswer(InformationAnswerResult),
 }
 
 impl ResultBody {
@@ -64,6 +78,10 @@ impl ResultBody {
             Self::Hold(r) => Some(&r.transaction),
             Self::InnerSegmentsQuery(r) => Some(&r.transaction),
             Self::HandOnStart(r) => Some(&r.transaction),
+            Self::PayInInstructions(r) => Some(&r.transaction),
+            Self::PayInConfirmation(r) => Some(&r.transaction),
+            Self::Observation(r) => Some(&r.transaction),
+            Self::InformationAnswer(r) => Some(&r.transaction),
         }
     }
 
@@ -142,6 +160,14 @@ impl StatementShape for ResultBody {
                 outcome: HandOnStartOutcome::Started(started),
                 ..
             }) => started.record.check_shape(),
+            Self::PayInInstructions(PayInInstructionsResult {
+                outcome: PayInInstructionsOutcome::Issued(issued),
+                ..
+            }) => issued.instructions.check_shape(),
+            Self::PayInConfirmation(PayInConfirmationResult {
+                outcome: PayInConfirmationOutcome::Confirmed(confirmed),
+                ..
+            }) => confirmed.confirmation.check_shape(),
             _ => self.terms().map_or(Ok(()), Statement::check_shape),
         }
     }
@@ -186,6 +212,18 @@ impl StatementShape for ResultBody {
                 ..
             }) => started
                 .record
+                .check_as_nested(maker, deployment, versions, at),
+            Self::PayInInstructions(PayInInstructionsResult {
+                outcome: PayInInstructionsOutcome::Issued(issued),
+                ..
+            }) => issued
+                .instructions
+                .check_as_nested(maker, deployment, versions, at),
+            Self::PayInConfirmation(PayInConfirmationResult {
+                outcome: PayInConfirmationOutcome::Confirmed(confirmed),
+                ..
+            }) => confirmed
+                .confirmation
                 .check_as_nested(maker, deployment, versions, at),
             _ => self.terms().map_or(Ok(()), |terms| {
                 terms.check_as_nested(maker, deployment, versions, at)
@@ -1113,6 +1151,8 @@ pub fn check_status_answer(
                 | ResultBody::Hold(_)
                 | ResultBody::InnerSegmentsQuery(_)
                 | ResultBody::HandOnStart(_)
+                | ResultBody::Observation(_)
+                | ResultBody::InformationAnswer(_)
         ) {
             out.push(StatusMismatch::CarriesNoOperationsResult);
         } else if result.transaction() != Some(asked.about.as_str()) {

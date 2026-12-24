@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:provider-role:information-request",
+  "title": "Information request",
+  "description": "A provider's signed request for more information about an order or a holder (REQ-CAT-25; provider-role 7.0.0), sent of its own accord. It carries no document of its own: what it asks is the schema it names, one its advertisement declares, at the version fixed now. The answer goes to the provider alone.",
+  "$ref": "urn:rutent:provider-role:statement-envelope",
+  "properties": {
+    "shape": {
+      "const": "urn:rutent:provider-role:information-request"
+    },
+    "statement": {
+      "$ref": "#/$defs/request"
+    }
+  },
+  "$defs": {
+    "request": {
+      "description": "The request.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request",
+        "provider",
+        "about",
+        "schema",
+        "expires_at"
+      ],
+      "properties": {
+        "request": {
+          "description": "The request's own id, the provider's.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "provider": {
+          "description": "The provider asking: the statement's maker.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "about": {
+          "$ref": "#/$defs/subject"
+        },
+        "schema": {
+          "$ref": "#/$defs/schema_ref"
+        },
+        "expires_at": {
+          "description": "Until when it holds: at most 72 hours after it was made (a Rust rule).",
+          "$ref": "urn:rutent:provider-role:common#/$defs/timestamp"
+        }
+      }
+    },
+    "subject": {
+      "description": "What a request is about, by kind: an order, or a holder by the subject reference this provider knows them under (REQ-CPL-10).",
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "order",
+            "holder"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "order"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/order_subject"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "holder"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/holder_subject"
+          }
+        }
+      ]
+    },
+    "order_subject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "order"
+      ],
+      "properties": {
+        "kind": {
+          "const": "order"
+        },
+        "order": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "holder_subject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "holder"
+      ],
+      "properties": {
+        "kind": {
+          "const": "holder"
+        },
+        "holder": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "schema_ref": {
+      "description": "A declared schema by its id and version.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "version"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "version": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/safe_integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}

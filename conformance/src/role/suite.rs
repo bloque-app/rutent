@@ -89,6 +89,14 @@ enum Kind {
     InnerSegmentsQuery,
     /// A hand-on start request (provider-role 5.0.0, Shape A), which no stand-in role is asked yet.
     HandOnStart,
+    /// A pay-in instructions request (provider-role 7.0.0), which no stand-in role is asked yet.
+    PayInInstructions,
+    /// A pay-in confirmation question (provider-role 7.0.0), which no stand-in role is asked yet.
+    PayInConfirmation,
+    /// An observation of an outer node (provider-role 7.0.0), which no stand-in role is asked yet.
+    Observation,
+    /// An information answer (provider-role 7.0.0), which no stand-in role is asked yet.
+    InformationAnswer,
 }
 
 /// A refusal's class, whichever kind of refusal it is (`REQ-CAT-18`).
@@ -215,6 +223,10 @@ fn kind_of(operation: &Operation) -> (Kind, Option<&str>) {
         Operation::Hold(o) => (Kind::Hold, Some(&o.transaction)),
         Operation::InnerSegmentsQuery(o) => (Kind::InnerSegmentsQuery, Some(&o.transaction)),
         Operation::HandOnStart(o) => (Kind::HandOnStart, Some(&o.transaction)),
+        Operation::PayInInstructions(o) => (Kind::PayInInstructions, Some(&o.transaction)),
+        Operation::PayInConfirmation(o) => (Kind::PayInConfirmation, Some(&o.transaction)),
+        Operation::Observation(o) => (Kind::Observation, Some(&o.transaction)),
+        Operation::InformationAnswer(o) => (Kind::InformationAnswer, Some(&o.transaction)),
     }
 }
 
@@ -339,6 +351,57 @@ fn view_of(body: &ResultBody) -> View {
             match &r.outcome {
                 HandOnStartOutcome::Refused(r) => Status::Refused((&r.refusal).into()),
                 HandOnStartOutcome::Started(_) => Status::Answered,
+            },
+        ),
+        // Read as an answer, or a refusal (provider-role 7.0.0): no probe of the suite asks any of these yet.
+        ResultBody::PayInInstructions(r) => (
+            Kind::PayInInstructions,
+            Some(&r.transaction),
+            match &r.outcome {
+                rutent_contracts::provider_role::PayInInstructionsOutcome::Refused(r) => {
+                    Status::Refused((&r.refusal).into())
+                }
+                rutent_contracts::provider_role::PayInInstructionsOutcome::Issued(_) => {
+                    Status::Answered
+                }
+            },
+        ),
+        ResultBody::PayInConfirmation(r) => (
+            Kind::PayInConfirmation,
+            Some(&r.transaction),
+            match &r.outcome {
+                rutent_contracts::provider_role::PayInConfirmationOutcome::Refused(r) => {
+                    Status::Refused((&r.refusal).into())
+                }
+                rutent_contracts::provider_role::PayInConfirmationOutcome::Confirmed(_)
+                | rutent_contracts::provider_role::PayInConfirmationOutcome::NotConfirmed(_)
+                | rutent_contracts::provider_role::PayInConfirmationOutcome::Rejected(_) => {
+                    Status::Answered
+                }
+            },
+        ),
+        ResultBody::Observation(r) => (
+            Kind::Observation,
+            Some(&r.transaction),
+            match &r.outcome {
+                rutent_contracts::provider_role::ObservationOutcome::Refused(r) => {
+                    Status::Refused((&r.refusal).into())
+                }
+                rutent_contracts::provider_role::ObservationOutcome::Observed(_) => {
+                    Status::Answered
+                }
+            },
+        ),
+        ResultBody::InformationAnswer(r) => (
+            Kind::InformationAnswer,
+            Some(&r.transaction),
+            match &r.outcome {
+                rutent_contracts::provider_role::InformationAnswerOutcome::Refused(r) => {
+                    Status::Refused((&r.refusal).into())
+                }
+                rutent_contracts::provider_role::InformationAnswerOutcome::Received(_) => {
+                    Status::Answered
+                }
             },
         ),
         ResultBody::Hold(r) => (
@@ -2015,6 +2078,7 @@ impl Run<'_> {
                     amount: "1000000".to_owned(),
                     dry_run: false,
                     inputs: Inputs::new(),
+                    pay_in: None,
                 }),
             ));
             probes.push((
@@ -2163,6 +2227,7 @@ impl Run<'_> {
                                 amount: probe.amount.clone(),
                                 dry_run: probe.dry_run,
                                 inputs: probe.inputs.clone(),
+                                pay_in: None,
                             })
                         }),
                         terms: tuple.terms.clone(),

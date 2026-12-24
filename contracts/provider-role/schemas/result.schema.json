@@ -34,7 +34,11 @@
             "status_query",
             "hold",
             "inner_segments_query",
-            "hand_on_start"
+            "hand_on_start",
+            "pay_in_instructions",
+            "pay_in_confirmation",
+            "observation",
+            "information_answer"
           ]
         }
       },
@@ -232,6 +236,66 @@
           },
           "then": {
             "$ref": "#/$defs/hand_on_start_result"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "pay_in_instructions"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/pay_in_instructions_result"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "pay_in_confirmation"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/pay_in_confirmation_result"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "observation"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/observation_result"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "information_answer"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/information_answer_result"
           }
         }
       ]
@@ -2394,6 +2458,426 @@
       "properties": {
         "class": {
           "const": "not_now"
+        }
+      }
+    },
+    "pay_in_instructions_result": {
+      "description": "A reserve's answer to a pay-in instructions request (REQ-ORD-44; provider-role 7.0.0).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "transaction",
+        "outcome"
+      ],
+      "properties": {
+        "kind": {
+          "const": "pay_in_instructions"
+        },
+        "transaction": {
+          "description": "The transaction this result answers.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "outcome": {
+          "$ref": "#/$defs/pay_in_instructions_outcome"
+        }
+      }
+    },
+    "pay_in_instructions_outcome": {
+      "description": "The reserve's signed instructions, whole, or a refusal: no instructions exist.",
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "issued",
+            "refused"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "issued"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/pay_in_issued"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "refused"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/refused"
+          }
+        }
+      ]
+    },
+    "pay_in_issued": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "instructions"
+      ],
+      "properties": {
+        "status": {
+          "const": "issued"
+        },
+        "instructions": {
+          "$ref": "urn:rutent:provider-role:pay-in-instructions"
+        }
+      }
+    },
+    "pay_in_confirmation_result": {
+      "description": "A reserve's answer to a pay-in confirmation question (REQ-ORD-45; provider-role 7.0.0).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "transaction",
+        "outcome"
+      ],
+      "properties": {
+        "kind": {
+          "const": "pay_in_confirmation"
+        },
+        "transaction": {
+          "description": "The transaction this result answers.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "outcome": {
+          "$ref": "#/$defs/pay_in_confirmation_outcome"
+        }
+      }
+    },
+    "pay_in_confirmation_outcome": {
+      "description": "Confirmed, carrying the reserve's signed confirmation whole; not_confirmed, not yet, which rejects nothing; rejected, the reserve's word that it won't be confirmed, by reason class only; or a refusal. Only confirmed can be value.",
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "confirmed",
+            "not_confirmed",
+            "rejected",
+            "refused"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "confirmed"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/pay_in_confirmed"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "not_confirmed"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/pay_in_not_confirmed"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "rejected"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/pay_in_rejected"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "refused"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/refused"
+          }
+        }
+      ]
+    },
+    "pay_in_confirmed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "confirmation"
+      ],
+      "properties": {
+        "status": {
+          "const": "confirmed"
+        },
+        "confirmation": {
+          "$ref": "urn:rutent:provider-role:pay-in-confirmation"
+        }
+      }
+    },
+    "pay_in_not_confirmed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "const": "not_confirmed"
+        }
+      }
+    },
+    "pay_in_rejected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reason"
+      ],
+      "properties": {
+        "status": {
+          "const": "rejected"
+        },
+        "reason": {
+          "description": "Why, by class only: no bank detail, no personal data. reversed is a pay-in confirmed and then reversed: before a withdrawal spent it nothing is withdrawn and the order is cancelled (REQ-ORD-40); after, the reserve carries the loss (REQ-ORD-30).",
+          "enum": [
+            "expired",
+            "amount_differs",
+            "returned",
+            "reversed"
+          ]
+        }
+      }
+    },
+    "observation_result": {
+      "description": "A provider's answer to an observation of an outer node (REQ-CAT-26; provider-role 7.0.0): its word about the node, never evidence of value.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "transaction",
+        "outcome"
+      ],
+      "properties": {
+        "kind": {
+          "const": "observation"
+        },
+        "transaction": {
+          "description": "The transaction this result answers.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "outcome": {
+          "$ref": "#/$defs/observation_outcome"
+        }
+      }
+    },
+    "observation_outcome": {
+      "description": "What it saw, only the fields asked, or a refusal.",
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "observed",
+            "refused"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "observed"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/observed"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "refused"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/refused"
+          }
+        }
+      ]
+    },
+    "observed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "node"
+      ],
+      "properties": {
+        "status": {
+          "const": "observed"
+        },
+        "node": {
+          "$ref": "urn:rutent:provider-role:advertisement#/$defs/outer_node"
+        },
+        "height": {
+          "description": "The node's height, where asked.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/safe_integer"
+        },
+        "last_seen_at": {
+          "description": "When the provider last saw the node, where asked: never after the answer was made.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/timestamp"
+        },
+        "reference_status": {
+          "description": "Where the reference asked about stands, where asked.",
+          "enum": [
+            "unknown",
+            "pending",
+            "final",
+            "failed"
+          ]
+        }
+      },
+      "description": "What a provider saw of an outer node. Closed: no address, credential or amount fits."
+    },
+    "information_answer_result": {
+      "description": "A provider's result for an information answer (REQ-CAT-25; provider-role 7.0.0). Neither outcome moves anything.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "transaction",
+        "outcome"
+      ],
+      "properties": {
+        "kind": {
+          "const": "information_answer"
+        },
+        "transaction": {
+          "description": "The transaction this result answers.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "outcome": {
+          "$ref": "#/$defs/information_answer_outcome"
+        }
+      }
+    },
+    "information_answer_outcome": {
+      "description": "received, the provider holds the answer, saying nothing of what it decides on it; or a refusal.",
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "received",
+            "refused"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "received"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/information_received"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "refused"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/refused"
+          }
+        }
+      ]
+    },
+    "information_received": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "const": "received"
         }
       }
     }

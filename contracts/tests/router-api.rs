@@ -699,6 +699,22 @@ const SCHEMA_RULES: [(&str, &[(&str, &str)]); 85] = [
         &[("/calls/0/kind", "not")],
     ),
     (
+        "operation-naming-a-call-for-a-pay-in-instructions-request",
+        &[("/calls/0/kind", "not")],
+    ),
+    (
+        "operation-naming-a-call-for-a-pay-in-confirmation",
+        &[("/calls/0/kind", "not")],
+    ),
+    (
+        "operation-naming-a-call-for-an-observation",
+        &[("/calls/0/kind", "not")],
+    ),
+    (
+        "operation-naming-a-call-for-an-information-answer",
+        &[("/calls/0/kind", "not")],
+    ),
+    (
         "catalogue-snapshot-calls-figure-asking-for-a-hold",
         &[("/figures/37/value/calls/0/kinds/1", "not")],
     ),

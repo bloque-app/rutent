@@ -45,6 +45,10 @@ fn operation(kind: OperationKind, callee: &str, transaction: &str) -> Operation 
         OperationKind::Hold => "operation-hold-of-a-chosen-quote",
         OperationKind::InnerSegmentsQuery => "operation-inner-segments-query",
         OperationKind::HandOnStart => "operation-hand-on-start",
+        OperationKind::PayInInstructions => "operation-pay-in-instructions-for-an-order",
+        OperationKind::PayInConfirmation => "operation-pay-in-confirmation-of-its-instructions",
+        OperationKind::Observation => "operation-observation-of-height-and-freshness",
+        OperationKind::InformationAnswer => "operation-information-answer-by-the-holder",
     };
     let mut value = fixture("provider-role", name);
     value["statement"]["provider"] = json!(callee);

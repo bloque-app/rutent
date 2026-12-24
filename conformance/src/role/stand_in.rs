@@ -498,6 +498,38 @@ fn refuse_outside_role(operation: &Operation, refused: Refused) -> ResultBody {
                 },
             }),
         }),
+        // provider-role 7.0.0's pay-ins, observations and information answers: a stand-in refuses each, as no probe
+        // of the suite asks one yet.
+        Operation::PayInInstructions(q) => ResultBody::PayInInstructions(
+            rutent_contracts::provider_role::PayInInstructionsResult {
+                transaction: q.transaction.clone(),
+                outcome: rutent_contracts::provider_role::PayInInstructionsOutcome::Refused(
+                    refused,
+                ),
+            },
+        ),
+        Operation::PayInConfirmation(q) => ResultBody::PayInConfirmation(
+            rutent_contracts::provider_role::PayInConfirmationResult {
+                transaction: q.transaction.clone(),
+                outcome: rutent_contracts::provider_role::PayInConfirmationOutcome::Refused(
+                    refused,
+                ),
+            },
+        ),
+        Operation::Observation(q) => {
+            ResultBody::Observation(rutent_contracts::provider_role::ObservationResult {
+                transaction: q.transaction.clone(),
+                outcome: rutent_contracts::provider_role::ObservationOutcome::Refused(refused),
+            })
+        }
+        Operation::InformationAnswer(q) => ResultBody::InformationAnswer(
+            rutent_contracts::provider_role::InformationAnswerResult {
+                transaction: q.transaction.clone(),
+                outcome: rutent_contracts::provider_role::InformationAnswerOutcome::Refused(
+                    refused,
+                ),
+            },
+        ),
     }
 }
 
@@ -698,6 +730,7 @@ impl Reserve {
                     }),
                 }),
                 safe_retry: Some(true),
+                information_schemas: None,
             },
             private_nodes: vec![ledger.to_owned()],
         };
@@ -1394,6 +1427,7 @@ impl Exchange {
                     availability: Availability::Unbounded(Unbounded::Unbounded),
                 }),
                 safe_retry: Some(false),
+                information_schemas: None,
             },
             private_nodes: Vec::new(),
         };
@@ -1805,6 +1839,7 @@ impl Ramp {
                     }),
                 }),
                 safe_retry: Some(true),
+                information_schemas: None,
             },
             private_nodes: Vec::new(),
         };
@@ -2310,6 +2345,7 @@ impl Verifier {
                 tracking: vec![Tracking::Identifier],
                 evidence: None,
                 safe_retry: None,
+                information_schemas: None,
             },
             private_nodes: Vec::new(),
         };
@@ -2443,5 +2479,9 @@ fn transaction_of(body: &ResultBody) -> Option<String> {
         ResultBody::Hold(r) => Some(r.transaction.clone()),
         ResultBody::InnerSegmentsQuery(r) => Some(r.transaction.clone()),
         ResultBody::HandOnStart(r) => Some(r.transaction.clone()),
+        ResultBody::PayInInstructions(r) => Some(r.transaction.clone()),
+        ResultBody::PayInConfirmation(r) => Some(r.transaction.clone()),
+        ResultBody::Observation(r) => Some(r.transaction.clone()),
+        ResultBody::InformationAnswer(r) => Some(r.transaction.clone()),
     }
 }

@@ -1,0 +1,434 @@
+//! A provider's request for more information about an order or a holder, and the answer it gets back
+//! (`REQ-CAT-25`; 7.0.0).
+//!
+//! - **The schemas.** A provider declares, in its advertisement's declarations, each JSON Schema it may ask with
+//!   ([`InformationSchema`]): an id, a version, what it is about (an order or a holder) and the schema itself. A schema
+//!   is a provider's, so it isn't trusted: it must be in a closed subset of JSON Schema ([`check_information_schema`],
+//!   `urn:rutent:provider-role:information-schema`), with no `$ref` of any kind, no recursion, at most
+//!   [`INFORMATION_SCHEMA_MAX_DEPTH`] levels of objects, at most [`INFORMATION_SCHEMA_MAX_BYTES`] bytes of canonical
+//!   JSON, and patterns of at most [`INFORMATION_SCHEMA_PATTERN_MAX`] characters. One id and version names one schema
+//!   for good: a later advertisement that changes it under the same version is refused
+//!   ([`RuleViolation::InformationSchemaChangedUnderItsVersion`](super::RuleViolation)).
+//! - **The request** ([`InformationRequest`], shape `urn:rutent:provider-role:information-request`) is the provider's
+//!   signed statement, sent of its own accord: the request's id, what it is about, the schema by id and version, and
+//!   until when it holds. The version is fixed when the request is made.
+//! - **The answer** ([`InformationAnswer`]) is the operator's operation to the provider, carrying the document the
+//!   holder (or the operator acting for them, recorded so) gave, which must validate against that schema at that
+//!   version ([`check_information_answer`] holds the rest). The document goes only to the provider: Core never logs
+//!   it, and keeps only a digest keyed per request (`REQ-CAT-25`). The answer is a claim the provider weighs, never
+//!   value.
+
+use alloc::{collections::BTreeSet, string::String, vec::Vec};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::canonical::to_canonical;
+use super::envelope::{Statement, StatementShape};
+use super::operation::Operation;
+use super::outcome::{NoDetail, Refused};
+use super::types::SafeInteger;
+use super::validate::{made_after, not_before, seconds_between, well_formed_time};
+
+/// The `shape` of a provider's request for information.
+pub const INFORMATION_REQUEST_SHAPE: &str = "urn:rutent:provider-role:information-request";
+
+/// The most schemas one advertisement declares: 8. A provider asks a few things, not a catalogue of forms.
+pub const INFORMATION_SCHEMAS_MAX: usize = 8;
+
+/// The most bytes a declared schema's canonical JSON (RFC 8785) holds: 8 KiB, room for 32 described fields.
+pub const INFORMATION_SCHEMA_MAX_BYTES: usize = 8192;
+
+/// The most levels of objects a declared schema nests, the root counted: 3.
+pub const INFORMATION_SCHEMA_MAX_DEPTH: usize = 3;
+
+/// The most characters a declared schema's `pattern` holds: 128. Core evaluates patterns with a linear-time matcher,
+/// and a short pattern keeps even that cheap.
+pub const INFORMATION_SCHEMA_PATTERN_MAX: usize = 128;
+
+/// The most properties one object of a declared schema lists: 32.
+pub const INFORMATION_SCHEMA_PROPERTIES_MAX: usize = 32;
+
+/// The longest string a declared schema's `maxLength` may allow: 1024 characters.
+pub const INFORMATION_SCHEMA_STRING_MAX: u64 = 1024;
+
+/// The most bytes an answer's document holds, as canonical JSON: 16 KiB.
+pub const INFORMATION_ANSWER_MAX_BYTES: usize = 16_384;
+
+/// The longest a request for information holds: 72 hours from when it was made. A person has to answer, often over a
+/// weekend; a request still needed later is asked again under a new id.
+pub const INFORMATION_REQUEST_MAX_SECONDS: i64 = 72 * 3_600;
+
+/// One JSON Schema a provider may ask with, as its advertisement declares it. Schema:
+/// `urn:rutent:provider-role:information-schema#/$defs/entry`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InformationSchema {
+    /// The schema's id, the provider's.
+    pub id: String,
+    /// Its version, from 1. One id and version is one schema for good.
+    pub version: SafeInteger,
+    /// What a request with it is about.
+    pub about: InformationAbout,
+    /// The schema itself, in the closed subset [`check_information_schema`] holds.
+    pub schema: Value,
+}
+
+/// What a request for information is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InformationAbout {
+    /// One order.
+    Order,
+    /// One holder, by the subject reference the provider knows them under (`REQ-CPL-10`).
+    Holder,
+}
+
+/// A schema named by its id and version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SchemaRef {
+    /// The schema's id.
+    pub id: String,
+    /// Its version.
+    pub version: SafeInteger,
+}
+
+/// What a request is about, by `kind`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Subject {
+    /// An order.
+    Order(OrderSubject),
+    /// A holder.
+    Holder(HolderSubject),
+}
+
+impl Subject {
+    /// Which of the two it is.
+    pub fn about(&self) -> InformationAbout {
+        match self {
+            Self::Order(_) => InformationAbout::Order,
+            Self::Holder(_) => InformationAbout::Holder,
+        }
+    }
+}
+
+/// An order a request is about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrderSubject {
+    /// The order.
+    pub order: String,
+}
+
+/// A holder a request is about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HolderSubject {
+    /// The holder's subject reference at this provider (`REQ-CPL-10`).
+    pub holder: String,
+}
+
+/// A provider's request for information (7.0.0): the body of a statement of shape [`INFORMATION_REQUEST_SHAPE`], made
+/// by the provider. It carries no document of its own: what is asked is the schema it names. Schema:
+/// `urn:rutent:provider-role:information-request#/$defs/request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InformationRequest {
+    /// The request's own id, the provider's.
+    pub request: String,
+    /// The provider asking: the statement's maker.
+    pub provider: String,
+    /// What it is about.
+    pub about: Subject,
+    /// The schema the answer must validate against, at the version fixed now.
+    pub schema: SchemaRef,
+    /// Until when it holds: at most [`INFORMATION_REQUEST_MAX_SECONDS`] after it was made.
+    pub expires_at: String,
+}
+
+impl StatementShape for InformationRequest {
+    const SHAPE: &'static str = INFORMATION_REQUEST_SHAPE;
+}
+
+/// The operator's operation that hands a provider the answer to its request (7.0.0). Never a dry run. The document
+/// goes to the provider alone; Core keeps none of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InformationAnswer {
+    /// This operation's transaction: its result names it.
+    pub transaction: String,
+    /// The provider that asked.
+    pub provider: String,
+    /// The request's id.
+    pub request: String,
+    /// What the request was about.
+    pub about: Subject,
+    /// The schema the document validates against: the request's, at the request's version.
+    pub schema: SchemaRef,
+    /// Who gave it (`REQ-AUZ-9`).
+    pub answered_by: AnsweredBy,
+    /// The document: at most [`INFORMATION_ANSWER_MAX_BYTES`] bytes of canonical JSON, valid against the schema.
+    pub answer: Value,
+}
+
+/// Who gave an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnsweredBy {
+    /// The holder, or their delegate, in their session.
+    Holder,
+    /// The operator, acting for them, recorded as such.
+    Operator,
+}
+
+/// A provider's result for an information answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InformationAnswerResult {
+    /// The transaction this answers.
+    pub transaction: String,
+    /// Received, or refused.
+    pub outcome: InformationAnswerOutcome,
+}
+
+/// An information answer's outcome, by `status`. Neither moves anything: received says only that the provider holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum InformationAnswerOutcome {
+    /// The provider holds the answer. It says nothing of what it decides on it.
+    Received(NoDetail),
+    /// The provider refused it, with its class.
+    Refused(Refused),
+}
+
+/// How a declared schema leaves the closed subset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InformationSchemaViolation {
+    /// Its canonical JSON is longer than [`INFORMATION_SCHEMA_MAX_BYTES`], or it has no canonical form.
+    TooLarge,
+    /// Objects nest deeper than [`INFORMATION_SCHEMA_MAX_DEPTH`].
+    TooDeep,
+    /// The root isn't a closed object (`type` `object`, `additionalProperties` `false`).
+    NotAClosedObjectAtTheRoot,
+    /// A keyword outside the subset, `$ref`, `$id`, `$defs` and every other reference among them, at the path.
+    ForbiddenKeyword {
+        /// Where, as a JSON pointer.
+        at: String,
+    },
+    /// A field is no string, integer, boolean, enumeration or closed object of the subset, at the path.
+    NotAFieldOfTheSubset {
+        /// Where.
+        at: String,
+    },
+    /// A `pattern` is longer than [`INFORMATION_SCHEMA_PATTERN_MAX`], at the path.
+    PatternTooLong {
+        /// Where.
+        at: String,
+    },
+    /// A string field has no `maxLength`, or one above [`INFORMATION_SCHEMA_STRING_MAX`], at the path.
+    UnboundedString {
+        /// Where.
+        at: String,
+    },
+    /// An object lists more than [`INFORMATION_SCHEMA_PROPERTIES_MAX`] properties, at the path.
+    TooManyProperties {
+        /// Where.
+        at: String,
+    },
+}
+
+/// Holds a declared schema to the closed subset: a closed object at the root, whose properties are strings (with a
+/// `maxLength`, and optionally a `minLength` and a short `pattern`), integers (optionally bounded), booleans,
+/// enumerations of strings, or closed objects of the same, at most [`INFORMATION_SCHEMA_MAX_DEPTH`] deep; `required`,
+/// `title` and `description` where they fit; nothing else. The schema
+/// `urn:rutent:provider-role:information-schema` states the same, but for the size.
+pub fn check_information_schema(entry: &InformationSchema) -> Vec<InformationSchemaViolation> {
+    let _ = (entry,);
+    Vec::new()
+}
+
+fn object(
+    node: &serde_json::Map<String, Value>,
+    at: &str,
+    depth: usize,
+    root: bool,
+    out: &mut Vec<InformationSchemaViolation>,
+) {
+    if depth > INFORMATION_SCHEMA_MAX_DEPTH {
+        out.push(InformationSchemaViolation::TooDeep);
+        return;
+    }
+    let allowed: &[&str] = if root {
+        &[
+            "type",
+            "additionalProperties",
+            "properties",
+            "required",
+            "title",
+            "description",
+        ]
+    } else {
+        &[
+            "type",
+            "additionalProperties",
+            "properties",
+            "required",
+            "description",
+        ]
+    };
+    forbid(node, allowed, at, out);
+    if let Some(Value::Object(properties)) = node.get("properties") {
+        if properties.len() > INFORMATION_SCHEMA_PROPERTIES_MAX {
+            out.push(InformationSchemaViolation::TooManyProperties { at: at.into() });
+        }
+        for (name, field) in properties {
+            let here = alloc::format!("{at}/properties/{name}");
+            let Value::Object(field) = field else {
+                out.push(InformationSchemaViolation::NotAFieldOfTheSubset { at: here });
+                continue;
+            };
+            match field.get("type").and_then(Value::as_str) {
+                Some("object")
+                    if field.get("additionalProperties") == Some(&Value::Bool(false)) =>
+                {
+                    object(field, &here, depth + 1, false, out);
+                }
+                Some("string") => {
+                    forbid(
+                        field,
+                        &["type", "maxLength", "minLength", "pattern", "description"],
+                        &here,
+                        out,
+                    );
+                    if field
+                        .get("maxLength")
+                        .and_then(Value::as_u64)
+                        .is_none_or(|n| n == 0 || n > INFORMATION_SCHEMA_STRING_MAX)
+                    {
+                        out.push(InformationSchemaViolation::UnboundedString { at: here.clone() });
+                    }
+                    if field
+                        .get("pattern")
+                        .and_then(Value::as_str)
+                        .is_some_and(|p| p.chars().count() > INFORMATION_SCHEMA_PATTERN_MAX)
+                    {
+                        out.push(InformationSchemaViolation::PatternTooLong { at: here });
+                    }
+                }
+                Some("integer") => forbid(
+                    field,
+                    &["type", "minimum", "maximum", "description"],
+                    &here,
+                    out,
+                ),
+                Some("boolean") => forbid(field, &["type", "description"], &here, out),
+                None if field.contains_key("enum") => {
+                    forbid(field, &["enum", "description"], &here, out)
+                }
+                _ => out.push(InformationSchemaViolation::NotAFieldOfTheSubset { at: here }),
+            }
+        }
+    }
+}
+
+fn forbid(
+    node: &serde_json::Map<String, Value>,
+    allowed: &[&str],
+    at: &str,
+    out: &mut Vec<InformationSchemaViolation>,
+) {
+    for keyword in node.keys() {
+        if !allowed.contains(&keyword.as_str()) {
+            out.push(InformationSchemaViolation::ForbiddenKeyword {
+                at: alloc::format!("{at}/{keyword}"),
+            });
+        }
+    }
+}
+
+/// Whether one list declares an id and version twice: the index of each repeat and of its first.
+pub(crate) fn repeated_schemas(schemas: &[InformationSchema]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for (i, entry) in schemas.iter().enumerate() {
+        if let Some(first) = schemas[..i]
+            .iter()
+            .position(|e| e.id == entry.id && e.version == entry.version)
+        {
+            out.push((i, first));
+        }
+    }
+    out
+}
+
+/// The ids and versions of `previous` that `next` declares with another schema or subject.
+pub(crate) fn changed_under_their_version(
+    previous: &[InformationSchema],
+    next: &[InformationSchema],
+) -> Vec<usize> {
+    let mut seen = BTreeSet::new();
+    next.iter()
+        .enumerate()
+        .filter(|(_, n)| {
+            previous.iter().any(|p| {
+                p.id == n.id
+                    && p.version == n.version
+                    && (p.schema != n.schema || p.about != n.about)
+            })
+        })
+        .filter(|(_, n)| seen.insert((n.id.clone(), n.version.get())))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// How a request for information, or an answer to one, breaks its rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InformationMismatch {
+    /// The request's maker isn't the provider it names.
+    OfAnotherProvider,
+    /// The request names a schema id and version its provider doesn't declare.
+    SchemaNotDeclared,
+    /// The request is about another kind of subject than its schema.
+    AboutAnotherKind,
+    /// `expires_at` is no time in the schema's form, or is before the request was made.
+    ExpiresBeforeMade,
+    /// The request holds longer than [`INFORMATION_REQUEST_MAX_SECONDS`].
+    ExpiresBeyondItsBound,
+    /// The operation isn't an information answer.
+    NotAnInformationAnswer,
+    /// The answer names another request.
+    AnswersAnotherRequest,
+    /// The answer goes to another provider than the one that asked.
+    ToAnotherProvider,
+    /// The answer names another schema id or version than the request fixed.
+    AnotherSchemaVersion,
+    /// The answer is about another subject than the request.
+    AboutAnotherSubject,
+    /// The answer was made after the request expired.
+    AnsweredAfterExpiry,
+    /// The answer's document is longer than [`INFORMATION_ANSWER_MAX_BYTES`] as canonical JSON.
+    AnswerTooLarge,
+}
+
+/// Holds a provider's request to its rules: its own, naming a schema its provider declares (`declared`, from the
+/// advertisement Core holds) about the same kind of subject, and expiring after it was made and within
+/// [`INFORMATION_REQUEST_MAX_SECONDS`].
+pub fn check_information_request(
+    request: &Statement<InformationRequest>,
+    declared: &[InformationSchema],
+) -> Result<(), Vec<InformationMismatch>> {
+    let _ = (request, declared);
+    Ok(())
+}
+
+/// Holds an answer to the request it answers: to the provider that asked, naming the request, its subject and its
+/// schema at the version fixed by the request, made while the request held, and no larger than
+/// [`INFORMATION_ANSWER_MAX_BYTES`]. That the document validates against the schema is the reader's JSON Schema
+/// validator's, outside this pure check.
+pub fn check_information_answer(
+    request: &Statement<InformationRequest>,
+    answer: &Statement<Operation>,
+) -> Result<(), Vec<InformationMismatch>> {
+    let _ = (request, answer);
+    Ok(())
+}

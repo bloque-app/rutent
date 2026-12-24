@@ -152,6 +152,10 @@ impl Operation {
                     | CallKind::Hold
                     | CallKind::InnerSegmentsQuery
                     | CallKind::HandOnStart
+                    | CallKind::PayInInstructions
+                    | CallKind::PayInConfirmation
+                    | CallKind::Observation
+                    | CallKind::InformationAnswer
             )
         }) {
             broke("an operation names no call for a status question or a hold")?;
@@ -763,6 +767,10 @@ impl CatalogueSnapshot {
                                 | CallKind::Hold
                                 | CallKind::InnerSegmentsQuery
                                 | CallKind::HandOnStart
+                                | CallKind::PayInInstructions
+                                | CallKind::PayInConfirmation
+                                | CallKind::Observation
+                                | CallKind::InformationAnswer
                         )
                     })
                 }) {

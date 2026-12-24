@@ -508,6 +508,22 @@ fn rust_rule_fixtures() -> Vec<(&'static str, String)> {
             one(RuleViolation::DeclaredCallOfAnOperatorsQuestion { call: 0 }),
         ),
         (
+            "declaration-call-of-pay-in-instructions",
+            one(RuleViolation::DeclaredCallOfAnOperatorsQuestion { call: 0 }),
+        ),
+        (
+            "declaration-call-of-pay-in-confirmation",
+            one(RuleViolation::DeclaredCallOfAnOperatorsQuestion { call: 0 }),
+        ),
+        (
+            "declaration-call-of-observation",
+            one(RuleViolation::DeclaredCallOfAnOperatorsQuestion { call: 0 }),
+        ),
+        (
+            "declaration-call-of-information-answer",
+            one(RuleViolation::DeclaredCallOfAnOperatorsQuestion { call: 0 }),
+        ),
+        (
             "declaration-call-declared-twice",
             one(RuleViolation::DeclaredTwice {
                 list: DeclaredList::Calls,

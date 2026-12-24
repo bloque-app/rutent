@@ -8,7 +8,10 @@ use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 
 use super::envelope::{OPERATION_SHAPE, StatementShape};
+use super::information::InformationAnswer;
+use super::observation::ObservationRequest;
 use super::outcome::Direction;
+use super::pay_in::{PayInConfirmationRequest, PayInInstructionsRequest};
 use super::stated::{HeldFor, HeldRecord};
 use super::types::OuterNode;
 
@@ -46,6 +49,18 @@ pub enum Operation {
     /// The operator's request that the reserve holding a stuck order's value start a linked order's route from it
     /// (`REQ-ORD-16`; 5.0.0, Shape A). Never a dry run, and it moves no value out of the reserve's books.
     HandOnStart(HandOnStart),
+    /// The operator's request that a reserve issue pay-in instructions for one order (`REQ-ORD-44`; 7.0.0). It moves
+    /// nothing.
+    PayInInstructions(PayInInstructionsRequest),
+    /// The operator's question to a reserve whether the pay-in under its instructions arrived (`REQ-ORD-45`; 7.0.0). It
+    /// moves nothing.
+    PayInConfirmation(PayInConfirmationRequest),
+    /// The operator's bounded look at an outer node's state, as its provider exposes it (`REQ-CAT-26`; 7.0.0). Never
+    /// evidence of value, and it changes nothing.
+    Observation(ObservationRequest),
+    /// The operator hands a provider the answer to its request for information (`REQ-CAT-25`; 7.0.0). It moves
+    /// nothing, and the document goes to the provider alone.
+    InformationAnswer(InformationAnswer),
 }
 
 impl StatementShape for Operation {
@@ -79,10 +94,21 @@ pub struct Withdrawal {
     pub asset: String,
     /// The amount, in the origin unit.
     pub amount: String,
-    /// True asks what would happen and changes nothing (`REQ-CAT-14`).
+    /// True asks what would happen and changes nothing (`REQ-CAT-14`). A dry run is "can a withdrawal be made": a hint
+    /// with an expiry, never the decision ([`CAN_WITHDRAW_HINT_MAX_SECONDS`](super::CAN_WITHDRAW_HINT_MAX_SECONDS)).
     pub dry_run: bool,
     /// The inputs the tuple needs.
     pub inputs: Inputs,
+    /// The confirmed pay-in this withdrawal spends, by the id the reserve's confirmation gives it (`REQ-ORD-46`;
+    /// 7.0.0). A live withdrawal under protocol 7.0.0 or later names one
+    /// ([`check_withdrawal_names_its_pay_in`](super::check_withdrawal_names_its_pay_in)); the reserve takes it
+    /// atomically with the withdrawal, and never for a second one. A dry run may name the pay-in it asks about.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pay_in: Option<String>,
 }
 
 /// A deposit.
