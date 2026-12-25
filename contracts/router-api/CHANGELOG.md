@@ -1,5 +1,11 @@
 # router-api changelog
 
+## 8.0.0
+- `pay_in_instructions`, `pay_in_confirmation`, `observation` and `information_answer`, provider-role 7.0.0's new
+  operator's questions, join the kinds no module may call for, in the schema's `call_kind` and in `Operation::check`
+  and the calls figure's check. Ignorable: no. (DEC-4, DEC-20, AMD-025)
+- Breaking, forced by provider-role 7.0.0 and module-interface 9.0.0 (`AMD-025`; the contract guard's major rule): this contract names provider-role's URNs or uses a contract that does, so its shapes changed with that major. No shape, type or rule of its own changed. Stacked after the open provider-role 6.0.0 (#521), which claims this contract's next major too, so this is the major after it (`AMD-025`'s design note). `VERSION` is `8.0.0`. (DEC-4, DEC-20, AMD-025)
+
 ## 6.0.0
 - `hand_on_start`, provider-role 5.0.0's request that a reserve start a linked order's route from value it holds
   (`REQ-ORD-16`; Shape A, lane A3), joins the kinds no module may call for, in the schema's `call_kind` and in

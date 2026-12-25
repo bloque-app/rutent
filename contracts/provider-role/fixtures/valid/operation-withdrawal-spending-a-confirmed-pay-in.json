@@ -1,0 +1,32 @@
+{
+  "deployment": {
+    "name": "rutent-test",
+    "operator_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+  },
+  "protocol_version": "7.0.0",
+  "shape": "urn:rutent:provider-role:operation",
+  "maker": "rutent-operator",
+  "made_at": "2026-12-24T15:00:00Z",
+  "signature": {
+    "scheme": "ed25519",
+    "key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+    "value": "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRg"
+  },
+  "statement": {
+    "kind": "withdrawal",
+    "transaction": "tx-wd-1",
+    "provider": "reserve-bank-co",
+    "origin": {
+      "network": "ve-pago-movil"
+    },
+    "destination": "acme-ledger",
+    "asset": "VES",
+    "amount": "150000",
+    "dry_run": false,
+    "inputs": {},
+    "funding": {
+      "kind": "pay_in",
+      "pay_in": "payin-1"
+    }
+  }
+}

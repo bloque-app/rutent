@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:provider-role:pay-in-confirmation",
+  "title": "Pay-in confirmation",
+  "description": "A reserve's own signed word that a pay-in arrived (REQ-ORD-45; provider-role 7.0.0), tied to the instructions it was paid under, and the only thing a withdrawal can spend (REQ-ORD-46). It counts as value only as REQ-ORD-45 says: graded at or above the tuple's floor, and, where the money moved on a public chain, only once a reader has seen its transaction. A payer's or operator's word that it paid is never one.",
+  "$ref": "urn:rutent:provider-role:statement-envelope",
+  "properties": {
+    "shape": {
+      "const": "urn:rutent:provider-role:pay-in-confirmation"
+    },
+    "statement": {
+      "$ref": "#/$defs/confirmation"
+    }
+  },
+  "$defs": {
+    "confirmation": {
+      "description": "The confirmation.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pay_in",
+        "instructions",
+        "provider",
+        "origin",
+        "destination",
+        "asset",
+        "amount",
+        "method",
+        "checked",
+        "arrived_at",
+        "evidence"
+      ],
+      "properties": {
+        "pay_in": {
+          "description": "The pay-in's own id, the reserve's, the same in every statement of it: the id a withdrawal names.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "instructions": {
+          "description": "The instructions it was paid under.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "provider": {
+          "description": "The reserve: the statement's maker.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "origin": {
+          "$ref": "urn:rutent:provider-role:advertisement#/$defs/outer_node"
+        },
+        "destination": {
+          "$ref": "urn:rutent:provider-role:advertisement#/$defs/inner_node"
+        },
+        "asset": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "amount": {
+          "description": "How much arrived, in the origin unit.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/positive_amount"
+        },
+        "method": {
+          "description": "The instructions' method kind.",
+          "enum": [
+            "account_transfer",
+            "mobile_payment",
+            "chain_address",
+            "provider_charge"
+          ]
+        },
+        "checked": {
+          "description": "How the reserve checks a pay-in: automatic, by its own systems against its rail; or by_hand, by a person, the weakest evidence there is, the reserve's bare word (grade 4), labelled so.",
+          "enum": [
+            "automatic",
+            "by_hand"
+          ]
+        },
+        "arrived_at": {
+          "description": "When it arrived: never after the statement was made (a Rust rule).",
+          "$ref": "urn:rutent:provider-role:common#/$defs/timestamp"
+        },
+        "evidence": {
+          "$ref": "urn:rutent:provider-role:result#/$defs/outcome_evidence"
+        },
+        "public_transaction": {
+          "description": "For a pay-in on a public chain, its transaction, which a reader verifies; required there (a Rust rule).",
+          "$ref": "urn:rutent:provider-role:common#/$defs/public_transaction"
+        }
+      }
+    },
+    "funding_context": {
+      "description": "What Core holds when it checks a withdrawal against the pay-in it spends (REQ-ORD-46): never sent to a provider.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "order",
+        "public_node",
+        "floor",
+        "funded_by"
+      ],
+      "properties": {
+        "order": {
+          "description": "The order Core holds for the withdrawal's transaction: the instructions must be for it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "public_node": {
+          "description": "Whether the reserve's outer node is a public network: true unless the reserve's advertisement declares it a private node (REQ-CAT-22). There the confirmation names its transaction and position, a reader must see it, and a confirmation checked by hand never counts, whatever method it states.",
+          "type": "boolean"
+        },
+        "floor": {
+          "description": "The tuple's evidence floor (REQ-ORD-39): the confirmation's best evidence must grade at or above it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/evidence_grade"
+        },
+        "funded_by": {
+          "description": "What Core holds funds the withdrawal's order: a pay-in under the order's instructions, the arrival that opened it, or the holder's own account under the authorisation Core holds for it.",
+          "$ref": "#/$defs/order_funding"
+        }
+      }
+    },
+    "order_funding": {
+      "description": "What funds an order, by kind, as Core holds it (REQ-ORD-46): a withdrawal for the order may name only that funding.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "const": "pay_in"
+            }
+          }
+        },
+        {
+          "$ref": "urn:rutent:provider-role:operation#/$defs/funding_arrival"
+        },
+        {
+          "$ref": "urn:rutent:provider-role:operation#/$defs/funding_account"
+        }
+      ]
+    }
+  }
+}

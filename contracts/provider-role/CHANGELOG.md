@@ -1,5 +1,126 @@
 # provider-role changelog
 
+## 7.0.0
+- Breaking: pay-ins, and the one funding a withdrawal names (`AMD-025`, `REQ-ORD-44`, `REQ-ORD-45`, `REQ-ORD-46`).
+  Adds a protection: a withdrawal rests on exactly one funding, spent once, and a pay-in counts only as its reserve
+  confirmed it, for its own order, under its instructions' method and check. Stacked after the open 6.0.0 (#521), which claims this contract's next
+  major too, so this is the major after it (`AMD-025`'s design note); nothing of 6.0.0's is changed.
+  - Two operator's requests of a reserve, each one operation with one result, idempotent by its transaction:
+    `pay_in_instructions` (`PayInInstructionsRequest {transaction, provider, order, origin, destination, asset, amount,
+    session?}`), answered `issued` with the reserve's signed `PayInInstructions` whole (shape
+    `urn:rutent:provider-role:pay-in-instructions`) or refused; and `pay_in_confirmation`
+    (`PayInConfirmationRequest {transaction, provider, instructions}`), answered `confirmed` with the reserve's signed
+    `PayInConfirmation` whole (shape `urn:rutent:provider-role:pay-in-confirmation`), `not_confirmed` (not yet, which
+    rejects nothing and carries nothing), `rejected` by reason class (`expired`, with nothing paid and no amount;
+    `paid_after_expiry` and `amount_differs`, each naming the `amount` that arrived, which funds nothing by itself;
+    `returned`; `reversed`), or refused. `check_pay_in_answer` refuses a late payment or another amount with no amount
+    (`RejectedWithoutTheAmountPaid`) and an expiry naming one (`ExpiredNamingAnAmount`).
+  - Instructions name their own id, the order, origin, destination, asset, exact amount, the method (`kind`:
+    `account_transfer`, `mobile_payment`, `chain_address`, `provider_charge`; `value` 1 to 1024 characters, the
+    receiver's side only), how the reserve checks (`automatic` or `by_hand`) and `expires_at`, at least 10 minutes
+    (`PAY_IN_MIN_SECONDS_LEFT`, `HoldsTooShortToPay`) and at most 24 hours after they were made
+    (`PAY_IN_INSTRUCTIONS_MAX_SECONDS`); `instructions_may_be_shown` says whether 10 minutes of them are left. Every field and the signing key are bound to the id:
+    `check_one_instructions` refuses two statements of one id that differ (`RestatedUnderOneId`); a change is new
+    instructions under a new id.
+  - A confirmation names the pay-in's own id, the instructions, origin, destination, asset, amount, method kind, how it
+    was checked, `arrived_at` and at least one evidence piece; a chain pay-in names its `public_transaction` with its
+    `log_position` (`ChainPayInWithoutItsTransaction`); one checked by hand is graded 4, the reserve's word, never
+    above (`ByHandGradedAboveTheReservesWord`). `check_one_pay_in(earlier, later)` holds one payment to one pay-in:
+    one pay-in id is one confirmation (`RestatedUnderOneId`), one instructions id has one pay-in
+    (`TwoPayInsUnderOneInstructions`), and one public movement, by transaction and position, backs one pay-in
+    (`OneMovementBacksTwoPayIns`).
+  - `Withdrawal` gains `funding`, exactly one `Funding` by `kind`: `pay_in` (`{pay_in}`), `arrival` (`{transaction}`,
+    the arrival notice's, `REQ-ORD-13`) or `account` (`{authorisation}`, `REQ-AUZ-3`), each closed, so two are
+    refused. From protocol 7.0.0 a live withdrawal must name one (the operation schema's top-level rule, and
+    `check_withdrawal_names_its_funding`, which reads an unreadable version as 7.0.0 or later:
+    `requires_funding`, `FUNDING_REQUIRED_FROM_MAJOR`); a dry run, "can a withdrawal be made", is a hint that need
+    not and decides nothing; a withdrawal under an older version still in force is read under that version's rules
+    until its cutover (`REQ-PRT-4`).
+  - `check_withdrawal_funding(context, instructions, confirmation, withdrawal)` holds a live withdrawal funded by a
+    pay-in to a `confirmed` answer of its own reserve for the pay-in it names, under those instructions, for the
+    order Core holds for the withdrawal's transaction (`FundingContext.order`, `AnotherOrder`), of the same asset,
+    amount and ends, with the instructions' method and check (`AnotherMethod`, `AnotherCheck`), arrived before the
+    instructions expired. On a public network (`FundingContext.public_node`) the confirmation names its movement
+    whatever method it states (`PublicPayInWithoutItsTransaction`) and is never checked by hand
+    (`ByHandOnAPublicNode`); its best evidence is at or above the tuple's floor (`FundingContext.floor`,
+    `BelowTheFloor`). `check_funding_spent_once(first, second)` refuses two withdrawals naming one funding under two
+    transactions (`FundingSpentTwice`), and one transaction naming two requests (`TransactionReused`). A pay-in's id
+    is the reserve's per-credit reference (`REQ-ORD-23`), the one an arrival notice of that credit carries as its
+    `transaction`, so one credit is one funding whether named as a pay-in or as an arrival (`Funding::credit`); an
+    account authorisation is no credit, and stands apart. `check_pay_in_answer` holds an answer to its question.
+  - Ignorable: no. Every object it adds to is closed, and a 7.0.0 withdrawal without `funding` is refused. (DEC-4,
+    DEC-13, DEC-20, AMD-025, REQ-ORD-23, REQ-ORD-44, REQ-ORD-45, REQ-ORD-46, INV-8)
+- A provider's pause and its lift (`AMD-025`, `REQ-CAT-24`): a new statement shape, `urn:rutent:provider-role:pause`,
+  `Pause` tagged by `status`: `paused` names the provider, the pause's own id, its reason by class only
+  (`maintenance`, `upstream_unavailable`, `capacity`, `compliance`, `funding`) and an optional, informative
+  `expected_end` at most 30 days ahead (`PAUSE_EXPECTED_END_MAX_SECONDS`); `lifted` names the provider and the pause.
+  Closed: it carries no amount, operation or order, so it moves nothing and cancels nothing. `check_pause` and
+  `check_lift`: made by its provider, lifted only by that provider's own lift of that pause, after it was made.
+  `check_pause_arrival(held, arriving)`: a lifted pause id never pauses again, even when its old pause arrives later
+  (`PausedAgainAfterItsLift`), and one pause id is one pause (`RestatedUnderOneId`). Adds a protection. Ignorable: no. (DEC-4, DEC-20, AMD-025, REQ-CAT-24)
+- Information requests, optional (`AMD-025`, `REQ-CAT-25`). Adds a protection: a provider's schema is untrusted.
+  - `Declarations` gains `information_schemas`, at most eight (`TooManyInformationSchemas`), each `{id, version, about,
+    schema}` (`InformationSchema`), one id and version declared once (`InformationSchemaDeclaredTwice`) and never
+    changed under its version by a later advertisement (`InformationSchemaChangedUnderItsVersion`).
+  - The schema is in a closed subset (`urn:rutent:provider-role:information-schema`, and
+    `check_information_schema`): a closed object at the root, whose properties are bounded strings (`maxLength` 1 to
+    1024, `pattern` at most 128 characters), integers, booleans, string enumerations or closed objects, at most three
+    objects deep and 32 properties each; no `$ref`, `$id`, `$defs`, `$anchor` or any other keyword, so no remote
+    reference and no recursion; at most 8192 bytes of canonical JSON. Its `title`, `description`s and enumeration
+    options are plain text, with no link or markup (`TextNotPlain`); no property name asks for card data, a password,
+    a one-time code or a key (`SensitiveField`, by the closed lists `REFUSED_FIELD_WORDS` and
+    `REFUSED_FIELD_PHRASES`); no `pattern` uses a backreference, lookaround, atomic group or possessive quantifier (`PatternNotLinearTime`); `required` names only
+    properties the object has (`RequiredNotAProperty`).
+  - A new statement shape, `urn:rutent:provider-role:information-request` (`InformationRequest {request, provider,
+    about, schema, expires_at}`): the provider's request about an order or a holder, naming one declared schema by id
+    and version, fixed when it is made, at most 72 hours. The operator's `information_answer` operation hands back
+    the document (`InformationAnswer`), at most 16384 bytes, which must validate against that schema at that version;
+    its result is `received` or refused. `check_information_request(request, declared, accepted)`, which refuses a
+    schema the operator hasn't accepted for that provider (`SchemaNotAccepted`; the list's shape is
+    `information-request#/$defs/accepted_schemas`), and `check_information_answer`.
+  - Ignorable: no. (DEC-4, DEC-20, AMD-025, REQ-CAT-25, REQ-CPL-10)
+- Observation of outer nodes (`AMD-025`, `REQ-CAT-26`): the operator's `observation` operation names one outer node
+  and fields from a closed list (`height`, `freshness`, `reference_status`), each once, at most three, and one known
+  `reference` exactly where it asks `reference_status`; never a free-form query. Its result `observed` carries only
+  the fields asked (`FieldNotAsked`), for the node asked (`AnotherNode`), and no address, credential or amount fits
+  it. It is the provider's word about its node, never evidence of value, and no decision rests on it
+  (`check_observation_answer`). Adds a protection. Ignorable: no. (DEC-4, DEC-20, AMD-025, REQ-CAT-26)
+- The clean review's rules (`AMD-025`'s fourth round). Adds a protection. Ignorable: no.
+  - `FundingContext` gains `funded_by`, an `OrderFunding` (`pay_in`, `arrival {transaction}`, `account
+    {authorisation}`; schema `pay-in-confirmation#/$defs/order_funding`): what Core holds funds the order.
+    `check_withdrawal_funds_its_order`, which `check_withdrawal_funding` runs too, refuses a withdrawal naming another
+    kind (`AnotherKindThanItsOrder`), another arrival (`AnotherArrivalThanItsOrder`) or another authorisation
+    (`AnotherAuthorisationThanItsOrder`).
+  - `check_withdrawal_funding` counts each evidence piece of a by-hand confirmation, or one under by-hand
+    instructions, as grade 4 whatever it claims (`BelowTheFloor`).
+  - `check_confirmed_payment(instructions, answer)` names how a `confirmed` answer differs from its instructions:
+    `PaymentDiffers::{OfAnotherReserve, OtherInstructions, PaidLate, PaidShort, PaidOver, AmountUnreadable,
+    AnotherAsset, AnotherEnd}`; such an answer is never counted as confirmed.
+  - The operator's accepted schemas are `SchemaDigest {id, version, digest}` (schema
+    `information-request#/$defs/schema_digest`), the digest being the lowercase hex SHA-256 of
+    `information_schema_content`, the RFC 8785 canonical JSON of the declared entry. `check_information_request` takes
+    the caller's SHA-256 and refuses a schema whose content no longer digests to the accepted value
+    (`AcceptedUnderOtherContent`). `check_information_schemas_against_history(seen, declared, sha256_hex)` refuses a
+    declared id and version whose digest differs from the one Core kept
+    (`InformationSchemaChangedUnderItsVersion`).
+  - `check_one_information_request(earlier, later)` refuses other content under one request id
+    (`InformationRestated::RestatedUnderOneId`).
+  - `REFUSED_FIELD_PHRASES` adds `password`, `passwd`, `passcode`, `passphrase`, `pincode`, `cardpin`, `cvv` and
+    `secret`, matched anywhere in a name with its separators removed. Plain text also refuses `//`, a bare host name
+    (its dot `.` or U+FF0E, its ending in any script, the general combining marks beside its dot skipped, and only
+    `EE.UU`, `p.ej` and `P.ej` exempt as whole words), a numeric address followed by a path or a port (its dots also
+    U+3002 and U+FF61, its digits ASCII or fullwidth, starting after anything but an ASCII letter or digit, a fullwidth
+    digit or a dot after a digit), the `tel:`, `data:`, `sms:` and `file:` schemes, and every `Cf` and default-ignorable
+    character of Unicode 16.0.0. A pattern also refuses conditionals, recursion, subroutine calls and `\g`.
+  - An outcome's and a pay-in confirmation's `evidence` (the shared `result#/$defs/outcome_evidence`) holds at most
+    16 pieces (`maxItems`). No outcome, fixture or provider in this repository carries more than two.
+  - (DEC-4, DEC-20, AMD-025, REQ-ORD-13, REQ-ORD-33, REQ-ORD-45, REQ-ORD-46, REQ-AUZ-3, REQ-CAT-25)
+- Fixtures: 149 new ones, valid and invalid, for each new shape and bundle (`funded-withdrawal`, which carries Core's
+  `context` as `pay-in-confirmation#/$defs/funding_context`; `withdrawals-against-one-funding`,
+  `pay-in-instructions-pair`, `pay-in-confirmations-pair`, `paused-and-lifted`, `pauses-in-arrival-order`,
+  `answered-information-request`, `answered-observation`, `answered-pay-in`). The new fixtures carry `protocol_version` `7.0.0`, the one older
+  withdrawal fixture beside them `5.0.0`. Ignorable: no. (DEC-4, DEC-20, AMD-025)
+
 ## 5.0.0
 - A withdrawal hands the payer the instruction the module created for that order, signed with its answer, for a
   payment method where the payer acts. Part of the unreleased 5.0.0, so no major is added; under the repository's rules

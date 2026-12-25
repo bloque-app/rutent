@@ -1,5 +1,9 @@
 # operator-transport changelog
 
+## 3.0.0
+- Breaking, forced by provider-role 7.0.0 (its schemas name `urn:rutent:provider-role:common`) (`AMD-025`; the contract guard's major rule): this contract names provider-role's URNs or uses a contract that does, so its shapes changed with that major. No shape, type or rule of its own changed. Stacked after the open provider-role 6.0.0 (#521), which claims this contract's next major too, so this is the major after it (`AMD-025`'s design note). `VERSION` is `3.0.0`. (DEC-4, DEC-20, AMD-025)
+  Its major is 3.0.0, not 2.0.0, so that #521, which doesn't bump this contract today, can take 2.0.0 when it moves onto this base. Ignorable: no.
+
 ## 1.2.0
 - Additive: the call `confirm_segment_outcome` (`{role, order, segment, report, statement}`, `report` as in
   `confirm_stuck_outcome`'s), another actor's confirmation of the outcome a stuck segment's mover reported (`AC-6`),

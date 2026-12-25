@@ -1,5 +1,8 @@
 # intake changelog
 
+## 4.0.0
+- Breaking, forced by provider-role 7.0.0 (`AMD-025`; the contract guard's major rule): this contract names provider-role's URNs or uses a contract that does, so its shapes changed with that major. No shape, type or rule of its own changed. Stacked after the open provider-role 6.0.0 (#521), which claims this contract's next major too, so this is the major after it (`AMD-025`'s design note). `VERSION` is `4.0.0`. (DEC-4, DEC-20, AMD-025)
+
 ## 2.0.0
 - Folded into this unreleased major (provider-role 5.0.0's payer instruction; a new field of a closed output object is
   breaking for a strict client): `quoted` and `accepted` gain the optional `payer_instructions`, a non-empty list of

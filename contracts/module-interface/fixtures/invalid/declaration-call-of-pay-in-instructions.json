@@ -1,0 +1,51 @@
+{
+  "provider": "acme-reserve",
+  "version": "3.0.0",
+  "interface": "2.0.1",
+  "sandboxed": {
+    "handles": [
+      "deposit"
+    ]
+  },
+  "outside": {
+    "operations": [
+      {
+        "name": "chain.submit",
+        "destinations": [
+          "rpc"
+        ],
+        "secrets": [
+          "chain.signing_key"
+        ]
+      }
+    ],
+    "destinations": [
+      {
+        "name": "rpc",
+        "scheme": "wss",
+        "host": "rpc.polygon.example",
+        "port": 443,
+        "addresses": "public",
+        "response_cap_bytes": 1048576
+      }
+    ],
+    "secrets": [
+      "chain.signing_key"
+    ],
+    "calls": [
+      {
+        "callee": "bridge-pay",
+        "kinds": [
+          "transfer",
+          "pay_in_instructions"
+        ]
+      }
+    ],
+    "statement_key": "wFQCr4dszHUWh5CKZdeWqgRqZCPQdIL3KmQm_kkqPrs",
+    "sensitive_response_headers": [],
+    "state": {
+      "max_keys": 0,
+      "max_bytes": 0
+    }
+  }
+}

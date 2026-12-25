@@ -3,17 +3,17 @@
 use std::collections::BTreeSet;
 
 use rutent_contracts::provider_role::{
-    ARRIVAL_QUESTION_SHAPE, Advertisement, AnswerMismatch, ArrivalAnswer, ArrivalNotice,
-    ArrivalOutcome, ArrivalQuestion, BalanceOutcome, BalanceRefusal, BalanceRefused,
+    ARRIVAL_QUESTION_SHAPE, AccountFunding, Advertisement, AnswerMismatch, ArrivalAnswer,
+    ArrivalNotice, ArrivalOutcome, ArrivalQuestion, BalanceOutcome, BalanceRefusal, BalanceRefused,
     BalanceVerification, Category, Conversion, ConversionOutcome, Credits, Denomination, Deposit,
-    Direction, EvidenceGrade, EvidencePiece, Fee, HandOnStartOutcome, HoldOutcome,
+    Direction, EvidenceGrade, EvidencePiece, Fee, Funding, HandOnStartOutcome, HoldOutcome,
     HoldingBalanceOutcome, InnerSegmentsOutcome, Inputs, JudgementOutcome, JudgementRequest,
     JudgementResult, KeyPurpose, NodeRef, OPERATION_SHAPE, Operation, OuterNode, PublicKey,
     PublicTransaction, Refusal, ReserveMovementOutcome, ResultBody, Reversal,
     ReversalConfirmationOutcome, ReversalConfirmationRequest, ReversalConfirmationResult,
     ReversalOutcome, Signature, SignatureScheme, Slippage, StartRefusal, Statement, StatementShape,
     StatusOutcome, Terms, Tracking, Transfer, TransferOutcome, Withdrawal, check_amounts,
-    check_answer, check_one_credit, member, signing_input, validate_statement,
+    check_answer, check_one_credit, member, requires_funding, signing_input, validate_statement,
 };
 
 /// An operation, the result that answers it, and the terms of the tuple it runs through.
@@ -89,6 +89,14 @@ enum Kind {
     InnerSegmentsQuery,
     /// A hand-on start request (provider-role 5.0.0, Shape A), which no stand-in role is asked yet.
     HandOnStart,
+    /// A pay-in instructions request (provider-role 7.0.0), which no stand-in role is asked yet.
+    PayInInstructions,
+    /// A pay-in confirmation question (provider-role 7.0.0), which no stand-in role is asked yet.
+    PayInConfirmation,
+    /// An observation of an outer node (provider-role 7.0.0), which no stand-in role is asked yet.
+    Observation,
+    /// An information answer (provider-role 7.0.0), which no stand-in role is asked yet.
+    InformationAnswer,
 }
 
 /// A refusal's class, whichever kind of refusal it is (`REQ-CAT-18`).
@@ -215,6 +223,10 @@ fn kind_of(operation: &Operation) -> (Kind, Option<&str>) {
         Operation::Hold(o) => (Kind::Hold, Some(&o.transaction)),
         Operation::InnerSegmentsQuery(o) => (Kind::InnerSegmentsQuery, Some(&o.transaction)),
         Operation::HandOnStart(o) => (Kind::HandOnStart, Some(&o.transaction)),
+        Operation::PayInInstructions(o) => (Kind::PayInInstructions, Some(&o.transaction)),
+        Operation::PayInConfirmation(o) => (Kind::PayInConfirmation, Some(&o.transaction)),
+        Operation::Observation(o) => (Kind::Observation, Some(&o.transaction)),
+        Operation::InformationAnswer(o) => (Kind::InformationAnswer, Some(&o.transaction)),
     }
 }
 
@@ -339,6 +351,57 @@ fn view_of(body: &ResultBody) -> View {
             match &r.outcome {
                 HandOnStartOutcome::Refused(r) => Status::Refused((&r.refusal).into()),
                 HandOnStartOutcome::Started(_) => Status::Answered,
+            },
+        ),
+        // Read as an answer, or a refusal (provider-role 7.0.0): no probe of the suite asks any of these yet.
+        ResultBody::PayInInstructions(r) => (
+            Kind::PayInInstructions,
+            Some(&r.transaction),
+            match &r.outcome {
+                rutent_contracts::provider_role::PayInInstructionsOutcome::Refused(r) => {
+                    Status::Refused((&r.refusal).into())
+                }
+                rutent_contracts::provider_role::PayInInstructionsOutcome::Issued(_) => {
+                    Status::Answered
+                }
+            },
+        ),
+        ResultBody::PayInConfirmation(r) => (
+            Kind::PayInConfirmation,
+            Some(&r.transaction),
+            match &r.outcome {
+                rutent_contracts::provider_role::PayInConfirmationOutcome::Refused(r) => {
+                    Status::Refused((&r.refusal).into())
+                }
+                rutent_contracts::provider_role::PayInConfirmationOutcome::Confirmed(_)
+                | rutent_contracts::provider_role::PayInConfirmationOutcome::NotConfirmed(_)
+                | rutent_contracts::provider_role::PayInConfirmationOutcome::Rejected(_) => {
+                    Status::Answered
+                }
+            },
+        ),
+        ResultBody::Observation(r) => (
+            Kind::Observation,
+            Some(&r.transaction),
+            match &r.outcome {
+                rutent_contracts::provider_role::ObservationOutcome::Refused(r) => {
+                    Status::Refused((&r.refusal).into())
+                }
+                rutent_contracts::provider_role::ObservationOutcome::Observed(_) => {
+                    Status::Answered
+                }
+            },
+        ),
+        ResultBody::InformationAnswer(r) => (
+            Kind::InformationAnswer,
+            Some(&r.transaction),
+            match &r.outcome {
+                rutent_contracts::provider_role::InformationAnswerOutcome::Refused(r) => {
+                    Status::Refused((&r.refusal).into())
+                }
+                rutent_contracts::provider_role::InformationAnswerOutcome::Received(_) => {
+                    Status::Answered
+                }
             },
         ),
         ResultBody::Hold(r) => (
@@ -2001,10 +2064,11 @@ impl Run<'_> {
         let provider_id = self.advertisement.provider.clone();
         let mut probes: Vec<(&str, Operation)> = Vec::new();
         if !categories.contains(&Category::Reserve) {
+            let tx = self.transaction();
             probes.push((
                 "a withdrawal",
                 Operation::Withdrawal(Withdrawal {
-                    transaction: self.transaction(),
+                    transaction: tx.clone(),
                     provider: provider_id.clone(),
                     session: Some(self.context.session.clone()),
                     origin: OuterNode {
@@ -2015,6 +2079,9 @@ impl Run<'_> {
                     amount: "1000000".to_owned(),
                     dry_run: false,
                     inputs: Inputs::new(),
+                    // Funded, so it is refused for the role and not for its shape (`REQ-ORD-46`).
+                    funding: requires_funding(&self.context.protocol_version)
+                        .then(|| account_funding(&tx)),
                 }),
             ));
             probes.push((
@@ -2127,6 +2194,7 @@ impl Run<'_> {
     /// One probe per advertised value-moving tuple.
     fn segments(&self) -> Vec<Segment> {
         let provider = self.advertisement.provider.clone();
+        let funded = requires_funding(&self.context.protocol_version);
         let mut segments = Vec::new();
         let node_or = |off: Option<Off>, node: &str| match off {
             Some(Off::Node) => UNADVERTISED_NODE.to_owned(),
@@ -2163,6 +2231,11 @@ impl Run<'_> {
                                 amount: probe.amount.clone(),
                                 dry_run: probe.dry_run,
                                 inputs: probe.inputs.clone(),
+                                // From protocol 7.0.0 a live withdrawal names one funding (`REQ-ORD-46`): the
+                                // holder's own account, under an authorisation fresh for each transaction, so a
+                                // repeat names the same one.
+                                funding: (funded && !probe.dry_run)
+                                    .then(|| account_funding(&probe.transaction)),
                             })
                         }),
                         terms: tuple.terms.clone(),
@@ -2417,6 +2490,14 @@ fn short_by_more_than(actual: (u128, u32), quoted: (u128, u32), bps: u16) -> boo
     }
 }
 
+/// The funding the suite names on a live withdrawal (`REQ-ORD-46`): the holder's own account, under an authorisation
+/// named for the transaction, so each execution names a fresh one and a repeat the same one.
+fn account_funding(transaction: &str) -> Funding {
+    Funding::Account(AccountFunding {
+        authorisation: format!("{transaction}-authorisation"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{decimal, is_protocol_version, other_protocol_versions, short_by_more_than};
@@ -2439,12 +2520,12 @@ mod tests {
     #[test]
     fn the_other_protocol_versions_are_valid_and_differ_from_the_current_one() {
         assert_eq!(
-            VERSION, "5.0.0",
+            VERSION, "7.0.0",
             "re-pin these values when the protocol version moves"
         );
         let others = other_protocol_versions(VERSION);
         let versions: Vec<&str> = others.iter().map(|(_, v)| v.as_str()).collect();
-        assert_eq!(versions, ["6.0.0", "5.0.1", "4.0.0"]);
+        assert_eq!(versions, ["8.0.0", "7.0.1", "6.0.0"]);
         for version in versions {
             assert!(
                 is_protocol_version(version),

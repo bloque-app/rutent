@@ -480,3 +480,50 @@ fn malformed_task_id_is_reported() {
         "{found:?}"
     );
 }
+
+/// The amendments whose `After` rows `SPEC.md` carries as they stand. An earlier amendment's rows may have moved on
+/// since (a later amendment refined them, or an edit recorded after the fact quotes other words), so this names each
+/// one kept in step; an amendment that changes one of its rows later takes it off the list.
+const AMENDMENTS_IN_STEP_WITH_SPEC: &[&str] =
+    &["AMD-025-pay-ins-pauses-information-observation.md"];
+
+/// Each `After` row such an amendment quotes is, word for word, the row `SPEC.md` has under the same identifier, so
+/// the two can't drift apart.
+// verifies: DEC-25
+#[test]
+fn an_amendment_in_step_with_spec_quotes_its_after_rows_word_for_word() {
+    let spec = std::fs::read_to_string(root().join("SPEC.md")).expect("SPEC.md is readable");
+    for name in AMENDMENTS_IN_STEP_WITH_SPEC {
+        let text = std::fs::read_to_string(root().join("amendments").join(name))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let (_, after) = text
+            .split_once("\n## After\n")
+            .unwrap_or_else(|| panic!("{name} has no After section"));
+        let after = after
+            .split_once("\n## ")
+            .map_or(after, |(section, _)| section);
+        let rows: Vec<&str> = after
+            .lines()
+            .filter_map(|line| line.strip_prefix("> "))
+            .filter(|line| line.starts_with("| `"))
+            .collect();
+        assert!(
+            !rows.is_empty(),
+            "{name} quotes no row in its After section"
+        );
+        for row in rows {
+            let id = row
+                .split('`')
+                .nth(1)
+                .expect("a row starts with its identifier");
+            let in_spec = spec
+                .lines()
+                .find(|line| line.starts_with(&format!("| `{id}` |")));
+            assert_eq!(
+                in_spec,
+                Some(row),
+                "{name}'s After row for {id} differs from SPEC.md's"
+            );
+        }
+    }
+}

@@ -1,5 +1,17 @@
 # module-interface changelog
 
+## 9.0.0
+- `OperationKind` gains `PayInInstructions` (`pay_in_instructions`), `PayInConfirmation` (`pay_in_confirmation`),
+  `Observation` (`observation`) and `InformationAnswer` (`information_answer`), provider-role 7.0.0's operator's
+  requests of a reserve's pay-in instructions and its confirmation (`REQ-ORD-44`, `REQ-ORD-45`), of an outer node's
+  observation (`REQ-CAT-26`) and of a provider's information answer (`REQ-CAT-25`). A module whose `handles` lists one
+  is handed the operator's request and answers with its signed result. New variants of an exhaustive enum, so a major. A
+  declaration's `calls` may not list any of them (`DeclaredCallOfAnOperatorsQuestion`): each is Core's own question
+  to a provider, as `status_query`, `hold`, `inner_segments_query` and `hand_on_start` are, so a module can't ask
+  another for pay-in instructions, confirm a pay-in, look at another's node or answer for a holder. Ignorable: no.
+  (DEC-4, DEC-20, AMD-025)
+- Breaking, forced by provider-role 7.0.0 (`AMD-025`; the contract guard's major rule): this contract names provider-role's URNs or uses a contract that does, so its shapes changed with that major. No shape, type or rule of its own changed. Stacked after the open provider-role 6.0.0 (#521), which claims this contract's next major too, so this is the major after it (`AMD-025`'s design note). `VERSION` is `9.0.0`. (DEC-4, DEC-20, AMD-025)
+
 ## 7.1.0
 - `PlatformRefusal` gains `NotPermitted`: the operation isn't the one its effect permits, so Core sent nothing and the platform was never asked. It says nothing of the operation took effect, as every reason but `OutcomeUnknown` does, and is a bug in the caller, not the provider's. A new variant of a `#[non_exhaustive]` enum, so a minor: a Rust match on it already needs a wildcard arm. No schema of this contract names a platform refusal, so no schema or fixture changes. Ignorable: yes. (DEC-4, REQ-AUZ-1, INV-7)
 

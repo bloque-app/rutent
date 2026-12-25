@@ -244,6 +244,18 @@ pub enum OperationKind {
     /// `handles` lists it answers with its signed record of the start, moving no value (`REQ-ORD-16`; provider-role
     /// 5.0.0, Shape A).
     HandOnStart,
+    /// A pay-in instructions request: a reserve's module whose `handles` lists it answers with its signed
+    /// instructions, moving nothing (`REQ-ORD-44`; provider-role 7.0.0).
+    PayInInstructions,
+    /// A pay-in confirmation question: a reserve's module whose `handles` lists it answers with its signed
+    /// confirmation, or that none is due yet, moving nothing (`REQ-ORD-45`; provider-role 7.0.0).
+    PayInConfirmation,
+    /// An observation of an outer node: a module whose `handles` lists it answers with the closed fields asked,
+    /// moving nothing (`REQ-CAT-26`; provider-role 7.0.0).
+    Observation,
+    /// An information answer: a module whose `handles` lists it takes the answer to its own request for information
+    /// (`REQ-CAT-25`; provider-role 7.0.0).
+    InformationAnswer,
 }
 
 impl OperationKind {
@@ -263,6 +275,10 @@ impl OperationKind {
             Operation::Hold(_) => Self::Hold,
             Operation::InnerSegmentsQuery(_) => Self::InnerSegmentsQuery,
             Operation::HandOnStart(_) => Self::HandOnStart,
+            Operation::PayInInstructions(_) => Self::PayInInstructions,
+            Operation::PayInConfirmation(_) => Self::PayInConfirmation,
+            Operation::Observation(_) => Self::Observation,
+            Operation::InformationAnswer(_) => Self::InformationAnswer,
         }
     }
 }
@@ -778,6 +794,10 @@ impl CrossModuleCall {
             Operation::Hold(o) => &o.provider,
             Operation::InnerSegmentsQuery(o) => &o.provider,
             Operation::HandOnStart(o) => &o.provider,
+            Operation::PayInInstructions(o) => &o.provider,
+            Operation::PayInConfirmation(o) => &o.provider,
+            Operation::Observation(o) => &o.provider,
+            Operation::InformationAnswer(o) => &o.provider,
         }
     }
 
@@ -797,6 +817,10 @@ impl CrossModuleCall {
             Operation::Hold(o) => Some(&o.transaction),
             Operation::InnerSegmentsQuery(o) => Some(&o.transaction),
             Operation::HandOnStart(o) => Some(&o.transaction),
+            Operation::PayInInstructions(o) => Some(&o.transaction),
+            Operation::PayInConfirmation(o) => Some(&o.transaction),
+            Operation::Observation(o) => Some(&o.transaction),
+            Operation::InformationAnswer(o) => Some(&o.transaction),
         }
     }
 }

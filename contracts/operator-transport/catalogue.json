@@ -1,6 +1,6 @@
 {
   "transport": "POST /v1/<call>, JSON body, over the core host's authenticated transport",
-  "version": "1.2.0",
+  "version": "3.0.0",
   "intake": [
     "open_session",
     "open",

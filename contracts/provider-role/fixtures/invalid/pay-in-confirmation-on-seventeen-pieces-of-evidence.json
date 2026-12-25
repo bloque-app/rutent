@@ -1,0 +1,116 @@
+{
+  "deployment": {
+    "name": "rutent-test",
+    "operator_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+  },
+  "protocol_version": "7.0.0",
+  "shape": "urn:rutent:provider-role:pay-in-confirmation",
+  "maker": "reserve-bank-co",
+  "made_at": "2026-12-24T15:10:30Z",
+  "signature": {
+    "scheme": "ed25519",
+    "key": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8",
+    "value": "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRg"
+  },
+  "statement": {
+    "pay_in": "payin-1",
+    "instructions": "ins-1",
+    "provider": "reserve-bank-co",
+    "origin": {
+      "network": "ve-pago-movil"
+    },
+    "destination": "acme-ledger",
+    "asset": "VES",
+    "amount": "150000",
+    "method": "mobile_payment",
+    "checked": "automatic",
+    "arrived_at": "2026-12-24T15:10:00Z",
+    "evidence": [
+      {
+        "grade": 3,
+        "reference": "rail-receipt-88231-0",
+        "by": "reserve-bank-co"
+      },
+      {
+        "grade": 3,
+        "reference": "rail-receipt-88231-1",
+        "by": "reserve-bank-co"
+      },
+      {
+        "grade": 3,
+        "reference": "rail-receipt-88231-2",
+        "by": "reserve-bank-co"
+      },
+      {
+        "grade": 3,
+        "reference": "rail-receipt-88231-3",
+        "by": "reserve-bank-co"
+      },
+      {
+        "grade": 3,
+        "reference": "rail-receipt-88231-4",
+        "by": "reserve-bank-co"
+      },
+      {
+        "grade": 3,
+        "reference": "rail-receipt-88231-5",
+        "by": "reserve-bank-co"
+      },
+      {
+        "grade": 3,
+        "reference": "rail-receipt-88231-6",
+        "by": "reserve-bank-co"
+      },
+      {
+        "grade": 3,
+        "reference": "rail-receipt-88231-7",
+        "by": "reserve-bank-co"
+      },
+      {
+        "grade": 3,
+        "reference": "rail-receipt-88231-8",
+        "by": "reserve-bank-co"
+      },
+      {
+        "grade": 3,
+        "reference": "rail-receipt-88231-9",
+        "by": "reserve-bank-co"
+      },
+      {
+        "grade": 3,
+        "reference": "rail-receipt-88231-10",
+        "by": "reserve-bank-co"
+      },
+      {
+        "grade": 3,
+        "reference": "rail-receipt-88231-11",
+        "by": "reserve-bank-co"
+      },
+      {
+        "grade": 3,
+        "reference": "rail-receipt-88231-12",
+        "by": "reserve-bank-co"
+      },
+      {
+        "grade": 3,
+        "reference": "rail-receipt-88231-13",
+        "by": "reserve-bank-co"
+      },
+      {
+        "grade": 3,
+        "reference": "rail-receipt-88231-14",
+        "by": "reserve-bank-co"
+      },
+      {
+        "grade": 3,
+        "reference": "rail-receipt-88231-15",
+        "by": "reserve-bank-co"
+      },
+      {
+        "grade": 3,
+        "reference": "rail-receipt-88231-16",
+        "by": "reserve-bank-co"
+      }
+    ]
+  }
+}

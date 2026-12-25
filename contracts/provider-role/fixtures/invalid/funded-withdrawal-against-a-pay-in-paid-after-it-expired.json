@@ -1,0 +1,99 @@
+{
+  "context": {
+    "order": "ord-1",
+    "public_node": false,
+    "floor": 3,
+    "funded_by": {
+      "kind": "pay_in"
+    }
+  },
+  "instructions": {
+    "deployment": {
+      "name": "rutent-test",
+      "operator_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+    },
+    "protocol_version": "7.0.0",
+    "shape": "urn:rutent:provider-role:pay-in-instructions",
+    "maker": "reserve-bank-co",
+    "made_at": "2026-12-24T15:00:05Z",
+    "signature": {
+      "scheme": "ed25519",
+      "key": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8",
+      "value": "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRg"
+    },
+    "statement": {
+      "transaction": "tx-payin-1",
+      "instructions": "ins-1",
+      "provider": "reserve-bank-co",
+      "order": "ord-1",
+      "origin": {
+        "network": "ve-pago-movil"
+      },
+      "destination": "acme-ledger",
+      "asset": "VES",
+      "amount": "150000",
+      "method": {
+        "kind": "mobile_payment",
+        "value": "bank 0102 / phone 04140000000 / ref ORD1-7F3K"
+      },
+      "checked": "automatic",
+      "expires_at": "2026-12-24T15:30:00Z"
+    }
+  },
+  "confirmation": {
+    "deployment": {
+      "name": "rutent-test",
+      "operator_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+    },
+    "protocol_version": "7.0.0",
+    "shape": "urn:rutent:provider-role:result",
+    "maker": "reserve-bank-co",
+    "made_at": "2026-12-24T15:00:05Z",
+    "signature": {
+      "scheme": "ed25519",
+      "key": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8",
+      "value": "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRg"
+    },
+    "statement": {
+      "kind": "pay_in_confirmation",
+      "transaction": "tx-confirm-1",
+      "outcome": {
+        "status": "rejected",
+        "reason": "paid_after_expiry",
+        "amount": "150000"
+      }
+    }
+  },
+  "withdrawal": {
+    "deployment": {
+      "name": "rutent-test",
+      "operator_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+    },
+    "protocol_version": "7.0.0",
+    "shape": "urn:rutent:provider-role:operation",
+    "maker": "rutent-operator",
+    "made_at": "2026-12-24T15:11:00Z",
+    "signature": {
+      "scheme": "ed25519",
+      "key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+      "value": "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRg"
+    },
+    "statement": {
+      "kind": "withdrawal",
+      "transaction": "tx-wd-1",
+      "provider": "reserve-bank-co",
+      "origin": {
+        "network": "ve-pago-movil"
+      },
+      "destination": "acme-ledger",
+      "asset": "VES",
+      "amount": "150000",
+      "dry_run": false,
+      "inputs": {},
+      "funding": {
+        "kind": "pay_in",
+        "pay_in": "payin-1"
+      }
+    }
+  }
+}
