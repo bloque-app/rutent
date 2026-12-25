@@ -63,7 +63,7 @@ Status as of `SPEC.md` v0.5.0-draft. Code citations are at `origin/m4` `236b0003
 | [`AMD-022`](AMD-022-arrival-stated-twice.md) | A reserve that states one credit twice bears the loss | `REQ-ORD-23` | held |
 | [`AMD-023`](AMD-023-checker-is-operator-staff.md) | The appointed checker is the operator's own staff in v0 | accepted-limits table (`REQ-AUD-9`, `REQ-AUD-10`, `INV-6`, `GUA-3` unchanged) | held |
 | [`AMD-024`](AMD-024-revoked-release-marked-stale.md) | A revoked release's segments move once the operator marks it stale | `REQ-MDL-20` | held |
-| [`AMD-025`](AMD-025-pay-ins-pauses-information-observation.md) | Pauses, information requests, observation of outer nodes, and pay-ins a withdrawal spends once | `REQ-CAT-24`, `REQ-CAT-25`, `REQ-CAT-26`, `REQ-ORD-44`, `REQ-ORD-45`, `REQ-ORD-46` (new); `REQ-ORD-40` | held |
+| [`AMD-025`](AMD-025-pay-ins-pauses-information-observation.md) | Pauses, information requests, observation of outer nodes, and pay-ins a withdrawal spends once | `REQ-CAT-24`, `REQ-CAT-25`, `REQ-CAT-26`, `REQ-ORD-44`, `REQ-ORD-45`, `REQ-ORD-46` (new); `REQ-ORD-40` | applied |
 
 ## Behaviours checked that need no amendment
 

@@ -32,7 +32,7 @@ amendments:
   - AMD-022 (REQ-ORD-23: a reserve that states one credit twice bears the loss): held
   - AMD-023 (accepted limit of THR-129: the checker is the operator's own staff in v0): held
   - AMD-024 (REQ-MDL-20: a revoked release's segments move once the operator marks it stale): held
-  - AMD-025 (REQ-CAT-24, REQ-CAT-25, REQ-CAT-26, REQ-ORD-44, REQ-ORD-45, REQ-ORD-46, REQ-ORD-40: pauses, information requests, observation of outer nodes, and pay-ins a withdrawal spends once): held
+  - AMD-025 (REQ-CAT-24, REQ-CAT-25, REQ-CAT-26, REQ-ORD-44, REQ-ORD-45, REQ-ORD-46, REQ-ORD-40: pauses, information requests, observation of outer nodes, and pay-ins a withdrawal spends once): applied
 ---
 
 # rutent: specification

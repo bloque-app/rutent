@@ -5,8 +5,8 @@
 | id | `AMD-025` |
 | date | 2026-12-24 |
 | changes | new `REQ-CAT-24`, `REQ-CAT-25`, `REQ-CAT-26`, `REQ-ORD-44`, `REQ-ORD-45`, `REQ-ORD-46`; changed `REQ-ORD-40` |
-| status | held |
-| source | The owner's ruling of 2026-12-24 on the provider contract: a pause for every provider, optional information requests validated against a schema the provider declares, four separate and atomic reserve actions (pay-in instructions, the confirmation of a pay-in, whether a withdrawal can be made, and the withdrawal), a withdrawal only against a confirmed pay-in, and a bounded view of outer nodes. The contract is provider-role 7.0.0 (`contracts/provider-role/CHANGELOG.md`, `contracts/src/provider_role/pay_in.rs`, `pause.rs`, `information.rs`, `observation.rs`), at this pull request's head, on `origin/m4` `21142335` |
+| status | applied |
+| source | The owner's ruling of 2026-12-24 on the provider contract: a pause for every provider, optional information requests validated against a schema the provider declares, four separate and atomic reserve actions (pay-in instructions, the confirmation of a pay-in, whether a withdrawal can be made, and the withdrawal), a withdrawal only against a confirmed pay-in, and a bounded view of outer nodes. The contract is provider-role 7.0.0 (`contracts/provider-role/CHANGELOG.md`, `contracts/src/provider_role/pay_in.rs`, `pause.rs`, `information.rs`, `observation.rs`), as PR #733 merged it into `m4` as `b5b70fc0` |
 
 ## The problem
 
@@ -270,10 +270,13 @@ The fourth round:
 9. **Every rule has a test that fails without it.** The smaller items: plain text also refuses a bare host name,
    `//`, the `tel:`, `data:`, `sms:` and `file:` schemes, and every character of general category `Cf` or
    `Default_Ignorable_Code_Point` in Unicode 16.0.0 (a written-out table naming that version, each range tested with
-   its first and last character), which can hide a host's name (`pay.e`, U+FE0F, `xample`); a host's dot may be one a
-   browser reads as `.` (U+3002, U+FF0E, U+FF61), its ending may be in another script after `.` or U+FF0E, and a
-   numeric address followed by a path or a port is a host too. Its known limits are in the contract's README: an
-   ending not in ASCII after U+3002 or U+FF61, a numeric address alone, and an IPv6 address in brackets. A pattern refuses
+   its first and last character), which can hide a host's name (`pay.e`, U+FE0F, `xample`); a host name's dot is
+   `.` or the fullwidth full stop U+FF0E, its ending may be in any script, and only the abbreviations `EE.UU`, `p.ej`
+   and `P.ej` are exempt as whole words; a numeric address followed by a path or a port is a host too, its groups
+   joined by any of the dots a browser reads as `.`, wherever it starts after anything but an ASCII letter or digit,
+   a fullwidth digit, or a dot after a digit. Its known limits are in the contract's README: a name after U+3002 or
+   U+FF61, the full stops of Chinese and Japanese text (`pay。example` passes), a numeric address alone, an IPv6
+   address in brackets, and the other shapes the README lists. A pattern refuses
    conditionals, recursion and subroutine calls (`(?(`, `(?R)`, `(?1)`, `(?&n)`, `(?P>n)`, `(?P=n)`) and `\g`, and
    the compile at publishing catches what the syntactic bar leaves out; a pause's `made_at` that counts is its first
    held statement's.
@@ -398,8 +401,9 @@ one from becoming a way to move or claim value:
 It narrows one sentence of `REQ-ORD-40`: a pay-in's instructions and confirmation are now inside rutent. How the
 reserve receives the money stays outside.
 
-## Why it waits
+## How it was applied
 
-The owner ruled the design; what waits is the security review of the contract that states it. The rows are in
-`SPEC.md` beside that contract, so the review reads them with the types, fixtures and tests that cite them. When the
-review passes, the same pull request moves this amendment's status to applied, before anything reaches `m4`.
+The owner ruled the design, and the security review of the contract that states it passed at `0cf22759`. The rows
+went into `SPEC.md` beside that contract, so the review read them with the types, fixtures and tests that cite them.
+PR #733 merged both into `m4` as `b5b70fc0`. The status moved to applied in the pull request after it, not in #733
+itself as first planned, with point 9 brought up to the rules the review passed.
