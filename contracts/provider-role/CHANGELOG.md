@@ -120,6 +120,8 @@
   `pay-in-instructions-pair`, `pay-in-confirmations-pair`, `paused-and-lifted`, `pauses-in-arrival-order`,
   `answered-information-request`, `answered-observation`, `answered-pay-in`). The new fixtures carry `protocol_version` `7.0.0`, the one older
   withdrawal fixture beside them `5.0.0`. Ignorable: no. (DEC-4, DEC-20, AMD-025)
+- Docs only: `plain_text`'s doc comment gives `pay．example` (U+FF0E) as a refused host, in place of `pay。example`,
+  which the host rules above let pass as a known limit. No behaviour changes (`AMD-025`, `REQ-CAT-25`).
 
 ## 5.0.0
 - A withdrawal hands the payer the instruction the module created for that order, signed with its answer, for a
