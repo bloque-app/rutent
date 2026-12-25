@@ -566,7 +566,7 @@ const HOST_SHAPED_ABBREVIATIONS: [&str; 3] = ["EE.UU", "p.ej", "P.ej"];
 
 /// Whether `text` is plain text a person can be shown: no control character, none of [`HIDDEN_CHARACTERS`], no
 /// markup, and no link: no `//`, `www.`, URI scheme a viewer follows (`mailto:`, `javascript:`, `tel:`, `data:`,
-/// `sms:`, `file:`), bare host name such as `pay.example`, `pay.example/x` or `pay。example`, or numeric address
+/// `sms:`, `file:`), bare host name such as `pay.example`, `pay.example/x` or `pay．example`, or numeric address
 /// followed by a path or a port (`10.0.0.1/x`, `1.2.3.4:80`). See [`names_a_host`] for what counts as a host, and
 /// what doesn't.
 fn plain_text(text: &str) -> bool {
