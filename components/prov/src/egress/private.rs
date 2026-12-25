@@ -39,7 +39,8 @@ use super::layer::{Call, within};
 use super::tls::{Dialer, InvalidRoots, TlsConnector};
 
 /// Never reached through an operator-named private destination, whatever range the operator writes: loopback,
-/// link-local, and the cloud metadata addresses, IPv4 and IPv6.
+/// link-local, and the cloud metadata addresses: 169.254.169.254, and in IPv6 the whole `fd00:ec2::/32` block (more
+/// than one address in it serves the instance, credentials included).
 pub const NEVER_OPENED: &[(&str, u8)] = &[
     ("0.0.0.0", 8),
     ("127.0.0.0", 8),
@@ -48,7 +49,7 @@ pub const NEVER_OPENED: &[(&str, u8)] = &[
     ("::", 128),
     ("::1", 128),
     ("fe80::", 10),
-    ("fd00:ec2::254", 128),
+    ("fd00:ec2::", 32),
 ];
 
 /// The special-purpose ranges an operator-named private destination may reach, inside the ranges the operator

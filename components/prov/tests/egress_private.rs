@@ -391,6 +391,10 @@ fn it_never_reaches_loopback_link_local_or_a_metadata_address_whatever_the_range
         "::",
         "fe80::1",
         "fd00:ec2::254",
+        // The whole IPv6 metadata block, not its best-known address alone.
+        "fd00:ec2::23",
+        "fd00:ec2::",
+        "fd00:ec2:ffff:ffff:ffff:ffff:ffff:ffff",
         // Other special-purpose ranges stay refused too.
         "100.64.0.1",
         "192.0.2.1",
@@ -427,8 +431,24 @@ fn it_never_reaches_loopback_link_local_or_a_metadata_address_whatever_the_range
             assert!(private.dials().is_empty(), "{address}");
         }
     }
+    // The block written as the operator's own range opens none of it.
+    let block = opened_for(&["fd00:ec2::/32"]);
+    for address in ["fd00:ec2::254", "fd00:ec2::23", "fd00:ec2:1::1"] {
+        assert!(
+            !block.allows(address.parse().expect("an address")),
+            "{address} under fd00:ec2::/32"
+        );
+    }
     let everything = opened_for(&["0.0.0.0/0", "::/0"]);
-    for control in ["10.0.0.1", "172.16.5.5", "192.168.7.7", "fd12::1"] {
+    // Next to the metadata block, the unique local range is still reachable.
+    for control in [
+        "10.0.0.1",
+        "172.16.5.5",
+        "192.168.7.7",
+        "fd12::1",
+        "fd00:ec1::1",
+        "fd00:ec3::1",
+    ] {
         assert!(
             everything.allows(control.parse().expect("an address")),
             "{control}"
