@@ -5,11 +5,12 @@ use std::num::NonZeroU16;
 
 use rutent_contracts::module_interface::{
     Address, Addresses, CallOutcome, Declaration, Digest, DigestAlgorithm, DigestValue, Hop, Host,
-    Identifier, Name, Nothing, OutboundCallRecord, RefusalReason, Refused, ResponseRecord,
+    Identifier, Name, Nothing, OutboundCallRecord, Parts, RefusalReason, Refused, ResponseRecord,
     SPECIAL_PURPOSE, Scheme, Time,
 };
 
 use super::connector::{ConnectError, Connector, Dial, Request, Response, origin_form};
+use super::private::OpenedDestination;
 use super::resolve::{Lookup, LookupRefused, NameResolver};
 
 /// The most connections one outbound call makes, the first and each redirect followed.
@@ -52,6 +53,11 @@ pub struct Call<'a> {
     pub started_at: &'a Time,
     /// When the operation the call serves must end, if it has a deadline; the connector gives up then.
     pub due: Option<std::time::Instant>,
+    /// The digests the platform computed of both parts of the release making the call, from its own admission
+    /// record and never from what the module says. An operator-named private destination opens only for the
+    /// release it names by them ([`PrivateDestination`](super::PrivateDestination)); a call with none reaches no
+    /// such destination.
+    pub program: Option<&'a Parts<Digest>>,
 }
 
 /// Where outbound call records go. Every call [`Egress::send`] is asked to make leaves exactly one, refused calls
@@ -129,19 +135,36 @@ pub enum Outcome {
 
 /// The egress layer: reaches only the destinations the operation in flight declares, checks every redirect,
 /// connects only to the address it checked, never without TLS, and records every call.
+///
+/// It holds at most one operator-named private destination ([`Egress::with_private`]), and none unless the host's
+/// operator opens one.
 #[derive(Debug, Clone)]
 pub struct Egress<R, C> {
     resolver: R,
     connector: C,
+    private: Option<OpenedDestination>,
 }
 
 impl<R: NameResolver, C: Connector> Egress<R, C> {
-    /// An egress layer resolving with `resolver` and connecting with `connector`.
+    /// An egress layer resolving with `resolver` and connecting with `connector`, with no private destination.
     pub fn new(resolver: R, connector: C) -> Self {
         Egress {
             resolver,
             connector,
+            private: None,
         }
+    }
+
+    /// The same egress layer, with `opened` as its one operator-named private destination, replacing any it had.
+    /// Only that destination's own connector reaches it, and that connector reaches nothing else.
+    pub fn with_private(mut self, opened: OpenedDestination) -> Self {
+        self.private = Some(opened);
+        self
+    }
+
+    /// The operator-named private destination it holds, if any.
+    pub fn private(&self) -> Option<&OpenedDestination> {
+        self.private.as_ref()
     }
 
     /// Sends `request` to `endpoint` for `call`, following redirects only to destinations the operation in
@@ -248,6 +271,24 @@ impl<R: NameResolver, C: Connector> Egress<R, C> {
                 destination: Some(destination.name.clone()),
                 address: None,
             };
+            // The operator-named private destination, if this is it for this release: reached only as a call's
+            // first hop, never through a redirect.
+            let opened = self
+                .private
+                .as_ref()
+                .filter(|o| o.destination.serves(call, destination));
+            if opened.is_some() && !hops.is_empty() {
+                hops.push(hop);
+                return (
+                    hops,
+                    Outcome::Refused(Refusal::RedirectToUndeclaredDestination),
+                    None,
+                );
+            }
+            let permitted = |address: IpAddr| match opened {
+                Some(o) => o.destination.allows(address),
+                None => allows(&destination.addresses, address),
+            };
 
             // Resolved once for this connection; the connector gets the address checked, never the name. The lookup
             // is given up at the operation's deadline, and nothing is dialled then (`REQ-MDL-11`).
@@ -270,7 +311,7 @@ impl<R: NameResolver, C: Connector> Egress<R, C> {
             let checked = answer
                 .first()
                 .copied()
-                .filter(|_| answer.iter().all(|a| allows(&destination.addresses, *a)))
+                .filter(|_| answer.iter().all(|a| permitted(*a)))
                 .and_then(|a| Address::new(a.to_string()).map(|text| (a, text)));
             let Some((checked, text)) = checked else {
                 hops.push(hop);
@@ -282,7 +323,12 @@ impl<R: NameResolver, C: Connector> Egress<R, C> {
                 to: SocketAddr::new(checked, destination.port.get()),
                 due: call.due,
             };
-            let answer = self.connector.exchange(&dial, &request);
+            // The private destination's own connector, verifying against its own roots alone; every other
+            // destination's, the deployment's.
+            let answer = match opened {
+                Some(o) => o.connector.exchange(&dial, &request),
+                None => self.connector.exchange(&dial, &request),
+            };
             // The hop names the address only if a verified connection was made to it: not after a failed TLS
             // check, and not after a dial that connected to nothing.
             if !matches!(
@@ -300,6 +346,15 @@ impl<R: NameResolver, C: Connector> Egress<R, C> {
                 Err(ConnectError::Unreachable) => return (hops, Outcome::Unreachable, None),
                 Err(ConnectError::NoAnswer) => return (hops, Outcome::NoAnswer, None),
             };
+            // The private destination's redirect is not followed, wherever it leads: the request was sent, so the
+            // call is refused after delivery.
+            if opened.is_some() && matches!(response.status, 301 | 302 | 303 | 307 | 308) {
+                return (
+                    hops,
+                    Outcome::Refused(Refusal::RedirectToUndeclaredDestination),
+                    None,
+                );
+            }
             // An answer past the cap its destination declares is not handed over, and the call is refused: the
             // request was sent, so the call is refused after delivery, and its record says what the answer was.
             let cap = u64::from(destination.response_cap_bytes.get()).min(MAX_RESPONSE_BYTES);
@@ -452,7 +507,7 @@ fn allows(addresses: &Addresses, address: IpAddr) -> bool {
 
 /// Whether `ip` lies within the block `outer/outer_len`. An IPv4 address and an IPv6 block never match, so an
 /// IPv4-mapped IPv6 address is judged as IPv6, where `::ffff:0:0/96` is special-purpose.
-fn within(ip: IpAddr, outer: IpAddr, outer_len: u8) -> bool {
+pub(super) fn within(ip: IpAddr, outer: IpAddr, outer_len: u8) -> bool {
     let bits = |ip: IpAddr| match ip {
         IpAddr::V4(v4) => (u128::from(u32::from(v4)) << 96, true),
         IpAddr::V6(v6) => (u128::from(v6), false),
