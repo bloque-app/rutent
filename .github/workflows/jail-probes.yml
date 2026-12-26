@@ -72,6 +72,12 @@ jobs:
         run: |
           set -o pipefail
           cargo build --locked -p rutent-reader-host --examples
+          # The reader compiles in its checkpoint's time and refuses one seven days old. These probes are about the
+          # jail, not the checkpoint's age, so their build is dated an hour ago; `ci.yml` holds a release to the age.
+          pins=readers/kreivo/specs/PINS
+          recent=$(date -u -d '1 hour ago' +%Y-%m-%dT%H:%M:%SZ)
+          sed -i -E "/^kusama-light\.json /s/ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z / $recent /" "$pins"
+          grep -q "^kusama-light\.json [0-9a-f]* $recent " "$pins"
           # DEC-28, A-M2b: the real Kreivo reader, a workspace of its own with its own lock, is built too, and the
           # probe starts that binary under the host's launcher.
           cargo build --locked --manifest-path readers/kreivo/Cargo.toml --bin rutent-reader-kreivo
@@ -87,9 +93,10 @@ jobs:
           # The probe says `skipped` and still passes when the variable is lost; only a held reader prints this line.
           grep -q 'reader-host: kreivo_reader_binary_is_held_to_its_light_client_jail_and_reads_only_after_it: held$' "$RUNNER_TEMP/reader-host-jail.txt"
       # The real Kreivo reader under the real reader host, with no network (`components/reader-host/tests/kreivo.rs`).
-      # Two builds of the reader: one from the source as committed, and one from the same source with the checkpoint's
-      # time in `specs/PINS` set long past, which the reader compiles in. The old one is built first and copied out; the
-      # file is then restored and the reader built again. Both tests must report `ok`.
+      # Two builds of the reader, apart only in the checkpoint's time in `specs/PINS`, which the reader compiles in:
+      # one dated long past, one dated an hour ago (the checkpoint's own age decides nothing here; `ci.yml` holds a
+      # release to it). The old one is built first and copied out; the file is then re-dated and the reader built
+      # again. Both tests must report `ok`.
       - name: The Kreivo reader under the reader host, with no network
         shell: bash
         run: |
@@ -100,7 +107,9 @@ jobs:
           grep -q '^kusama-light\.json [0-9a-f]* 2000-01-01T00:00:00Z ' "$pins"
           cargo build --locked --manifest-path readers/kreivo/Cargo.toml --bin rutent-reader-kreivo
           cp "$built" "$RUNNER_TEMP/rutent-reader-kreivo-old-checkpoint"
-          git checkout -- "$pins"
+          recent=$(date -u -d '1 hour ago' +%Y-%m-%dT%H:%M:%SZ)
+          sed -i -E "/^kusama-light\.json /s/ 2000-01-01T00:00:00Z / $recent /" "$pins"
+          grep -q "^kusama-light\.json [0-9a-f]* $recent " "$pins"
           cargo build --locked --manifest-path readers/kreivo/Cargo.toml --bin rutent-reader-kreivo
           if cmp -s "$built" "$RUNNER_TEMP/rutent-reader-kreivo-old-checkpoint"; then
             echo "the two builds are the same"

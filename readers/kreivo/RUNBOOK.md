@@ -21,11 +21,34 @@ Most often this means **Kreivo's runtime was upgraded**. Do not edit the pin to 
 
 A different genesis hash is not an upgrade: it is another chain, and the pin of `specs/PINS` is not changed for it.
 
-## Re-pinning the relay checkpoint
+## The relay root a start uses, and re-pinning the checkpoint
 
-The relay chain's checkpoint in `specs/kusama-light.json` is re-pinned weekly, from two independent public Kusama
-sources that agree on the block and its hash; CI's age test goes red at seven days. A running reader is not re-gated:
-only a (re)start refuses a stale checkpoint, so a reader started on a good checkpoint keeps serving past the bound.
+A start uses one of two roots, and the reader's log says which, with the age of the compiled checkpoint (the
+anchor): `relay root: saved; anchor age N s` or `relay root: compiled; anchor age N s`, at the start and again with each
+hourly save.
+
+- **saved**: the relay state the reader itself saved, under the host's seal. It is used only if its block is under seven
+  days old, is at least the compiled checkpoint's, and the compiled checkpoint is under 28 days old. A reader that
+  restarts within these needs no new checkpoint.
+- **compiled**: the checkpoint in `specs/kusama-light.json`, used only while under seven days old.
+
+A saved root that isn't used is logged with why (`saved relay root not used: ...`, or `no saved state used: ...`).
+
+Re-pin the checkpoint (from two independent public Kusama sources that agree on the block and its hash) before:
+
+- a release of the reader: CI's `kreivo` job refuses a release into `main` whose checkpoint is seven days old;
+- a first deployment, or a start with a lost state directory;
+- a start after the reader has been stopped for seven days or more;
+- the anchor reaches 28 days (re-pin and release by 21 days, to leave a week).
+
+A running reader is not re-gated: only a (re)start applies these rules.
+
+## After any suspicion about the reader
+
+A seal shows that the host sealed what its reader sent, not that the reader was honest: a compromised reader could have
+had a false root sealed, and it would survive restarts until the age rules drop it. So after **any** suspicion about the
+reader (its process, its binary or its host), **wipe its state directory before it starts again**. That start has no
+saved root, so it needs a compiled checkpoint under seven days old.
 
 ## The simulated reader, for a run against a local fork (TEST only)
 
