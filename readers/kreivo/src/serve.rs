@@ -348,12 +348,31 @@ fn serve_inner<N: Node>(
                 .now
                 .zip(pins::relay_anchor().ok())
                 .map(|(now, anchor)| (now - anchor.at, Instant::now()));
-            report_root(&link, start.saved.root, anchored);
-            match boot(link.clone(), &start).map(|up| (up, adjust(expected))) {
-                Err(why) => {
+            let booted = boot(link.clone(), &start)
+                .map(|up| (up, adjust(expected)))
+                .map_err(|why| {
                     link.log(format!("the light client did not start: {why}"));
-                    Err("client_failed")
+                    "client_failed"
+                });
+            // A root the client didn't take (a format it can't read) leaves it on the compiled checkpoint, which
+            // then has to pass its own age check.
+            let booted = booted.and_then(|(up, expected)| {
+                if start.saved.root != Root::Saved || up.took_saved_root() {
+                    return Ok((up, expected));
                 }
+                link.log("the light client did not take the saved relay root".to_owned());
+                start.saved = Resume::default();
+                match precheck(&start, settings.now) {
+                    Ok(_) => Ok((up, expected)),
+                    Err((label, line)) => {
+                        link.log(line);
+                        Err(label)
+                    }
+                }
+            });
+            report_root(&link, start.saved.root, anchored);
+            match booted {
+                Err(label) => Err(label),
                 Ok((mut up, expected)) => match startup::check_metadata(&mut up, &expected) {
                     // The layout is built from the bytes that passed the pin, and from nothing else; one that can't be built
                     // is a refusal, like any other check that fails.
