@@ -728,3 +728,128 @@ fn a_reader_blocked_writing_to_the_host_still_reads_the_hosts_wire() {
         "the reader took {took} of the {sent} bytes the host sent while it waited to write to the host"
     );
 }
+
+// verifies: DEC-28
+#[test]
+fn a_node_that_does_not_say_it_took_the_saved_root_leaves_the_compiled_checkpoints_age_to_decide() {
+    let dir = scratch_dir("silent");
+    let later = common::anchor().at + 9 * 86_400;
+    let database = common::kreivo_db(&pinned_genesis());
+    rutent_reader_kreivo::state::save(
+        &dir,
+        &common::relay_db_at(later - 60),
+        &database,
+        &common::anchor().genesis_hash,
+        &pinned_genesis(),
+        &FixedSeal,
+    )
+    .unwrap();
+    let (feed, input) = mpsc::channel();
+    let sink = Sink::default();
+    let settings = Settings {
+        state_dir: Some(dir.clone()),
+        ..Settings::new(Some(later))
+    };
+    // `good_node` says nothing of the root it was started on.
+    let node = good_node();
+    let served = {
+        let sink = sink.clone();
+        std::thread::spawn(move || {
+            serve(
+                Feed(input, Cursor::new(Vec::new())),
+                sink,
+                &settings,
+                |_, _| Ok(node),
+            )
+        })
+    };
+    feed.send(frames(&[start(
+        &pinned_genesis(),
+        TrustRule::LightClient(NoDetail {}),
+    )]))
+    .unwrap();
+    let call = wait_for(&sink, "a CheckSeal call", |f| match f {
+        FromReader::CheckSeal { call, .. } => Some(*call),
+        _ => None,
+    });
+    feed.send(frames(&[
+        ToReader::SealChecked { call, holds: true },
+        question(1, network_rules()),
+    ]))
+    .unwrap();
+    let answer = wait_for(&sink, "an answer", |f| match f {
+        FromReader::Answer { answer } => Some(answer.clone()),
+        _ => None,
+    });
+    assert_eq!(why(&answer), "pins_stale");
+    drop(feed);
+    served.join().unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// verifies: DEC-28
+#[test]
+fn a_save_whose_export_gets_no_answer_keeps_the_saved_state_whole_and_the_reader_closes_in_order() {
+    let dir = scratch_dir("slow-save");
+    save_a_state(&dir);
+    let before = [
+        std::fs::read(dir.join("state.json")).unwrap(),
+        std::fs::read(dir.join("state.seal")).unwrap(),
+    ];
+    let (feed, input) = mpsc::channel();
+    let sink = Sink::default();
+    let settings = Settings {
+        state_dir: Some(dir.clone()),
+        save_every: Duration::from_millis(50),
+        ..Settings::new(Some(now()))
+    };
+    // Its export fails, as the light client's does when it has not answered in time.
+    let node = good_node();
+    let served = {
+        let sink = sink.clone();
+        std::thread::spawn(move || {
+            serve(
+                Feed(input, Cursor::new(Vec::new())),
+                sink,
+                &settings,
+                |_, _| Ok(node),
+            )
+        })
+    };
+    feed.send(frames(&[start(
+        &pinned_genesis(),
+        TrustRule::LightClient(NoDetail {}),
+    )]))
+    .unwrap();
+    let call = wait_for(&sink, "a CheckSeal call", |f| match f {
+        FromReader::CheckSeal { call, .. } => Some(*call),
+        _ => None,
+    });
+    feed.send(frames(&[ToReader::SealChecked { call, holds: true }]))
+        .unwrap();
+    wait_for(&sink, "a failed save", |f| {
+        matches!(f, FromReader::Log { line } if line.starts_with("the state was not saved: "))
+            .then_some(())
+    });
+    // It still answers, and ends cleanly when the host's end of the wire closes.
+    feed.send(frames(&[question(1, network_rules())])).unwrap();
+    let answer = wait_for(&sink, "an answer", |f| match f {
+        FromReader::Answer { answer } => Some(answer.clone()),
+        _ => None,
+    });
+    assert_eq!(answer["answer"]["answer"], "network_rules");
+    drop(feed);
+    served.join().unwrap().unwrap();
+    assert!(
+        !read_all(&sink)
+            .iter()
+            .any(|f| matches!(f, FromReader::Seal { .. }))
+    );
+    let after = [
+        std::fs::read(dir.join("state.json")).unwrap(),
+        std::fs::read(dir.join("state.seal")).unwrap(),
+    ];
+    assert_eq!(before, after);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
