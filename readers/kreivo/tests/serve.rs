@@ -741,7 +741,7 @@ fn a_node_that_does_not_say_it_took_the_saved_root_leaves_the_compiled_checkpoin
         &database,
         &common::anchor().genesis_hash,
         &pinned_genesis(),
-        &FixedSeal,
+        &common::Host("host"),
     )
     .unwrap();
     let (feed, input) = mpsc::channel();
