@@ -707,7 +707,7 @@ jobs:
       - name: Test, Kreivo reader
         # Its output goes to the evidence table too (as in the single job): `shell: bash` keeps `-o pipefail`.
         shell: bash
-        run: cargo test --manifest-path readers/kreivo/Cargo.toml --locked 2>&1 | tee "$RUNNER_TEMP/test-results.txt"
+        run: cargo test --manifest-path readers/kreivo/Cargo.toml --locked --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/test-results.txt"
       # The hard gate on the relay checkpoint's age: a release of the reader, which is a pull request or push into
       # `main`, needs a compiled checkpoint under seven days old. Nothing else goes red for its age. This job is one
       # that `ci`, `main`'s required check, needs. A DEC-20 path.
