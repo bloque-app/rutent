@@ -1,5 +1,7 @@
 //! The reader's serving loop over in-memory pipes and a fake node (`T-031-02` part 7).
 
+mod common;
+
 use std::io::{Cursor, Read, Write};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -12,7 +14,7 @@ use rutent_contracts::reader::{
 use rutent_contracts::router_api::{Id, Timestamp, Version};
 use rutent_reader_host::wire::{FromReader, ToReader, write_frame};
 use rutent_reader_kreivo::pins::{self, PINS, sha256_hex};
-use rutent_reader_kreivo::serve::{Settings, serve, serve_expecting};
+use rutent_reader_kreivo::serve::{Resume, Root, Settings, serve, serve_expecting};
 use rutent_reader_kreivo::startup::Node;
 use serde_json::Value;
 
@@ -33,6 +35,12 @@ impl Node for Fake {
     }
     fn metadata(&mut self) -> Result<Vec<u8>, String> {
         Ok(self.metadata.clone())
+    }
+    fn relay_database(&mut self) -> Result<String, String> {
+        self.database
+            .as_ref()
+            .map(|_| common::relay_db_at(now() - 60))
+            .ok_or_else(|| "a fake has no database".to_owned())
     }
 }
 
@@ -433,9 +441,14 @@ fn a_checked_reader_saves_its_peers_sealed_by_the_host_on_its_timer() {
         std::thread::sleep(Duration::from_millis(10));
     }
     let kept = std::fs::read_to_string(&state).unwrap();
-    // Only peers and the runtime hint: the chain information is dropped, and the seal is over what was kept.
-    assert!(kept.contains("nodes") && kept.contains("codeMerkleValue"));
-    assert!(!kept.contains("chain\""), "{kept}");
+    // Of Kreivo, only peers and the runtime hint: its chain information is dropped. Of the relay chain, the chain
+    // information too. The seal is over what was kept.
+    let parts: Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(parts["v"], 2);
+    assert!(parts["kreivo"].get("nodes").is_some());
+    assert!(parts["kreivo"].get("codeMerkleValue").is_some());
+    assert!(parts["kreivo"].get("chain").is_none(), "{kept}");
+    assert!(parts["relay"]["chain"].is_object(), "{kept}");
     assert_eq!(sha256_hex(kept.as_bytes()), digest);
     assert_eq!(
         std::fs::read_to_string(dir.join("state.seal")).unwrap(),
@@ -505,7 +518,7 @@ impl rutent_reader_kreivo::state::Sealer for FixedSeal {
 /// Runs `saved_state` over a link fed by `input`, in its own thread: what it returns, and the sink the link wrote to.
 fn resume_over_the_wire(
     dir: std::path::PathBuf,
-) -> (mpsc::Sender<Vec<u8>>, Sink, std::thread::JoinHandle<String>) {
+) -> (mpsc::Sender<Vec<u8>>, Sink, std::thread::JoinHandle<Resume>) {
     let (feed, input) = mpsc::channel();
     let sink = Sink::default();
     let link = rutent_reader_kreivo::link::Link::new(sink.clone());
@@ -517,7 +530,7 @@ fn resume_over_the_wire(
         })
     };
     let resumed = std::thread::spawn(move || {
-        let state = rutent_reader_kreivo::serve::saved_state(&link, &dir);
+        let state = rutent_reader_kreivo::serve::saved_state(&link, &dir, Some(now()));
         drop(link);
         let _ = reading;
         state
@@ -530,7 +543,15 @@ fn save_a_state(dir: &std::path::Path) {
         r#"{{"genesisHash":"{}","nodes":{{"x":1}},"codeMerkleValue":"0x01","chain":{{"finalized":"0xdead"}}}}"#,
         pinned_genesis()
     );
-    rutent_reader_kreivo::state::save(dir, &database, &pinned_genesis(), &FixedSeal).unwrap();
+    rutent_reader_kreivo::state::save(
+        dir,
+        &common::relay_db_at(now() - 60),
+        &database,
+        &common::anchor().genesis_hash,
+        &pinned_genesis(),
+        &FixedSeal,
+    )
+    .unwrap();
 }
 
 // verifies: DEC-28
@@ -554,11 +575,12 @@ fn a_saved_state_is_resumed_only_if_the_host_says_its_seal_holds() {
             .unwrap();
         let state = resumed.join().unwrap();
         if expect_state {
-            // Peers and the runtime hint only: no chain information, whatever the file held.
-            assert!(state.contains("nodes") && state.contains("codeMerkleValue"));
-            assert!(!state.contains("chain\""), "{state}");
+            // Of Kreivo, peers and the runtime hint only; the relay root is taken.
+            assert!(state.kreivo.contains("nodes") && state.kreivo.contains("codeMerkleValue"));
+            assert!(!state.kreivo.contains("chain\""), "{}", state.kreivo);
+            assert_eq!(state.root, Root::Saved);
         } else {
-            assert_eq!(state, "");
+            assert_eq!(state, Resume::default());
             assert!(read_all(&sink).iter().any(
                 |f| matches!(f, FromReader::Log { line } if line.contains("no saved state used"))
             ));
@@ -573,7 +595,7 @@ fn a_saved_state_is_resumed_only_if_the_host_says_its_seal_holds() {
 fn no_saved_state_asks_the_host_nothing() {
     let dir = scratch_dir("resume-none");
     let (feed, sink, resumed) = resume_over_the_wire(dir.clone());
-    assert_eq!(resumed.join().unwrap(), "");
+    assert_eq!(resumed.join().unwrap(), Resume::default());
     assert!(
         !read_all(&sink)
             .iter()
